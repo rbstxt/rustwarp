@@ -504,6 +504,14 @@ export const FIXTURES = [
         build: () => bubbleFixture({ kind: 'say', message: '', name: 'Talker' }),
     },
     {
+        // A single space is not blank (`src/blocks/scratch3_looks.js:224`), so this is the
+        // smallest bubble the reference actually draws: it isolates the body geometry from the
+        // glyphs.
+        id: 'bubble-say-space',
+        steps: 3,
+        build: () => bubbleFixture({ kind: 'say', message: ' ', name: 'Talker' }),
+    },
+    {
         id: 'bubble-say-cjk',
         steps: 3,
         build: () => bubbleFixture({ kind: 'say', message: CJK_TEXT, name: 'Talker' }),

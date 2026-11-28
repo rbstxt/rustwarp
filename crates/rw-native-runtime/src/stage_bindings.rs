@@ -444,12 +444,18 @@ fn cb_text_skin(
     let points_left = args.get(3).boolean_value(scope);
     // The skin keeps the bubble's geometry and text, and re-rasterizes it at the scale it is
     // drawn at (`TextBubbleSkin.getTexture`, `scratch-render src/TextBubbleSkin.js:266-298`).
-    let id = match existing.int32_value(scope) {
-        Some(id) if id != ID_NONE => {
+    // `createTextSkin` passes `null`; `int32_value` would turn that into `0`, so test for it
+    // first instead of comparing the converted number.
+    let id = if existing.is_null_or_undefined() {
+        stage_mut(scope).create_text_skin(kind, &text, points_left)
+    } else {
+        let id = existing.int32_value(scope).unwrap_or(ID_NONE);
+        if id == ID_NONE {
+            stage_mut(scope).create_text_skin(kind, &text, points_left)
+        } else {
             stage_mut(scope).update_text_skin(id, kind, &text, points_left);
             id
         }
-        _ => stage_mut(scope).create_text_skin(kind, &text, points_left),
     };
     rv.set_int32(id);
 }

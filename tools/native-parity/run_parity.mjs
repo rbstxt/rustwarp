@@ -111,6 +111,7 @@ const VARIANT_FIXTURE_IDS = new Set([
     'bubble-say-short',
     'bubble-say-long',
     'bubble-say-empty',
+    'bubble-say-space',
     'bubble-say-cjk',
     'bubble-think-short',
     'bubble-think-long',
