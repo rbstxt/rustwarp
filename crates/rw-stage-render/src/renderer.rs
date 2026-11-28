@@ -10,6 +10,7 @@
 // License: GPL-3.0-only (ported from LLK/TurboWarp scratch-render).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use wgpu::util::DeviceExt;
 
@@ -17,9 +18,10 @@ use crate::bounds::{Rectangle, fence_position};
 use crate::drawable::{Drawable, DrawableId};
 use crate::effects::{DrawMode, EffectTransform, GraphicEffect, effect_mask};
 use crate::math::{Mat4, clamp_u8_round};
-use crate::platform::{RasterizedImage, SvgRasterizer};
+use crate::platform::{RasterizedImage, SvgRasterizer, TextBubbleKind, TextRasterizer};
 use crate::skin::{
     BitmapSkin, ID_NONE, PenAttributes, PenSkin, Skin, SkinId, SvgRasterizeOptions, SvgSkin,
+    TextBubbleSkin,
 };
 use crate::touching::{
     MASK_TOUCHING_COLOR_TOLERANCE, StageQueryContext, drawable_touching_client,
@@ -146,6 +148,9 @@ pub struct StageRenderer {
     pub offscreen_touching: bool,
     pub allow_private_skin_access: bool,
     pub svg_options: SvgRasterizeOptions,
+    /// Platform rasterizer for `say`/`think` bubbles. `None` (the Web build) falls back to an
+    /// empty bitmap skin, because the browser path draws bubbles in `scratch-render` itself.
+    text_rasterizer: Option<Arc<dyn TextRasterizer>>,
     pub dirty: bool,
 }
 
@@ -181,6 +186,7 @@ impl StageRenderer {
             offscreen_touching: false,
             allow_private_skin_access: true,
             svg_options: SvgRasterizeOptions::default(),
+            text_rasterizer: None,
             dirty: true,
         };
         renderer.set_background_color(1.0, 1.0, 1.0, 1.0);
@@ -576,6 +582,63 @@ impl StageRenderer {
         self.skins.insert(id, Skin::Pen(skin));
         self.pen_skin_id = Some(id);
         id
+    }
+
+    /// Install the platform rasterizer used by [`StageRenderer::create_text_skin`].
+    ///
+    /// The native host registers its `resvg` bubble rasterizer here; the Web build leaves it
+    /// unset because `scratch-render` in the page draws bubbles itself.
+    pub fn set_text_rasterizer(&mut self, rasterizer: Arc<dyn TextRasterizer>) {
+        self.text_rasterizer = Some(rasterizer);
+    }
+
+    /// Create a speech/think bubble skin (`RenderWebGL.createTextSkin` +
+    /// `scratch-render src/TextBubbleSkin.js`).
+    ///
+    /// The bubble is rasterized once at 1x so its size is known, then re-rasterized by the draw
+    /// path at the scale it is actually drawn at (`TextBubbleSkin.getTexture`).
+    pub fn create_text_skin(
+        &mut self,
+        kind: TextBubbleKind,
+        text: &str,
+        points_left: bool,
+    ) -> SkinId {
+        let id = self.next_skin_id;
+        self.next_skin_id += 1;
+        match &self.text_rasterizer {
+            Some(rasterizer) => {
+                let skin = TextBubbleSkin::new(
+                    id,
+                    kind,
+                    text,
+                    points_left,
+                    Arc::clone(rasterizer),
+                );
+                self.skins.insert(id, Skin::TextBubble(Box::new(skin)));
+            }
+            None => {
+                // No platform rasterizer (Web build): keep the historical placeholder.
+                let mut skin = BitmapSkin::new(id);
+                skin.set_bitmap(1, 1, vec![0, 0, 0, 0], Some(1), None);
+                self.skins.insert(id, Skin::Bitmap(skin));
+            }
+        }
+        id
+    }
+
+    /// Re-text an existing text bubble skin (`TextBubbleSkin.setTextBubble`,
+    /// `TextBubbleSkin.js:106-114`).
+    pub fn update_text_skin(
+        &mut self,
+        skin_id: SkinId,
+        kind: TextBubbleKind,
+        text: &str,
+        points_left: bool,
+    ) {
+        if let Some(Skin::TextBubble(skin)) = self.skins.get_mut(&skin_id) {
+            skin.set_text_bubble(kind, text, points_left);
+            self.dirty = true;
+        }
     }
 
     /// Create an `SvgSkin` rasterized with native `resvg` + `tiny-skia` (`RenderWebGL.js:585-591`).
@@ -989,6 +1052,9 @@ impl StageRenderer {
         let stamp_scale = self.drawables[&stamp_drawable_id].scale();
         let effective_scale = [stamp_scale[0] * quality, stamp_scale[1] * quality];
         if let Some(s) = self.skins.get_mut(&stamp_skin_id) {
+            // The pen layer draws the stamp at `drawableScale * renderQuality`
+            // (`RenderWebGL.penStamp` -> `_drawThese(opts.framebufferWidth/Height)`).
+            s.ensure_text_scale(effective_scale);
             s.update_silhouette(effective_scale);
         }
         let mut stamp_clone = self.drawables[&stamp_drawable_id].clone();
@@ -1261,6 +1327,9 @@ impl StageRenderer {
                 continue;
             };
             let dscale = [drawable.scale()[0] * scale_x, drawable.scale()[1] * scale_y];
+            // Bubbles are re-rasterized at the framebuffer scale the reference draws them at
+            // (`TextBubbleSkin.getTexture(drawableScale)`, `TextBubbleSkin.js:266-298`).
+            skin.ensure_text_scale(dscale);
             skin.update_silhouette(dscale);
             let (_, inv) = drawable.update_matrix(Some(skin));
             let aabb = drawable.get_aabb(Some(skin));
@@ -1633,6 +1702,7 @@ impl GpuStageRenderer {
         skin: &mut Skin,
         scale: [f64; 2],
     ) {
+        skin.ensure_text_scale(scale);
         let rev = skin.revision();
         if let Some(existing) = self.skin_cache.get(&skin_id)
             && (existing.external || existing.revision == rev)
@@ -1731,6 +1801,9 @@ impl GpuStageRenderer {
                 continue;
             };
             let dscale = [drawable.scale()[0] * scale_x, drawable.scale()[1] * scale_y];
+            // Texture first: a text bubble re-rasterizes at this scale, which changes its pixel
+            // size but not its logical size (`TextBubbleSkin.getTexture`, `TextBubbleSkin.js:266`).
+            self.sync_skin_texture(device, queue, skin_id, skin, dscale);
             let model = drawable.calculate_transform(Some(skin)).to_cols_array_2d();
             let skin_size = skin.size();
             let use_nearest =
@@ -1738,8 +1811,6 @@ impl GpuStageRenderer {
             let eff = *drawable.effect_uniforms();
             let enabled = drawable.enabled_effects();
             let sil_color = drawable.silhouette_color();
-
-            self.sync_skin_texture(device, queue, skin_id, skin, dscale);
 
             let uniform_data = SpriteUniforms {
                 u_projection_matrix: proj,

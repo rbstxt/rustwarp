@@ -28,6 +28,26 @@ pub(crate) struct ExtensionBindings {
     reported_unavailable: HashSet<&'static str>,
 }
 
+impl Default for ExtensionBindings {
+    fn default() -> Self {
+        let mut renderer = StageRenderer::default();
+        // Speech and think bubbles are vector + text skins that re-rasterize at the drawn scale;
+        // the platform rasterizer lives in this crate (`text_bubble.rs`).
+        renderer.set_text_rasterizer(std::sync::Arc::new(crate::text_bubble::NativeTextRasterizer));
+        Self {
+            renderer,
+            extensions: NativeExtensions::default(),
+            translate_provider: None,
+            speech_provider: None,
+            network: None,
+            video_provider: None,
+            video_preview: None,
+            video_hidden: false,
+            reported_unavailable: HashSet::new(),
+        }
+    }
+}
+
 impl ExtensionBindings {
     pub(crate) fn set_video_provider(&mut self, provider: Option<Box<dyn VideoFrameProvider>>) {
         if let Some(previous) = &mut self.video_provider {

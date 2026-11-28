@@ -38,7 +38,7 @@ pub use renderer::{
 };
 pub use skin::{
     BitmapSkin, ID_NONE, PenAttributes, PenLineInstance, PenSkin, SVG_MIP_INDEX_OFFSET, Silhouette,
-    Skin, SkinId, SvgMip, SvgRasterizeOptions, SvgSkin,
+    Skin, SkinId, SvgMip, SvgRasterizeOptions, SvgSkin, TextBubbleSkin,
 };
 pub use touching::{
     MASK_TOUCHING_COLOR_TOLERANCE, MAX_TOUCH_SIZE, StageQueryContext,

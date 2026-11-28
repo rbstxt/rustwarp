@@ -5,13 +5,11 @@
 
 use rw_stage_render::{
     ID_NONE, NativeSvgRasterizer, PenAttributes, Rectangle, StageRenderer, TextBubbleKind,
-    TextRasterizer, order_float_to_i64,
+    order_float_to_i64,
 };
 
-use crate::asset_bindings::straighten_alpha;
 use crate::ext_bindings::{ExtensionBindings, bindings};
 use crate::isolate::bind_fn;
-use crate::text_bubble::NativeTextRasterizer;
 
 /// Register all `__rw_stage_*` native callbacks on the V8 global template.
 pub fn register_stage_bindings(
@@ -444,34 +442,14 @@ fn cb_text_skin(
     };
     let text = args.get(2).to_rust_string_lossy(scope);
     let points_left = args.get(3).boolean_value(scope);
-    // Two texels per Scratch unit keep the text crisp at high DPI.
-    const DENSITY: u32 = 2;
-    let Ok(mut image) =
-        NativeTextRasterizer.rasterize_text_bubble(kind, &text, points_left, DENSITY as f32)
-    else {
-        rv.set_int32(ID_NONE);
-        return;
-    };
-    straighten_alpha(&mut image);
-    let id = if existing.is_null() {
-        stage_mut(scope).create_bitmap_skin(
-            image.width,
-            image.height,
-            image.rgba8,
-            Some(DENSITY),
-            Some([0.0, 0.0]),
-        )
-    } else {
-        let id = existing.int32_value(scope).unwrap_or(ID_NONE);
-        stage_mut(scope).update_bitmap_skin(
-            id,
-            image.width,
-            image.height,
-            image.rgba8,
-            Some(DENSITY),
-            Some([0.0, 0.0]),
-        );
-        id
+    // The skin keeps the bubble's geometry and text, and re-rasterizes it at the scale it is
+    // drawn at (`TextBubbleSkin.getTexture`, `scratch-render src/TextBubbleSkin.js:266-298`).
+    let id = match existing.int32_value(scope) {
+        Some(id) if id != ID_NONE => {
+            stage_mut(scope).update_text_skin(id, kind, &text, points_left);
+            id
+        }
+        _ => stage_mut(scope).create_text_skin(kind, &text, points_left),
     };
     rv.set_int32(id);
 }

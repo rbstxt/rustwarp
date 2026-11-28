@@ -56,9 +56,12 @@ pub trait SvgRasterizer {
 
 /// Platform trait for speech/think bubble and text rasterization.
 ///
-/// - Native: `rustybuzz` + `tiny-skia` (Stage 3).
+/// - Native: `resvg` + `tiny-skia` over a font database.
 /// - Web: Canvas2D text measurement & rendering.
-pub trait TextRasterizer {
+///
+/// `Send + Sync` so a renderer can hold one behind an `Arc` and re-rasterize a bubble from the
+/// draw path (`TextBubbleSkin.getTexture`, `scratch-render src/TextBubbleSkin.js:266-298`).
+pub trait TextRasterizer: std::fmt::Debug + Send + Sync {
     /// Rasterize a Scratch `say` or `think` bubble at `scale`.
     fn rasterize_text_bubble(
         &self,
@@ -67,6 +70,20 @@ pub trait TextRasterizer {
         points_left: bool,
         scale: f32,
     ) -> Result<RasterizedImage, String>;
+
+    /// Logical size of the bubble in Scratch units, independent of the rasterization scale.
+    ///
+    /// This is `TextBubbleSkin._size` after `_reflowLines`
+    /// (`scratch-render src/TextBubbleSkin.js:141-161`): the padded text area plus the stroke and
+    /// tail. It must not be derived from the pixel size, because the bubble canvas is
+    /// `Math.ceil(size * scale)` and the drawn quad keeps the exact float size
+    /// (`TextBubbleSkin.js:179-180`, `Drawable.js:404-407`).
+    fn measure_text_bubble(
+        &self,
+        kind: TextBubbleKind,
+        text: &str,
+        points_left: bool,
+    ) -> Result<[f64; 2], String>;
 }
 
 /// Platform trait for encoded bitmap image decoding (PNG, JPEG, WebP, etc.).

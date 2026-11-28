@@ -8,6 +8,7 @@ use std::sync::{Arc, LazyLock};
 use resvg::{tiny_skia, usvg};
 use rw_stage_render::{RasterizedImage, TextBubbleKind, TextRasterizer};
 
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct NativeTextRasterizer;
 
 // scratch-render/src/TextBubbleSkin.js DEFAULT_BUBBLE_STYLE.
@@ -174,7 +175,55 @@ fn wrap(text: &str, options: &usvg::Options<'_>) -> Vec<(String, f32)> {
     lines
 }
 
+/// Bubble geometry in Scratch units (`TextBubbleSkin._reflowLines`,
+/// `scratch-render src/TextBubbleSkin.js:141-161`).
+struct Layout {
+    lines: Vec<(String, f32)>,
+    /// `_textAreaSize.width` — padded text area (`TextBubbleSkin.js:151,154`).
+    body_w: f32,
+    /// `_textAreaSize.height` (`TextBubbleSkin.js:152,155`).
+    body_h: f32,
+    /// `_size[0]` (`TextBubbleSkin.js:157`).
+    width: f32,
+    /// `_size[1]` (`TextBubbleSkin.js:158`).
+    height: f32,
+}
+
+fn layout(text: &str, options: &usvg::Options<'_>) -> Layout {
+    let lines = wrap(text, options);
+    // paddedWidth = max(longestLineWidth, minWidth) + padding * 2
+    // (TextBubbleSkin.js:151). The reference keeps this a float; only the canvas is ceiled
+    // (TextBubbleSkin.js:179-180), so do not round it here.
+    let body_w = lines
+        .iter()
+        .map(|(_, width)| *width)
+        .fold(MIN_WIDTH, f32::max)
+        + 2.0 * PADDING;
+    // paddedHeight = lineHeight * lines + padding * 2 (TextBubbleSkin.js:152)
+    let body_h = (lines.len() as f32) * LINE_HEIGHT + 2.0 * PADDING;
+    Layout {
+        lines,
+        body_w,
+        body_h,
+        // _size[0] = paddedWidth + strokeWidth; _size[1] = paddedHeight + strokeWidth +
+        // tailHeight (TextBubbleSkin.js:157-158)
+        width: body_w + STROKE,
+        height: body_h + STROKE + TAIL_HEIGHT,
+    }
+}
+
 impl TextRasterizer for NativeTextRasterizer {
+    fn measure_text_bubble(
+        &self,
+        _kind: TextBubbleKind,
+        text: &str,
+        _points_left: bool,
+    ) -> Result<[f64; 2], String> {
+        let options = options();
+        let l = layout(text, &options);
+        Ok([l.width as f64, l.height as f64])
+    }
+
     fn rasterize_text_bubble(
         &self,
         kind: TextBubbleKind,
@@ -183,18 +232,8 @@ impl TextRasterizer for NativeTextRasterizer {
         scale: f32,
     ) -> Result<RasterizedImage, String> {
         let options = options();
-        let lines = wrap(text, &options);
-        // Round the logical canvas dimensions before scaling, so bitmap skins
-        // retain the same logical size at different rasterization densities.
-        let body_w = lines
-            .iter()
-            .map(|(_, width)| *width)
-            .fold(MIN_WIDTH, f32::max)
-            .ceil()
-            + 2.0 * PADDING;
-        let body_h = (lines.len() as f32) * LINE_HEIGHT + 2.0 * PADDING;
-        let width = body_w + STROKE;
-        let height = body_h + STROKE + TAIL_HEIGHT;
+        let l = layout(text, &options);
+        let (body_w, body_h, width, height) = (l.body_w, l.body_h, l.width, l.height);
         let inset = STROKE / 2.0;
         let right = body_w - RADIUS;
         let bottom = body_h - RADIUS;
@@ -230,7 +269,7 @@ impl TextRasterizer for NativeTextRasterizer {
         if points_left {
             svg.push_str("</g>");
         }
-        for (i, (line, _)) in lines.iter().enumerate() {
+        for (i, (line, _)) in l.lines.iter().enumerate() {
             svg.push_str(&line_svg(
                 line,
                 PADDING,
@@ -240,6 +279,7 @@ impl TextRasterizer for NativeTextRasterizer {
         svg.push_str("</g></svg>");
 
         let tree = usvg::Tree::from_str(&svg, &options).map_err(|err| err.to_string())?;
+        // The canvas is `Math.ceil(size * scale)` (TextBubbleSkin.js:179-180).
         let width_px = (width * scale).ceil() as u32;
         let height_px = (height * scale).ceil() as u32;
         let mut image =
@@ -279,8 +319,9 @@ mod tests {
                 .chunks_exact(4)
                 .any(|p| p == [0x57, 0x5e, 0x75, 255])
         );
-        let body_bytes =
-            (say.height - 2 * (TAIL_HEIGHT + STROKE) as u32 - 4) as usize * say.width as usize * 4;
+        // Everything above the tail is the rounded body, which is horizontally symmetric.
+        let body_h = layout(text, &options()).body_h;
+        let body_bytes = (body_h * 2.0) as usize * say.width as usize * 4;
         assert_eq!(say.rgba8[..body_bytes], left.rgba8[..body_bytes]);
         assert_ne!(say.rgba8[body_bytes..], left.rgba8[body_bytes..]);
         assert_ne!(say.rgba8[body_bytes..], think.rgba8[body_bytes..]);

@@ -15,12 +15,13 @@
 // License: GPL-3.0-only (ported from LLK/TurboWarp scratch-render).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::effects::effect_mask;
 use crate::math::clamp_u8_round;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::platform::NativeSvgRasterizer;
-use crate::platform::{RasterizedImage, SvgRasterizer};
+use crate::platform::{RasterizedImage, SvgRasterizer, TextBubbleKind, TextRasterizer};
 
 /// Unique identifier for a skin (`scratch-render src/Skin.js:18`).
 pub type SkinId = i32;
@@ -1093,12 +1094,156 @@ impl SvgSkin {
     }
 }
 
+/// Speech/think bubble skin (`scratch-render src/TextBubbleSkin.js`).
+///
+/// Unlike a bitmap costume, a bubble is redrawn from its geometry at the scale it is actually
+/// drawn at, so glyph coverage matches the reference instead of being supersampled or minified:
+/// `TextBubbleSkin.getTexture` re-rasterizes whenever the drawable scale changes
+/// (`scratch-render src/TextBubbleSkin.js:266-298`). The texture is
+/// `Math.ceil(size * scale)` pixels (`TextBubbleSkin.js:179-180`) while the drawn quad keeps the
+/// exact float size, so the logical size is measured separately from the pixels.
+#[derive(Debug)]
+pub struct TextBubbleSkin {
+    id: SkinId,
+    kind: TextBubbleKind,
+    text: String,
+    points_left: bool,
+    rasterizer: Arc<dyn TextRasterizer>,
+    /// Scale the current texture was rasterized at (`_renderedScale`,
+    /// `TextBubbleSkin.js:44,258`). Negative means "no texture yet".
+    rendered_scale: f32,
+    /// Exact logical size in Scratch units (`_size`, `TextBubbleSkin.js:150-158`).
+    logical_size: [f64; 2],
+    silhouette: Silhouette,
+    /// Incremented on every re-rasterization so GPU texture caches re-upload.
+    revision: u64,
+    pub private: bool,
+}
+
+/// `MAX_SCALE` (`scratch-render src/TextBubbleSkin.js:25`).
+pub const MAX_TEXT_BUBBLE_SCALE: f32 = 10.0;
+
+impl TextBubbleSkin {
+    pub fn new(
+        id: SkinId,
+        kind: TextBubbleKind,
+        text: impl Into<String>,
+        points_left: bool,
+        rasterizer: Arc<dyn TextRasterizer>,
+    ) -> Self {
+        let text = text.into();
+        let mut silhouette = Silhouette::new();
+        silhouette.set_empty();
+        let mut skin = Self {
+            id,
+            kind,
+            text,
+            points_left,
+            rasterizer,
+            rendered_scale: -1.0,
+            logical_size: [0.0, 0.0],
+            silhouette,
+            revision: 0,
+            private: false,
+        };
+        skin.measure();
+        // `size` is read before the first draw (to place the drawable), and the reference only
+        // measures the text mathematically, so rasterize once at 1x and let the draw path pick
+        // the real scale.
+        skin.ensure_scale([100.0, 100.0]);
+        skin
+    }
+
+    /// `TextBubbleSkin.setTextBubble` (`TextBubbleSkin.js:106-114`).
+    pub fn set_text_bubble(
+        &mut self,
+        kind: TextBubbleKind,
+        text: impl Into<String>,
+        points_left: bool,
+    ) {
+        self.kind = kind;
+        self.text = text.into();
+        self.points_left = points_left;
+        self.measure();
+        self.rendered_scale = -1.0;
+        self.ensure_scale([100.0, 100.0]);
+    }
+
+    fn measure(&mut self) {
+        self.logical_size = self
+            .rasterizer
+            .measure_text_bubble(self.kind, &self.text, self.points_left)
+            .unwrap_or([0.0, 0.0]);
+    }
+
+    /// Re-rasterize if the bubble is about to be drawn at a different scale. `scale` is in the
+    /// same percent units as `Drawable.scale` (`TextBubbleSkin.js:270-273`).
+    pub fn ensure_scale(&mut self, scale: [f64; 2]) {
+        let scale_max = scale[0].abs().max(scale[1].abs());
+        let requested = ((scale_max / 100.0) as f32).min(MAX_TEXT_BUBBLE_SCALE);
+        if requested <= 0.0 {
+            return;
+        }
+        if (self.rendered_scale - requested).abs() > f32::EPSILON {
+            self.render_at(requested);
+        }
+    }
+
+    fn render_at(&mut self, scale: f32) {
+        match self
+            .rasterizer
+            .rasterize_text_bubble(self.kind, &self.text, self.points_left, scale)
+        {
+            Ok(image) if image.width > 0 && image.height > 0 => {
+                self.silhouette
+                    .update(image.width, image.height, image.rgba8, image.premultiplied);
+            }
+            _ => self.silhouette.set_empty(),
+        }
+        self.rendered_scale = scale;
+        self.revision = self.revision.wrapping_add(1);
+    }
+
+    #[inline]
+    pub fn id(&self) -> SkinId {
+        self.id
+    }
+
+    /// Exact logical size (`TextBubbleSkin.size`, `TextBubbleSkin.js:93-98`).
+    #[inline]
+    pub fn size(&self) -> [f64; 2] {
+        self.logical_size
+    }
+
+    #[inline]
+    pub fn rotation_center(&self) -> [f64; 2] {
+        [self.logical_size[0] / 2.0, self.logical_size[1] / 2.0]
+    }
+
+    #[inline]
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    #[inline]
+    pub fn silhouette(&self) -> &Silhouette {
+        &self.silhouette
+    }
+
+    /// `TextBubbleSkin` inherits `Skin.useNearest` -> always `true` (`Skin.js:100-102`).
+    #[inline]
+    pub fn use_nearest(&self) -> bool {
+        true
+    }
+}
+
 /// Polymorphic skin container owned by `StageRenderer`.
 #[derive(Debug)]
 pub enum Skin {
     Bitmap(BitmapSkin),
     Pen(PenSkin),
     Svg(Box<SvgSkin>),
+    TextBubble(Box<TextBubbleSkin>),
 }
 
 impl Skin {
@@ -1107,6 +1252,7 @@ impl Skin {
             Self::Bitmap(s) => s.id(),
             Self::Pen(s) => s.id(),
             Self::Svg(s) => s.id(),
+            Self::TextBubble(s) => s.id(),
         }
     }
 
@@ -1115,6 +1261,7 @@ impl Skin {
             Self::Bitmap(s) => s.size(),
             Self::Pen(s) => s.size(),
             Self::Svg(s) => s.size(),
+            Self::TextBubble(s) => s.size(),
         }
     }
 
@@ -1123,6 +1270,7 @@ impl Skin {
             Self::Bitmap(s) => s.rotation_center(),
             Self::Pen(s) => s.rotation_center(),
             Self::Svg(s) => s.rotation_center(),
+            Self::TextBubble(s) => s.rotation_center(),
         }
     }
 
@@ -1131,6 +1279,7 @@ impl Skin {
             Self::Bitmap(s) => s.calculate_rotation_center(),
             Self::Pen(s) => s.calculate_rotation_center(),
             Self::Svg(s) => s.calculate_rotation_center(),
+            Self::TextBubble(s) => s.rotation_center(),
         }
     }
 
@@ -1139,6 +1288,7 @@ impl Skin {
             Self::Bitmap(s) => s.private,
             Self::Pen(s) => s.private,
             Self::Svg(s) => s.private,
+            Self::TextBubble(s) => s.private,
         }
     }
 
@@ -1152,6 +1302,9 @@ impl Skin {
             Self::Pen(_) => false,
             Self::Bitmap(s) => !s.silhouette().data().chunks_exact(4).any(|px| px[3] != 0),
             Self::Svg(s) => !s.silhouette().data().chunks_exact(4).any(|px| px[3] != 0),
+            Self::TextBubble(s) => {
+                !s.silhouette().data().chunks_exact(4).any(|px| px[3] != 0)
+            }
         }
     }
 
@@ -1160,6 +1313,7 @@ impl Skin {
             Self::Bitmap(s) => s.private = private,
             Self::Pen(s) => s.private = private,
             Self::Svg(s) => s.private = private,
+            Self::TextBubble(s) => s.private = private,
         }
     }
 
@@ -1168,6 +1322,7 @@ impl Skin {
             Self::Bitmap(s) => s.revision(),
             Self::Pen(s) => s.revision(),
             Self::Svg(s) => s.revision(),
+            Self::TextBubble(s) => s.revision(),
         }
     }
 
@@ -1176,16 +1331,30 @@ impl Skin {
             Self::Bitmap(s) => s.use_nearest(),
             Self::Pen(s) => s.use_nearest(scale),
             Self::Svg(s) => s.use_nearest(scale, direction, enabled_effects),
+            Self::TextBubble(s) => s.use_nearest(),
         }
     }
 
     pub fn update_silhouette(&mut self, scale: [f64; 2]) {
         match self {
-            Self::Bitmap(_) => {}
+            // Bitmap skins keep one texture; `BitmapSkin.getTexture` ignores the scale
+            // (`BitmapSkin.js:45-47`), and a text bubble is re-rasterized from the draw path
+            // through `ensure_text_scale` so a bounds query cannot thrash the texture.
+            Self::Bitmap(_) | Self::TextBubble(_) => {}
             Self::Pen(s) => s.update_silhouette(),
             Self::Svg(s) => {
                 s.ensure_mip(scale);
             }
+        }
+    }
+
+    /// Re-rasterize a text bubble for the scale it is about to be drawn at, exactly like
+    /// `TextBubbleSkin.getTexture(scale)` (`scratch-render src/TextBubbleSkin.js:266-298`).
+    ///
+    /// A no-op for every other skin.
+    pub fn ensure_text_scale(&mut self, scale: [f64; 2]) {
+        if let Self::TextBubble(s) = self {
+            s.ensure_scale(scale);
         }
     }
 
@@ -1194,13 +1363,23 @@ impl Skin {
             Self::Bitmap(s) => s.silhouette(),
             Self::Pen(s) => s.silhouette(),
             Self::Svg(s) => s.silhouette(),
+            Self::TextBubble(s) => s.silhouette(),
         }
     }
 
     /// Return `(width, height, premultiplied_rgba8)` for GPU texture upload at `scale`.
     pub fn premultiplied_texture_data(&mut self, scale: [f64; 2]) -> (u32, u32, Vec<u8>) {
+        self.ensure_text_scale(scale);
         match self {
             Self::Bitmap(s) => {
+                let sil = s.silhouette();
+                (
+                    sil.width().max(1),
+                    sil.height().max(1),
+                    sil.to_premultiplied_rgba8(),
+                )
+            }
+            Self::TextBubble(s) => {
                 let sil = s.silhouette();
                 (
                     sil.width().max(1),
