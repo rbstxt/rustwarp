@@ -1,0 +1,230 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "off",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {
+        "var-score": [
+          "score",
+          0
+        ],
+        "var-long": [
+          "long variable name",
+          0
+        ]
+      },
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {
+        "flag": {
+          "opcode": "event_whenflagclicked",
+          "next": "say-long",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 48
+        },
+        "say-long": {
+          "opcode": "looks_say",
+          "next": "saysecs",
+          "parent": "flag",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "This is a deliberately very long line of text inside a block input, wide enough to widen the block noticeablyand then some trailing text that wraps nowhere."
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "saysecs": {
+          "opcode": "looks_sayforsecs",
+          "next": "think",
+          "parent": "say-long",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "Supercalifragilisticexpialidocious-Supercalifragilisticexpialidocious"
+              ]
+            ],
+            "SECS": [
+              1,
+              [
+                4,
+                "2"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "think": {
+          "opcode": "looks_think",
+          "next": "setvar",
+          "parent": "saysecs",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "Think: Supercalifragilisticexpialidocious-Supercalifragilisticexpialidocious"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "setvar": {
+          "opcode": "data_setvariableto",
+          "next": "say-var",
+          "parent": "think",
+          "inputs": {
+            "VALUE": [
+              1,
+              [
+                10,
+                "This is a deliberately very long line of text inside a block input, wide enough to widen the block noticeably"
+              ]
+            ]
+          },
+          "fields": {
+            "VARIABLE": [
+              "score",
+              "var-score"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "say-var": {
+          "opcode": "looks_say",
+          "next": "say-join",
+          "parent": "setvar",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                12,
+                "long variable name",
+                "var-long"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "j1": {
+          "opcode": "operator_join",
+          "next": null,
+          "parent": "say-join",
+          "inputs": {
+            "STRING1": [
+              1,
+              [
+                10,
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+              ]
+            ],
+            "STRING2": [
+              1,
+              [
+                10,
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "say-join": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "say-var",
+          "inputs": {
+            "MESSAGE": [
+              3,
+              "j1",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}

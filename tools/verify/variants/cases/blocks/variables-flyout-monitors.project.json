@@ -1,0 +1,202 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {
+        "var-global": [
+          "global score",
+          0
+        ],
+        "var-health": [
+          "health",
+          100
+        ]
+      },
+      "lists": {
+        "list-global": [
+          "global list",
+          [
+            "one",
+            "two",
+            "three"
+          ]
+        ],
+        "list-empty": [
+          "empty list",
+          []
+        ]
+      },
+      "broadcasts": {},
+      "blocks": {
+        "flag": {
+          "opcode": "event_whenflagclicked",
+          "next": "watch",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 48
+        },
+        "watch": {
+          "opcode": "data_showvariable",
+          "next": "say",
+          "parent": "flag",
+          "inputs": {},
+          "fields": {
+            "VARIABLE": [
+              "global score",
+              "var-global"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "say": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "watch",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "stage script for the flyout case"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "off",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {
+        "var-local": [
+          "local score",
+          3
+        ]
+      },
+      "lists": {
+        "list-local": [
+          "local list",
+          [
+            "x"
+          ]
+        ]
+      },
+      "broadcasts": {},
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [
+    {
+      "id": "mon-global score",
+      "mode": "default",
+      "opcode": "data_variable",
+      "params": {
+        "VARIABLE": "global score"
+      },
+      "spriteName": null,
+      "value": 0,
+      "width": 0,
+      "height": 0,
+      "x": 5,
+      "y": 5,
+      "visible": true,
+      "sliderMin": 0,
+      "sliderMax": 100,
+      "isDiscrete": true
+    },
+    {
+      "id": "mon-global list",
+      "mode": "list",
+      "opcode": "data_listcontents",
+      "params": {
+        "LIST": "global list"
+      },
+      "spriteName": null,
+      "value": [
+        "one",
+        "two",
+        "three"
+      ],
+      "width": 100,
+      "height": 160,
+      "x": 5,
+      "y": 48,
+      "visible": true
+    },
+    {
+      "id": "mon-health",
+      "mode": "default",
+      "opcode": "data_variable",
+      "params": {
+        "VARIABLE": "health"
+      },
+      "spriteName": null,
+      "value": 100,
+      "width": 0,
+      "height": 0,
+      "x": 5,
+      "y": 220,
+      "visible": true,
+      "sliderMin": 0,
+      "sliderMax": 100,
+      "isDiscrete": false
+    }
+  ],
+  "extensions": [],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "title": "Deeply nested C blocks: repeat > forever > if > if/else > repeat until > while > for each (7 levels)",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": null,
+  "locale": "en",
+  "theme": "light",
+  "actions": [],
+  "ceiling": 0.5
+}

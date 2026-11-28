@@ -1,0 +1,11 @@
+{
+  "title": "Zoom matrix at 3x: nesting, reporters, long text, expanded and minimized comments",
+  "zoom": 3.0,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": null,
+  "locale": "en",
+  "theme": "light",
+  "actions": [],
+  "ceiling": 0.5
+}

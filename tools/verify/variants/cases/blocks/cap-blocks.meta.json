@@ -1,0 +1,11 @@
+{
+  "title": "Cap blocks: forever end, stop all/this script, delete this clone, show/hide variable, stop other scripts (has next) and the return cap",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": null,
+  "locale": "en",
+  "theme": "light",
+  "actions": [],
+  "ceiling": 0.5
+}

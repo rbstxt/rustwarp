@@ -1,0 +1,456 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "off",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {
+        "flag": {
+          "opcode": "event_whenflagclicked",
+          "next": "pen-color",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 48
+        },
+        "pen-color": {
+          "opcode": "pen_setPenColorToColor",
+          "next": "pen-param",
+          "parent": "flag",
+          "inputs": {
+            "COLOR": [
+              1,
+              [
+                9,
+                "#ff0000"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "pen-param": {
+          "opcode": "pen_setPenColorParamTo",
+          "next": "pen-change",
+          "parent": "pen-color",
+          "inputs": {
+            "COLOR_PARAM": [
+              1,
+              "pen-param-menu"
+            ],
+            "VALUE": [
+              1,
+              [
+                4,
+                "50"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "pen-param-menu": {
+          "opcode": "pen_menu_colorParam",
+          "next": null,
+          "parent": "pen-param",
+          "inputs": {},
+          "fields": {
+            "colorParam": [
+              "color"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "pen-change": {
+          "opcode": "pen_changePenColorParamBy",
+          "next": "touch-color",
+          "parent": "pen-param",
+          "inputs": {
+            "COLOR_PARAM": [
+              1,
+              "pen-change-menu"
+            ],
+            "VALUE": [
+              1,
+              [
+                4,
+                "10"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "pen-change-menu": {
+          "opcode": "pen_menu_colorParam",
+          "next": null,
+          "parent": "pen-change",
+          "inputs": {},
+          "fields": {
+            "colorParam": [
+              "saturation"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "touch-color": {
+          "opcode": "sensing_touchingcolor",
+          "next": "color-touching",
+          "parent": "pen-change",
+          "inputs": {
+            "COLOR": [
+              1,
+              [
+                9,
+                "#0000ff"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "color-touching": {
+          "opcode": "sensing_coloristouchingcolor",
+          "next": "if-colour",
+          "parent": "touch-color",
+          "inputs": {
+            "COLOR": [
+              1,
+              [
+                9,
+                "#00ff00"
+              ]
+            ],
+            "COLOR2": [
+              1,
+              [
+                9,
+                "#123456"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "if-colour": {
+          "opcode": "control_if",
+          "next": "if-colour2",
+          "parent": "color-touching",
+          "inputs": {
+            "CONDITION": [
+              2,
+              "touch-color-rep"
+            ],
+            "SUBSTACK": [
+              2,
+              "stamp"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "touch-color-rep": {
+          "opcode": "sensing_touchingcolor",
+          "next": null,
+          "parent": "if-colour",
+          "inputs": {
+            "COLOR": [
+              1,
+              [
+                9,
+                "#0000ff"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "stamp": {
+          "opcode": "pen_stamp",
+          "next": null,
+          "parent": "if-colour",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "if-colour2": {
+          "opcode": "control_if",
+          "next": null,
+          "parent": "if-colour",
+          "inputs": {
+            "CONDITION": [
+              2,
+              "color-touching-rep"
+            ],
+            "SUBSTACK": [
+              2,
+              "clear-1"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "color-touching-rep": {
+          "opcode": "sensing_coloristouchingcolor",
+          "next": null,
+          "parent": "if-colour2",
+          "inputs": {
+            "COLOR": [
+              1,
+              [
+                9,
+                "#00ff00"
+              ]
+            ],
+            "COLOR2": [
+              1,
+              [
+                9,
+                "#123456"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "clear-1": {
+          "opcode": "pen_clear",
+          "next": null,
+          "parent": "if-colour2",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "flag2": {
+          "opcode": "event_whenflagclicked",
+          "next": "pen-size",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 440
+        },
+        "pen-size": {
+          "opcode": "pen_setPenSizeTo",
+          "next": "pen-change-size",
+          "parent": "flag2",
+          "inputs": {
+            "SIZE": [
+              1,
+              [
+                4,
+                "8"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "pen-change-size": {
+          "opcode": "pen_changePenSizeBy",
+          "next": "set-alpha",
+          "parent": "pen-size",
+          "inputs": {
+            "SIZE": [
+              1,
+              [
+                4,
+                "1"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "set-alpha": {
+          "opcode": "looks_seteffectto",
+          "next": "if2",
+          "parent": "pen-change-size",
+          "inputs": {
+            "VALUE": [
+              1,
+              [
+                4,
+                "50"
+              ]
+            ]
+          },
+          "fields": {
+            "EFFECT": [
+              "COLOR"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "if2": {
+          "opcode": "control_if",
+          "next": null,
+          "parent": "set-alpha",
+          "inputs": {
+            "CONDITION": [
+              2,
+              "colour-and"
+            ],
+            "SUBSTACK": [
+              2,
+              "eraser"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "colour-and": {
+          "opcode": "operator_and",
+          "next": null,
+          "parent": "if2",
+          "inputs": {
+            "OPERAND1": [
+              2,
+              "colour-and-l"
+            ],
+            "OPERAND2": [
+              2,
+              "colour-and-r"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "colour-and-l": {
+          "opcode": "sensing_touchingcolor",
+          "next": null,
+          "parent": "colour-and",
+          "inputs": {
+            "COLOR": [
+              1,
+              [
+                9,
+                "#0000ff"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "colour-and-r": {
+          "opcode": "sensing_coloristouchingcolor",
+          "next": null,
+          "parent": "colour-and",
+          "inputs": {
+            "COLOR": [
+              1,
+              [
+                9,
+                "#00ff00"
+              ]
+            ],
+            "COLOR2": [
+              1,
+              [
+                9,
+                "#123456"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "eraser": {
+          "opcode": "pen_clear",
+          "next": null,
+          "parent": "if2",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [
+    "pen"
+  ],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}
