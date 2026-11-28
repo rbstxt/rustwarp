@@ -1,0 +1,156 @@
+name: Verify Variants
+
+# Pixel parity for detailed editor *variations* (custom blocks, and later other groups),
+# not just the fixed canonical screenshots: every case loads the same Scratch project into
+# RustWarp's web/dist and the pinned Reference TurboWarp build, applies zoom / scroll /
+# locale / theme / actions, and diffs the configured region.
+#
+# Case contract: tools/verify/variants/README.md
+
+on:
+  workflow_dispatch:
+    inputs:
+      group:
+        description: "Only run one case group (empty = all)"
+        required: false
+        default: ""
+      case:
+        description: "Only run cases whose id contains this substring (empty = all)"
+        required: false
+        default: ""
+  push:
+    branches: [integration]
+  pull_request:
+    paths:
+      - "tools/verify/variants/**"
+      - "crates/rw-blocks/**"
+      - ".github/workflows/verify-variants.yml"
+
+concurrency:
+  group: verify-variants-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_TOOLCHAIN: "1.100.0"
+  WASM_BINDGEN_VERSION: "0.2.130"
+  BINARYEN_VERSION: "133"
+  # Shared with verify.yml: same pinned commit and cache key, so whichever workflow runs
+  # first builds the Reference TurboWarp bundle and the other restores it.
+  TURBOWARP_REF_COMMIT: "28132778f766e97d1cc7553bc5e4f269c6737bb8"
+  VERIFY_GPU_ARGS: >-
+    --use-angle=swiftshader --enable-unsafe-swiftshader --enable-unsafe-webgpu
+    --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
+    --ignore-gpu-blocklist
+
+jobs:
+  variants:
+    name: Variant pixel parity
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm
+          save-if: ${{ github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
+      - name: Install binaryen (wasm-opt)
+        run: |
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            tools/pixeldiff/package-lock.json
+      - name: Build web/dist
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Restore cached Reference TurboWarp build
+        id: ref-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            tools/pixeldiff/out/scratch-gui/build
+            tools/pixeldiff/out/scratch-gui/.pixel-reference-commit
+          key: turbowarp-ref-build-${{ env.TURBOWARP_REF_COMMIT }}
+      - name: Setup Node.js for scratch-gui build
+        if: steps.ref-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Clone and build pinned TurboWarp scratch-gui
+        if: steps.ref-cache.outputs.cache-hit != 'true'
+        env:
+          NODE_ENV: development
+          SOURCEMAP: "false"
+          NODE_OPTIONS: --openssl-legacy-provider
+        run: |
+          mkdir -p tools/pixeldiff/out/scratch-gui
+          cd tools/pixeldiff/out/scratch-gui
+          git init
+          git remote add origin https://github.com/TurboWarp/scratch-gui.git
+          git fetch --depth 1 origin "${TURBOWARP_REF_COMMIT}"
+          git checkout --detach FETCH_HEAD
+          npm ci
+          npm run build
+          printf '%s\n' "${TURBOWARP_REF_COMMIT}" > .pixel-reference-commit
+
+      - uses: actions/setup-node@v4
+        if: steps.ref-cache.outputs.cache-hit != 'true'
+        with:
+          node-version: 26
+      - name: Install Playwright Chromium, CJK and emoji fonts
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends \
+            fonts-noto-cjk fonts-noto-color-emoji
+          fc-cache -f
+
+      - name: Validate variant cases
+        run: node tools/verify/variants/run.mjs --self-test
+
+      - name: Run variant pixel parity
+        env:
+          RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
+          TURBOWARP_BUILD_DIR: ${{ github.workspace }}/tools/pixeldiff/out/scratch-gui/build
+        run: |
+          node tools/verify/variants/run.mjs \
+            --build="${RUSTWARP_BUILD_DIR}" \
+            --ref="${TURBOWARP_BUILD_DIR}" \
+            --out=tools/verify/out/variants \
+            --group="${{ inputs.group }}" \
+            --case="${{ inputs.case }}"
+
+      - name: Append variant parity summary
+        if: always()
+        run: |
+          if [ -f tools/verify/out/variants/summary.md ]; then
+            cat tools/verify/out/variants/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload variant artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-variants
+          path: tools/verify/out/variants
+          if-no-files-found: ignore
+          retention-days: 7

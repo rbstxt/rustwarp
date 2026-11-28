@@ -1,0 +1,11 @@
+{
+  "title": "Japanese custom block at zoom 1",
+  "zoom": 1,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": null,
+  "locale": "ja",
+  "theme": "light",
+  "actions": [],
+  "ceiling": 100
+}

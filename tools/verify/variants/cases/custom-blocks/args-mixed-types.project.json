@@ -1,0 +1,235 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "on",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {
+        "mixed_def": {
+          "opcode": "procedures_definition",
+          "next": null,
+          "parent": null,
+          "inputs": {
+            "custom_block": [
+              1,
+              "mixed_proto"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 60,
+          "y": 60
+        },
+        "mixed_arg_a": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "mixed_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "text",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "mixed_arg_b": {
+          "opcode": "argument_reporter_boolean",
+          "next": null,
+          "parent": "mixed_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "flag",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "mixed_arg_c": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "mixed_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "count",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "mixed_arg_d": {
+          "opcode": "argument_reporter_boolean",
+          "next": null,
+          "parent": "mixed_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "other",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "mixed_proto": {
+          "opcode": "procedures_prototype",
+          "next": null,
+          "parent": "mixed_def",
+          "inputs": {
+            "a": [
+              1,
+              "mixed_arg_a"
+            ],
+            "b": [
+              1,
+              "mixed_arg_b"
+            ],
+            "c": [
+              1,
+              "mixed_arg_c"
+            ],
+            "d": [
+              1,
+              "mixed_arg_d"
+            ]
+          },
+          "fields": {},
+          "shadow": true,
+          "topLevel": false,
+          "mutation": {
+            "tagName": "mutation",
+            "children": [],
+            "proccode": "mixed %s %b %s %b",
+            "argumentids": "[\"a\",\"b\",\"c\",\"d\"]",
+            "argumentnames": "[\"text\",\"flag\",\"count\",\"other\"]",
+            "argumentdefaults": "[\"\",\"false\",\"\",\"false\"]",
+            "warp": "false"
+          }
+        },
+        "mixed_call_d": {
+          "opcode": "operator_not",
+          "inputs": {
+            "OPERAND": [
+              1,
+              [
+                10,
+                "false"
+              ]
+            ]
+          },
+          "fields": {},
+          "next": null,
+          "parent": "mixed_call",
+          "shadow": false,
+          "topLevel": false
+        },
+        "mixed_call": {
+          "opcode": "procedures_call",
+          "next": null,
+          "parent": null,
+          "inputs": {
+            "a": [
+              1,
+              [
+                10,
+                "hello"
+              ]
+            ],
+            "b": [
+              1,
+              null
+            ],
+            "c": [
+              1,
+              [
+                10,
+                "42"
+              ]
+            ],
+            "d": [
+              2,
+              "mixed_call_d"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 60,
+          "y": 760,
+          "mutation": {
+            "tagName": "mutation",
+            "children": [],
+            "proccode": "mixed %s %b %s %b",
+            "argumentids": "[\"a\",\"b\",\"c\",\"d\"]",
+            "warp": "false"
+          }
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}
