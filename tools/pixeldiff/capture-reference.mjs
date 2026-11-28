@@ -4,6 +4,7 @@ import {platform, release, arch} from 'node:os';
 import {launchBrowser, profiles, referenceDir, root, screenshot, selection, settle, viewport, withPage, writeJson} from './common.mjs';
 import {layoutJson, platformFonts, readLayout} from './layout.mjs';
 import {withReference} from './reference-source.mjs';
+import {stubFeaturedProjects} from './featured-fixture.mjs';
 
 const {names, states} = selection('all');
 const stage = '[class*="stage_stage_"] canvas';
@@ -103,6 +104,8 @@ async function capture(page, dir, editor, state, profile, provenance) {
     if (state.page === 'loading') await page.addInitScript(() => {
         window.showOpenFilePicker = undefined;
     });
+    // The homepage shows the live studio feed; pin it so both captures match.
+    if (state.name === 'homepage') await stubFeaturedProjects(page);
     await page.goto(stateUrl(editor, state, locale), {waitUntil: 'domcontentloaded', timeout: 20000});
     if (state.page === 'addons') {
         await page.locator('[class*="settings_addon-header_"]').first().waitFor();
