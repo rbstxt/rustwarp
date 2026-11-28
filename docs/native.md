@@ -122,22 +122,44 @@ anonymized to `player`, and the choice is persisted in `settings.json`. `tw.togg
 `scratch-render` (the Reference TurboWarp build in headless Chromium) and with the native path
 (`GpuStageRenderer` on a wgpu adapter, plus `StageRenderer::render_to_rgba8` as a second
 backend). Both sides capture after the same number of VM ticks, with no animation frames in
-between, at 480×360 and 960×720.
+between.
+
+The matrix is every fixture at four framebuffer sizes: 480×360 (canonical), 240×180 (small
+stage), 640×360 (wide custom size) and 960×720 (2×/HiDPI). The typography-sensitive fixtures
+(seven `say`/`think` bubbles plus the monitor) also run as `ja`/light and `en`/dark variants.
+The stage canvas itself is locale- and theme-independent — TurboWarp's theme only styles the
+editor chrome (`scratch-gui src/lib/themes/gui/light.js`, `dark.js`) and the VM locale only
+changes editor messages, not `looks_say` text — so those variants assert exactly that: the
+reference canvas bytes and RustWarp's must not move when the locale or theme changes. The
+`en`/light variant keeps the full fixture set.
+
+Bubbles match `scratch-render`'s own behaviour instead of a fixed rasterization density: a
+bubble skin keeps its geometry and text and is re-rasterized from the draw path at the
+framebuffer-relative drawable scale (`scratch-render src/TextBubbleSkin.js:266-298`), capped at
+`MAX_SCALE = 10` (`TextBubbleSkin.js:25`). The logical size stays the exact float from
+`_reflowLines` (`TextBubbleSkin.js:141-161`) while the texture is `Math.ceil(size * scale)`
+pixels (`TextBubbleSkin.js:179-180`), so the drawn quad is not quantized to the texture.
 
 The comparison reuses the `>16/255` metric from `tools/verify/region_diff.mjs`. Per-fixture
 ceilings live in `tools/native-parity/ceilings.json`: each is a measurement plus 0.25 percentage
 points, `run_parity.mjs` never loosens an entry, and a measurement above its ceiling fails the job.
-Regenerate the file with `--write-ceilings` only when a renderer change is a real improvement.
+Keys are `<fixture>/<size>/<backend>` for the `en`/light variant and carry a `@ja` or `@dark`
+suffix for the locale/theme variants. Regenerate the file with `--write-ceilings` only when a
+renderer change is a real improvement.
 
 The job is `.github/workflows/native-stage-parity.yml`; it runs on pushes and pull requests that
-touch `crates/rw-stage-render`, `crates/rw-native-runtime` or `tools/native-parity`.
-The markdown table with `>16/255`, `>64/255`, MAE and RMSE per fixture and size is rendered into
-the run's step summary, and the PNGs (reference, RustWarp, side-by-side, heatmap) are uploaded as
-the `native-stage-parity` artifact.
+touch `crates/rw-stage-render`, `crates/rw-native-runtime` or `tools/native-parity`, and on
+`workflow_dispatch`. The markdown table with `>16/255`, `>64/255`, MAE and RMSE per fixture,
+size, variant and backend is rendered into the run's step summary, and the PNGs (reference,
+RustWarp, side-by-side, heatmap) are uploaded as the `native-stage-parity` artifact.
 
 Fixtures cover bitmap and vector costumes, the three rotation styles, scale, rotation, layering,
 the seven graphic effects, ghost, pen lines/stamps/clear, say and think bubbles (short, wrapping,
-empty and CJK text) and a visible monitor (monitors are not part of the stage canvas).
+empty and CJK text) and a visible monitor. Monitors and the ask prompt are host overlays:
+TurboWarp draws them as DOM over the stage (`components/monitor/monitor.jsx`,
+`containers/stage.jsx`) and the desktop app draws them with egui, so neither is part of the
+stage canvas. The monitor fixture pins that down by proving the canvas is unchanged while a
+monitor is visible.
 
 Locally, only fixture generation is expected to work without the toolchain and `node_modules`:
 

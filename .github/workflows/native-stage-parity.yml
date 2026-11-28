@@ -144,6 +144,9 @@ jobs:
             --binary=target/debug/examples/stage_parity \
             --out=tools/native-parity/out \
             --ceilings=tools/native-parity/ceilings.json \
+            --sizes=480x360,240x180,640x360,960x720 \
+            --locales=en,ja \
+            --themes=light,dark \
             --compare-cpu
 
       - name: Append parity summary

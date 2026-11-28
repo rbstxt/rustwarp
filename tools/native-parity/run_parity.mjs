@@ -13,7 +13,8 @@
 //     --binary=target/release/examples/stage_parity \
 //     --out=tools/native-parity/out \
 //     --ceilings=tools/native-parity/ceilings.json \
-//     [--filter=bubble] [--compare-cpu] [--write-ceilings] [--fixtures-only] [--sizes=480x360,960x720]
+//     [--filter=bubble] [--compare-cpu] [--write-ceilings] [--fixtures-only] \
+//     [--sizes=480x360,240x180,640x360,960x720] [--locales=en,ja] [--themes=light,dark]
 
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -43,10 +44,16 @@ function parseArgs(argv) {
         binary: null,
         out: join(HERE, 'out'),
         ceilings: join(HERE, 'ceilings.json'),
+        // 480x360 is the canonical stage; 240x180 is a small stage, 640x360 a wide custom
+        // framebuffer and 960x720 the 2x/HiDPI framebuffer.
         sizes: [
             { width: 480, height: 360 },
+            { width: 240, height: 180 },
+            { width: 640, height: 360 },
             { width: 960, height: 720 },
         ],
+        locales: ['en', 'ja'],
+        themes: ['light', 'dark'],
         filter: null,
         compareCpu: false,
         writeCeilings: false,
@@ -59,7 +66,11 @@ function parseArgs(argv) {
         else if (arg.startsWith('--out=')) options.out = resolve(arg.slice('--out='.length));
         else if (arg.startsWith('--ceilings=')) options.ceilings = resolve(arg.slice('--ceilings='.length));
         else if (arg.startsWith('--filter=')) options.filter = arg.slice('--filter='.length);
-        else if (arg.startsWith('--sizes=')) {
+        else if (arg.startsWith('--locales=')) {
+            options.locales = arg.slice('--locales='.length).split(',').filter(Boolean);
+        } else if (arg.startsWith('--themes=')) {
+            options.themes = arg.slice('--themes='.length).split(',').filter(Boolean);
+        } else if (arg.startsWith('--sizes=')) {
             options.sizes = arg
                 .slice('--sizes='.length)
                 .split(',')
@@ -85,6 +96,56 @@ function parseArgs(argv) {
 }
 
 const sizeId = ({ width, height }) => `${width}x${height}`;
+
+/**
+ * Locale/theme variants.
+ *
+ * The stage canvas itself is locale- and theme-independent: TurboWarp's theme only styles the
+ * editor chrome (`scratch-gui src/lib/themes/gui/*`) and the VM locale only affects editor
+ * messages, not `looks_say` text or the renderer. The second and third variants therefore run on
+ * the fixtures where a difference *could* show up (bubble typography, CJK font fallback and the
+ * monitor overlay) and assert that both `scratch-render` and RustWarp keep producing the same
+ * canvas bytes. `en-light` keeps the full fixture set.
+ */
+const VARIANT_FIXTURE_IDS = new Set([
+    'bubble-say-short',
+    'bubble-say-long',
+    'bubble-say-empty',
+    'bubble-say-cjk',
+    'bubble-think-short',
+    'bubble-think-long',
+    'bubble-think-cjk',
+    'monitor-not-on-stage',
+]);
+
+function buildVariants({ locales, themes }, fixtures) {
+    const variants = [];
+    for (const locale of locales) {
+        for (const theme of themes) {
+            const isDefault = locale === 'en' && theme === 'light';
+            const suffix = isDefault
+                ? ''
+                : `@${[locale !== 'en' ? locale : null, theme !== 'light' ? theme : null]
+                      .filter(Boolean)
+                      .join('-')}`;
+            const subset = isDefault
+                ? fixtures
+                : fixtures.filter(fixture => VARIANT_FIXTURE_IDS.has(fixture.id));
+            if (subset.length === 0) continue;
+            variants.push({
+                id: `${locale}-${theme}`,
+                locale,
+                theme,
+                // Canvas palette: the reference page picks `light`/`dark` from
+                // `prefers-color-scheme` (`scratch-gui src/lib/themes/themePersistance.js`).
+                colorScheme: theme === 'dark' ? 'dark' : 'light',
+                suffix,
+                fixtures: subset,
+            });
+        }
+    }
+    return variants;
+}
 
 // ---------------------------------------------------------------------------
 // Reference capture (TurboWarp scratch-render via the Reference scratch-gui build)
@@ -228,7 +289,7 @@ async function waitForReferenceVm(page, timeout = 45000) {
     await waitForFrames(page, 2);
 }
 
-async function captureReferences({ refBuild, fixtures, fixturePaths, sizes, outDir }) {
+async function captureReferences({ refBuild, variants, fixturePaths, sizes, outDir }) {
     const { chromium, getChromiumLaunchOptions, VIEWPORT } = await helpers();
     const { withStaticSite } = await staticSite();
     const launch = getChromiumLaunchOptions();
@@ -245,43 +306,46 @@ async function captureReferences({ refBuild, fixtures, fixturePaths, sizes, outD
     const results = new Map();
     try {
         await withStaticSite(refBuild, async baseUrl => {
-            const context = await browser.newContext({
-                viewport: VIEWPORT,
-                deviceScaleFactor: 1,
-                locale: 'en',
-                timezoneId: 'UTC',
-                colorScheme: 'light',
-                serviceWorkers: 'block',
-                reducedMotion: 'reduce',
-            });
-            const page = await context.newPage();
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
-            await waitForReferenceVm(page);
-            for (const fixture of fixtures) {
-                const bytes = Array.from(fixturePaths.get(fixture.id).bytes);
-                let shots;
-                try {
-                    shots = await page.evaluate(captureFixturesInPage, {
-                        bytes,
-                        sizes,
-                        steps: fixture.steps ?? 6,
-                    });
-                } catch (error) {
-                    results.set(fixture.id, { error: String(error?.message ?? error) });
-                    continue;
+            for (const variant of variants) {
+                const context = await browser.newContext({
+                    viewport: VIEWPORT,
+                    deviceScaleFactor: 1,
+                    locale: variant.locale,
+                    timezoneId: 'UTC',
+                    colorScheme: variant.colorScheme,
+                    serviceWorkers: 'block',
+                    reducedMotion: 'reduce',
+                });
+                const page = await context.newPage();
+                await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+                await waitForReferenceVm(page);
+                for (const fixture of variant.fixtures) {
+                    const key = `${variant.id}/${fixture.id}`;
+                    const bytes = Array.from(fixturePaths.get(fixture.id).bytes);
+                    let shots;
+                    try {
+                        shots = await page.evaluate(captureFixturesInPage, {
+                            bytes,
+                            sizes,
+                            steps: fixture.steps ?? 6,
+                        });
+                    } catch (error) {
+                        results.set(key, { error: String(error?.message ?? error) });
+                        continue;
+                    }
+                    const dir = join(outDir, 'ref', variant.id, fixture.id);
+                    await mkdir(dir, { recursive: true });
+                    const wrote = [];
+                    for (const shot of shots) {
+                        const path = join(dir, `${shot.width}x${shot.height}.png`);
+                        await writeFile(path, Buffer.from(shot.png, 'base64'));
+                        wrote.push(path);
+                    }
+                    results.set(key, { paths: wrote });
+                    console.log(`reference ${key}: ${wrote.length} frame(s)`);
                 }
-                const dir = join(outDir, 'ref', fixture.id);
-                await mkdir(dir, { recursive: true });
-                const wrote = [];
-                for (const shot of shots) {
-                    const path = join(dir, `${shot.width}x${shot.height}.png`);
-                    await writeFile(path, Buffer.from(shot.png, 'base64'));
-                    wrote.push(path);
-                }
-                results.set(fixture.id, { paths: wrote });
-                console.log(`reference ${fixture.id}: ${wrote.length} frame(s)`);
+                await context.close();
             }
-            await context.close();
         });
     } finally {
         await browser.close();
@@ -416,45 +480,48 @@ async function measure(refPng, rwPng) {
     return { ...stats, width, height, sizeMismatch: refPng.width !== rwPng.width || refPng.height !== rwPng.height };
 }
 
-async function compareAll({ fixtures, sizes, outDir, refResults, rustResults }) {
+async function compareAll({ fixtures, sizes, variants, outDir, refResults, rustResults }) {
     await loadPng();
     const rows = [];
     for (const fixture of fixtures) {
         for (const size of sizes) {
-            const id = `${fixture.id}/${sizeId(size)}`;
-            const ref = refResults.get(fixture.id);
-            const row = {
-                fixture: fixture.id,
-                size: sizeId(size),
-                gpu: null,
-                cpu: null,
-                errors: [],
-            };
-            if (ref?.error) {
-                row.errors.push(`reference: ${ref.error}`);
+            for (const variant of variants) {
+                if (!variant.fixtures.includes(fixture)) continue;
+                const ref = refResults.get(`${variant.id}/${fixture.id}`);
+                const row = {
+                    fixture: fixture.id,
+                    size: sizeId(size),
+                    variant: variant.id,
+                    suffix: variant.suffix,
+                    gpu: null,
+                    cpu: null,
+                    errors: [],
+                };
+                if (ref?.error) {
+                    row.errors.push(`reference: ${ref.error}`);
+                }
+                for (const backend of ['gpu', 'cpu']) {
+                    const rust = rustResults[backend]?.get(fixture.id);
+                    if (!rustResults[backend]) continue;
+                    if (rust?.error) row.errors.push(`${backend}: ${rust.error}`);
+                    if (!ref?.paths || !rust?.paths) continue;
+                    const refPath = ref.paths.find(path => path.endsWith(`${sizeId(size)}.png`));
+                    const rwPath = rust.paths.find(path => path.endsWith(`${sizeId(size)}.png`));
+                    if (!refPath || !rwPath) continue;
+                    const refPng = readPng(refPath);
+                    const rwPng = readPng(rwPath);
+                    const stats = await measure(refPng, rwPng);
+                    const { side, heat } = buildDiffImages(refPng, rwPng);
+                    const dir = join(outDir, 'diff', variant.id, fixture.id, sizeId(size));
+                    await mkdir(dir, { recursive: true });
+                    const sidePath = join(dir, `${backend}-side-by-side.png`);
+                    const heatPath = join(dir, `${backend}-diff.png`);
+                    await writeFile(sidePath, pngClass().sync.write(side));
+                    await writeFile(heatPath, pngClass().sync.write(heat));
+                    row[backend] = { ...stats, sidePath, heatPath, rwPath, refPath };
+                }
+                rows.push(row);
             }
-            for (const backend of ['gpu', 'cpu']) {
-                const rust = rustResults[backend]?.get(fixture.id);
-                if (!rustResults[backend]) continue;
-                if (rust?.error) row.errors.push(`${backend}: ${rust.error}`);
-                if (!ref?.paths || !rust?.paths) continue;
-                const refPath = ref.paths.find(path => path.endsWith(`${sizeId(size)}.png`));
-                const rwPath = rust.paths.find(path => path.endsWith(`${sizeId(size)}.png`));
-                if (!refPath || !rwPath) continue;
-                const refPng = readPng(refPath);
-                const rwPng = readPng(rwPath);
-                const stats = await measure(refPng, rwPng);
-                const { side, heat } = buildDiffImages(refPng, rwPng);
-                const dir = join(outDir, 'diff', fixture.id, sizeId(size));
-                await mkdir(dir, { recursive: true });
-                const sidePath = join(dir, `${backend}-side-by-side.png`);
-                const heatPath = join(dir, `${backend}-diff.png`);
-                await writeFile(sidePath, pngClass().sync.write(side));
-                await writeFile(heatPath, pngClass().sync.write(heat));
-                row[backend] = { ...stats, sidePath, heatPath, rwPath, refPath };
-                void id;
-            }
-            rows.push(row);
         }
     }
     return rows;
@@ -464,8 +531,8 @@ async function compareAll({ fixtures, sizes, outDir, refResults, rustResults }) 
 // Ceilings + report
 // ---------------------------------------------------------------------------
 
-function ceilingKey(fixture, size, backend) {
-    return `${fixture}/${size}/${backend}`;
+function ceilingKey(fixture, size, backend, suffix = '') {
+    return `${fixture}/${size}/${backend}${suffix}`;
 }
 
 function loadCeilings(source) {
@@ -484,7 +551,7 @@ function buildCeilings(rows, previous) {
         for (const backend of ['gpu', 'cpu']) {
             const stats = row[backend];
             if (!stats) continue;
-            const key = ceilingKey(row.fixture, row.size, backend);
+            const key = ceilingKey(row.fixture, row.size, backend, row.suffix);
             const measured = stats.gt16Pct;
             const ratchet = Number((measured + RATCHET).toFixed(3));
             const current = entries[key];
@@ -496,30 +563,33 @@ function buildCeilings(rows, previous) {
             }
         }
     }
-    return { metric: '>16/255 percent', entries };
+    return { ...previous, metric: '>16/255 percent', entries };
 }
 
-function formatMarkdown(rows, ceilings, { binary, refBuild, sizes }) {
+function formatMarkdown(rows, ceilings, { binary, refBuild, sizes, variants }) {
     const lines = [
         '## Native stage parity (`>16/255` pixels)',
         '',
         `Reference: TurboWarp scratch-render (Reference build \`${refBuild}\`) in headless Chromium.`,
         `RustWarp: \`${binary ?? '(not run)'}\` (rw-stage-render), sizes ${sizes.map(sizeId).join(', ')}.`,
+        `Variants: ${variants
+            .map(variant => `\`${variant.id}\` (${variant.fixtures.length} fixtures)`)
+            .join(', ')}.`,
         '',
         'Ceilings are the first measurement plus 0.25 percentage points and only ever tighten.',
         '',
-        '| Fixture | Size | Backend | `>16/255` | `>64/255` | MAE | RMSE | Ceiling | Headroom (pt) |',
-        '| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |',
+        '| Fixture | Size | Variant | Backend | `>16/255` | `>64/255` | MAE | RMSE | Ceiling | Headroom (pt) |',
+        '| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |',
     ];
     for (const row of rows) {
         for (const backend of ['gpu', 'cpu']) {
             if (!row[backend]) continue;
             const stats = row[backend];
-            const key = ceilingKey(row.fixture, row.size, backend);
+            const key = ceilingKey(row.fixture, row.size, backend, row.suffix);
             const ceiling = ceilings.entries[key];
             const headroom = typeof ceiling === 'number' ? Number((ceiling - stats.gt16Pct).toFixed(3)) : null;
             lines.push(
-                `| \`${row.fixture}\` | ${row.size} | ${backend} | ${stats.gt16Pct.toFixed(3)}% | ` +
+                `| \`${row.fixture}\` | ${row.size} | ${row.variant} | ${backend} | ${stats.gt16Pct.toFixed(3)}% | ` +
                     `${stats.gt64Pct.toFixed(3)}% | ${stats.mae.toFixed(3)} | ${stats.rmse.toFixed(3)} | ` +
                     `${typeof ceiling === 'number' ? `${ceiling.toFixed(3)}%` : 'n/a'} | ` +
                     `${headroom === null ? 'n/a' : headroom.toFixed(3)} |`
@@ -531,10 +601,10 @@ function formatMarkdown(rows, ceilings, { binary, refBuild, sizes }) {
         for (const backend of ['gpu', 'cpu']) {
             const stats = row[backend];
             if (!stats) continue;
-            const ceiling = ceilings.entries[ceilingKey(row.fixture, row.size, backend)];
+            const ceiling = ceilings.entries[ceilingKey(row.fixture, row.size, backend, row.suffix)];
             if (typeof ceiling === 'number' && stats.gt16Pct > ceiling) {
                 failures.push(
-                    `\`${row.fixture}\`/${row.size}/${backend}: ${stats.gt16Pct.toFixed(3)}% > ceiling ${ceiling.toFixed(3)}%`
+                    `\`${row.fixture}\`/${row.size}/${row.variant}/${backend}: ${stats.gt16Pct.toFixed(3)}% > ceiling ${ceiling.toFixed(3)}%`
                 );
             }
         }
@@ -543,7 +613,7 @@ function formatMarkdown(rows, ceilings, { binary, refBuild, sizes }) {
     if (errors.length > 0) {
         lines.push('', '### Capture errors', '');
         for (const row of errors) {
-            lines.push(`- \`${row.fixture}\`/${row.size}: ${row.errors.join('; ')}`);
+            lines.push(`- \`${row.fixture}\`/${row.size}/${row.variant}: ${row.errors.join('; ')}`);
         }
     }
     if (failures.length > 0) {
@@ -583,9 +653,11 @@ async function main() {
         );
     }
 
+    const variants = buildVariants(options, allFixtures);
+
     const refResults = await captureReferences({
         refBuild: options.ref,
-        fixtures: allFixtures,
+        variants,
         fixturePaths,
         sizes: options.sizes,
         outDir: options.out,
@@ -619,6 +691,7 @@ async function main() {
     const rows = await compareAll({
         fixtures: allFixtures,
         sizes: options.sizes,
+        variants,
         outDir: options.out,
         refResults,
         rustResults,
@@ -632,6 +705,7 @@ async function main() {
         binary: options.binary,
         refBuild: options.ref,
         sizes: options.sizes,
+        variants,
     });
 
     await writeFile(join(options.out, 'summary.md'), markdown);
@@ -640,10 +714,13 @@ async function main() {
         refBuild: options.ref,
         binary: options.binary,
         sizes: options.sizes.map(sizeId),
+        locales: options.locales,
+        themes: options.themes,
         ceilings,
         rows: rows.map(row => ({
             fixture: row.fixture,
             size: row.size,
+            variant: row.variant,
             errors: row.errors,
             gpu: row.gpu
                 ? {
