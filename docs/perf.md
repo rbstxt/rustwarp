@@ -581,3 +581,63 @@ The remaining cold cost is the Wasm body, its compilation and the one-time GPU
 work in the first present; the remaining warm cost is the two animation frames
 the editor and the harness each wait for on a software GPU. Production timings
 are re-measured by the scheduled benchmark after merge.
+
+## 10. Early blank surface present: measured, no effect
+
+The Wave 3 runs left a one-time ~400–660 ms frame-pipeline cost per navigation
+on the CI software GPU. When it lands inside `first-paint-present` the two
+animation frames that Editor Ready samples arrive close together; when the
+first present is fast (24–30 ms) the next two `requestAnimationFrame` callbacks
+arrive ~250 ms apart instead. Editor Ready warm samples spread over 483–1397 ms
+depending on where that burst lands.
+
+[PR #104](https://github.com/rbstxt/rustwarp/pull/104) tested whether presenting
+a real, blank surface frame at `RustWarpApp::new` time moves the burst earlier,
+so it overlaps the ~200 ms UI pass instead of extending the 2-RAF tail. The
+change replaced the offscreen one-pixel clear with `present_blank_frame`: a
+surface on the editor canvas (the same `GPUCanvasContext` eframe's painter
+uses), configured at the window size, cleared to transparent, submitted and
+presented before the first pass. The frame is fully transparent, so the first
+visible frame is unchanged. It also adds `early-present-start`,
+`early-present-submitted`, `early-present` and `early-present-to-first-pass` to
+the `?perf=1` output.
+
+Two PR-mode runs of the same build, `6b9b16a`, measured the branch on loopback
+and the deployed `integration` build in the same job
+([dispatch 46198773483](https://github.com/rbstxt/rustwarp/actions/runs/46198773483),
+[PR run 46198771568](https://github.com/rbstxt/rustwarp/actions/runs/46198771568)):
+
+| Run | Target | Cache | Editor Ready (ms) | `first-paint-present` | `editor-condition-to-ready` |
+| --- | --- | --- | ---: | ---: | ---: |
+| A | branch loopback | cold | 1361.7 [1352.5, 1404.9] | 374.9 [373.7, 379.9] | 626.7 [619.3, 628.3] |
+| A | branch loopback | warm | 886.1 [751.0, 901.0] | 27.3 [24.8, 362.8] | 580.9 [445.3, 591.3] |
+| A | integration production | cold | 1577.1 [1507.4, 1714.8] | 399.4 [396.3, 400.6] | 638.9 [634.1, 646.5] |
+| A | integration production | warm | 878.2 [850.3, 983.2] | 388.5 [384.6, 391.1] | 448.9 [446.6, 452.3] |
+| B | branch loopback | cold | 1663.6 [1654.2, 1688.9] | 480.7 [478.3, 483.4] | 806.5 [801.4, 820.2] |
+| B | branch loopback | warm | 935.9 [916.7, 1125.4] | 469.0 [34.3, 473.8] | 568.9 [560.2, 760.9] |
+| B | integration production | cold | 1776.4 [1756.3, 1835.3] | 512.8 [507.6, 519.3] | 804.4 [796.3, 824.4] |
+| B | integration production | warm | 983.8 [971.6, 1056.2] | 484.6 [374.7, 491.5] | 569.3 [562.2, 650.0] |
+
+`early-present` itself is 1.6 [1.5, 1.7] ms cold and 0.3 ms warm in run A, and
+2.2 [2.1, 2.8] ms / 0.4 ms in run B: submitting and presenting the blank frame
+is cheap. `early-present-to-first-pass` is 55.0 / 22.2 ms in A and 76.8 / 23.5 ms
+in B, so the frame is presented that long before the pass starts.
+
+The hypothesis is not supported:
+
+- The burst is unchanged. Cold `first-paint-present` stays at 375 ms in run A
+  and 481 ms in run B, against 399 / 513 ms for `integration` on the same
+  runners. The warm bimodality survives too: 5 of 8 warm samples in run A and 4
+  of 8 in run B present in 22–34 ms while the rest still take 363–473 ms.
+- The 2-RAF tail is unchanged. Run B measures `editor-condition-to-ready` at
+  806.5 ms cold and 568.9 ms warm against 804.4 / 569.3 ms for `integration`
+  measured in the same job, i.e. identical within noise. In run A the warm tail
+  is 581 ms against 449 ms; the fast-present samples still pay ~590 ms of tail,
+  which is the phenomenon the change was meant to remove.
+- Editor Ready does not improve beyond loopback-vs-production delivery noise:
+  warm is +7.9 ms in run A and −47.9 ms in run B against production delivery.
+
+`first-paint-main-thread` lands next to `first-paint-present` in both targets,
+so the burst is main-thread work inside eframe's first real paint, after the UI
+pass. A blank frame does not pre-pay it, and the one-pixel clear it replaced did
+not either. The PR stays a draft; `integration` is unchanged.
