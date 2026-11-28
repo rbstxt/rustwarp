@@ -1235,6 +1235,20 @@ impl TextBubbleSkin {
     pub fn use_nearest(&self) -> bool {
         true
     }
+
+    /// Pixel size of the current texture (`Math.ceil(size * scale)`,
+    /// `TextBubbleSkin.js:179-180`).
+    #[inline]
+    pub fn texture_size(&self) -> [u32; 2] {
+        [self.silhouette.width(), self.silhouette.height()]
+    }
+
+    /// Scale the current texture was rasterized at (`_renderedScale`,
+    /// `TextBubbleSkin.js:44,258`).
+    #[inline]
+    pub fn rendered_scale(&self) -> f32 {
+        self.rendered_scale
+    }
 }
 
 /// Polymorphic skin container owned by `StageRenderer`.

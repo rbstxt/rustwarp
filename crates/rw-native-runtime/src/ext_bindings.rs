@@ -15,7 +15,6 @@ use crate::audio_bindings::{engine, engine_mut, play_generated, return_voice};
 use crate::isolate::{bind_fn, emit_event};
 use crate::network_media::{NetworkMedia, Poll, Request, Response, decode_speech};
 
-#[derive(Default)]
 pub(crate) struct ExtensionBindings {
     pub(crate) renderer: StageRenderer,
     pub(crate) extensions: NativeExtensions,

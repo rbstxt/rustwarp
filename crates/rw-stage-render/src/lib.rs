@@ -438,6 +438,75 @@ mod tests {
         assert_eq!([px[0], px[1], px[2]], [0, 200, 100]);
     }
 
+    /// A bubble skin keeps its exact logical size and re-rasterizes its texture at the scale the
+    /// drawable is drawn at, like `TextBubbleSkin.getTexture` (`TextBubbleSkin.js:266-298`).
+    #[test]
+    fn text_bubble_skin_re_rasterizes_at_the_drawn_scale() {
+        #[derive(Debug)]
+        struct MockTextRasterizer;
+
+        impl TextRasterizer for MockTextRasterizer {
+            fn rasterize_text_bubble(
+                &self,
+                _kind: TextBubbleKind,
+                text: &str,
+                _points_left: bool,
+                scale: f32,
+            ) -> Result<RasterizedImage, String> {
+                // 7 logical units per character, 20 tall; the canvas is ceil(size * scale).
+                let w = ((text.chars().count() as f32) * 7.0 * scale).ceil().max(1.0) as u32;
+                let h = (20.0 * scale).ceil().max(1.0) as u32;
+                Ok(RasterizedImage {
+                    width: w,
+                    height: h,
+                    rgba8: solid_rgba(w, h, [255, 0, 0, 255]),
+                    premultiplied: true,
+                })
+            }
+
+            fn measure_text_bubble(
+                &self,
+                _kind: TextBubbleKind,
+                text: &str,
+                _points_left: bool,
+            ) -> Result<[f64; 2], String> {
+                Ok([(text.chars().count() as f64) * 7.0 + 4.0, 24.0])
+            }
+        }
+
+        let mut stage = StageRenderer::default();
+        stage.set_text_rasterizer(std::sync::Arc::new(MockTextRasterizer));
+        let skin = stage.create_text_skin(TextBubbleKind::Say, "hi", false);
+        assert_eq!(stage.get_skin_size(skin), Some([18.0, 24.0]));
+
+        let drawable = stage.create_drawable("sprite").unwrap();
+        stage.update_drawable_skin_id(drawable, skin);
+
+        // The initial rasterization is 1x.
+        let Some(Skin::TextBubble(bubble)) = stage.get_skin(skin) else {
+            panic!("expected a TextBubbleSkin");
+        };
+        assert_eq!(bubble.rendered_scale(), 1.0);
+        assert_eq!(bubble.texture_size(), [14, 20]);
+
+        // Drawing at 480x360 keeps 1x; at 960x720 the framebuffer scale doubles the texture but
+        // not the logical size the drawable is positioned with.
+        stage.render_to_rgba8(480, 360);
+        let Some(Skin::TextBubble(bubble)) = stage.get_skin(skin) else {
+            panic!("expected a TextBubbleSkin");
+        };
+        assert_eq!(bubble.rendered_scale(), 1.0);
+        assert_eq!(bubble.texture_size(), [14, 20]);
+
+        stage.render_to_rgba8(960, 720);
+        let Some(Skin::TextBubble(bubble)) = stage.get_skin(skin) else {
+            panic!("expected a TextBubbleSkin");
+        };
+        assert_eq!(bubble.rendered_scale(), 2.0);
+        assert_eq!(bubble.texture_size(), [28, 40]);
+        assert_eq!(stage.get_skin_size(skin), Some([18.0, 24.0]));
+    }
+
     // -------------------------------------------------------------------------
     // 6. Batched Per-Frame Command Queue
     // -------------------------------------------------------------------------
