@@ -10,6 +10,11 @@ name: Paper Minecraft Native
 # clicks "New Game", drives keyboard/mouse input, and writes one PNG per stage frame plus a
 # `report.json` with quantitative pixel statistics. This job asserts those numbers and keeps the
 # PNGs/logs as artifacts.
+#
+# A second job (`parity`) replays the same frame-counted sequence in the pinned TurboWarp build and
+# compares the deterministic frames (title screen, world options) pixel by pixel, plus the generated
+# world's `_Level` size and completion state, so a native renderer/behaviour divergence from
+# TurboWarp fails CI (see tools/paper-minecraft/native-parity.mjs).
 
 on:
   workflow_dispatch:
@@ -19,7 +24,7 @@ on:
         required: false
         default: "10128407"
   push:
-    branches: [main, integration, "fix/**", "feat/**", "ci/**"]
+    branches: [main, integration, "fix/**", "feat/**", "ci/**", "test/**"]
     paths:
       - ".github/workflows/paper-minecraft-native.yml"
       - "crates/rw-app/**"
@@ -28,6 +33,7 @@ on:
       - "crates/rw-host-core/**"
       - "crates/rw-native-audio/**"
       - "crates/rw-native-extensions/**"
+      - "tools/paper-minecraft/**"
       - "Cargo.toml"
       - "Cargo.lock"
   pull_request:
@@ -40,6 +46,7 @@ on:
       - "crates/rw-host-core/**"
       - "crates/rw-native-audio/**"
       - "crates/rw-native-extensions/**"
+      - "tools/paper-minecraft/**"
       - "Cargo.toml"
       - "Cargo.lock"
 
@@ -108,4 +115,110 @@ jobs:
           name: paper-minecraft-native
           path: artifacts
           if-no-files-found: warn
+          retention-days: 14
+
+  parity:
+    # The native harness cannot be seeded (`pick random` drives world generation and the harness is
+    # not owned by tools/), so world *pixels* are not comparable. The frames that do not depend on
+    # randomness — the title screen and the world-options menu — are replayed in the pinned
+    # TurboWarp build with the same frame counts (tools/paper-minecraft/native-parity.mjs) and
+    # compared pixel by pixel, and the generated world is compared structurally (`_Level` length,
+    # completion state). A renderer or input divergence fails this job; a missing reference build
+    # only skips it with a warning.
+    name: Compare native frames with TurboWarp
+    needs: paper-minecraft
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      TURBOWARP_REF_COMMIT: "28132778f766e97d1cc7553bc5e4f269c6737bb8"
+      E2E_GPU_ARGS: >-
+        --use-angle=swiftshader --enable-unsafe-swiftshader --enable-unsafe-webgpu
+        --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
+        --ignore-gpu-blocklist
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tools/e2e/package-lock.json
+      - name: Restore cached TurboWarp reference build
+        id: ref-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            tools/pixeldiff/out/scratch-gui/build
+            tools/pixeldiff/out/scratch-gui/.pixel-reference-commit
+          key: turbowarp-ref-build-${{ env.TURBOWARP_REF_COMMIT }}
+      - name: Build pinned TurboWarp scratch-gui
+        if: steps.ref-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        env:
+          NODE_ENV: development
+          SOURCEMAP: "false"
+          NODE_OPTIONS: --openssl-legacy-provider
+        run: |
+          mkdir -p tools/pixeldiff/out/scratch-gui
+          cd tools/pixeldiff/out/scratch-gui
+          git init
+          git remote add origin https://github.com/TurboWarp/scratch-gui.git
+          git fetch --depth 1 origin "${TURBOWARP_REF_COMMIT}"
+          git checkout --detach FETCH_HEAD
+          npm ci
+          npm run build
+          printf '%s\n' "${TURBOWARP_REF_COMMIT}" > .pixel-reference-commit
+      - name: Install Playwright Chromium
+        working-directory: tools/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - uses: actions/download-artifact@v4
+        with:
+          name: paper-minecraft-native
+          path: artifacts
+      - name: Assert the native report (quantitative gate)
+        run: python3 tools/paper-minecraft/check_report.py artifacts/report.json
+      - name: Serve the reference build and compare native frames
+        env:
+          REFERENCE_DIR: ${{ github.workspace }}/tools/pixeldiff/out/scratch-gui/build
+          PLAYWRIGHT_MODULE: ${{ github.workspace }}/tools/e2e/node_modules/playwright
+          PROJECT_ID: ${{ github.event.inputs.project_id || '10128407' }}
+          E2E_TIMEOUT_MS: "120000"
+          E2E_LOAD_TIMEOUT_MS: "420000"
+        run: |
+          if [ ! -f "$REFERENCE_DIR/editor.html" ]; then
+            echo "::warning::TurboWarp reference build unavailable; native↔TurboWarp parity skipped."
+            exit 0
+          fi
+          cat > "$RUNNER_TEMP/serve.py" <<'EOF'
+          import http.server, sys
+          class Handler(http.server.SimpleHTTPRequestHandler):
+              extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, '.wasm': 'application/wasm'}
+              def end_headers(self):
+                  self.send_header('Document-Isolation-Policy', 'isolate-and-credentialless')
+                  super().end_headers()
+          root, port = sys.argv[1], int(sys.argv[2])
+          http.server.ThreadingHTTPServer(('127.0.0.1', port), lambda *a, **k: Handler(*a, directory=root, **k)).serve_forever()
+          EOF
+          python3 "$RUNNER_TEMP/serve.py" "$REFERENCE_DIR" 5174 > "$RUNNER_TEMP/reference-http.log" 2>&1 &
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5174/editor.html > /dev/null && break; sleep 1; done
+          node tools/paper-minecraft/native-parity.mjs \
+            --native artifacts \
+            --out parity \
+            --url "http://127.0.0.1:5174/editor.html#${PROJECT_ID}"
+      - name: Assert the native report together with the parity report
+        if: always()
+        run: |
+          if [ -f parity/parity.json ]; then
+            python3 tools/paper-minecraft/check_report.py artifacts/report.json parity/parity.json
+          fi
+      - name: Upload parity report, frames and diffs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: paper-minecraft-native-parity
+          path: |
+            parity
+            ${{ runner.temp }}/reference-http.log
+          if-no-files-found: ignore
           retention-days: 14

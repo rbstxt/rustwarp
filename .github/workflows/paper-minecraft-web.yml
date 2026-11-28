@@ -4,6 +4,11 @@ name: Paper Minecraft Web
 # metadata + project.json + every costume/sound asset, green flag, title screen render, "New Game",
 # world generation, WASD/Space/click input, clone + sound + render health.
 #
+# A second job replays the same scripted sequence in the pinned TurboWarp build with a frozen
+# runtime clock and a seeded PRNG (tools/paper-minecraft/deterministic.mjs) and compares every
+# checkpoint's stage frame and the project's own variables/lists, so a behavioural or rendering
+# divergence from TurboWarp fails CI instead of only showing up in a user's browser.
+#
 # Runs on demand and on pushes/PRs that touch the web runtime, so a regression in the loader, the
 # SVG/bitmap skins, the stage bridge, input or audio fails here instead of in a user's browser.
 
@@ -15,7 +20,7 @@ on:
         required: false
         default: "10128407"
   push:
-    branches: [main, integration, "fix/**", "feat/**", "ci/**"]
+    branches: [main, integration, "fix/**", "feat/**", "ci/**", "test/**"]
     paths:
       - "web/**"
       - "crates/rw-app/**"
@@ -23,6 +28,7 @@ on:
       - "crates/rw-gui/**"
       - "crates/rw-theme/**"
       - "tools/e2e/paper-minecraft-web.mjs"
+      - "tools/paper-minecraft/**"
       - ".github/workflows/paper-minecraft-web.yml"
   pull_request:
     branches: [main, integration]
@@ -33,6 +39,7 @@ on:
       - "crates/rw-gui/**"
       - "crates/rw-theme/**"
       - "tools/e2e/paper-minecraft-web.mjs"
+      - "tools/paper-minecraft/**"
       - ".github/workflows/paper-minecraft-web.yml"
 
 permissions:
@@ -128,14 +135,15 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  compare-reference:
-    name: Compare with TurboWarp
+  parity:
+    name: Deterministic parity with TurboWarp
     runs-on: ubuntu-latest
-    timeout-minutes: 45
-    # Informational: proves the same project renders comparably in the pinned TurboWarp build.
-    # The job itself never fails the PR (the harness records its findings as WARN rows), so a
-    # reference-build problem cannot mask a RustWarp result.
-    continue-on-error: true
+    timeout-minutes: 75
+    # Differential gate: the same frozen-clock, seeded scripted sequence (title screen -> world ->
+    # walk/jump -> dig -> hotbar -> inventory) runs in this build and in the pinned TurboWarp build,
+    # and every checkpoint's stage frame plus the project's own variables/lists are compared. Unlike
+    # the old splash-only cross-check this job *does* fail the PR on a mismatch; a missing reference
+    # build only skips the suite with a warning, so reference-build trouble cannot red the job.
     env:
       TURBOWARP_REF_COMMIT: "28132778f766e97d1cc7553bc5e4f269c6737bb8"
     steps:
@@ -195,10 +203,13 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
-      - name: Serve both builds and compare
+      - name: Serve both builds and compare deterministically
         env:
           REFERENCE_DIR: ${{ github.workspace }}/tools/pixeldiff/out/scratch-gui/build
           PLAYWRIGHT_MODULE: ${{ github.workspace }}/tools/e2e/node_modules/playwright
+          # The functional gameplay pass runs in the `paper-minecraft` job; this job only replays
+          # the scripted sequence in both builds and compares it.
+          PAPER_MINECRAFT_SKIP_FUNCTIONAL: "1"
           E2E_TIMEOUT_MS: "120000"
           E2E_LOAD_TIMEOUT_MS: "420000"
         run: |

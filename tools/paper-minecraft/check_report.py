@@ -14,11 +14,13 @@ catch the failures we care about:
 * assets that never reached the renderer,
 * a green flag that starts no scripts,
 * a title screen where "New Game" cannot be clicked,
-* world generation that never finishes,
-* keyboard/mouse input that never reaches `scratch-vm`,
+* world generation that never finishes or stops before the 160x160 tile grid is filled,
+* keyboard/mouse input that never reaches `scratch-vm` (every probe must be present),
+* a frame the harness no longer dumps, or a PNG that is empty/not a PNG,
 * any V8 exception, compile error or project-load error.
 
 Usage: python3 tools/paper-minecraft/check_report.py artifacts/report.json
+       python3 tools/paper-minecraft/check_report.py artifacts/report.json parity/parity.json  # + native↔TurboWarp parity
 """
 
 from __future__ import annotations
@@ -34,6 +36,10 @@ MIN_TARGETS = 25
 MIN_COSTUMES = 700
 MIN_SOUNDS = 80
 MIN_DRAWABLES = 25
+# `_Level` is the whole 160x160 tile grid (25 600 entries). native-parity.mjs compares the exact
+# length with the reference TurboWarp build; this bound catches a generation that stopped early
+# without pinning a revision-dependent exact count in the native gate.
+MIN_LEVEL_TILES = 20000
 # The splash screen fills most of the stage with the painted Minecraft logo and menu buttons.
 MIN_TITLE_NON_WHITE_FRACTION = 0.15
 MIN_TITLE_DISTINCT_COLORS = 24
@@ -42,6 +48,32 @@ MIN_CLICK_CHANGED_PIXELS = 500
 # At least this many of the six scripted input actions must visibly change the stage.
 MIN_INPUTS_WITH_CHANGE = 2
 MIN_INPUT_CHANGED_PIXELS = 200
+# The last frame must still be a filled, shaded world scene.
+MIN_FINAL_NON_WHITE_FRACTION = 0.40
+MIN_FINAL_DISTINCT_COLORS = 64
+
+# Frames the harness must always produce (world frames vary in count, so they are matched by
+# suffix). A renamed/removed dump is a regression in the harness, not in the project.
+REQUIRED_FRAMES = [
+    "01-title",
+    "02-world-options",
+    "03-done-click",
+    "16-input-walk_right_d",
+    "17-input-walk_left_a",
+    "18-input-jump_space",
+    "19-input-up_w",
+    "20-input-mouse-move",
+    "21-input-world-click",
+    "22-final",
+]
+REQUIRED_INPUTS = {
+    "walk_right_d",
+    "walk_left_a",
+    "jump_space",
+    "up_w",
+    "mouse_move",
+    "world_click",
+}
 
 
 class Failure(Exception):
@@ -125,7 +157,7 @@ def check_load(report: dict) -> list[str]:
     return lines
 
 
-def check_frames(report: dict) -> list[str]:
+def check_frames(report: dict, base_dir: Path) -> list[str]:
     lines = []
     frames = report.get("frames") or []
     require(len(frames) >= 6, f"only {len(frames)} stage frames were captured")
@@ -159,11 +191,49 @@ def check_frames(report: dict) -> list[str]:
             frame.get("width") == 480 and frame.get("height") == 360,
             f"frame {frame.get('frame')} is {frame.get('width')}x{frame.get('height')}",
         )
+
+    # Every frame the harness promises must be there, and the PNG it wrote must be a real image.
+    names = {str(frame.get("frame")) for frame in frames}
+    missing = [name for name in REQUIRED_FRAMES if name not in names]
+    require(not missing, f"frames missing from the report: {missing}")
     world_frames = [f for f in frames if "-world-" in str(f.get("frame"))]
-    require(len(world_frames) >= 3, "not enough world-generation frames were captured")
+    require(len(world_frames) >= 1, "no world-generation frame was captured")
+    for frame in frames:
+        # The report records the path the harness wrote on its own host (macOS in CI); the parity
+        # job re-runs this gate on Linux against the downloaded artifact, so fall back to the file
+        # name next to report.json.
+        recorded = Path(str(frame.get("png") or ""))
+        path = recorded if recorded.is_file() else base_dir / recorded.name
+        require(path.is_file(), f"frame PNG missing: {recorded} (looked for {path})")
+        data = path.read_bytes()
+        require(
+            len(data) > 1000 and data[:8] == b"\x89PNG\r\n\x1a\n",
+            f"frame PNG is empty or not a PNG: {path} ({len(data)} bytes)",
+        )
+
     require(
         world_frames[-1].get("non_white_pixels", 0) >= STAGE_PIXELS // 2,
         "the generated world does not fill the stage",
+    )
+    final = frames[-1]
+    require(str(final.get("frame")) == "22-final", f"last frame is {final.get('frame')}")
+    final_fraction = final.get("non_white_pixels", 0) / STAGE_PIXELS
+    lines.append(
+        f"final frame: {final.get('non_white_pixels')} non-white px ({final_fraction:.1%}), "
+        f"{final.get('distinct_colors')} distinct colours"
+    )
+    require(
+        final_fraction >= MIN_FINAL_NON_WHITE_FRACTION,
+        f"the final frame is mostly blank: {final_fraction:.1%} non-white "
+        f"(expected >= {MIN_FINAL_NON_WHITE_FRACTION:.0%})",
+    )
+    require(
+        final.get("distinct_colors", 0) >= MIN_FINAL_DISTINCT_COLORS,
+        f"the final frame has only {final.get('distinct_colors')} distinct colours",
+    )
+    require(
+        title.get("fingerprint") != final.get("fingerprint"),
+        "the title screen and the final frame are the same image; the game never rendered",
     )
     return lines
 
@@ -190,9 +260,27 @@ def check_world(report: dict) -> list[str]:
     )
     require(world.get("done") is True, "world generation never reached the running state")
     require(
-        tiles >= 1000,
-        f"only {tiles} tiles were generated (expected the whole 160x160 grid); "
-        "terrain generation did not run",
+        tiles >= MIN_LEVEL_TILES,
+        f"the tile list has only {tiles} entries (expected the whole 160x160 grid, "
+        f">= {MIN_LEVEL_TILES}); terrain generation stopped early",
+    )
+    progress = world.get("progress") or []
+    require(len(progress) >= 2, "world generation reported fewer than two progress samples")
+    require(
+        (progress[-1].get("level_tiles") or 0) >= MIN_LEVEL_TILES,
+        f"the last progress sample has only {progress[-1].get('level_tiles')} tiles",
+    )
+    require(
+        (progress[0].get("level_tiles") or 0) <= (progress[-1].get("level_tiles") or 0),
+        "the tile list shrank during generation",
+    )
+    require(
+        (progress[-1].get("stage_sprite") or {}).get("costume") == "backdrop1",
+        "`Stage Sprite` did not return to `backdrop1` after generation",
+    )
+    require(
+        (progress[-1].get("stage_sprite") or {}).get("visible") is False,
+        "`Stage Sprite` is still visible after generation",
     )
     require(
         (world.get("threads") or 0) >= 1,
@@ -212,6 +300,9 @@ def check_inputs(report: dict) -> list[str]:
     lines = []
     inputs = report.get("inputs") or []
     require(len(inputs) >= 4, f"only {len(inputs)} input probes ran")
+    labels = {str(item.get("input")) for item in inputs}
+    missing = sorted(REQUIRED_INPUTS - labels)
+    require(not missing, f"input probes missing from the report: {missing}")
     changed = [item for item in inputs if item.get("changed_pixels", 0) >= MIN_INPUT_CHANGED_PIXELS]
     for item in inputs:
         lines.append(
@@ -270,14 +361,43 @@ def check_health(report: dict) -> list[str]:
     return lines
 
 
+def check_parity(path: Path) -> list[str]:
+    """Optional: assert the native↔TurboWarp parity report written by native-parity.mjs."""
+    try:
+        data = json.loads(path.read_text())
+    except FileNotFoundError:
+        raise Failure(f"parity report not found: {path}")
+    except json.JSONDecodeError as err:
+        raise Failure(f"parity report is not valid JSON: {err}")
+    checks = data.get("checks") or []
+    require(checks, "parity report contains no checks")
+    failed = [item for item in checks if not item.get("passed")]
+    require(
+        not failed,
+        "native↔TurboWarp parity failed:\n  "
+        + "\n  ".join(f"{item.get('name')}: {item.get('detail')}" for item in failed[:6]),
+    )
+    diffs = data.get("diffs") or {}
+    summary = ", ".join(
+        f"{name} {diff.get('fraction', 0) * 100:.2f}%"
+        for name, diff in diffs.items()
+        if isinstance(diff, dict)
+    )
+    return [f"native↔TurboWarp parity: {len(checks)} checks, frame diffs: {summary or 'n/a'}"]
+
+
 def main(argv: list[str]) -> int:
     path = Path(argv[1] if len(argv) > 1 else "artifacts/report.json")
+    parity_path = Path(argv[2]) if len(argv) > 2 else None
     report = load_report(path)
-    checks = (check_load, check_frames, check_world, check_inputs, check_health)
     lines: list[str] = []
     try:
-        for check in checks:
+        lines.extend(check_load(report))
+        lines.extend(check_frames(report, path.parent))
+        for check in (check_world, check_inputs, check_health):
             lines.extend(check(report))
+        if parity_path is not None:
+            lines.extend(check_parity(parity_path))
     except Failure as err:
         for line in lines:
             print(f"  {line}")

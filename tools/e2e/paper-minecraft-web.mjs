@@ -17,6 +17,13 @@
 //   4. the run stays alive: no freeze, no timeout, no clone/pen/sound/cloud error, stage pixels
 //      change between every interaction phase.
 //
+// When `PAPER_MINECRAFT_REFERENCE_URL` points at the pinned TurboWarp build (tools/pixeldiff/out/
+// scratch-gui/build/editor.html#<id>, produced the same way verify.yml does it), the whole sequence
+// is replayed deterministically in both builds — frozen frame loop, virtual `Date.now`, seeded
+// `Math.random` (tools/paper-minecraft/deterministic.mjs) — and every checkpoint's stage frame and
+// the project's own variables/lists are compared. Divergences fail the run and are written to
+// `out/parity/` as `<build>-<label>.png` plus a red `diff-<label>.png` heatmap.
+//
 // Stage frames are captured through `renderer.requestSnapshot` (scratch-render's own
 // `gl.canvas.toDataURL()` inside `draw()`), decoded in-page with `createImageBitmap` and reduced to
 // RGBA numbers, so the verdict never depends on a human looking at a PNG. Screenshots are written
@@ -30,6 +37,20 @@ import {createRequire} from 'node:module';
 import {dirname, join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
+import {
+    CHECKPOINTS,
+    CLOCK_BASE,
+    FPS,
+    FRAME_TOLERANCE,
+    RNG_SEED,
+    STEP_MS,
+    compareCheckpointFrame,
+    compareCheckpointState,
+    installDeterministicEnvironment,
+    runScriptedRun,
+    serializeRun,
+} from '../paper-minecraft/deterministic.mjs';
+
 const require = createRequire(import.meta.url);
 const {chromium} = require(process.env.PLAYWRIGHT_MODULE ?? 'playwright');
 
@@ -42,8 +63,9 @@ const LOAD_TIMEOUT = Number(process.env.E2E_LOAD_TIMEOUT_MS ?? 420_000);
 const PROJECT_HOST = 'https://projects.scratch.mit.edu';
 const ASSET_HOST = 'https://assets.scratch.mit.edu';
 const METADATA_HOSTS = ['trampoline.turbowarp.org', 'trampoline.turbowarp.xyz'];
-// Optional cross-check against the pinned TurboWarp reference build (see docs/pixel-parity.md and
-// .github/workflows/verify.yml's `build-reference` job for how that build is produced).
+// The pinned TurboWarp reference build for the differential run (see docs/pixel-parity.md and
+// .github/workflows/verify.yml's `build-reference` job for how that build is produced). Empty means
+// the parity suite is skipped with a warning.
 const REFERENCE_URL = process.env.PAPER_MINECRAFT_REFERENCE_URL ?? '';
 
 // Canonical comparison viewport (docs/pixel-parity.md) so the stage rect and the stage-header
@@ -880,144 +902,215 @@ async function clickScratch(page, rect, x, y) {
 }
 
 /**
- * Optional TurboWarp cross-check. When `PAPER_MINECRAFT_REFERENCE_URL` points at the pinned
- * reference build (`tools/pixeldiff/out/scratch-gui/build/editor.html#<id>`), the same project is
- * loaded there and its splash frame statistics and error counts are compared with RustWarp's.
+ * Deterministic parity suite. The same scripted sequence (title screen -> New Game -> world
+ * options -> Done -> world generation -> walk/jump -> dig/place -> hotbar -> inventory) is replayed
+ * in the RustWarp build and in the pinned TurboWarp build with a frozen runtime clock and a seeded
+ * PRNG (see tools/paper-minecraft/deterministic.mjs), then every stage frame and the project's own
+ * variables/lists are compared:
  *
- * The reference editor draws the stage with the same `scratch-render`, so `renderer.requestSnapshot`
- * returns a frame of exactly the same native size (480x360) and the same RGBA statistics apply.
- * Only gross divergences fail: the two builds sample the splash at slightly different animation
- * phases, so `mean`/`sd` are compared with a wide tolerance and the colour count only has to be in
- * the same order of magnitude.
+ *   * stage frames: pixel diff at two tolerances (static menus are near-identical, gameplay allows
+ *     a few animated pixels) plus a 32x24 mean-delta grid,
+ *   * VM state: `_Mode`, `_BACKGROUND`, `_Creative?`, `_HeldInvID`, `_CHUNK_SEED`, the 25 600-entry
+ *     `_Level` tile list (length, head, numeric sum), Steve/Menu1/Stage Sprite/Cursor costumes and
+ *     positions, clone and thread counts.
+ *
+ * Every checkpoint is written to `out/parity/` as `<build>-<label>.png` and a red `diff-<label>.png`
+ * heatmap, so a failing run always comes with the screenshots that show where the two builds
+ * diverge. A missing reference build skips the suite with a warning instead of failing RustWarp.
  */
-async function runReferenceComparison(browser, referenceUrl, rustwarpSplash) {
-    const info = {url: referenceUrl, ok: false};
-    const state = {pageErrors: [], consoleErrors: [], consoleWarnings: [], failedRequests: [], badResponses: [], assets: new Map()};
-    let page = null;
-    try {
-        const context = await browser.newContext({
-            viewport: VIEWPORT,
-            locale: 'en-US',
-            deviceScaleFactor: 1,
-            timezoneId: 'UTC',
-            colorScheme: 'light',
-            serviceWorkers: 'block',
-        });
-        page = await context.newPage();
-        page.setDefaultTimeout(TIMEOUT);
-        page.on('pageerror', error => state.pageErrors.push(error.message));
-        page.on('requestfailed', request => state.failedRequests.push({
-            url: request.url(), error: request.failure()?.errorText ?? '',
-        }));
-        page.on('response', response => {
-            const url = response.url();
-            if (response.status() >= 400) state.badResponses.push({url, status: response.status()});
-            if (url.startsWith(`${ASSET_HOST}/`)) {
-                const match = /\/internalapi\/asset\/([0-9a-f]{32}\.[a-z0-9]+)\//i.exec(url);
-                if (match && response.status() === 200) state.assets.set(match[1], true);
-            }
-        });
-        page.on('console', message => {
-            if (message.type() === 'error') state.consoleErrors.push(message.text());
-            else if (message.type() === 'warning') state.consoleWarnings.push(message.text());
-        });
-        await page.addInitScript(pageInit);
-        await page.addInitScript(installFrameTools);
+async function openDeterministicPage(browser, spec) {
+    const context = await browser.newContext({
+        viewport: VIEWPORT,
+        locale: 'en-US',
+        deviceScaleFactor: 1,
+        timezoneId: 'UTC',
+        colorScheme: 'light',
+        serviceWorkers: 'block',
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(TIMEOUT);
+    const state = capturePage(page);
+    // Order matters: the deterministic environment (seeded Math.random, virtual Date.now) has to be
+    // in place before any page script runs; the counters only observe.
+    await page.addInitScript(installDeterministicEnvironment, {
+        seed: RNG_SEED,
+        stepMs: STEP_MS,
+        clockBase: CLOCK_BASE,
+    });
+    await page.addInitScript(pageInit);
+    await page.addInitScript(installFrameTools);
+    await page.goto(spec.url, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
+    return {context, page, state};
+}
 
-        await page.goto(referenceUrl, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
-        const booted = await page
-            .waitForFunction(() => (window.vm?.runtime?.targets?.length ?? 0) > 1, undefined, {timeout: LOAD_TIMEOUT})
-            .then(() => true)
-            .catch(() => false);
-        info.booted = booted;
-        if (!booted) {
-            recordSoft('reference: TurboWarp loaded the project', false, `${referenceUrl} did not finish booting`);
-            return info;
-        }
-        // Wait for the same asset set the RustWarp pass enumerated.
-        const deadline = Date.now() + LOAD_TIMEOUT;
-        while (Date.now() < deadline) {
-            if (state.assets.size >= 700) break;
-            await sleep(1000);
-        }
-        info.assets = state.assets.size;
-        const info1 = await page.evaluate(() => window.__pm.vmState());
-        info.targets = info1?.targets;
+const dataUrlBuffer = dataUrl => Buffer.from(dataUrl.slice(dataUrl.indexOf(',') + 1), 'base64');
 
-        const before = await page.evaluate(() => window.__pm.capture('reference-before-flag'));
-        // TurboWarp renders the green flag as an <img class="green-flag_green-flag_*"> in the stage header.
-        const flag = page.locator('img[class*="green-flag_"]').first();
-        let clicked = false;
-        try {
-            await flag.waitFor({state: 'visible', timeout: 30_000});
-            await flag.click();
-            clicked = true;
-        } catch {
-            // Fall back to the VM directly so the frame comparison still runs.
-            await page.evaluate(() => window.vm?.greenFlag?.());
+async function runParitySuite(browser) {
+    if (!REFERENCE_URL) {
+        for (const checkpoint of CHECKPOINTS) {
+            skip(`parity/${checkpoint.label}`, 'PAPER_MINECRAFT_REFERENCE_URL is not set (no TurboWarp reference build)');
         }
-        info.clickedGreenFlag = clicked;
-        const started = await page
-            .waitForFunction(() => window.__pm.runStarts > 0 || (window.vm?.runtime?.threads?.length ?? 0) > 0, undefined, {timeout: 30_000})
-            .then(() => true)
-            .catch(() => false);
-        info.started = started;
-        await sleep(2500);
-        const splash = await page.evaluate(() => window.__pm.compare('reference-splash'));
-        info.splash = {
-            colors: splash.colors,
-            sd: splash.sd,
-            mean: splash.mean,
-            changedPx: splash.changedPx,
-        };
-        info.beforeFlag = {colors: before.colors, sd: before.sd};
-        info.errors = {page: state.pageErrors.length, console: state.consoleErrors.length};
-        info.consoleWarnings = state.consoleWarnings.length;
-        info.badResponses = state.badResponses.length;
-        info.failedRequests = state.failedRequests.length;
-        info.ok = true;
-
-        // Gross-divergence gate: the same static splash must produce a comparable frame.
-        const colorRatio = rustwarpSplash?.colors ? splash.colors / rustwarpSplash.colors : 0;
-        const sdRatio = rustwarpSplash?.sd ? splash.sd / rustwarpSplash.sd : 0;
-        const meanDelta = rustwarpSplash?.mean ? Math.abs(splash.mean - rustwarpSplash.mean) : 99;
-        record(
-            'reference: splash frame matches TurboWarp (colours/sd/mean)',
-            colorRatio > 0.5 && sdRatio > 0.7 && sdRatio < 1.4 && meanDelta < 20,
-            JSON.stringify({
-                rustwarp: rustwarpSplash && {colors: rustwarpSplash.colors, sd: rustwarpSplash.sd, mean: rustwarpSplash.mean},
-                reference: info.splash,
-                colorRatio: Number(colorRatio.toFixed(2)),
-                sdRatio: Number(sdRatio.toFixed(2)),
-                meanDelta: Number(meanDelta.toFixed(1)),
-            }),
-        );
-        // Same sound audit in TurboWarp: proves RustWarp's native/ADPCM split matches upstream.
-        try {
-            info.soundAudit = await page.evaluate(() => window.__pm.soundAudit());
-        } catch (error) {
-            info.soundAudit = {error: String(error?.message ?? error)};
-        }
-        recordSoft('reference: TurboWarp decodes the same sound set',
-            Boolean(info.soundAudit) && info.soundAudit.decoded === 90,
-            JSON.stringify(info.soundAudit));
-        recordSoft('reference: TurboWarp renders the title screen without errors',
-            state.pageErrors.length === 0 && state.consoleErrors.length === 0,
-            JSON.stringify({page: state.pageErrors.slice(0, 4), console: state.consoleErrors.slice(0, 4)}));
-        await writeFile(join(OUT, 'reference.json'), JSON.stringify(info, null, 2) + '\n');
-        if (page) {
-            const saved = await page.evaluate(() => window.__pm?.last?.dataUrl ?? null).catch(() => null);
-            if (saved) {
-                await writeFile(join(OUT, 'reference-frame.png'), Buffer.from(saved.slice(saved.indexOf(',') + 1), 'base64')).catch(() => {});
-            }
-        }
-    } catch (error) {
-        info.error = String(error?.message ?? error);
-        recordSoft('reference: TurboWarp cross-check completed', false, info.error);
-    } finally {
-        await page?.context?.().close().catch(() => {});
+        return null;
     }
-    return info;
+    const parityDir = join(OUT, 'parity');
+    await mkdir(parityDir, {recursive: true});
+
+    const specs = [
+        {name: 'rustwarp', url: `${BASE_URL}#${PROJECT_ID}`},
+        {name: 'turbowarp', url: REFERENCE_URL},
+    ];
+    const runs = {};
+    for (const spec of specs) {
+        let context = null;
+        let page = null;
+        try {
+            const opened = await openDeterministicPage(browser, spec);
+            context = opened.context;
+            page = opened.page;
+            const run = await runScriptedRun(page, {timeout: LOAD_TIMEOUT, label: spec.name});
+            run.soundAudit = await page
+                .evaluate(() => (window.__pm && window.__pm.soundAudit ? window.__pm.soundAudit() : null))
+                .catch(() => null);
+            run.pageErrors = opened.state.pageErrors.slice(0, 8);
+            run.consoleErrors = opened.state.consoleErrors.slice(0, 8);
+            runs[spec.name] = run;
+            const lastSteps = run.steps[Object.keys(run.steps).pop()];
+            record(
+                `parity: ${spec.name} completed the scripted sequence`,
+                Object.keys(run.checkpoints).length === CHECKPOINTS.length,
+                `${Object.keys(run.checkpoints).length}/${CHECKPOINTS.length} checkpoints, ` +
+                `${run.prepared.frozen.frozen ? 'frozen' : 'NOT frozen'} runtime, ${lastSteps} steps, ` +
+                `${run.assets.costumes} costumes/${run.assets.withSkin} skinned`,
+            );
+        } catch (error) {
+            record(`parity: ${spec.name} completed the scripted sequence`, false,
+                String(error?.stack ?? error).slice(0, 1200));
+            if (page) {
+                await page.screenshot({path: join(parityDir, `${spec.name}-failure.png`)}).catch(() => {});
+                await writeFile(join(parityDir, `${spec.name}-failure.html`),
+                    await page.content().catch(() => '')).catch(() => {});
+            }
+        } finally {
+            await context?.close().catch(() => {});
+        }
+    }
+
+    const subject = runs.rustwarp;
+    const reference = runs.turbowarp;
+    const missing = CHECKPOINTS.filter(checkpoint =>
+        !subject?.checkpoints?.[checkpoint.label] || !reference?.checkpoints?.[checkpoint.label]);
+    record('parity: both builds reached every checkpoint', missing.length === 0,
+        missing.length === 0
+            ? `${CHECKPOINTS.length} checkpoints`
+            : `missing ${missing.map(item => item.label).join(', ')}`);
+
+    const writeReport = async (frames, rows) => {
+        const report = {
+            generated_at: new Date().toISOString(),
+            project: PROJECT_ID,
+            seed: RNG_SEED,
+            fps: FPS,
+            clock_base: CLOCK_BASE,
+            tolerances: FRAME_TOLERANCE,
+            missing: missing.map(item => item.label),
+            runs: Object.fromEntries(Object.entries(runs).map(([name, run]) => [name, serializeRun(run)])),
+            frames,
+        };
+        await writeFile(join(parityDir, 'parity.json'), JSON.stringify(report, null, 2) + '\n');
+        const markdown = [
+            `# Paper Minecraft (#${PROJECT_ID}) RustWarp ↔ TurboWarp parity`,
+            '',
+            `- seed: \`${RNG_SEED}\`, virtual clock: \`${CLOCK_BASE}\`, ${FPS} steps/s`,
+            `- checkpoints: ${CHECKPOINTS.length}`,
+            `- reference: ${REFERENCE_URL}`,
+            '',
+            '| checkpoint | VM state | frame | pixels differ | mean \\|Δ\\| | grid cells |',
+            '| --- | --- | --- | --- | --- | --- |',
+            ...rows,
+            '',
+        ].join('\n');
+        await writeFile(join(parityDir, 'parity.md'), markdown + '\n');
+        if (process.env.GITHUB_STEP_SUMMARY) {
+            await writeFile(process.env.GITHUB_STEP_SUMMARY, markdown + '\n', {flag: 'a'}).catch(() => {});
+        }
+        console.log(markdown);
+    };
+
+    if (!subject || !reference || missing.length > 0) {
+        await writeReport({}, []);
+        return runs;
+    }
+
+    // The diff page only needs 2D canvas; it never loads the project.
+    const diffContext = await browser.newContext({viewport: VIEWPORT, deviceScaleFactor: 1});
+    const diffPage = await diffContext.newPage();
+    await diffPage.goto('about:blank');
+    await diffPage.evaluate(installDeterministicEnvironment, {
+        seed: RNG_SEED,
+        stepMs: STEP_MS,
+        clockBase: CLOCK_BASE,
+    });
+
+    const frames = {};
+    const rows = [];
+    try {
+        for (const checkpoint of CHECKPOINTS) {
+            const left = subject.checkpoints[checkpoint.label];
+            const right = reference.checkpoints[checkpoint.label];
+            await writeFile(join(parityDir, `rustwarp-${checkpoint.label}.png`), dataUrlBuffer(left.dataUrl));
+            await writeFile(join(parityDir, `turbowarp-${checkpoint.label}.png`), dataUrlBuffer(right.dataUrl));
+
+            const diff = await diffPage.evaluate(
+                ({a, b}) => window.__pmDet.diff(a, b),
+                {a: left.dataUrl, b: right.dataUrl},
+            );
+            if (diff.heatmap) {
+                await writeFile(join(parityDir, `diff-${checkpoint.label}.png`), dataUrlBuffer(diff.heatmap));
+                delete diff.heatmap;
+            }
+            frames[checkpoint.label] = {kind: checkpoint.kind, ...diff};
+
+            const state = compareCheckpointState(left, right);
+            record(
+                `parity/${checkpoint.label}: VM state matches TurboWarp`,
+                state.ok,
+                state.ok ? `${state.compared} values` : state.mismatches.join('; ').slice(0, 600),
+            );
+            const frame = compareCheckpointFrame(diff, checkpoint.kind);
+            record(`parity/${checkpoint.label}: stage frame matches TurboWarp`, frame.ok, frame.detail);
+
+            rows.push(`| ${checkpoint.label} | ${state.ok ? 'PASS' : 'FAIL'} | ${frame.ok ? 'PASS' : 'FAIL'} | ` +
+                `${diff.comparable ? (diff.fraction * 100).toFixed(2) + '%' : 'n/a'} | ` +
+                `${diff.comparable ? diff.meanAbsDelta.toFixed(2) : 'n/a'} | ` +
+                `${diff.comparable ? `${diff.gridChanged}/${diff.gridTotal}` : 'n/a'} |`);
+        }
+    } finally {
+        await diffContext.close().catch(() => {});
+    }
+
+    // Guard against a sequence that silently stopped before the interesting parts: these values
+    // only change when the scripted input actually reached the project.
+    const worldTiles = [subject.checkpoints.world.state.stage.levelLength,
+        reference.checkpoints.world.state.stage.levelLength];
+    record('parity: world generation filled the tile grid in both builds',
+        worldTiles[0] === worldTiles[1] && worldTiles[0] >= 1000, JSON.stringify(worldTiles));
+    const modes = [subject.checkpoints.inventory.state.stage.mode,
+        reference.checkpoints.inventory.state.stage.mode];
+    record('parity: "e" opened the inventory in both builds', modes[0] === 'i' && modes[1] === 'i',
+        JSON.stringify(modes));
+    const held = [subject.checkpoints['hotbar-2'].state.stage.held,
+        reference.checkpoints['hotbar-2'].state.stage.held];
+    record('parity: hotbar "2" selects the same slot in both builds', held[0] === held[1],
+        `_HeldInvID ${JSON.stringify(held)} (before: ${JSON.stringify(subject.checkpoints.dig.state.stage.held)})`);
+    const sounds = [subject.soundAudit?.decoded, reference.soundAudit?.decoded];
+    recordSoft('parity: both builds decode all 90 sounds', sounds[0] === 90 && sounds[1] === 90,
+        JSON.stringify({rustwarp: sounds[0], turbowarp: sounds[1]}));
+    record('parity: RustWarp ran the scripted sequence without page errors',
+        subject.pageErrors.length === 0 && subject.consoleErrors.length === 0,
+        JSON.stringify({page: subject.pageErrors, console: subject.consoleErrors}));
+
+    await writeReport(frames, rows);
+    return runs;
 }
 
 async function main() {
@@ -1044,9 +1137,17 @@ async function main() {
         headless: process.env.E2E_HEADED !== '1',
         args: [...GPU_ARGS, '--autoplay-policy=no-user-gesture-required'],
     });
+    // The dedicated parity job only needs the differential run; the full gameplay pass runs in the
+    // `paper-minecraft` job, so it is not repeated there (it takes several minutes on SwiftShader).
+    if (process.env.PAPER_MINECRAFT_SKIP_FUNCTIONAL === '1') {
+        notes.push('functional pass skipped (PAPER_MINECRAFT_SKIP_FUNCTIONAL=1)');
+        await runParitySuite(browser);
+        await browser.close();
+        await writeSummary();
+        return;
+    }
     let state = null;
     let page = null;
-    let splashStats = null;
     try {
         const context = await browser.newContext({
             viewport: VIEWPORT,
@@ -1120,7 +1221,6 @@ async function main() {
 
         await sleep(2500);
         const splash = await page.evaluate(() => window.__pm.compare('splash'));
-        splashStats = splash;
         record('title screen: frame is not a single flat colour', splash.colors >= 32 && splash.sd > 4, `${splash.colors} colours, sd ${splash.sd}, mean ${splash.mean}`);
         record('title screen: frame changed after green flag', splash.changedPx > 500, `${splash.changedPx} px changed (${splash.changedGrid} grid cells)`);
         const beat = await page.evaluate(() => window.__pm.heartbeat(1600));
@@ -1462,12 +1562,18 @@ async function main() {
             }
         }
     }
-    // Optional TurboWarp cross-check: same project, same capture path, compared numerically.
-    if (REFERENCE_URL && splashStats) {
-        await runReferenceComparison(browser, REFERENCE_URL, splashStats);
-    }
+    // Deterministic differential run against the pinned TurboWarp build: same scripted input,
+    // frozen runtime clock, seeded PRNG, compared stage frames and VM values. The functional page
+    // (a live, running Paper Minecraft VM) is closed first so it cannot compete for the GPU/timer.
+    await page?.context?.().close().catch(() => {});
+    page = null;
+    await runParitySuite(browser);
     await browser.close();
 
+    await writeSummary();
+}
+
+async function writeSummary() {
     const failed = results.filter(result => !result.passed && !result.soft);
     const warned = results.filter(result => !result.passed && result.soft);
     const summary = [
