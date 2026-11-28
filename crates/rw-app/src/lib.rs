@@ -177,8 +177,6 @@ impl RustWarpApp {
 impl RustWarpApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         egui_extras::install_image_loaders(&cc.egui_ctx);
-        #[cfg(target_arch = "wasm32")]
-        prime_gpu_pipeline(cc);
         // Browser buttons treat any press-release without pointer travel as a click,
         // regardless of how long the press lasted. egui's default 0.6s window makes a
         // click on a slow frame (software WebGPU, a thumbnail decode storm, a busy CI
@@ -814,6 +812,11 @@ impl eframe::App for RustWarpApp {
         #[cfg(target_arch = "wasm32")]
         if perf_start.is_some() {
             startup_mark("first-egui-begin");
+            let early_present_end = EARLY_PRESENT_END.with(|slot| slot.get());
+            if let (Some(start), true) = (perf_start, early_present_end > 0.0) {
+                // How much of the pass ran after the blank frame was already submitted.
+                perf_measure("early-present-to-first-pass", early_present_end, start);
+            }
         }
         self.pump_events();
         rw_theme::text::set_rtl(rw_i18n::is_rtl());
@@ -2337,43 +2340,100 @@ fn web_options() -> eframe::WebOptions {
     options
 }
 
-/// Kick the browser's GPU stack before the first egui pass.
+/// Presentation end of the first blank frame, for the `?perf=1` hook.
 ///
-/// `requestDevice` resolves as soon as the adapter hands back a device object, but
-/// the GPU process still has to create its real device (on a software runner,
-/// SwiftShader's Vulkan device) before any submission can run. That work
-/// otherwise lands in the first frame's present, where it is serialized after the
-/// whole UI pass. Submitting a one-pixel clear here lets it run concurrently with
-/// the ~200 ms first pass, so the first frame only waits for whatever is left.
+/// Written by `present_blank_frame` and read by the first UI pass, which reports how
+/// much of the pass overlapped the GPU work the blank frame kicked off.
 #[cfg(target_arch = "wasm32")]
-fn prime_gpu_pipeline(cc: &eframe::CreationContext<'_>) {
+thread_local! {
+    static EARLY_PRESENT_END: std::cell::Cell<f64> = const { std::cell::Cell::new(0.0) };
+}
+
+/// Present one cleared frame through the editor canvas surface before the first UI pass.
+///
+/// `requestDevice` resolves as soon as the adapter hands back a device object, but the
+/// GPU process still has to create its real device (on a software CI runner, SwiftShader's
+/// Vulkan device) and wire up the canvas before the first presented frame can run. That
+/// work otherwise lands inside the first frame's present (`first-paint-present`), where it
+/// is serialized after the whole UI pass; the CI benchmark sees the two animation frames
+/// after Editor Ready arrive 250 ms apart when it does. Presenting a real, cleared surface
+/// frame here starts that burst before the pass is built, so it overlaps the ~200 ms pass
+/// instead of extending it.
+///
+/// The frame is fully transparent, the same content the untouched canvas shows, so the
+/// first visible frame is unchanged. The surface is created from the same canvas and
+/// `GPUCanvasContext` eframe's painter uses (the web host forces `alphaMode:
+/// 'premultiplied'` on that context, and this config asks for it explicitly); wgpu's web
+/// surface `Drop` is a no-op, so the painter reconfigures and keeps using the same context.
+#[cfg(target_arch = "wasm32")]
+fn present_blank_frame(cc: &eframe::CreationContext<'_>, canvas: &web_sys::HtmlCanvasElement) {
     use eframe::egui_wgpu::wgpu;
     let Some(render) = cc.wgpu_render_state.as_ref() else {
         return;
     };
-    let device = &render.device;
-    let queue = &render.queue;
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("RustWarp GPU warm-up"),
-        size: wgpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("RustWarp GPU warm-up"),
-    });
+    let Ok(surface) = render
+        .instance
+        .create_surface(wgpu::SurfaceTarget::Canvas(canvas.clone()))
+    else {
+        return;
+    };
+    let Some(mut config) = surface.get_default_config(&render.adapter, 1, 1) else {
+        return;
+    };
+
+    // Size the swap chain like the ResizeObserver will: CSS px times the device pixel
+    // ratio. The editor canvas is fixed at inset 0, so the window is its client box.
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let dpr = window.device_pixel_ratio();
+    let css_width = window
+        .inner_width()
+        .ok()
+        .and_then(|value| value.as_f64())
+        .unwrap_or(1.0);
+    let css_height = window
+        .inner_height()
+        .ok()
+        .and_then(|value| value.as_f64())
+        .unwrap_or(1.0);
+    let limit = render.device.limits().max_texture_dimension_2d;
+    let width = (css_width * dpr).round().clamp(1.0, limit as f64);
+    let height = (css_height * dpr).round().clamp(1.0, limit as f64);
+
+    // Only present when the canvas composites the alpha channel, so the blank frame is
+    // transparent like the untouched canvas. Every WebGPU surface supports this.
+    let caps = surface.get_capabilities(&render.adapter);
+    if !caps
+        .alpha_modes
+        .contains(&wgpu::CompositeAlphaMode::PreMultiplied)
+    {
+        return;
+    }
+
+    config.width = width as u32;
+    config.height = height as u32;
+    config.present_mode = wgpu::PresentMode::AutoVsync;
+    config.desired_maximum_frame_latency = 1;
+    config.alpha_mode = wgpu::CompositeAlphaMode::PreMultiplied;
+    surface.configure(&render.device, &config);
+
+    let frame = match surface.get_current_texture() {
+        wgpu::CurrentSurfaceTexture::Success(frame)
+        | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
+        _ => return,
+    };
+    let view = frame
+        .texture
+        .create_view(&wgpu::TextureViewDescriptor::default());
+    let mut encoder = render
+        .device
+        .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("RustWarp blank frame"),
+        });
     {
         let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("RustWarp GPU warm-up"),
+            label: Some("RustWarp blank frame"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &view,
                 depth_slice: None,
@@ -2389,7 +2449,8 @@ fn prime_gpu_pipeline(cc: &eframe::CreationContext<'_>) {
             multiview_mask: None,
         });
     }
-    queue.submit(std::iter::once(encoder.finish()));
+    render.queue.submit(std::iter::once(encoder.finish()));
+    render.queue.present(frame);
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2483,6 +2544,19 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
                 }
                 let context = cc.egui_ctx.clone();
                 rw_bridge::web::wake_on_events(move || context.request_repaint());
+                // Start the one-time canvas/GPU burst before the UI state is built and the
+                // first pass runs, so the burst overlaps the pass instead of following it.
+                let early_present_start = profile_startup.then(perf_now);
+                if profile_startup {
+                    startup_mark("early-present-start");
+                }
+                present_blank_frame(cc, &canvas);
+                if let Some(start) = early_present_start {
+                    let end = perf_now();
+                    startup_mark("early-present-submitted");
+                    perf_measure("early-present", start, end);
+                    EARLY_PRESENT_END.with(|slot| slot.set(end));
+                }
                 let mut app = RustWarpApp::new(cc);
                 // The browser schedules the first animation frame from the resize
                 // observer. Without a pending repaint that frame only reschedules
