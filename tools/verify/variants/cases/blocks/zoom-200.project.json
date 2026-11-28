@@ -36,7 +36,7 @@
       "blocks": {
         "flag": {
           "opcode": "event_whenflagclicked",
-          "next": "repeat",
+          "next": "say",
           "parent": null,
           "inputs": {},
           "fields": {},
@@ -46,58 +46,10 @@
           "y": 48,
           "comment": "zoom-c1"
         },
-        "repeat": {
-          "opcode": "control_repeat",
-          "next": "forever",
-          "parent": "flag",
-          "inputs": {
-            "TIMES": [
-              1,
-              [
-                6,
-                "10"
-              ]
-            ],
-            "SUBSTACK": [
-              2,
-              "if"
-            ]
-          },
-          "fields": {},
-          "shadow": false,
-          "topLevel": false
-        },
-        "if": {
-          "opcode": "control_if",
-          "next": null,
-          "parent": "repeat",
-          "inputs": {
-            "CONDITION": [
-              2,
-              "cond"
-            ],
-            "SUBSTACK": [
-              2,
-              "say"
-            ]
-          },
-          "fields": {},
-          "shadow": false,
-          "topLevel": false
-        },
-        "cond": {
-          "opcode": "sensing_mousedown",
-          "next": null,
-          "parent": "if",
-          "inputs": {},
-          "fields": {},
-          "shadow": false,
-          "topLevel": false
-        },
         "say": {
           "opcode": "looks_say",
           "next": "move",
-          "parent": "if",
+          "parent": "flag",
           "inputs": {
             "MESSAGE": [
               1,
@@ -109,8 +61,7 @@
           },
           "fields": {},
           "shadow": false,
-          "topLevel": false,
-          "comment": "zoom-c2"
+          "topLevel": false
         },
         "move": {
           "opcode": "motion_movesteps",
@@ -128,105 +79,17 @@
           "fields": {},
           "shadow": false,
           "topLevel": false
-        },
-        "forever": {
-          "opcode": "control_forever",
-          "next": null,
-          "parent": "repeat",
-          "inputs": {
-            "SUBSTACK": [
-              2,
-              "turn"
-            ]
-          },
-          "fields": {},
-          "shadow": false,
-          "topLevel": false
-        },
-        "turn": {
-          "opcode": "motion_turnright",
-          "next": null,
-          "parent": "forever",
-          "inputs": {
-            "DEGREES": [
-              1,
-              [
-                8,
-                "15"
-              ]
-            ]
-          },
-          "fields": {},
-          "shadow": false,
-          "topLevel": false
-        },
-        "flag2": {
-          "opcode": "event_whenkeypressed",
-          "next": "say2",
-          "parent": null,
-          "inputs": {},
-          "fields": {
-            "KEY_OPTION": [
-              "space"
-            ]
-          },
-          "shadow": false,
-          "topLevel": true,
-          "x": 48,
-          "y": 430
-        },
-        "say2": {
-          "opcode": "looks_sayforsecs",
-          "next": null,
-          "parent": "flag2",
-          "inputs": {
-            "MESSAGE": [
-              1,
-              [
-                10,
-                "zoom matrix"
-              ]
-            ],
-            "SECS": [
-              1,
-              [
-                4,
-                "2"
-              ]
-            ]
-          },
-          "fields": {},
-          "shadow": false,
-          "topLevel": false
         }
       },
       "comments": {
         "zoom-c1": {
           "blockId": "flag",
-          "x": 330,
+          "x": 250,
           "y": 48,
-          "width": 220,
-          "height": 120,
+          "width": 150,
+          "height": 80,
           "minimized": false,
-          "text": "Expanded comment used to check comment typography and corner radii at every zoom."
-        },
-        "zoom-c2": {
-          "blockId": "say",
-          "x": 330,
-          "y": 190,
-          "width": 180,
-          "height": 32,
-          "minimized": true,
-          "text": "minimized comment"
-        },
-        "zoom-wc": {
-          "blockId": null,
-          "x": 300,
-          "y": 300,
-          "width": 200,
-          "height": 90,
-          "minimized": false,
-          "text": "workspace comment for the zoom matrix"
+          "text": "expanded comment at high zoom"
         }
       },
       "currentCostume": 0,

@@ -48,7 +48,7 @@
         },
         "repeat": {
           "opcode": "control_repeat",
-          "next": "forever",
+          "next": "say2",
           "parent": "flag",
           "inputs": {
             "TIMES": [
@@ -129,10 +129,34 @@
           "shadow": false,
           "topLevel": false
         },
+        "say2": {
+          "opcode": "looks_sayforsecs",
+          "next": "forever",
+          "parent": "repeat",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "zoom matrix"
+              ]
+            ],
+            "SECS": [
+              1,
+              [
+                4,
+                "2"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
         "forever": {
           "opcode": "control_forever",
           "next": null,
-          "parent": "repeat",
+          "parent": "say2",
           "inputs": {
             "SUBSTACK": [
               2,
@@ -153,45 +177,6 @@
               [
                 8,
                 "15"
-              ]
-            ]
-          },
-          "fields": {},
-          "shadow": false,
-          "topLevel": false
-        },
-        "flag2": {
-          "opcode": "event_whenkeypressed",
-          "next": "say2",
-          "parent": null,
-          "inputs": {},
-          "fields": {
-            "KEY_OPTION": [
-              "space"
-            ]
-          },
-          "shadow": false,
-          "topLevel": true,
-          "x": 48,
-          "y": 430
-        },
-        "say2": {
-          "opcode": "looks_sayforsecs",
-          "next": null,
-          "parent": "flag2",
-          "inputs": {
-            "MESSAGE": [
-              1,
-              [
-                10,
-                "zoom matrix"
-              ]
-            ],
-            "SECS": [
-              1,
-              [
-                4,
-                "2"
               ]
             ]
           },
@@ -222,9 +207,9 @@
         "zoom-wc": {
           "blockId": null,
           "x": 300,
-          "y": 300,
-          "width": 200,
-          "height": 90,
+          "y": 120,
+          "width": 160,
+          "height": 80,
           "minimized": false,
           "text": "workspace comment for the zoom matrix"
         }

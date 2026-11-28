@@ -98,7 +98,7 @@
         },
         "pen-change": {
           "opcode": "pen_changePenColorParamBy",
-          "next": "touch-color",
+          "next": "if-colour",
           "parent": "pen-param",
           "inputs": {
             "COLOR_PARAM": [
@@ -130,51 +130,10 @@
           "shadow": true,
           "topLevel": false
         },
-        "touch-color": {
-          "opcode": "sensing_touchingcolor",
-          "next": "color-touching",
-          "parent": "pen-change",
-          "inputs": {
-            "COLOR": [
-              1,
-              [
-                9,
-                "#0000ff"
-              ]
-            ]
-          },
-          "fields": {},
-          "shadow": false,
-          "topLevel": false
-        },
-        "color-touching": {
-          "opcode": "sensing_coloristouchingcolor",
-          "next": "if-colour",
-          "parent": "touch-color",
-          "inputs": {
-            "COLOR": [
-              1,
-              [
-                9,
-                "#00ff00"
-              ]
-            ],
-            "COLOR2": [
-              1,
-              [
-                9,
-                "#123456"
-              ]
-            ]
-          },
-          "fields": {},
-          "shadow": false,
-          "topLevel": false
-        },
         "if-colour": {
           "opcode": "control_if",
           "next": "if-colour2",
-          "parent": "color-touching",
+          "parent": "pen-change",
           "inputs": {
             "CONDITION": [
               2,

@@ -298,7 +298,7 @@
           "shadow": true,
           "topLevel": false
         },
-        "flag3": {
+        "flag2": {
           "opcode": "event_whenflagclicked",
           "next": "drag",
           "parent": null,
@@ -306,13 +306,13 @@
           "fields": {},
           "shadow": false,
           "topLevel": true,
-          "x": 48,
-          "y": 520
+          "x": 300,
+          "y": 48
         },
         "drag": {
           "opcode": "sensing_setdragmode",
-          "next": "current",
-          "parent": "flag3",
+          "next": "say-of",
+          "parent": "flag2",
           "inputs": {},
           "fields": {
             "DRAG_MODE": [
@@ -322,23 +322,28 @@
           "shadow": false,
           "topLevel": false
         },
-        "current": {
-          "opcode": "sensing_current",
-          "next": "of",
+        "say-of": {
+          "opcode": "looks_say",
+          "next": "broadcast",
           "parent": "drag",
-          "inputs": {},
-          "fields": {
-            "CURRENTMENU": [
-              "YEAR"
+          "inputs": {
+            "MESSAGE": [
+              3,
+              "of",
+              [
+                10,
+                ""
+              ]
             ]
           },
+          "fields": {},
           "shadow": false,
           "topLevel": false
         },
         "of": {
           "opcode": "sensing_of",
-          "next": "broadcast",
-          "parent": "current",
+          "next": null,
+          "parent": "say-of",
           "inputs": {
             "OBJECT": [
               1,
@@ -369,7 +374,7 @@
         "broadcast": {
           "opcode": "event_broadcast",
           "next": "foreach",
-          "parent": "of",
+          "parent": "say-of",
           "inputs": {
             "BROADCAST_INPUT": [
               1,
@@ -386,7 +391,7 @@
         },
         "foreach": {
           "opcode": "control_for_each",
-          "next": null,
+          "next": "if-key",
           "parent": "broadcast",
           "inputs": {
             "VALUE": [
@@ -449,88 +454,28 @@
           "shadow": false,
           "topLevel": false
         },
-        "flag2": {
-          "opcode": "event_whenflagclicked",
-          "next": "touching",
-          "parent": null,
-          "inputs": {},
-          "fields": {},
-          "shadow": false,
-          "topLevel": true,
-          "x": 360,
-          "y": 48
-        },
-        "touching": {
-          "opcode": "sensing_touchingobject",
-          "next": "distance",
-          "parent": "flag2",
-          "inputs": {
-            "TOUCHINGOBJECTMENU": [
-              1,
-              "touching-menu"
-            ]
-          },
-          "fields": {},
-          "shadow": false,
-          "topLevel": false
-        },
-        "touching-menu": {
-          "opcode": "sensing_touchingobjectmenu",
+        "if-key": {
+          "opcode": "control_if",
           "next": null,
-          "parent": "touching",
-          "inputs": {},
-          "fields": {
-            "TOUCHINGOBJECTMENU": [
-              "_edge_"
-            ]
-          },
-          "shadow": true,
-          "topLevel": false
-        },
-        "distance": {
-          "opcode": "sensing_distanceto",
-          "next": "costumenum",
-          "parent": "touching",
+          "parent": "foreach",
           "inputs": {
-            "DISTANCETOMENU": [
-              1,
-              "distance-menu"
+            "CONDITION": [
+              2,
+              "key"
+            ],
+            "SUBSTACK": [
+              2,
+              "key-say"
             ]
           },
           "fields": {},
-          "shadow": false,
-          "topLevel": false
-        },
-        "distance-menu": {
-          "opcode": "sensing_distancetomenu",
-          "next": null,
-          "parent": "distance",
-          "inputs": {},
-          "fields": {
-            "DISTANCETOMENU": [
-              "_mouse_"
-            ]
-          },
-          "shadow": true,
-          "topLevel": false
-        },
-        "costumenum": {
-          "opcode": "looks_costumenumbername",
-          "next": "key",
-          "parent": "distance",
-          "inputs": {},
-          "fields": {
-            "NUMBER_NAME": [
-              "name"
-            ]
-          },
           "shadow": false,
           "topLevel": false
         },
         "key": {
           "opcode": "sensing_keypressed",
-          "next": "itemof",
-          "parent": "costumenum",
+          "next": null,
+          "parent": "if-key",
           "inputs": {
             "KEY_OPTION": [
               1,
@@ -554,46 +499,101 @@
           "shadow": true,
           "topLevel": false
         },
-        "itemof": {
-          "opcode": "data_itemoflist",
-          "next": "length",
-          "parent": "key",
+        "key-say": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "if-key",
           "inputs": {
-            "INDEX": [
+            "MESSAGE": [
               1,
               [
-                4,
-                "2"
+                10,
+                "key down"
               ]
             ]
           },
-          "fields": {
-            "LIST": [
-              "items",
-              "list-items"
-            ]
-          },
+          "fields": {},
           "shadow": false,
           "topLevel": false
         },
-        "length": {
-          "opcode": "data_lengthoflist",
-          "next": "contains",
-          "parent": "itemof",
+        "flag3": {
+          "opcode": "event_whenflagclicked",
+          "next": "if-touch",
+          "parent": null,
           "inputs": {},
-          "fields": {
-            "LIST": [
-              "items",
-              "list-items"
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 520
+        },
+        "if-touch": {
+          "opcode": "control_if",
+          "next": null,
+          "parent": "flag3",
+          "inputs": {
+            "CONDITION": [
+              2,
+              "touch"
+            ],
+            "SUBSTACK": [
+              2,
+              "touch-say"
             ]
           },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "touch": {
+          "opcode": "sensing_touchingobject",
+          "next": null,
+          "parent": "if-touch",
+          "inputs": {
+            "TOUCHINGOBJECTMENU": [
+              1,
+              "touching-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "touching-menu": {
+          "opcode": "sensing_touchingobjectmenu",
+          "next": null,
+          "parent": "touch",
+          "inputs": {},
+          "fields": {
+            "TOUCHINGOBJECTMENU": [
+              "_edge_"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "touch-say": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "if-touch",
+          "inputs": {
+            "MESSAGE": [
+              3,
+              "contains",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
           "shadow": false,
           "topLevel": false
         },
         "contains": {
           "opcode": "data_listcontainsitem",
-          "next": "say",
-          "parent": "length",
+          "next": null,
+          "parent": "touch-say",
           "inputs": {
             "ITEM": [
               1,
@@ -612,34 +612,75 @@
           "shadow": false,
           "topLevel": false
         },
-        "say": {
-          "opcode": "looks_say",
+        "current": {
+          "opcode": "sensing_current",
           "next": null,
-          "parent": "contains",
+          "parent": null,
+          "inputs": {},
+          "fields": {
+            "CURRENTMENU": [
+              "YEAR"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 700
+        },
+        "distance": {
+          "opcode": "sensing_distanceto",
+          "next": null,
+          "parent": null,
           "inputs": {
-            "MESSAGE": [
-              3,
-              "itemof-rep",
-              [
-                10,
-                ""
-              ]
+            "DISTANCETOMENU": [
+              1,
+              "distance-menu"
             ]
           },
           "fields": {},
           "shadow": false,
+          "topLevel": true,
+          "x": 150,
+          "y": 700
+        },
+        "distance-menu": {
+          "opcode": "sensing_distancetomenu",
+          "next": null,
+          "parent": "distance",
+          "inputs": {},
+          "fields": {
+            "DISTANCETOMENU": [
+              "_mouse_"
+            ]
+          },
+          "shadow": true,
           "topLevel": false
         },
-        "itemof-rep": {
+        "costumenum": {
+          "opcode": "looks_costumenumbername",
+          "next": null,
+          "parent": null,
+          "inputs": {},
+          "fields": {
+            "NUMBER_NAME": [
+              "name"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 300,
+          "y": 700
+        },
+        "itemof": {
           "opcode": "data_itemoflist",
           "next": null,
-          "parent": "say",
+          "parent": null,
           "inputs": {
             "INDEX": [
               1,
               [
                 4,
-                "1"
+                "2"
               ]
             ]
           },
@@ -650,7 +691,25 @@
             ]
           },
           "shadow": false,
-          "topLevel": false
+          "topLevel": true,
+          "x": 450,
+          "y": 700
+        },
+        "length": {
+          "opcode": "data_lengthoflist",
+          "next": null,
+          "parent": null,
+          "inputs": {},
+          "fields": {
+            "LIST": [
+              "items",
+              "list-items"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 760
         }
       },
       "comments": {},
