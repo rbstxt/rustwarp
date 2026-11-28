@@ -4,8 +4,8 @@
 //! - `reference/scratch-gui/src/playground/render-interface.jsx` … ページ全体の構成
 //!   （`isHomepage = isPlayerOnly && !isFullScreen` のときだけ `ProjectInput` /
 //!   `CloudVariableBadge` / `Description` / `FeaturedProjects` / `Footer` を出す）。
-//! - `reference/scratch-gui/src/playground/interface.css` … `p` / `h3` / `.section` /
-//!   `.footer*` の寸法と余白。
+//! - `reference/scratch-gui/src/playground/interface.css` … `p` / `h3` / `.section` の
+//!   寸法と余白（`.footer*` は `crate::homepage` が持つ）。
 //! - `reference/scratch-gui/src/components/tw-description/{description.jsx,description.css}`
 //!   … Instructions / Notes and Credits と `@user` `#tag` `https?://` のリンク化。
 //! - `reference/scratch-gui/src/components/tw-project-input/{project-input.jsx,project-input.css}`
@@ -32,19 +32,6 @@ use rw_theme::{
 
 /// `.section { margin: 8px 0 8px 0 }`（scratch-gui playground/interface.css:61-63）。
 const SECTION_MARGIN: f32 = 8.0;
-
-/// `.footer { padding: 10px 0; margin-top: 10px; border-top: 2px solid $ui-black-transparent }`
-/// （scratch-gui playground/interface.css:65-69）。
-const FOOTER_PAD_Y: f32 = 10.0;
-const FOOTER_MARGIN_TOP: f32 = 10.0;
-const FOOTER_BORDER: f32 = 2.0;
-/// `.footer-content { max-width: 600px; margin: auto }`（interface.css:71-74）。
-const FOOTER_CONTENT_MAX_W: f32 = 600.0;
-/// `.footer-text { text-align: center; margin: 5px 0 10px 0 }`（interface.css:75-78）。
-const FOOTER_TEXT_MARGIN_TOP: f32 = 5.0;
-const FOOTER_TEXT_MARGIN_BOTTOM: f32 = 10.0;
-/// `.footer-section { width: 200px; margin-bottom: 10px }`（interface.css:85-91）。
-const FOOTER_SECTION_WIDTH: f32 = 200.0;
 
 /// スタジオ ID。`render-interface.jsx:295` の `<FeaturedProjects studio="27205657" />`。
 pub const FEATURED_STUDIO_ID: &str = "27205657";
@@ -338,27 +325,34 @@ pub fn probe_json() -> String {
     PAGE_PROBE.with(|slot| slot.borrow().to_json())
 }
 
-/// `{isHomepage && <Footer />}`（render-interface.jsx:302）— `.center` の外側、
-/// `.container` 幅いっぱいのフッター。`render-interface.jsx:210-302` の構造より、
-/// `.center`（stage 幅）ではなくページ幅に置く。
+/// `.center` の外側のフッター上端を Playwright に知らせる。
 ///
-/// `.footer { padding: 10px 0; margin-top: 10px; border-top: 2px solid
-/// $ui-black-transparent }`（interface.css:65-69）。
-pub fn footer_bar(ui: &mut Ui, theme: &Theme, x: f32, width: f32, y: f32) -> f32 {
-    let mut y = y + FOOTER_MARGIN_TOP;
+/// `{isHomepage && <Footer />}`（render-interface.jsx:302）の描画は
+/// `crate::homepage::footer` が持つ（`.center` ではなくページ幅に置く）。
+pub(crate) fn probe_footer_top(y: f32) {
     probe(|p| p.footer_top = Some(y));
-    ui.painter().rect_filled(
-        Rect::from_min_size(pos2(x, y), vec2(width, FOOTER_BORDER)),
-        0.0,
-        theme.ui_black_transparent,
-    );
-    y += FOOTER_BORDER + FOOTER_PAD_Y;
-    footer_content(ui, theme, x, width, y)
 }
 
 // ============================================================================
 // tw-project-input — components/tw-project-input/project-input.{jsx,css}
 // ============================================================================
+
+/// プロジェクト URL 入力欄の egui Id。ホームページ層（`crate::homepage`）が
+/// 既定プロジェクトの読み込み時にフォーカスするため、ここで 1 か所に持つ。
+pub(crate) fn project_input_id() -> egui::Id {
+    egui::Id::unique("tw_player_project_input")
+}
+
+/// `<input>` の値。`${PROJECT_BASE}${projectId}` で、既定プロジェクト `'0'` は
+/// 空文字（project-input.jsx:93-95）。
+pub(crate) fn project_input_text(state: &AppState) -> String {
+    let suffix = state
+        .project_id
+        .as_deref()
+        .filter(|id| !id.is_empty() && *id != "0")
+        .unwrap_or("");
+    format!("https://scratch.mit.edu/projects/{suffix}")
+}
 
 /// `ProjectInput` の入力欄。
 ///
@@ -379,8 +373,12 @@ pub fn project_input(
     y: f32,
     col_w: f32,
 ) -> f32 {
-    let rect = Rect::from_min_size(pos2(col_x, y), vec2(col_w, 34.0));
-    let input_id = egui::Id::unique("tw_player_project_input");
+    // `.section` 自体は 482px（stage 幅 + 2px）だが、`<input>` は UA の
+    // `padding: 1px 2px` を持つ content-box なので border-box は +4px 広い。
+    // 実測: section 482px / input 486×34（`.input { width: 100% }`、project-input.css:3-9）。
+    let outer = Rect::from_min_size(pos2(col_x, y), vec2(col_w, 34.0));
+    let rect = Rect::from_min_size(pos2(col_x, y), vec2(col_w + 4.0, 34.0));
+    let input_id = project_input_id();
     // `.input { font-size: 23px; line-height: 32px }`（project-input.css:6-8）
     let input_style = TextStyle::gui(23.0).line_height(32.0);
 
@@ -388,29 +386,33 @@ pub fn project_input(
     let focus_orig_key = input_id.with("focus_orig");
     let dirty_key = input_id.with("dirty");
     let pending_select_key = input_id.with("pending_select_all");
-    let display_for_id = |pid: &Option<String>| {
-        let suffix = pid
-            .as_deref()
-            .filter(|id| !id.is_empty() && *id != "0")
-            .unwrap_or("");
-        format!("https://scratch.mit.edu/projects/{suffix}")
-    };
     let last_id = ui.ctx().data(|d| d.get_temp::<Option<String>>(last_id_key));
     let mut text_val = if last_id.as_ref() != Some(&state.project_id) {
         ui.ctx()
             .data_mut(|d| d.insert_temp(last_id_key, state.project_id.clone()));
-        display_for_id(&state.project_id)
+        // `componentDidUpdate`: 既定プロジェクト以外になったら `this.input.blur()`（相手は
+        // ページ遷移なので、RustWarp でもフォーカス枠と tooltip を消す）。
+        let is_default_project = state
+            .project_id
+            .as_deref()
+            .is_none_or(|id| id.is_empty() || id == "0");
+        if !is_default_project {
+            ui.memory_mut(|m| m.surrender_focus(input_id));
+        }
+        project_input_text(state)
     } else {
         ui.ctx()
             .data(|d| d.get_temp::<String>(input_id))
-            .unwrap_or_else(|| display_for_id(&state.project_id))
+            .unwrap_or_else(|| project_input_text(state))
     };
     let focused_before = ui.memory(|m| m.has_focus(input_id));
     if focused_before {
+        // Chrome の `outline: -webkit-focus-ring-color auto` は 2px、色は
+        // `rgb(0, 95, 204)`（実測: 左 604-605 / 右 1090-1091 / 上 469-470）。
         ui.painter().rect_stroke(
             rect,
             4,
-            Stroke::new(1.0, Color32::from_rgb(0, 95, 204)),
+            Stroke::new(2.0, Color32::from_rgb(0, 95, 204)),
             StrokeKind::Outside,
         );
     } else {
@@ -427,11 +429,12 @@ pub fn project_input(
                 .data_mut(|d| d.insert_temp(pending_select_key, true));
         }
     }
-    // `.input { opacity: 0.5 }` / `.input:focus { opacity: 1 }`（project-input.css:9,12-14）
+    // `.input { opacity: 0.5 }` / `.input:focus { opacity: 1 }`（project-input.css:9,12-14）。
+    // 色は `.container` から継承した `$page-foreground`（実測: light #000 / dark #fff）。
     let text_color = if focused_before {
-        theme.text_primary
+        theme.page_foreground
     } else {
-        theme.text_primary.gamma_multiply(0.5)
+        theme.page_foreground.gamma_multiply(0.5)
     };
     let resp = ui.add(
         rw_theme::TextInput::unframed(
@@ -491,6 +494,11 @@ pub fn project_input(
             d.insert_temp(dirty_key, false);
             d.insert_temp(focus_orig_key, text_val.clone());
         });
+        // `handleKeyDown` → `this.input.blur()`（project-input.jsx:72-77）。
+        // ページ遷移しない RustWarp でも、読み込み後はフォーカス枠と tooltip を消す。
+        if pressed_enter {
+            ui.memory_mut(|m| m.surrender_focus(input_id));
+        }
         let trimmed = text_val.trim();
         if let Some(id) = extract_scratch_id(trimmed) {
             if state.project_id.as_deref() != Some(id.as_str()) {
@@ -520,7 +528,7 @@ pub fn project_input(
         tooltip(
             ui,
             theme,
-            rect,
+            outer,
             &rw_i18n::t(
                 "tw.input.tooltip",
                 "Copy and paste a Scratch project link here!",
@@ -528,44 +536,57 @@ pub fn project_input(
         );
     }
 
-    probe(|p| p.project_input = Some(rect_array(rect)));
+    probe(|p| p.project_input = Some(rect_array(outer)));
     rect.bottom()
 }
 
 /// `ReactTooltip` の吹き出し（`project-input.css:18-37`）。
+///
+/// react-tooltip の既定: `font-size: 13px`、`font-weight: 400`、
+/// `line-height: normal`、`padding: 8px 21px`、`border: 1px`、`border-radius: 3px`。
+/// 実測（Chromium 159 / Helvetica Neue）: box 295.15×34（テキスト 251.15 + padding 42 +
+/// border 2）、矢印は 16px 幅・6px 高さで box 下端 y=457 から 462 まで。
 fn tooltip(ui: &Ui, theme: &Theme, anchor: Rect, label: &str) {
-    let style = TextStyle::gui(13.0).bold().line_height(15.0);
-    let size = text::measure(ui.ctx(), label, style) + vec2(32.0, 18.0);
-    let rect = Rect::from_center_size(
-        pos2(anchor.center().x, anchor.top() - 12.0 - size.y / 2.0),
+    let style = TextStyle::gui(13.0);
+    let text_size = text::measure(ui.ctx(), label, style);
+    let size = vec2(text_size.x + 42.0 + 2.0, text_size.y + 16.0 + 2.0);
+    // box 下端は入力欄の上端 - 13px（実測 457 / input 470）。
+    let rect = Rect::from_min_size(
+        pos2(anchor.center().x - size.x / 2.0, anchor.top() - 13.0 - size.y),
         size,
     );
+    // `.section` はステージ下のスクロール領域の中にあり、tooltip は入力欄の上
+    // （ステージの下端に重なる位置）へ出る。ReactTooltip は `z-index: $z-index-menu-bar`
+    // でスクロール領域に切り取られないので、ここでも同じレイヤーの画面全体 clip で描く
+    // （project-input.css:22-27）。`Painter::with_clip_rect` は clip を狭めるだけなので
+    // `layer_painter` を使う。
+    let painter = ui.ctx().layer_painter(ui.layer_id());
     let fill = theme.extensions_primary;
     // `box-shadow: 0 0 .5rem $shadow`（project-input.css:25）
-    ui.painter().add(
+    painter.add(
         rw_theme::shadows::FEATURED_PROJECT
             .egui(theme.shadow)
             .as_shape(rect, 3),
     );
-    ui.painter().rect_filled(rect, 3, fill);
-    ui.painter().rect_stroke(
+    painter.rect_filled(rect, 3, fill);
+    painter.rect_stroke(
         rect,
         3,
         Stroke::new(1.0, theme.ui_black_transparent),
         StrokeKind::Inside,
     );
     // `.tooltip:after { border-top-color: $extensions-primary }`（project-input.css:33-35）
-    ui.painter().add(egui::Shape::convex_polygon(
+    painter.add(egui::Shape::convex_polygon(
         vec![
-            rect.center_bottom() - vec2(6.0, 1.0),
-            rect.center_bottom() + vec2(6.0, -1.0),
+            rect.center_bottom() - vec2(8.0, 0.0),
+            rect.center_bottom() + vec2(8.0, 0.0),
             rect.center_bottom() + vec2(0.0, 6.0),
         ],
         fill,
         Stroke::NONE,
     ));
     text::paint_aligned(
-        ui.painter(),
+        &painter,
         rect.center(),
         Align2::CENTER_CENTER,
         label,
@@ -1258,13 +1279,29 @@ fn description(
 // FeaturedProjects + StudioView — components/tw-featured-projects/*, tw-studioview/*
 // ============================================================================
 
-/// `FeaturedProjects` + `StudioView`（スタジオ `27205657`）。
-///
+/// `FeaturedProjects` + `StudioView`（スタジオ `27205657`）— 寸法の出典:
 /// `featured-projects.css:33-42` の `.projects { height: 155px }` /
 /// `.projects.opened { height: 310px }`、`studioview.css:65-72` の
 /// `.studioview-project { width: 144px; padding: 3px; margin-bottom: 1px; margin-right: 1px }`、
 /// `.studioview-thumbnail { width: 144px; height: 108px }`、`.studioview-title { height: 20px;
-/// margin-top: 2px }`、`.studioview-author { height: 18px }` をそのまま使う。
+/// margin-top: 2px }`、`.studioview-author { height: 18px }`。
+///
+/// 既定プロジェクト（ホームページ）で featured 一覧を開いた状態にする。
+///
+/// `FeaturedProjects.componentDidUpdate`: `projectId === '0' && prevProjectId === null`
+/// のとき `opened: true` にする（featured-projects.jsx:28-36）。RustWarp では
+/// `project_id` が `None` のときがホームページなので、`crate::homepage` が
+/// 描画前にこのフラグを立てる。
+pub(crate) fn open_featured_projects(ui: &Ui) {
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(featured_opened_key(), true));
+}
+
+fn featured_opened_key() -> egui::Id {
+    egui::Id::unique("tw_featured_projects_opened")
+}
+
+/// `FeaturedProjects` の本体（上記コメントの寸法で描く）。
 fn featured_projects(
     ui: &mut Ui,
     state: &AppState,
@@ -1290,7 +1327,7 @@ fn featured_projects(
 
     // `FeaturedProjects.componentDidUpdate`: `projectId === '0'` になった瞬間に開く
     // （featured-projects.jsx:28-36）。
-    let open_key = egui::Id::unique("tw_featured_projects_opened");
+    let open_key = featured_opened_key();
     let req_key = egui::Id::unique("tw_featured_projects_requested");
     let mut opened = ui.ctx().data(|d| d.get_temp::<bool>(open_key)).unwrap_or(false);
     let mut requested = ui.ctx().data(|d| d.get_temp::<bool>(req_key)).unwrap_or(false);
@@ -1341,7 +1378,8 @@ fn featured_projects(
             .on_hover_cursor(CursorIcon::PointingHand);
         let opener_label = rw_i18n::t("tw.viewFeaturedProjects", "Click to view featured projects.");
         let opener_style = TextStyle::gui(16.0);
-        let opener_size = text::measure(ui.ctx(), &opener_label, opener_style) + vec2(12.0, 10.0);
+        // `.opener-content { padding: 4px; border: 1px }`（featured-projects.css:24-30）
+        let opener_size = text::measure(ui.ctx(), &opener_label, opener_style) + vec2(10.0, 10.0);
         let opener_rect = Rect::from_center_size(box_rect.center(), opener_size);
         // `.opener-content { background-color: $ui-modal-background; padding: 4px;
         // border: 1px solid $ui-black-transparent; box-shadow: 0 0 8px 0 $shadow }`
@@ -1373,7 +1411,8 @@ fn featured_projects(
             Align2::CENTER_CENTER,
             &opener_label,
             opener_style,
-            theme.text_primary,
+            // `.opener-content` は色を継承する（`$page-foreground`）。
+            theme.page_foreground,
         );
         if opener_resp.clicked() {
             opened = true;
@@ -1400,6 +1439,14 @@ fn featured_projects(
                 let top = ui.cursor().top();
                 let left = ui.cursor().left();
                 if state.featured_projects.is_empty() {
+                    // `StudioView.addPlaceholders()`（studioview.js:205-212）: 9 枚の
+                    // `.studioview-placeholder`。310px の枠に見える行だけ描く。
+                    // `.studioview-placeholder .studioview-thumbnail,
+                    //  .studioview-placeholder .studioview-title,
+                    //  .studioview-placeholder .studioview-author
+                    //  { background-color: currentColor; opacity: 0.1 }`
+                    // （studioview.css:128-135）。title は 20px・radius 2px 2px 2px 0、
+                    // author は 18px・radius 0 0 2px 2px・幅 50%（同 137-148）。
                     let placeholder_fill = theme.page_foreground.gamma_multiply(0.1);
                     let rows = 2;
                     for r in 0..rows {
@@ -1409,6 +1456,22 @@ fn featured_projects(
                             ui.painter().rect_filled(
                                 Rect::from_min_size(pos2(cx, cy), vec2(CARD_W, THUMB_H)),
                                 0.0,
+                                placeholder_fill,
+                            );
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(
+                                    pos2(cx, cy + THUMB_H + TITLE_GAP),
+                                    vec2(CARD_W, TITLE_H),
+                                ),
+                                2.0,
+                                placeholder_fill,
+                            );
+                            ui.painter().rect_filled(
+                                Rect::from_min_size(
+                                    pos2(cx, cy + THUMB_H + TITLE_GAP + TITLE_H),
+                                    vec2(CARD_W * 0.5, AUTHOR_H),
+                                ),
+                                2.0,
                                 placeholder_fill,
                             );
                         }
@@ -1442,13 +1505,17 @@ fn featured_projects(
     });
 
     // `<div className={styles.footer}><a href="...studios/<id>/">View studio on Scratch.</a></div>`
-    // （featured-projects.jsx:73-85、`.container { margin-bottom: 8px }` = featured-projects.css:3-5）
+    // （featured-projects.jsx:73-85）。`.footer` に独自スタイルは無いので `a` の
+    // 既定（16px 通常、`text-decoration: underline`）のまま。実測 rect 169.2×18.5、
+    // リスト（310px）の直下 y=902 から始まり、`.container { margin-bottom: 8px }`
+    // （featured-projects.css:3-5）を含めた下端が 921px。
     let footer_label = rw_i18n::t("tw.featuredProjectsStudio", "View studio on Scratch.");
-    let footer_style = TextStyle::gui(16.0).line_height(24.0);
-    let footer_w = text::measure(ui.ctx(), &footer_label, footer_style).x;
+    let footer_style = TextStyle::gui(16.0);
+    let footer_layout = text::layout(ui.ctx(), &footer_label, footer_style, Overflow::Visible);
+    let footer_size = footer_layout.size;
     let footer_rect = Rect::from_min_size(
-        pos2(col_x, box_rect.bottom() + 4.0),
-        vec2(footer_w.min(col_w), 24.0),
+        pos2(col_x, box_rect.bottom()),
+        vec2(footer_size.x.min(col_w), footer_size.y),
     );
     let footer_resp = ui
         .interact(
@@ -1457,23 +1524,22 @@ fn featured_projects(
             Sense::click(),
         )
         .on_hover_cursor(CursorIcon::PointingHand);
-    text::paint_aligned(
+    text::paint_baseline(
         ui.painter(),
-        pos2(footer_rect.left(), footer_rect.center().y),
-        Align2::LEFT_CENTER,
+        pos2(footer_rect.left(), footer_rect.top() + footer_layout.baseline),
         &footer_label,
         footer_style,
         theme.link_color,
     );
-    if footer_resp.hovered() {
-        ui.painter().line_segment(
-            [
-                pos2(footer_rect.left(), footer_rect.bottom() - 2.0),
-                pos2(footer_rect.right(), footer_rect.bottom() - 2.0),
-            ],
-            Stroke::new(1.0, theme.link_color),
-        );
-    }
+    // 常時下線（`a` の既定）。Chromium の実測では baseline の 1.5px 下、太さ 1.5px。
+    let underline_y = (footer_rect.top() + footer_layout.baseline + 1.5).round();
+    ui.painter().line_segment(
+        [
+            pos2(footer_rect.left(), underline_y),
+            pos2(footer_rect.right(), underline_y),
+        ],
+        Stroke::new(1.5, theme.link_color),
+    );
     if footer_resp.clicked() {
         let url = scratch_studio_url(FEATURED_STUDIO_ID);
         probe(|p| p.clicks.push(url.clone()));
@@ -1484,6 +1550,19 @@ fn featured_projects(
     // `.container { margin-bottom: 8px }`（featured-projects.css:3-5）は
     // `.footer { margin-top: 10px }`（interface.css:65-69）と相殺され、間隔は 10px。
     footer_rect.bottom()
+}
+
+/// `StudioView.THUMBNAIL_SRC`（studioview.js:305）は
+/// `https://trampoline.turbowarp.org/thumbnails/$id?width=144&height=108`。
+/// `web/projects.js` はサイズ指定なしの URL を作るので、ここで合わせる
+/// （サーバー側で 144×108 に縮小された同じ画像になる）。
+fn featured_thumbnail_src(url: &str) -> String {
+    const HOST: &str = "https://trampoline.turbowarp.org/thumbnails/";
+    if url.starts_with(HOST) && !url.contains('?') {
+        format!("{url}?width=144&height=108")
+    } else {
+        url.to_owned()
+    }
 }
 
 /// 1 枚の `.studioview-project`。
@@ -1537,26 +1616,28 @@ fn paint_project_card(
     ui.painter()
         .rect_filled(thumb_rect, 0.0, theme.page_foreground.gamma_multiply(0.1));
     if !proj.thumbnail.is_empty() {
-        egui::Image::new(proj.thumbnail.clone()).paint_at(ui, thumb_rect);
+        egui::Image::new(featured_thumbnail_src(&proj.thumbnail)).paint_at(ui, thumb_rect);
     }
 
     // `.studioview-title { height: 20px; margin-top: 2px; font-size: 0.8em; font-weight: bold }`
-    // 0.8em は親の 16px 基準 → 12.8px（studioview.css:96-99,111-114）。
-    let title_style = TextStyle::gui(12.8).bold().line_height(20.0);
-    let title_layout = text::layout(
-        ui.ctx(),
-        &proj.title,
-        title_style,
-        Overflow::Ellipsis(CARD_W),
-    );
-    title_layout.paint(
+    // 0.8em は親の 16px 基準 → 12.8px（studioview.css:96-99,111-114）。`line-height` は
+    // `normal` のまま（`height: 20px` は行ボックスではなく div の高さ）。Chromium の
+    // 行ボックスは content の先頭に置かれ、baseline は ascent の位置になる。
+    let title_style = TextStyle::gui(12.8).bold();
+    let title_layout = text::layout(ui.ctx(), &proj.title, title_style, Overflow::Ellipsis(CARD_W));
+    text::paint_baseline(
         ui.painter(),
-        pos2(thumb_rect.left(), thumb_rect.bottom() + TITLE_GAP),
+        pos2(
+            thumb_rect.left(),
+            thumb_rect.bottom() + TITLE_GAP + title_layout.baseline,
+        ),
+        &title_layout.lines[0].text,
+        title_style,
         theme.page_foreground,
     );
 
     // `.studioview-author { height: 18px; font-size: 0.75em }` → 12px。
-    let author_style = TextStyle::gui(12.0).line_height(18.0);
+    let author_style = TextStyle::gui(12.0);
     let author_label = rw_i18n::t_args(
         "tw.studioview.authorAttribution",
         "by {author}",
@@ -1568,9 +1649,14 @@ fn paint_project_card(
         author_style,
         Overflow::Ellipsis(CARD_W),
     );
-    author_layout.paint(
+    text::paint_baseline(
         ui.painter(),
-        pos2(thumb_rect.left(), thumb_rect.bottom() + TITLE_GAP + 20.0),
+        pos2(
+            thumb_rect.left(),
+            thumb_rect.bottom() + TITLE_GAP + 20.0 + author_layout.baseline,
+        ),
+        &author_layout.lines[0].text,
+        author_style,
         theme.page_foreground,
     );
 
@@ -1582,220 +1668,6 @@ fn paint_project_card(
             id: proj.id.clone(),
         });
     }
-}
-
-// ============================================================================
-// Footer — playground/render-interface.jsx:91-180 + interface.css:65-92
-// ============================================================================
-
-/// `<footer className={styles.footer}>`。
-///
-/// `.footer { padding: 10px 0; margin-top: 10px; border-top: 2px solid
-/// $ui-black-transparent }`（interface.css:65-69）、
-/// `.footer-content { max-width: 600px; margin: auto }`（71-74）、
-/// `.footer-text { text-align: center; margin: 5px 0 10px 0 }`（75-78）、
-/// `.footer-columns { display: flex; justify-content: center; flex-wrap: wrap }`（79-84）、
-/// `.footer-section { display: flex; flex-direction: column; width: 200px;
-/// margin-bottom: 10px }`（85-91）、`> * { margin-bottom: 10px }`（92-94）、
-/// `.footer a { font-weight: bold; text-decoration: none }`（70-73）。
-fn footer_content(ui: &mut Ui, theme: &Theme, col_x: f32, col_w: f32, y: f32) -> f32 {
-    let content_w = col_w.min(FOOTER_CONTENT_MAX_W);
-    let content_x = col_x + ((col_w - content_w) / 2.0).floor();
-    let mut y = y;
-
-    let muted = theme.page_foreground.gamma_multiply(0.75);
-    let link_color = theme.link_color;
-    // 継承フォントは 16px（`.tooltip` を除きページ全体で `1rem`）、
-    // `.footer-text` は block なので行送りは 1.5em = 24px。
-    let body_style = TextStyle::gui(16.0).line_height(24.0);
-
-    let disclaimer = rw_i18n::t_args(
-        "tw.footer.disclaimer",
-        "{APP_NAME} is not affiliated with Scratch, the Scratch Team, or the Scratch Foundation.",
-        &[("APP_NAME", "RustWarp")],
-    );
-    y += FOOTER_TEXT_MARGIN_TOP;
-    y += centered_text(ui, &disclaimer, content_x, y, content_w, body_style, muted);
-    y += FOOTER_TEXT_MARGIN_BOTTOM;
-
-    // `{scratchDotOrg}` は `https://scratch.org/` へのリンク（render-interface.jsx:106-129）。
-    let scratch_link = "https://scratch.org/";
-    let scratch_template = rw_i18n::t_args(
-        "tw.footer.scratchDisclaimer",
-        "Scratch is a project of the Scratch Foundation. It is available for free at {scratchDotOrg}.",
-        &[("scratchDotOrg", scratch_link)],
-    );
-    y += FOOTER_TEXT_MARGIN_TOP;
-    y += footer_text_with_link(
-        ui,
-        &scratch_template,
-        scratch_link,
-        content_x,
-        y,
-        content_w,
-        body_style,
-        muted,
-        link_color,
-    );
-    y += FOOTER_TEXT_MARGIN_BOTTOM;
-
-    let columns: [Vec<(String, &'static str)>; 3] = [
-        vec![(
-            rw_i18n::t("tw.footer.credits", "Credits"),
-            "https://turbowarp.org/credits.html",
-        )],
-        vec![
-            // `{/* Do not translate */}`（render-interface.jsx:135-140）
-            ("TurboWarp Desktop".to_owned(), "https://desktop.turbowarp.org/"),
-            ("TurboWarp Packager".to_owned(), "https://packager.turbowarp.org/"),
-            (
-                rw_i18n::t("tw.footer.embed", "Embedding"),
-                "https://docs.turbowarp.org/embedding",
-            ),
-            (
-                rw_i18n::t("tw.footer.parameters", "URL Parameters"),
-                "https://docs.turbowarp.org/url-parameters",
-            ),
-            (
-                rw_i18n::t("tw.footer.documentation", "Documentation"),
-                "https://docs.turbowarp.org/",
-            ),
-        ],
-        vec![
-            (
-                rw_i18n::t("tw.feedback", "Feedback & Bugs"),
-                "https://github.com/rbstxt/rustwarp/issues",
-            ),
-            (
-                rw_i18n::t("tw.code", "Source Code"),
-                "https://github.com/rbstxt/rustwarp",
-            ),
-            (
-                rw_i18n::t("tw.privacy", "Privacy Policy"),
-                "https://turbowarp.org/privacy.html",
-            ),
-        ],
-    ];
-
-    let total_w = FOOTER_SECTION_WIDTH * columns.len() as f32;
-    let start_x = content_x + ((content_w - total_w) / 2.0).floor();
-    let mut max_col_y = y;
-    for (ci, items) in columns.iter().enumerate() {
-        let cx = start_x + ci as f32 * FOOTER_SECTION_WIDTH;
-        let mut cy = y;
-        for (li, (label, url)) in items.iter().enumerate() {
-            let width = text::measure(ui.ctx(), label, body_style).x.min(FOOTER_SECTION_WIDTH);
-            let rect = Rect::from_min_size(pos2(cx, cy), vec2(width, 24.0));
-            let resp = ui
-                .interact(
-                    rect,
-                    ui.scope_id().with(("tw_footer_link", ci, li)),
-                    Sense::click(),
-                )
-                .on_hover_cursor(CursorIcon::PointingHand);
-            // `.footer a { font-weight: bold; text-decoration: none }`（interface.css:70-73）
-            text::paint_aligned(
-                ui.painter(),
-                pos2(rect.left(), rect.center().y),
-                Align2::LEFT_CENTER,
-                label,
-                body_style.bold(),
-                link_color,
-            );
-            if resp.hovered() {
-                ui.painter().line_segment(
-                    [
-                        pos2(rect.left(), rect.bottom() - 2.0),
-                        pos2(rect.right(), rect.bottom() - 2.0),
-                    ],
-                    Stroke::new(1.0, link_color),
-                );
-            }
-            if resp.clicked() {
-                ui.ctx().open_url(egui::OpenUrl::new_tab(*url));
-            }
-            cy += 24.0 + 10.0; // `.footer-section > * { margin-bottom: 10px }`
-        }
-        max_col_y = max_col_y.max(cy + 10.0);
-    }
-
-    max_col_y + FOOTER_PAD_Y
-}
-
-/// `.footer-text { text-align: center }` の 1 段落（リンクなし）。
-fn centered_text(
-    ui: &Ui,
-    label: &str,
-    col_x: f32,
-    y: f32,
-    col_w: f32,
-    style: TextStyle,
-    color: Color32,
-) -> f32 {
-    let layout = text::layout(ui.ctx(), label, style, Overflow::Wrap(col_w));
-    let x = col_x + ((col_w - layout.size.x) / 2.0).floor().max(0.0);
-    layout.paint(ui.painter(), pos2(x, y), color);
-    layout.size.y
-}
-
-/// `.footer-text` のうち 1 か所だけリンクを含む段落（`{scratchDotOrg}`）。
-#[allow(clippy::too_many_arguments)]
-fn footer_text_with_link(
-    ui: &mut Ui,
-    template: &str,
-    url: &str,
-    col_x: f32,
-    y: f32,
-    col_w: f32,
-    style: TextStyle,
-    color: Color32,
-    link_color: Color32,
-) -> f32 {
-    let Some((before, after)) = template.split_once(url) else {
-        return centered_text(ui, template, col_x, y, col_w, style, color);
-    };
-    let link_w = text::measure(ui.ctx(), url, style).x;
-    let before_w = text::measure(ui.ctx(), before, style).x;
-    let after_w = text::measure(ui.ctx(), after, style).x;
-    let total = before_w + link_w + after_w;
-    let mut x = col_x + ((col_w - total) / 2.0).floor().max(0.0);
-    if !before.is_empty() {
-        text::paint_aligned(ui.painter(), pos2(x, y), Align2::LEFT_TOP, before, style, color);
-        x += before_w;
-    }
-    let rect = Rect::from_min_size(pos2(x, y), vec2(link_w, style.size * 1.5));
-    let resp = ui
-        .interact(
-            rect,
-            ui.scope_id().with("tw_footer_scratch_link"),
-            Sense::click(),
-        )
-        .on_hover_cursor(CursorIcon::PointingHand);
-    text::paint_aligned(
-        ui.painter(),
-        pos2(x, y),
-        Align2::LEFT_TOP,
-        url,
-        style.bold(),
-        link_color,
-    );
-    if resp.hovered() {
-        ui.painter().line_segment(
-            [
-                pos2(rect.left(), rect.bottom() - 2.0),
-                pos2(rect.right(), rect.bottom() - 2.0),
-            ],
-            Stroke::new(1.0, link_color),
-        );
-    }
-    if resp.clicked() {
-        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-    }
-    x += link_w;
-    if !after.is_empty() {
-        text::paint_aligned(ui.painter(), pos2(x, y), Align2::LEFT_TOP, after, style, color);
-    }
-    style.size * 1.5
 }
 
 // ============================================================================

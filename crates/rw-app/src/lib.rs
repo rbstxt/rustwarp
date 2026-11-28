@@ -28,6 +28,7 @@ use rw_theme::{
     text::{self, TextStyle},
 };
 
+mod homepage;
 #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
 mod pixel_test;
 mod project_page;
@@ -1759,7 +1760,7 @@ fn show_player(
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         let top_y = ui.cursor().top();
-                        let sections_end = project_page::sections(
+                        let sections_end = homepage::sections(
                             ui,
                             state,
                             rt,
@@ -1770,7 +1771,7 @@ fn show_player(
                         );
                         // `{isHomepage && <Footer />}` は `.center` の外側（render-interface.jsx:302）
                         // なのでページ幅 `viewport.width()` で描く。
-                        let footer_end = project_page::footer_bar(
+                        let footer_end = homepage::footer(
                             ui,
                             theme,
                             viewport.left(),
