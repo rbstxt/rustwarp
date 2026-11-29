@@ -449,13 +449,12 @@ pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool 
         CLOSE_RING_DEFAULT
     };
     let center = pos2(cx, header.center().y.round());
+    // `background-color: $looks-secondary` と `box-shadow: 0 0 0 2px $looks-secondary`
+    // （hover で 4px）は同じ色なので、半径 `14 + ring` の 1 枚の円として描く。
+    // 2 枚に分けるとリングの内側と塗りの外側の AA が重なって 1px の継ぎ目が残る。
+    // scratch-gui components/close-button/close-button.css:18-20,36-38
     ui.painter()
-        .circle_filled(center, size * 0.5, pal.ui_black_transparent);
-    ui.painter().circle_stroke(
-        center,
-        size * 0.5 + ring_width * 0.5,
-        Stroke::new(ring_width, pal.ui_black_transparent),
-    );
+        .circle_filled(center, size * 0.5 + ring_width, pal.ui_black_transparent);
 
     // `components/close-button/icon--close.svg`: viewBox 7.48、縦 `y1=6.48 -> y2=1`、
     // 横 `x1=1 -> x2=6.48`、`stroke-width: 2px`、`stroke-linecap: round`。CSS で 45° 回転し、

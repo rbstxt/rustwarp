@@ -252,6 +252,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
             let content_width = body.width() - BODY_PAD_X * 2.0;
             let scroll_rect = Rect::from_min_size(body.min, vec2(body.width(), max_body_height));
             ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
+                // Chromium はスクロール要素の端を白くフェードさせない。egui 既定の
+                // 20px / 50% のフェードは本文下端の 20px（参考画像では `Danger Zone`
+                // の行）を白く洗い流してしまうので切る。
+                ui.spacing_mut().scroll.fade.strength = 0.0;
                 egui::ScrollArea::vertical()
                     .max_height(max_body_height)
                     // Chromium の overlay スクロールバーはレイアウト幅を取らない
