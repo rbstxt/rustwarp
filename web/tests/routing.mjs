@@ -1321,6 +1321,14 @@ async function main() {
                     titles[pathname] = match?.[1] ?? null;
                     expect(`${pathname} document title`, titles[pathname] === title,
                         `${titles[pathname]} != ${title}`);
+                    if (pathname === '/addons') {
+                        expect('Addon Settings uses its own bundle',
+                            /\/addons-entry\.[0-9a-f]+\.js\b/.test(response.body));
+                        expect('Addon Settings preloads its own Wasm',
+                            /\brw_addons_page_bg\.[0-9a-f]+\.wasm\b/.test(response.body));
+                        expect('Addon Settings skips the editor bundle',
+                            !/\/main\.[0-9a-f]+\.js\b/.test(response.body));
+                    }
                 }
                 // `/<id>/embed` reaches the shell through the SPA fallback, so its title
                 // comes from `web/main.js`; a project page keeps the default title until

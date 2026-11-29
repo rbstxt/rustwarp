@@ -55,29 +55,34 @@ build() {
         profile=release
         CARGO_PROFILE_RELEASE_OPT_LEVEL=s \
             RUSTFLAGS="${RUSTFLAGS:-} -C target-feature=+simd128,+bulk-memory,+nontrapping-fptoint,+sign-ext" \
-            cargo build --locked --target wasm32-unknown-unknown -p rw-app --lib --release $feature_args || return $?
+            cargo build --locked --target wasm32-unknown-unknown -p rw-app --lib --example rw_addons_page --release $feature_args || return $?
     else
         # Keep Cargo's debug dependencies, but remove DWARF from the final app
         # before wasm-bindgen reads it.
         cargo rustc --locked --target wasm32-unknown-unknown -p rw-app --lib $feature_args -- -C strip=debuginfo || return $?
+        cargo rustc --locked --target wasm32-unknown-unknown -p rw-app --example rw_addons_page $feature_args -- -C strip=debuginfo || return $?
     fi
     target_dir=$(cargo metadata --locked --no-deps --format-version 1 |
         node -p 'JSON.parse(require("node:fs").readFileSync(0, "utf8")).target_directory')
-    "$bindgen" --target web --out-dir pkg "$target_dir/wasm32-unknown-unknown/$profile/rw_app.wasm"
-    if [ "$profile" = release ] && [ -n "$wasm_opt" ] && [ -x "$wasm_opt" ]; then
-        "$wasm_opt" -O3 \
-            --enable-simd \
-            --enable-bulk-memory \
-            --enable-nontrapping-float-to-int \
-            --enable-sign-ext \
-            -o pkg/rw_app_bg.wasm.opt pkg/rw_app_bg.wasm
-        mv pkg/rw_app_bg.wasm.opt pkg/rw_app_bg.wasm
-    fi
-    if [ "$profile" = release ]; then
-        gzip -9 -c pkg/rw_app_bg.wasm > pkg/rw_app_bg.wasm.gz
-    else
-        gzip -1 -c pkg/rw_app_bg.wasm > pkg/rw_app_bg.wasm.gz
-    fi
+    for wasm_path in rw_app examples/rw_addons_page; do
+        wasm_name=${wasm_path##*/}
+        "$bindgen" --target web --out-dir pkg "$target_dir/wasm32-unknown-unknown/$profile/$wasm_path.wasm"
+        wasm_file="pkg/${wasm_name}_bg.wasm"
+        if [ "$profile" = release ] && [ -n "$wasm_opt" ] && [ -x "$wasm_opt" ]; then
+            "$wasm_opt" -O3 \
+                --enable-simd \
+                --enable-bulk-memory \
+                --enable-nontrapping-float-to-int \
+                --enable-sign-ext \
+                -o "$wasm_file.opt" "$wasm_file"
+            mv "$wasm_file.opt" "$wasm_file"
+        fi
+        if [ "$profile" = release ]; then
+            gzip -9 -c "$wasm_file" > "$wasm_file.gz"
+        else
+            gzip -1 -c "$wasm_file" > "$wasm_file.gz"
+        fi
+    done
     stage_external_assets
 }
 

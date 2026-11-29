@@ -1,0 +1,101 @@
+name: Addon Settings Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      baseline:
+        description: Optional baseline revision to build and measure alongside the selected branch
+        type: string
+  pull_request:
+    branches: [integration]
+    paths:
+      - ".github/workflows/perf-addons.yml"
+      - "tools/perf/addons.mjs"
+      - "tools/perf/startup-server.mjs"
+      - "crates/rw-addons/**"
+      - "crates/rw-app/src/addons_page.rs"
+      - "crates/rw-app/web/**"
+      - "web/addons-entry.js"
+      - "web/build.sh"
+      - "web/webpack.config.cjs"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-addons-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  benchmark:
+    name: Benchmark Addon Settings
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: "0"
+      BASE_REF: ${{ inputs.baseline || github.event.pull_request.base.sha }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.0
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm
+          save-if: false
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@0.2.130
+      - name: Install Binaryen
+        env:
+          BINARYEN_VERSION: "133"
+        run: |
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            tools/pixeldiff/package-lock.json
+      - name: Build candidate
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - name: Build baseline
+        if: env.BASE_REF != ''
+        run: |
+          baseline=$(git rev-parse --verify --end-of-options "$BASE_REF^{commit}")
+          git worktree add --detach "$RUNNER_TEMP/addon-baseline" "$baseline"
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          cd "$RUNNER_TEMP/addon-baseline/web"
+          npm ci
+          npm run build
+          echo "PERF_BASE_DIST=$PWD/dist" >> "$GITHUB_ENV"
+          echo "Baseline revision: $baseline" >> "$GITHUB_STEP_SUMMARY"
+      - name: Restore Playwright browsers
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-${{ runner.os }}-
+      - name: Install pinned Playwright Chromium
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Measure RustWarp and live TurboWarp
+        run: node tools/perf/addons.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: addon-settings-benchmark
+          path: perf-results/addons/
+          retention-days: 30

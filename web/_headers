@@ -32,6 +32,10 @@
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable
 
+/addons-entry.*.js
+  ! Cache-Control
+  Cache-Control: public, max-age=31536000, immutable
+
 /early-preload.*.js
   ! Cache-Control
   Cache-Control: public, max-age=31536000, immutable

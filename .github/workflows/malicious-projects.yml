@@ -204,17 +204,16 @@ jobs:
           toolchain: ${{ env.RUST_TOOLCHAIN }}
       - uses: Swatinem/rust-cache@v2
         with:
+          # rust-cache prunes `target/<profile>/gn_out/obj/librusty_v8.a`, which v8's build.rs
+          # writes outside Cargo's build/deps dirs. A PR that edits any Cargo.toml changes the
+          # cache key, so it restores a prefix-matched `target` from an older run instead of the
+          # exact one: v8's fingerprint still reads fresh, so build.rs never re-downloads the
+          # archive and the link fails with "could not find native static library `rusty_v8`"
+          # (run 46222632571). Cache the registry only and build against a fresh target, the same
+          # fix paper-minecraft-native.yml uses for its V8 harness.
           shared-key: malicious-native
+          cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main' }}
-      - name: Guard rusty_v8 cached static library
-        run: |
-          # v8's build.rs writes librusty_v8.a outside Cargo's build/deps dirs, which rust-cache
-          # prunes. Rebuild it rather than linking a stale/missing archive.
-          if [ -d target ] && ! find target -name 'librusty_v8.a' -size +0c -print -quit | grep -q .; then
-            echo "librusty_v8.a missing from restored target cache; clearing stale v8 build artifacts"
-            rm -rf target/*/build/v8-* target/*/build/v8.fslock target/*/deps/libv8* target/*/deps/v8* target/*/.fingerprint/v8-* target/*/gn_out
-            cargo clean -p v8
-          fi
       - name: Build the desktop binary
         run: cargo build --release --locked -p rw-app
       - uses: actions/download-artifact@v4

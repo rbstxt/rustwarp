@@ -32,7 +32,7 @@ const KEEP_CACHES = new Set([STATIC_CACHE, SHELL_CACHE, MD5_ASSET_CACHE]);
 const SHELL_MAX_AGE_MS = 60_000;
 const SHELL_WARM_LIMIT = 24;
 
-const HASHED_ASSET_RE = /\/(?:(?:main|early-preload|external-assets|rw_app_bg)\.[0-9a-f]{8,}\.(?:js|css|wasm\.gz|wasm)|[0-9a-f]{16,}\.(?:wasm|png|svg|gif|mp3|wav|woff2?))$/i;
+const HASHED_ASSET_RE = /\/(?:(?:main|addons-entry|early-preload|external-assets|rw_app_bg|rw_addons_page_bg)\.[0-9a-f]{8,}\.(?:js|css|wasm\.gz|wasm)|[0-9a-f]{16,}\.(?:wasm|png|svg|gif|mp3|wav|woff2?))$/i;
 // `SHELL_PATH_RE` also covers the router's page-type routes. Cloudflare Pages
 // answers `/10128407/editor` with `index.html`, so every route is the same app
 // shell and must be cached under its own URL.
