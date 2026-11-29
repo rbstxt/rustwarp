@@ -367,8 +367,19 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
         name,
         "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project"
     ) && !needs_featured;
-    let ready = !ctx.has_pending_images()
-        && (!needs_featured || app.state.featured_projects_loaded)
+    // ホームページの featured サムネイルは 6 枚のネットワーク画像で、`has_pending_images`
+    // が落ち着くまで待つとキャプチャが 9 秒の JS 期限を超えることがある（リトライ時に
+    // 実際に起きた）。フィードが届き、3 フレーム安定していれば撮る。
+    let images_settled = if needs_featured {
+        true
+    } else {
+        !ctx.has_pending_images()
+    };
+    // フィードだけでなく、少なくとも 1 枚のサムネイルが届いたことを確かめる
+    // （撮影側の `settle()` が残りを decode する）。
+    let featured_ready = app.state.featured_projects_loaded
+        && (!app.state.featured_projects.is_empty() || app.state.featured_projects_done);
+    let ready = images_settled && (!needs_featured || featured_ready)
         // A library dialog covers the editor, so `rw-app` skips rendering it (including the paint
         // editor) while it is open: `crates/rw-app/src/lib.rs` `library_covers_editor`. Requiring
         // the paint editor for a costume library capture then waits for something the app
@@ -386,7 +397,7 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
     // 待ち条件が永久に満たされない場合でも、シナリオ 1 つでスイート全体を止めない
     // （`web/tests` 側は 9 秒でタイムアウトする）。十分に描画したら撮る。
     driver.frames_waited = driver.frames_waited.saturating_add(1);
-    let gave_up = driver.frames_waited >= 240;
+    let gave_up = driver.frames_waited >= 120;
     if driver.ready_frames >= 3 || gave_up {
         driver.queue.borrow_mut().rendered = request.generation;
     }
