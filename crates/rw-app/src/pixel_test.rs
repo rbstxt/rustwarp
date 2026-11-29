@@ -150,9 +150,11 @@ impl Driver {
         Reflect::set(&hook, &JsString::from("thumbnailsPending"), pending.as_ref()).ok()?;
         // `verify_crash_screens.mjs` reads the crash screen's painted layout from here, because the
         // egui canvas has no DOM boxes to measure (`rw_gui::modals::crash_message::Geometry`).
+        // Return the object, not its JSON text: the harness reads `.bodyW`, `.iconW` and `.button`
+        // directly, and a string answered every one of those with `undefined`.
         let crash_geometry = Closure::<dyn Fn() -> JsValue>::new(|| {
             rw_gui::modals::crash_message::last_geometry()
-                .map(|geometry| JsValue::from_str(&geometry.to_json()))
+                .and_then(|geometry| js_sys::JSON::parse(&geometry.to_json()).ok())
                 .unwrap_or(JsValue::NULL)
         });
         Reflect::set(&hook, &JsString::from("crashGeometry"), crash_geometry.as_ref()).ok()?;

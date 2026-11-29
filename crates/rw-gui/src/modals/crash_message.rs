@@ -62,7 +62,8 @@ pub struct Geometry {
 }
 
 impl Geometry {
-    /// JSON for `window.rustwarpTest.crashGeometry()`.
+    /// JSON for `window.rustwarpTest.crashGeometry()`, which parses it back into an object for the
+    /// verification harness.
     pub fn to_json(self) -> String {
         serde_json::json!({
             "bodyY": self.body_y,
