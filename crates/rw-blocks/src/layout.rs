@@ -806,11 +806,6 @@ impl Layout {
         self.block_index.get(id).map(|&(script, _)| script)
     }
 
-    /// Hit-test in workspace coordinates, considering every stack.
-    pub fn hit(&self, at: Pos2) -> Option<&PlacedBlock> {
-        self.hit_in(at, Rect::EVERYTHING)
-    }
-
     /// Point hit-test restricted to `viewport` in workspace coordinates.
     ///
     /// A pointer can only select what it could have painted, so callers pass the visible viewport
@@ -900,16 +895,6 @@ impl Layout {
             }
         }
         out
-    }
-
-    /// Script indices whose bounds intersect `viewport` (workspace coordinates).
-    pub fn visible_scripts(&self, viewport: Rect) -> Vec<usize> {
-        self.scripts
-            .iter()
-            .enumerate()
-            .filter(|(_, script)| script.bounds.intersects(viewport))
-            .map(|(index, _)| index)
-            .collect()
     }
 }
 

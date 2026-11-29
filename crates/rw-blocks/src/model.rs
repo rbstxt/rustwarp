@@ -465,7 +465,6 @@ impl Workspace {
         }
 
         let mut owner: HashMap<Id, Id> = HashMap::new();
-        let mut depth_of: HashMap<Id, usize> = HashMap::new();
         let mut discovered: Vec<Id> = Vec::with_capacity(self.blocks.len().min(MAX_INGEST_BLOCKS));
         let mut roots: Vec<Id> = Vec::new();
         let mut stack: Vec<(Id, usize, Frame)> = Vec::new();
@@ -511,7 +510,6 @@ impl Workspace {
                                 continue;
                             }
                             owner.insert(child.clone(), id.clone());
-                            depth_of.insert(child.clone(), child_depth);
                             discovered.push(child.clone());
                             report.max_depth = report.max_depth.max(child_depth);
                             stack.push((child, child_depth, Frame::Enter));
@@ -551,7 +549,6 @@ impl Workspace {
             }
             roots.push(seed.clone());
             owner.insert(seed.clone(), String::new());
-            depth_of.insert(seed.clone(), 0);
             discovered.push(seed.clone());
             stack.push((seed, 0, Frame::Enter));
         }
