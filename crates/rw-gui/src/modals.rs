@@ -23,6 +23,7 @@
 
 mod alerts;
 mod connection;
+pub mod crash_message;
 mod custom_extension;
 pub mod data;
 mod dialogs;
