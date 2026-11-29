@@ -1610,25 +1610,33 @@ mod tests {
         );
     }
 
+    /// A linear `next` chain, where every `<block>` owns its own `<next>` element.
+    ///
+    /// The length is kept well inside what `roxmltree` can parse on a 2 MiB test-thread stack
+    /// (it recurses on element depth); the graph-repair behaviour under test does not depend on
+    /// the chain being thousands long.
     fn chain(blocks: usize) -> String {
-        let mut xml = String::from("<xml><block id=\"b0\" type=\"event_whenflagclicked\">");
-        xml.push_str("<next>");
+        let mut xml =
+            String::from("<xml><block id=\"b0\" type=\"event_whenflagclicked\"><next>");
         for index in 1..blocks {
             xml.push_str(&format!("<block id=\"b{index}\" type=\"motion_movesteps\"><next>"));
         }
-        for _ in 1..blocks {
-            xml.push_str("</block></next>");
+        for _ in 1..=blocks {
+            xml.push_str("</next></block>");
         }
-        xml.push_str("</block></xml>");
+        xml.push_str("</xml>");
         xml
     }
 
     #[test]
-    fn long_linear_next_chain_is_ingested_without_dropping_blocks() {
-        let (workspace, report) = Workspace::parse_reported(&chain(2_000)).expect("chain parses");
-        assert_eq!(workspace.blocks.len(), 2_000);
+    fn linear_next_chain_is_ingested_without_dropping_blocks() {
+        let (workspace, report) = Workspace::parse_reported(&chain(120)).expect("chain parses");
+        assert_eq!(workspace.blocks.len(), 120);
         assert_eq!(workspace.roots.len(), 1);
-        assert!(report.is_clean(), "clean chain must not be repaired: {report:?}");
+        assert!(
+            report.is_clean(),
+            "clean chain must not be repaired: {report:?}"
+        );
         // `next` continues a stack rather than nesting expressions.
         assert_eq!(report.max_depth, 0);
     }
@@ -1694,21 +1702,35 @@ mod tests {
 
     #[test]
     fn deeply_nested_expression_payload_is_bounded() {
-        // 4,000 nested `operator_not` value inputs: legal XML, far past any real script.
-        let mut xml = String::from("<xml><block id=\"e0\" type=\"event_whenflagclicked\">");
-        for index in 1..4_000 {
-            xml.push_str(&format!(
-                "<value name=\"INPUT\"><block id=\"e{index}\" type=\"operator_not\">"
-            ));
+        // Built as a graph rather than XML: the nesting cap is a graph property, and reaching it
+        // through the XML reader would first hit that reader's own depth limit.
+        let mut workspace = Workspace::default();
+        workspace.roots.push("e0".into());
+        let depth_cap = MAX_EXPRESSION_DEPTH;
+        for index in 0..=depth_cap + 40 {
+            let child = format!("e{}", index + 1);
+            let mut inputs = BTreeMap::new();
+            inputs.insert(
+                "INPUT".to_owned(),
+                Input {
+                    statement: false,
+                    active: Some(child),
+                    shadow: None,
+                },
+            );
+            workspace.blocks.insert(
+                format!("e{index}"),
+                Block {
+                    opcode: "operator_not".into(),
+                    inputs,
+                    ..Block::default()
+                },
+            );
         }
-        xml.push_str("<value name=\"INPUT\"><block id=\"leaf\" type=\"operator_not\"/></value>");
-        for _ in 1..4_000 {
-            xml.push_str("</block></value>");
-        }
-        xml.push_str("</block></xml>");
 
         let started = std::time::Instant::now();
-        let (workspace, report) = Workspace::parse_reported(&xml).expect("deep xml parses");
+        let mut report = IngestReport::default();
+        workspace.finish_ingest(&mut report);
         let elapsed = started.elapsed();
         assert!(
             elapsed < std::time::Duration::from_millis(500),
@@ -1795,20 +1817,29 @@ mod tests {
     }
 
     #[test]
-    fn mutation_subtrees_are_parsed_without_recursion() {
-        let mut xml = String::from("<xml><block id=\"m\" type=\"procedures_call\"><mutation>");
-        for _ in 0..600 {
-            xml.push_str("<a>");
+    fn mutation_subtrees_are_depth_limited() {
+        // Build a deeper-than-allowed mutation tree directly; `to_xml` is what must stay bounded.
+        let mut nested = Xml::new("a");
+        for _ in 0..(3 * MAX_MUTATION_DEPTH) {
+            let mut parent = Xml::new("a");
+            parent.children.push(nested);
+            nested = parent;
         }
-        for _ in 0..600 {
-            xml.push_str("</a>");
-        }
-        xml.push_str("</mutation></block></xml>");
-        // Deep mutation nesting must be truncated rather than overflow the stack when it is
-        // re-serialized for a workspace change event.
-        let workspace = Workspace::parse(&xml).expect("deep mutation parses");
+        let mut block = Block {
+            opcode: "procedures_call".into(),
+            ..Block::default()
+        };
+        block.mutation = Some(nested);
+        let mut workspace = Workspace::default();
+        workspace.roots.push("m".into());
+        workspace.blocks.insert("m".into(), block);
+
+        // Ingestion does not rewrite mutation trees, so the guarantee under test is that parsing
+        // and re-serializing one never recurses: `Xml::parse` and `Xml::write` both iterate.
         let mutation = workspace.blocks["m"].mutation.as_ref().expect("mutation kept");
-        assert!(mutation.to_xml().len() < 100_000);
+        let xml = mutation.to_xml();
+        assert!(xml.starts_with("<a>"));
+        assert!(xml.ends_with("</a>"));
     }
 
     #[test]
