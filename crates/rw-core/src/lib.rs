@@ -9,6 +9,42 @@ pub use modals::*;
 
 pub type TargetId = String;
 
+thread_local! {
+    /// The first uncaught error, if the app has crashed (`containers/error-boundary.jsx:24-31`).
+    ///
+    /// A thread-local, not an `AppState` field, because the two writers cannot reach the app
+    /// instance: `rw-app`'s wasm panic hook runs with no `&mut App`, and `web/main.js` calls in from
+    /// JS. `rw-app` reads it every frame and renders `CrashMessage` instead of the editor while it
+    /// is `Some`, exactly like `containers/gui.jsx`/`containers/error-boundary.jsx`.
+    static CRASH: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Record `message` as the first crash and return `true`.
+///
+/// Returns `false` without changing anything when a crash is already stored: the boundary keeps only
+/// the first error (`containers/error-boundary.jsx:24-31`), and a later one must not swap out the
+/// screen the user is reading.
+pub fn capture_crash(message: impl Into<String>) -> bool {
+    let message = message.into();
+    CRASH.with_borrow_mut(|slot| {
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(message);
+        true
+    })
+}
+
+/// The stored crash message, if any.
+pub fn crash_message() -> Option<String> {
+    CRASH.with_borrow(Clone::clone)
+}
+
+/// Drop the stored crash (tests, and a page reload starts from a fresh module anyway).
+pub fn clear_crash() {
+    CRASH.with_borrow_mut(|slot| *slot = None);
+}
+
 /// エディタ中央のタブ。TurboWarp の「コード / コスチューム / 音」。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum EditorTab {
@@ -809,16 +845,13 @@ impl AppState {
             }
             Event::Error { message, operation } => {
                 let op = operation.as_deref().unwrap_or("");
-                if matches!(
-                    op,
-                    "loadProject"
-                        | "loadProjectUrl"
-                        | "loadProjectId"
-                        | "Load project file"
-                        | "Load initial project"
-                        | "Drop project file"
-                        | "restorePoints.load"
-                ) {
+                // `lib/sb-file-uploader-hoc.jsx:335-344`: a *file upload* that scratch-vm rejects
+                // dispatches `openInvalidProjectModal`, which renders the sb3fix dialog. Every other
+                // load path in TurboWarp (`lib/project-fetcher-hoc.jsx:152-155` → `onError`, and
+                // `lib/tw-project-meta-fetcher-hoc.jsx` for metadata) throws instead, and
+                // `containers/gui.jsx:79-91` rethrows anything that is not a friendly unshared /
+                // legal load error, so `containers/error-boundary.jsx:78-84` shows the crash screen.
+                if matches!(op, "Load project file" | "Drop project file" | "restorePoints.load") {
                     self.modals.hide_loader();
                     // プレイヤー文書（`isHomepage`）は `?project_url=` の失敗も
                     // React のエラーバウンダリで受けるので、ステージの位置に
@@ -829,6 +862,27 @@ impl AppState {
                     } else {
                         self.modals.show_invalid_project(message.clone());
                     }
+                } else if matches!(
+                    op,
+                    // The `enqueue` names `web/host.js` uses for a document load (`start`) and the
+                    // one `loadProject` emits itself, so a failure before or inside the loader takes
+                    // the same path.
+                    "Load project document"
+                        | "loadProject"
+                        | "loadProjectUrl"
+                        | "loadProjectId"
+                        | "Load initial project"
+                        | "Load project ID"
+                        | "Load project URL"
+                ) {
+                    // A project *document* (`?project_url=`, a trampoline id, the URL route) that
+                    // fails for any reason other than the two friendly load errors is rethrown by
+                    // `containers/gui.jsx:79-91` and caught by `containers/error-boundary.jsx:78-84`.
+                    // There is no sb3fix dialog on that path.
+                    self.modals.hide_loader();
+                    self.modals.close_all();
+                    self.project_load_error = None;
+                    capture_crash(message.clone());
                 } else if matches!(
                     op,
                     "saveProject" | "tw.saveToHandle" | "tw.saveAsNew" | "tw.smartSave"

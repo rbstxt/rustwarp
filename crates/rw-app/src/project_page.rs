@@ -445,17 +445,21 @@ pub fn project_input(
     };
     let focused_before = ui.memory(|m| m.has_focus(input_id));
     if focused_before {
-        // Chrome の `outline: -webkit-focus-ring-color auto` は 2px、色は
-        // `rgb(0, 95, 204)`（実測: 左 604-605 / 右 1090-1091 / 上 469-470）。
+        // TurboWarp の `<input>` は `outline` を消していないので Chrome の
+        // `outline: -webkit-focus-ring-color auto` が付く。参照画像（Linux
+        // Chromium 159）の実測: 2px の `#101010`（16,16,16）、左 398-399 /
+        // 右 884-885 / 上 469-470 / 下 503-504、角丸 4px。
         // `outline` は要素の外側に描かれ、上の 2px はステージとの 8px の隙間に出る。
         // ステージ下の `ScrollArea` は `below_rect` で切るので、枠は画面全体の
         // clip で描く（切ると上辺が欠ける。旧キャプチャはその 2px を失っていた）。
+        // `Middle` は 2px を境界の内外 1px ずつに置く（`rect` は border-box、
+        // 実測の左端 398-399 に一致する）。
         let painter = ui.ctx().layer_painter(ui.layer_id());
         painter.rect_stroke(
             rect,
             4,
-            Stroke::new(2.0, Color32::from_rgb(0, 95, 204)),
-            StrokeKind::Outside,
+            Stroke::new(2.0, Color32::from_rgb(16, 16, 16)),
+            StrokeKind::Middle,
         );
     } else {
         let bg_resp = ui

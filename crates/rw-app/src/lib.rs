@@ -29,6 +29,15 @@ use rw_theme::{
 };
 
 mod homepage;
+#[cfg(target_arch = "wasm32")]
+mod addons_page;
+#[cfg(target_arch = "wasm32")]
+mod web_runner;
+#[cfg(target_arch = "wasm32")]
+pub use addons_page::{restart_addons, start_addons};
+#[cfg(target_arch = "wasm32")]
+use web_runner::{install_wasm_panic_hook, prime_gpu_pipeline, register_pagehide_destroy, web_options};
+
 #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
 mod pixel_test;
 mod project_page;
@@ -746,9 +755,66 @@ fn fullscreen_stage_dimensions(viewport: Rect, custom: StageSize) -> (f32, f32) 
     (width.round(), height.round())
 }
 
-impl eframe::App for RustWarpApp {
-    #[cfg(target_arch = "wasm32")]
-    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+/// egui low-pass filters a discrete mouse-wheel notch over roughly 0.2 s: a `Point` wheel event
+/// whose length is >= 8 goes to `unprocessed_wheel_delta` and only ~32 % of the remainder is
+/// applied per 60 Hz frame (`egui-0.37 src/input_state/wheel_state.rs:154-180,187-211`). TurboWarp
+/// scrolls on the frame the notch arrives: `scratch-blocks core/flyout_horizontal.js:275-302`
+/// assigns the scrollbar position straight from the wheel delta, and every browser scroll
+/// container under scratch-gui (sprite list, asset list, library grid, menu submenus) applies the
+/// notch immediately. egui applies a sub-8-point `Point` delta in full on the current frame
+/// (`wheel_state.rs:169-178`), so split each larger notch into pieces below that threshold.
+fn split_wheel_events(events: &mut Vec<egui::Event>) {
+    // `wheel_state.rs:170` (`delta.length() < 8.0`).
+    const EGUI_SMOOTH_POINT_THRESHOLD: f32 = 8.0;
+    // Half the threshold, so float rounding can never push a piece back over the limit.
+    const PIECE_MAX: f32 = EGUI_SMOOTH_POINT_THRESHOLD / 2.0;
+    // Real wheels send at most a few hundred points per notch; this only guards against a
+    // pathological delta (a trackpad fling) blowing up the event list.
+    const MAX_PIECES: f32 = 64.0;
+
+    if !events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                ..
+            } if delta.length() >= EGUI_SMOOTH_POINT_THRESHOLD
+        )
+    }) {
+        return;
+    }
+    let mut split = Vec::with_capacity(events.len());
+    for event in events.drain(..) {
+        match event {
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                phase,
+                source,
+                modifiers,
+            } if delta.length() >= EGUI_SMOOTH_POINT_THRESHOLD => {
+                let pieces = (delta.length() / PIECE_MAX).ceil().clamp(1.0, MAX_PIECES);
+                let piece = delta / pieces;
+                for _ in 0..pieces as usize {
+                    split.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: piece,
+                        phase,
+                        source,
+                        modifiers,
+                    });
+                }
+            }
+            other => split.push(other),
+        }
+    }
+    *events = split;
+}
+
+#[cfg(target_arch = "wasm32")]
+impl RustWarpApp {
+    fn web_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         let (Some(canvas), Some(window)) = (&self.canvas, web_sys::window()) else {
             return;
         };
@@ -793,6 +859,16 @@ impl eframe::App for RustWarpApp {
                 }
             }
         }
+    }
+}
+
+impl eframe::App for RustWarpApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        split_wheel_events(&mut input.events);
+        #[cfg(target_arch = "wasm32")]
+        self.web_input_hook(ctx, input);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = ctx;
     }
 
     fn persist_egui_memory(&self) -> bool {
@@ -914,6 +990,19 @@ impl eframe::App for RustWarpApp {
             self.addons
                 .show_settings(ui, &theme, rw_i18n::locale_code());
             state.stage_rect = None;
+        } else if let Some(message) = rw_core::crash_message() {
+            // `containers/error-boundary.jsx:78-84` returns `<CrashMessage>` instead of
+            // `this.props.children`, so `containers/gui.jsx:79-91` never runs: there is no menu bar,
+            // no stage, no panels and no modal behind the screen, only `.crash-wrapper`.
+            rw_gui::drop_zones::DropZones::clear(&ctx);
+            self.paint.hide(rt);
+            self.sound.hide();
+            self.backpack.layout(&ctx, Rect::NOTHING, self.addons.active(), false);
+            state.stage_rect = None;
+            // Editor and fullscreen: `.crash-wrapper` is the whole document.
+            rw_gui::modals::crash_message::show(
+                ui, viewport, &message, None, true, rt, &theme,
+            );
         } else if state.embedded {
             self.backpack.layout(&ctx, Rect::NOTHING, self.addons.active(), false);
             show_embed(ui, state, rt, &theme, viewport, &mut self.addons);
@@ -1626,6 +1715,14 @@ fn show_embed(
         vec2(frame_w, stage_height + STAGE_BORDER * 2.0),
     );
 
+    if let Some(message) = rw_core::crash_message() {
+        // Embed: `.crash-wrapper`'s parent height is auto, so the wrapper is content-sized
+        // (measured `0,0 1280x321`, body at the top) and the stage header/frame disappear with it.
+        state.stage_rect = None;
+        rw_gui::modals::crash_message::show(ui, viewport, &message, None, false, rt, theme);
+        return;
+    }
+
     if state.fullscreen {
         let bg = effective_fullscreen_background(state, theme);
         ui.painter().rect_filled(header_rect, 0.0, bg);
@@ -1893,6 +1990,16 @@ fn show_fullscreen(
     );
     // ステージの矩形は透明のまま残す（下の canvas を見せる）。
     let stage_radius = addons.active().stage_radius(STAGE_RADIUS as f32);
+    if let Some(message) = rw_core::crash_message() {
+        // Fullscreen keeps `height: 100%`, so `.crash-wrapper` is the whole viewport and the
+        // toolbar and stage disappear with the editor (`containers/error-boundary.jsx:78-84`).
+        state.stage_rect = None;
+        rw_gui::modals::crash_message::show(ui, viewport, &message, None, true, rt, theme);
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.fullscreen = false;
+        }
+        return;
+    }
     let bg = effective_fullscreen_background(state, theme);
     paint_stage_surround(ui, wrapper, frame, bg, stage_radius);
 
@@ -2368,6 +2475,75 @@ mod tests {
         assert!(clipped.is_none());
     }
 
+    fn wheel(delta: egui::Vec2) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn wheel_notch_scrolls_in_one_frame_instead_of_being_smoothed() {
+        // egui only applies a `Point` wheel delta in full on the current frame when its length is
+        // below 8 (`egui-0.37 src/input_state/wheel_state.rs:169-178`); larger notches are spread
+        // over ~0.2 s. TurboWarp applies the notch immediately, so every piece must be < 8.
+        let mut events = vec![wheel(vec2(0.0, -53.0))];
+        split_wheel_events(&mut events);
+        assert!(events.len() > 1, "a 53 px notch must be split, got {events:?}");
+        let total: f32 = events
+            .iter()
+            .map(|event| match event {
+                egui::Event::MouseWheel { delta, .. } => delta.y.abs(),
+                _ => 0.0,
+            })
+            .sum();
+        assert_close(total, 53.0);
+        for event in &events {
+            match event {
+                egui::Event::MouseWheel { delta, .. } => assert!(
+                    delta.length() < 8.0,
+                    "piece {delta:?} would still be smoothed by egui"
+                ),
+                other => panic!("unexpected event {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn small_and_gesture_wheel_events_are_left_alone() {
+        // Trackpads already deliver small deltas that egui applies immediately, and Line/Page
+        // units are converted and applied in full (`wheel_state.rs:139-150,169-178`), so nothing
+        // may be split there.
+        let small = wheel(vec2(0.0, -1.5));
+        let mut events = vec![
+            small.clone(),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, -3.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let before = events.len();
+        split_wheel_events(&mut events);
+        assert_eq!(events.len(), before, "no event may be split or dropped");
+        match &events[0] {
+            egui::Event::MouseWheel { delta, .. } => assert_eq!(*delta, vec2(0.0, -1.5)),
+            other => panic!("unexpected event {other:?}"),
+        }
+    }
+
     /// `components/gui/gui.jsx:428-434` renders `<Backpack>` under `<Tabs>`, so the costume
     /// and sound editors must end at the strip's top edge exactly like the code workspace.
     #[test]
@@ -2410,8 +2586,6 @@ mod tests {
 thread_local! {
     static ACTIVE_RUNNER: std::cell::RefCell<Option<eframe::WebRunner>> =
         const { std::cell::RefCell::new(None) };
-    static ACTIVE_ADDONS_RUNNER: std::cell::RefCell<Option<eframe::WebRunner>> =
-        const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2448,124 +2622,36 @@ fn install_project_page_probe() {
     read.forget();
 }
 
-#[cfg(target_arch = "wasm32")]
-fn web_options() -> eframe::WebOptions {
-    use eframe::{egui_wgpu, wgpu};
-    let mut options = eframe::WebOptions::default();
-    // egui's default queues two frames. One frame of latency keeps the first
-    // paint and the frames after it responsive on software GPU runners.
-    options.wgpu_options.surface = egui_wgpu::SurfaceConfig::LOW_LATENCY;
-    if let egui_wgpu::WgpuSetup::CreateNew(ref mut create_new) = options.wgpu_options.wgpu_setup {
-        create_new.device_descriptor = std::sync::Arc::new(|adapter| {
-            let base_limits = if adapter.get_info().backend == wgpu::Backend::Gl {
-                wgpu::Limits::downlevel_webgl2_defaults()
-            } else {
-                wgpu::Limits::default()
-            };
-            let adapter_limits = adapter.limits();
-            wgpu::DeviceDescriptor {
-                label: Some("egui wgpu device"),
-                required_limits: wgpu::Limits {
-                    max_texture_dimension_2d: 8192.min(adapter_limits.max_texture_dimension_2d),
-                    ..base_limits
-                },
-                ..Default::default()
-            }
-        });
-    }
-    options
-}
-
-/// Kick the browser's GPU stack before the first egui pass.
+/// Expose `window.rustwarpCaptureCrash(message, strings)` for the JS host.
 ///
-/// `requestDevice` resolves as soon as the adapter hands back a device object, but
-/// the GPU process still has to create its real device (on a software runner,
-/// SwiftShader's Vulkan device) before any submission can run. That work
-/// otherwise lands in the first frame's present, where it is serialized after the
-/// whole UI pass. Submitting a one-pixel clear here lets it run concurrently with
-/// the ~200 ms first pass, so the first frame only waits for whatever is left.
+/// `web/main.js` forwards uncaught errors here (`containers/error-boundary.jsx:78-84` catches
+/// everything inside the React tree). Returns `true` meaning "handled, do not paint the DOM copy":
+/// `rw_core::capture_crash` keeps the first error, so a later one leaves the screen the user is
+/// reading alone instead of re-rendering over it. `web/main.js` only falls back to the DOM screen
+/// when this is missing (before `start()` returns) or throws.
 #[cfg(target_arch = "wasm32")]
-fn prime_gpu_pipeline(cc: &eframe::CreationContext<'_>) {
-    use eframe::egui_wgpu::wgpu;
-    let Some(render) = cc.wgpu_render_state.as_ref() else {
-        return;
-    };
-    let device = &render.device;
-    let queue = &render.queue;
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("RustWarp GPU warm-up"),
-        size: wgpu::Extent3d {
-            width: 1,
-            height: 1,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format: wgpu::TextureFormat::Rgba8Unorm,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("RustWarp GPU warm-up"),
-    });
-    {
-        let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("RustWarp GPU warm-up"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: None,
-            occlusion_query_set: None,
-            timestamp_writes: None,
-            multiview_mask: None,
-        });
-    }
-    queue.submit(std::iter::once(encoder.finish()));
-}
-
-#[cfg(target_arch = "wasm32")]
-fn register_pagehide_destroy(runner: eframe::WebRunner) {
-    use wasm_bindgen::{JsCast, JsValue, closure::Closure};
+fn install_crash_capture() {
+    use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
     let Some(window) = web_sys::window() else {
         return;
     };
-    let on_pagehide = Closure::wrap(Box::new(move |event: web_sys::Event| {
-        let persisted = js_sys::Reflect::get(&event, &JsValue::from_str("persisted"))
-            .ok()
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false);
-        if !persisted {
-            runner.destroy();
-        }
-    }) as Box<dyn FnMut(web_sys::Event)>);
-    let _ = window.add_event_listener_with_callback(
-        "pagehide",
-        on_pagehide.as_ref().unchecked_ref(),
+    let capture: Closure<dyn Fn(JsValue, JsValue) -> bool> =
+        Closure::new(|message: JsValue, _strings: JsValue| {
+            let message = message.as_string().unwrap_or_else(|| {
+                js_sys::JSON::stringify(&message)
+                    .ok()
+                    .and_then(|s| s.as_string())
+                    .unwrap_or_else(|| "Unknown error".to_owned())
+            });
+            rw_core::capture_crash(message);
+            true
+        });
+    let _ = js_sys::Reflect::set(
+        window.as_ref(),
+        &JsValue::from_str("rustwarpCaptureCrash"),
+        capture.as_ref(),
     );
-    on_pagehide.forget();
-}
-
-#[cfg(target_arch = "wasm32")]
-fn install_wasm_panic_hook() {
-    use wasm_bindgen::{JsCast, JsValue};
-    std::panic::set_hook(Box::new(|info| {
-        let message = info.to_string();
-        web_sys::console::error_1(&JsValue::from_str(&message));
-        if let Some(window) = web_sys::window()
-            && let Ok(func) = js_sys::Reflect::get(&window, &JsValue::from_str("rustwarpShowCrash"))
-            && let Some(func) = func.dyn_ref::<js_sys::Function>()
-        {
-            let _ = func.call1(&window, &JsValue::from_str(&message));
-        }
-    }));
+    capture.forget();
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2602,6 +2688,7 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
     });
     register_pagehide_destroy(runner.clone());
     install_project_page_probe();
+    install_crash_capture();
     let profile_startup = startup_mark("wgpu-start");
     runner
         .start(
@@ -2644,113 +2731,4 @@ pub async fn restart_ui(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> 
         }
     });
     start(canvas_id).await
-}
-
-#[cfg(target_arch = "wasm32")]
-struct AddonsPageApp {
-    theme: Theme,
-    addons: rw_addons::Addons,
-    pending_system_prefs: std::rc::Rc<std::cell::Cell<Option<Preferences>>>,
-    _system_pref_listener: Option<rw_theme::preferences::SystemPreferenceListener>,
-}
-
-#[cfg(target_arch = "wasm32")]
-impl AddonsPageApp {
-    fn new(cc: &eframe::CreationContext<'_>) -> Self {
-        egui_extras::install_image_loaders(&cc.egui_ctx);
-        web_assets::register_repaint_ctx(cc.egui_ctx.clone());
-        let locale = rw_i18n::detect_locale();
-        rw_i18n::init_locale(locale);
-        rw_theme::text::set_rtl(rw_i18n::is_rtl());
-        let theme = Theme::detect(&cc.egui_ctx);
-        theme.install(&cc.egui_ctx);
-        cc.egui_ctx
-            .data_mut(|data| data.insert_temp(egui::Id::unique("rw_block_theme"), theme.blocks));
-        if let Some(document) = web_sys::window().and_then(|w| w.document()) {
-            let title = rw_i18n::t_args(
-                "tw.addons.settingsTitle",
-                "Addon Settings - {APP_NAME}",
-                &[("APP_NAME", "RustWarp")],
-            );
-            document.set_title(&title);
-        }
-        let pending_system_prefs = std::rc::Rc::new(std::cell::Cell::new(None));
-        let slot = std::rc::Rc::clone(&pending_system_prefs);
-        let ctx = cc.egui_ctx.clone();
-        let system_pref_listener =
-            rw_theme::preferences::SystemPreferenceListener::new(move |prefs| {
-                slot.set(Some(prefs));
-                ctx.request_repaint();
-            });
-        Self {
-            theme,
-            addons: rw_addons::Addons::default(),
-            pending_system_prefs,
-            _system_pref_listener: system_pref_listener,
-        }
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-impl eframe::App for AddonsPageApp {
-    fn persist_egui_memory(&self) -> bool {
-        false
-    }
-
-    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        self.theme.page_background.to_normalized_gamma_f32()
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let ctx = ui.ctx().clone();
-        if let Some(prefs) = self.pending_system_prefs.take()
-            && Preferences::from(&self.theme) != prefs
-        {
-            self.theme = prefs.theme();
-            self.theme.apply(&ctx);
-            ctx.request_repaint();
-        }
-        self.addons.before_frame_settings(&ctx);
-        self.addons
-            .show_settings(ui, &self.theme, rw_i18n::locale_code());
-    }
-}
-
-/// アドオン設定ページ (`addons.html`) 向けの軽量エントリポイント。
-/// VM やステージレンダラーを起動せず、`egui_memory_ron` も永続化しない。
-/// タブ終了時は `pagehide` で即座に `WebRunner::destroy()` を呼び WebGL/WebGPU コンテキストを解放する。
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen]
-pub async fn start_addons(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
-    use wasm_bindgen::JsCast;
-    let canvas = web_sys::window()
-        .and_then(|w| w.document())
-        .and_then(|d| d.get_element_by_id(&canvas_id))
-        .ok_or("canvas not found")?
-        .dyn_into::<web_sys::HtmlCanvasElement>()?;
-    let runner = eframe::WebRunner::new();
-    ACTIVE_ADDONS_RUNNER.with(|slot| {
-        if let Some(prev) = slot.borrow_mut().replace(runner.clone()) {
-            prev.destroy();
-        }
-    });
-    register_pagehide_destroy(runner.clone());
-    runner
-        .start(
-            canvas,
-            web_options(),
-            Box::new(|cc| Ok(Box::new(AddonsPageApp::new(cc)))),
-        )
-        .await
-}
-
-#[cfg(target_arch = "wasm32")]
-#[wasm_bindgen::prelude::wasm_bindgen]
-pub async fn restart_addons(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
-    ACTIVE_ADDONS_RUNNER.with(|slot| {
-        if let Some(prev) = slot.borrow_mut().take() {
-            prev.destroy();
-        }
-    });
-    start_addons(canvas_id).await
 }

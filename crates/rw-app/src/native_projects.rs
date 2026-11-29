@@ -19,7 +19,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use rw_core::ProjectLoadErrorKind;
+use rw_host_core::project_guard::guard_project_json;
 use rw_host_core::sb3::{Sb3Project, plan_initial_asset_priority};
+use rw_host_core::ProjectLimits;
 use serde_json::Value;
 
 const DEFAULT_PROJECT_HOST: &str = "https://projects.scratch.mit.edu";
@@ -463,16 +465,27 @@ fn metadata_from_json(id: &str, value: &Value) -> RemoteProjectMetadata {
 
 /// Accept either a zipped `.sb3` or a bare Scratch 3 `project.json`, packing the latter together
 /// with its downloaded assets into an in-memory `.sb3`.
+///
+/// Every byte the network hands over is bounded: the compressed body, the parsed `project.json`,
+/// and the total rebuilt archive all pass through `rw_host_core::ProjectLimits` before this
+/// returns, so the UI thread never receives an archive it must defend itself against.
 fn project_body_to_sb3(
     agent: &ureq::Agent,
     body: Vec<u8>,
     endpoints: &RemoteProjectEndpoints,
 ) -> Result<Vec<u8>, RemoteProjectError> {
+    let limits = ProjectLimits::default();
     let trimmed_start = body
         .iter()
         .position(|byte| !byte.is_ascii_whitespace())
         .unwrap_or(body.len());
     if body.len() >= 2 && &body[..2] == b"PK" {
+        if body.len() > limits.max_compressed_bytes {
+            return Err(RemoteProjectError::invalid(format!(
+                "Could not load project: the project archive is larger than the {} limit",
+                limits.max_compressed_bytes / (1024 * 1024)
+            )));
+        }
         return Ok(body);
     }
     if body.get(trimmed_start) != Some(&b'{') {
@@ -480,11 +493,24 @@ fn project_body_to_sb3(
             "Could not load project: unsupported project data",
         ));
     }
+    if body.len() > limits.max_project_json_bytes {
+        return Err(RemoteProjectError::invalid(format!(
+            "Could not load project: project.json is larger than the {} limit",
+            limits.max_project_json_bytes / (1024 * 1024)
+        )));
+    }
     let project_json: Value = serde_json::from_slice(&body).map_err(|err| {
         RemoteProjectError::invalid(format!("Could not load project: invalid project.json: {err}"))
     })?;
+    // Target, block, list and asset ceilings before downloading anything the project names.
+    if let Err(err) = guard_project_json(&project_json, limits, true) {
+        return Err(RemoteProjectError::invalid(format!(
+            "Could not load project: {err}"
+        )));
+    }
     let plan = plan_initial_asset_priority(&project_json);
     let mut assets: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut total = 0usize;
     for md5ext in plan
         .priority_assets
         .iter()
@@ -504,11 +530,24 @@ fn project_body_to_sb3(
                 "Could not load project: HTTP {status} for asset {md5ext}"
             )));
         }
+        total = total.saturating_add(bytes.len());
+        if total > limits.max_uncompressed_total || bytes.len() > limits.max_entry_bytes {
+            return Err(RemoteProjectError::invalid(
+                "Could not load project: the project assets exceed the size limit",
+            ));
+        }
         assets.insert(md5ext.clone(), bytes);
     }
-    Sb3Project::new(project_json, assets)
+    let sb3 = Sb3Project::new(project_json, assets)
         .to_zip_bytes()
-        .map_err(|err| RemoteProjectError::invalid(format!("Could not load project: {err}")))
+        .map_err(|err| RemoteProjectError::invalid(format!("Could not load project: {err}")))?;
+    if sb3.len() > limits.max_compressed_bytes {
+        return Err(RemoteProjectError::invalid(format!(
+            "Could not load project: the project archive is larger than the {} limit",
+            limits.max_compressed_bytes / (1024 * 1024)
+        )));
+    }
+    Ok(sb3)
 }
 
 fn http_get(agent: &ureq::Agent, url: &str) -> Result<(u16, Vec<u8>), String> {
@@ -535,7 +574,7 @@ fn cache_buster() -> u128 {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
-    use std::net::TcpListener;
+    use std::net::{SocketAddr, TcpListener, TcpStream};
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -543,8 +582,13 @@ mod tests {
     const ASSET_MD5EXT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg";
     const ASSET_BYTES: &[u8] = b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
 
+    /// Upper bound for one fake connection (request read + response write). Bounded so a stalled
+    /// client cannot wedge `FakeServer::drop`'s join on a slow CI runner.
+    const CONNECTION_TIMEOUT: Duration = Duration::from_secs(10);
+
     struct FakeServer {
         base: String,
+        address: SocketAddr,
         requests: Arc<Mutex<Vec<String>>>,
         shutdown: Arc<AtomicBool>,
         handle: Option<std::thread::JoinHandle<()>>,
@@ -552,33 +596,40 @@ mod tests {
 
     impl FakeServer {
         fn start(routes: Vec<(String, u16, Vec<u8>)>) -> Self {
+            // The listener is blocked on `accept` in a dedicated thread and is *not* put in
+            // non-blocking mode: polling it in a sleep loop made the server miss connections and,
+            // on BSD kernels (macOS CI runners), handed out accepted sockets that inherited
+            // `O_NONBLOCK`, so the handler's first `read` failed with `WouldBlock` and the
+            // connection was dropped mid-request. That surfaced as a spurious client IO error
+            // instead of an HTTP response.
             let listener = TcpListener::bind("127.0.0.1:0").expect("bind fake server");
-            listener.set_nonblocking(true).unwrap();
-            let base = format!("http://{}", listener.local_addr().unwrap());
+            // `bind` runs before `start` returns, so a client connecting immediately is queued in
+            // the kernel's listen backlog. No readiness handshake and no sleep loop are needed.
+            let address = listener.local_addr().expect("fake server address");
+            let base = format!("http://{address}");
             let requests = Arc::new(Mutex::new(Vec::new()));
             let shutdown = Arc::new(AtomicBool::new(false));
             let routes = Arc::new(routes);
             let thread_requests = Arc::clone(&requests);
             let thread_shutdown = Arc::clone(&shutdown);
             let handle = std::thread::spawn(move || {
-                while !thread_shutdown.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((stream, _)) => {
-                            let routes = Arc::clone(&routes);
-                            let requests = Arc::clone(&thread_requests);
-                            std::thread::spawn(move || {
-                                serve_connection(stream, &routes, &requests);
-                            });
-                        }
-                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(2));
-                        }
+                loop {
+                    let (stream, _) = match listener.accept() {
+                        Ok(accepted) => accepted,
+                        Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                         Err(_) => break,
+                    };
+                    if thread_shutdown.load(Ordering::SeqCst) {
+                        break;
                     }
+                    // Serve inline: connections are handled in arrival order, nothing outlives the
+                    // test, and `request_paths()` can never race a detached handler thread.
+                    serve_connection(stream, &routes, &thread_requests);
                 }
             });
             Self {
                 base,
+                address,
                 requests,
                 shutdown,
                 handle: Some(handle),
@@ -605,7 +656,11 @@ mod tests {
 
     impl Drop for FakeServer {
         fn drop(&mut self) {
-            self.shutdown.store(true, Ordering::Relaxed);
+            // Unblock the dedicated `accept` thread with one throwaway connection instead of
+            // polling for a shutdown flag. The listener thread sees the flag right after `accept`
+            // returns and exits without serving it.
+            self.shutdown.store(true, Ordering::SeqCst);
+            let _ = TcpStream::connect_timeout(&self.address, CONNECTION_TIMEOUT);
             if let Some(handle) = self.handle.take() {
                 let _ = handle.join();
             }
@@ -613,16 +668,32 @@ mod tests {
     }
 
     fn serve_connection(
-        mut stream: std::net::TcpStream,
+        mut stream: TcpStream,
         routes: &[(String, u16, Vec<u8>)],
         requests: &Mutex<Vec<String>>,
     ) {
+        // Defensive: an accepted socket must be blocking for the reads below to wait for a request
+        // that has not arrived yet. A handler that gives up on `WouldBlock` closes the socket with
+        // the request still unread, which the peer sees as a reset (`ECONNRESET`), and ureq then
+        // reports `io: Invalid argument (os error 22)` when it arms its read timeout on the dead
+        // socket instead of receiving the response.
+        if stream.set_nonblocking(false).is_err() {
+            return;
+        }
+        // Bounded waits: a bug in the client fails the test instead of hanging the runner.
+        if stream.set_read_timeout(Some(CONNECTION_TIMEOUT)).is_err() {
+            return;
+        }
+        if stream.set_write_timeout(Some(CONNECTION_TIMEOUT)).is_err() {
+            return;
+        }
         let mut buffer = Vec::new();
         let mut chunk = [0u8; 1024];
         while !buffer.windows(4).any(|window| window == b"\r\n\r\n") {
             match stream.read(&mut chunk) {
                 Ok(0) => break,
                 Ok(n) => buffer.extend_from_slice(&chunk[..n]),
+                Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
                 Err(_) => return,
             }
             if buffer.len() > 64 * 1024 {
@@ -839,5 +910,37 @@ mod tests {
             parsed.assets.get(ASSET_MD5EXT).map(Vec::as_slice),
             Some(ASSET_BYTES)
         );
+    }
+
+    /// Regression for the CI flake in run 46227380652: the fake server used to `accept` on a
+    /// non-blocking listener, and the accepted socket inherited `O_NONBLOCK`, so the handler's
+    /// first `read` could see `WouldBlock`, give up, and close a socket whose request was still in
+    /// flight. The client then reported `io: Invalid argument (os error 22)` instead of receiving
+    /// the response. A client that connects and pauses before writing reproduces that ordering
+    /// deterministically.
+    #[test]
+    fn fake_server_serves_a_client_that_writes_after_connecting() {
+        let server = FakeServer::start(vec![("/slow".into(), 200, b"pong".to_vec())]);
+        let mut stream = TcpStream::connect_timeout(&server.address, CONNECTION_TIMEOUT)
+            .expect("connect fake server");
+        stream
+            .set_read_timeout(Some(CONNECTION_TIMEOUT))
+            .expect("client read timeout");
+        // Idle between connect and write, the way a preempted client does under load.
+        std::thread::sleep(Duration::from_millis(250));
+        stream
+            .write_all(b"GET /slow HTTP/1.1\r\nHost: fake\r\nConnection: close\r\n\r\n")
+            .expect("write request");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("read response");
+        let response = String::from_utf8(response).expect("utf-8 response");
+
+        assert!(
+            response.starts_with("HTTP/1.1 200 OK"),
+            "expected a served response, got {response:?}"
+        );
+        assert!(response.ends_with("pong"), "got {response:?}");
+        // `request_paths()` returns the request-target column of each request line.
+        assert_eq!(server.request_paths(), vec!["/slow".to_owned()]);
     }
 }

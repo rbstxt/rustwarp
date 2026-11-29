@@ -8,10 +8,13 @@ const workerLoader = path.join(__dirname, 'worker-source-loader.cjs');
 
 const STATIC_ASSETS = [
     ['favicon.ico', path.join(__dirname, 'favicon.ico')],
+    ['manifest.webmanifest', path.join(__dirname, 'manifest.webmanifest')],
+    ['images/192.png', path.join(__dirname, 'images', '192.png')],
+    ['images/512.png', path.join(__dirname, 'images', '512.png')],
+    ['images/apple-touch-icon.png', path.join(__dirname, 'images', 'apple-touch-icon.png')],
     ['_headers', path.join(__dirname, '_headers')],
     ['_redirects', path.join(__dirname, '_redirects')],
     ['sw.js', path.join(__dirname, 'sw.js')],
-    ['og-card.png', path.join(__dirname, 'og-card.png')],
 ];
 
 const I18N_DATA_DIR = path.resolve(__dirname, '..', 'crates', 'rw-i18n', 'data');
@@ -93,6 +96,7 @@ module.exports = (_env, argv = {}) => ({
         'early-preload': './early-preload.js',
         'external-assets': './external-assets.js',
         main: './main.js',
+        'addons-entry': './addons-entry.js',
     },
     output: {
         path: path.join(__dirname, 'dist'),
@@ -113,14 +117,19 @@ module.exports = (_env, argv = {}) => ({
             {test: /\.(css|svg)$/, resourceQuery: /raw/, type: 'asset/source'},
             {test: /\.(mp3|png|gif|wav)$/, type: 'asset/resource'},
             {
-                test: /\.wasm\.gz$/,
+                test: /rw_app_bg\.wasm\.gz$/,
                 type: 'asset/resource',
                 generator: {filename: 'rw_app_bg.[contenthash].wasm.gz'},
             },
             {
-                test: /rw_app_bg\.wasm$/,
+                test: /rw_addons_page_bg\.wasm\.gz$/,
                 type: 'asset/resource',
-                generator: {filename: 'rw_app_bg.[contenthash].wasm'},
+                generator: {filename: 'rw_addons_page_bg.[contenthash].wasm.gz'},
+            },
+            {
+                test: /rw_(?:app|addons_page)_bg\.wasm$/,
+                type: 'asset/resource',
+                generator: {filename: '[name].[contenthash][ext]'},
             },
             {test: /\.svg$/, resourceQuery: /url/, type: 'asset/resource'},
         ],
@@ -133,7 +142,7 @@ module.exports = (_env, argv = {}) => ({
     plugins: [
         new BannerPlugin({
             banner: "if (new URLSearchParams(location.search).get('perf') === '1') performance.mark('rustwarp:bundle-start');",
-            include: /^main\./,
+            include: /^(?:main|addons-entry)\./,
             raw: true,
         }),
         // Scratch's archive parser and legacy importers use Webpack 4's Buffer global.
@@ -141,11 +150,15 @@ module.exports = (_env, argv = {}) => ({
         ...htmlPages.map(filename => new HtmlWebpackPlugin({
             template: 'index.html',
             filename,
-            chunks: ['early-preload', 'external-assets', 'main'],
+            chunks: filename === 'addons.html'
+                ? ['external-assets', 'addons-entry']
+                : ['early-preload', 'external-assets', 'main'],
             chunksSortMode: 'manual',
             templateParameters(compilation, assets) {
-                const wasm = compilation.getAssets().find(({name}) => /^rw_app_bg\.[a-f0-9]+\.wasm$/.test(name));
-                if (!wasm) throw new Error('Missing editor Wasm asset');
+                const prefix = filename === 'addons.html' ? 'rw_addons_page_bg' : 'rw_app_bg';
+                const pattern = new RegExp(`^${prefix}\\.[a-f0-9]+\\.wasm$`);
+                const wasm = compilation.getAssets().find(({name}) => pattern.test(name));
+                if (!wasm) throw new Error(`Missing Wasm asset for ${filename}`);
                 return {wasmUrl: assets.publicPath + wasm.name, title: PAGE_TITLES[filename]};
             },
         })),

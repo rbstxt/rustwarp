@@ -5,6 +5,8 @@
 //! shells behind thin platform traits ([`platform::PlatformIo`]):
 //!
 //! - [`platform`] — Thin platform I/O trait (`PlatformIo`) and in-memory reference implementation.
+//! - [`project_guard`] — Malicious-project ceilings: archive/JSON limits and an iterative
+//!   single-owner block-graph walk (the Rust half of `web/project-guard.js`).
 //! - [`sb3`] — Pure-Rust `.sb3` ZIP reader/writer (`Stored` + `Deflate` + CRC32) and initial
 //!   asset priority planner.
 //! - [`security`] — TurboWarp security manager capability policy and per-session approvals.
@@ -15,6 +17,7 @@
 
 pub mod monitors;
 pub mod platform;
+pub mod project_guard;
 pub mod restore_points;
 pub mod restore_store;
 pub mod sb3;
@@ -25,6 +28,7 @@ pub use monitors::{
     SCREEN_EDGE_BUFFER, get_initial_position,
 };
 pub use platform::{MemoryPlatformIo, PlatformIo};
+pub use project_guard::{ProjectLimits, ProjectLoadMode, ProjectRejected};
 pub use restore_points::{
     DEFAULT_INTERVAL_MS, RestorePointConfig, RestorePointEntry, RestorePointInput,
     RestorePointKind, RestorePointManager,

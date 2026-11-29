@@ -34,12 +34,27 @@ const FILTER_BAR_HEIGHT: f32 = 72.0;
 const FILTER_HEIGHT: f32 = 40.0;
 // scratch-gui components/tag-button/tag-button.css:9 (height: $library-filter-bar-height = 40px)
 const TAG_HEIGHT: f32 = 40.0;
+// scratch-gui components/tag-button/tag-button.css:5 (padding: .625rem 1rem -> 16px horizontal)
+const TAG_PAD_X: f32 = 16.0;
+// scratch-gui components/library/library.css:30 (.filter-bar font-size: .875rem = 14px)
+const TAG_FONT_SIZE: f32 = 14.0;
 // scratch-gui components/library/library.css:34 (.filter-bar-item margin-right: .75rem = 12px)
 const TAG_GAP_X: f32 = 12.0;
 // scratch-gui css/units.css:4 ($space: 0.5rem = 8px, multi-row wrap vertical gap)
 const TAG_GAP_Y: f32 = 8.0;
 // scratch-gui css/colors.css:42 ($sound-primary: hsla(300, 53%, 60%, 1) = #CF63CF)
 const SOUND_PRIMARY: Color32 = Color32::from_rgb(0xCF, 0x63, 0xCF);
+// scratch-gui components/library-item/library-item.css:18-20 (border-width: 2px)
+const ITEM_BORDER_WIDTH: f32 = 2.0;
+// scratch-gui components/play-button/play-button.css:11-12 (width/height: 2.5rem = 40px)
+const PLAY_BUTTON_SIZE: f32 = 40.0;
+// scratch-gui components/play-button/play-button.css:24,36-37 (top / right: .5rem = 8px)
+const PLAY_BUTTON_INSET: f32 = 8.0;
+// scratch-gui components/play-button/play-button.css:32-34 (`.play-icon { width: 50% }` = 20px)
+// with the icon's own 49×52 viewBox (components/play-button/icon--play.svg:2), so the
+// flex-centred image box is 20 × 21.224px.
+const PLAY_ICON_WIDTH: f32 = PLAY_BUTTON_SIZE * 0.5;
+const PLAY_ICON_HEIGHT: f32 = PLAY_ICON_WIDTH * 52.0 / 49.0;
 
 thread_local! {
     static LOADED_LIBRARY_URIS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -349,36 +364,23 @@ fn extension_cards(ctx: &egui::Context, status: Option<GalleryStatus>, version: 
     items
 }
 
-/// `icon--filter.svg` の形（円 + 斜めの持ち手）を任意の色で描く。
+/// `components/filter/filter.css:18-24` (`height/width: 1rem` = 16px) の箱に
+/// `components/filter/icon--filter.svg` をそのまま描く。
+///
+/// 手描きで近似すると svg の輪郭（外径 5.4・内径 3.3 のリングと `2.1` 幅の持ち手）から
+/// 0.5px 以上ずれるので、`lib/tw-recolor` と同じく `#855CD6` をアクセント色へ置換した実 svg を使う。
 fn draw_filter_icon(ui: &Ui, rect: Rect, color: Color32, rtl: bool) {
-    let scale = rect.width() / 14.5;
-    let cx = if rtl {
-        rect.right() - 5.5 * scale
+    let source = crate::target_pane::widgets::recolored_svg_from(
+        include_bytes!("../../../../assets/gui/components/filter/icon--filter.svg"),
+        "icon--filter",
+        "#855CD6",
+        color,
+    );
+    if rtl {
+        crate::stage_header::icons::paint_image_flipped(ui, egui::Image::new(source), rect, color);
     } else {
-        rect.left() + 5.5 * scale
-    };
-    let cy = rect.top() + 5.5 * scale;
-    let radius = 5.0 * scale;
-    let stroke = Stroke::new(2.0 * scale, color);
-    let segments = 20;
-    let mut points = Vec::with_capacity(segments + 1);
-    for i in 0..=segments {
-        let angle = std::f32::consts::TAU * i as f32 / segments as f32;
-        points.push(pos2(cx + radius * angle.cos(), cy + radius * angle.sin()));
+        egui::Image::new(source).paint_at(ui, rect);
     }
-    ui.painter().add(egui::Shape::line(points, stroke));
-    let handle = if rtl {
-        [
-            pos2(rect.right() - 9.2 * scale, rect.top() + 9.2 * scale),
-            pos2(rect.left(), rect.bottom()),
-        ]
-    } else {
-        [
-            pos2(rect.left() + 9.2 * scale, rect.top() + 9.2 * scale),
-            pos2(rect.right(), rect.bottom()),
-        ]
-    };
-    ui.painter().line_segment(handle, stroke);
 }
 
 fn title_for(kind: LibraryKind) -> String {
@@ -511,32 +513,41 @@ fn filter_bar(
     let mut filter_changed = false;
     let rtl = rw_i18n::is_rtl();
 
-    // 検索フィールド (`library.css:42-43,48`: width 11.5rem = 184px -> 18.75rem = 300px, transition: .2s)
+    // 検索フィールド (`library.css:41-48`: width 11.5rem = 184px -> 18.75rem = 300px, `transition: .2s`)
     let focused = ui.memory(|m| m.has_focus(egui::Id::unique("library-search")));
-    let target_width = if focused || !lib.filter_query.is_empty() {
-        300.0
-    } else {
-        184.0
-    };
-    let width = ui
-        .ctx()
-        .animate_value_with_time(
-            egui::Id::unique("library-search-width"),
-            target_width,
-            0.2,
-        )
+    let expanded = focused || !lib.filter_query.is_empty();
+    // `.filter-input { width: 11.5rem; transition: .2s }` (default `ease` timing function) and
+    // `.filter-input:focus, .filter-input:not([value=""]) { width: 18.75rem }`
+    // (scratch-gui components/library/library.css:41-48). This transition exists in the reference,
+    // so its 0.2 s and CSS `ease` are kept; only the two CSS widths are interpolated.
+    let progress = rw_theme::css_ease(ui.ctx().animate_value_with_time(
+        egui::Id::unique("library-search-width"),
+        if expanded { 1.0 } else { 0.0 },
+        0.2,
+    ));
+    const FILTER_INPUT_WIDTH: f32 = 11.5 * rw_theme::REM;
+    const FILTER_INPUT_FOCUS_WIDTH: f32 = 18.75 * rw_theme::REM;
+    let width = egui::lerp(FILTER_INPUT_WIDTH..=FILTER_INPUT_FOCUS_WIDTH, progress)
         .min((body.width() - 32.0).max(80.0));
 
     // タグボタン（`library.css` `.filter-bar { font-size: .875rem; }` = 14px、`tag-button.css` `color: white`）
+    //
+    // `components/library/library.jsx:264-299` lays the bar out as a flex row of
+    // `.filter-bar-item` children with `margin-right: .75rem` (12px, `library.css:33-35`):
+    // the filter pill, then `<Divider>` (a 1px dashed `border-right`, `divider.css:3`), then the
+    // `.tag-wrapper`. So the divider box starts 12px after the pill and the tags 12px after the
+    // divider's single-pixel box.
+    // scratch-gui components/divider/divider.css:3 (border-right: 1px dashed)
+    const DIVIDER_WIDTH: f32 = 1.0;
     let divider_x = if rtl {
-        body.right() - 16.0 - width - 12.0
+        body.right() - 16.0 - width - TAG_GAP_X - DIVIDER_WIDTH
     } else {
-        body.left() + 16.0 + width + 12.0
+        body.left() + 16.0 + width + TAG_GAP_X
     };
     let tag_start_x = if rtl {
-        divider_x - 12.0
+        divider_x - TAG_GAP_X
     } else {
-        divider_x + 12.0
+        divider_x + DIVIDER_WIDTH + TAG_GAP_X
     };
     let tag_area_width = if rtl {
         (tag_start_x - (body.left() + 16.0)).max(0.0)
@@ -544,7 +555,11 @@ fn filter_bar(
         ((body.right() - 16.0) - tag_start_x).max(0.0)
     };
 
-    let font = TextStyle::gui(14.0);
+    // `components/tag-button/tag-button.jsx:18-24` renders a `Button`
+    // (`components/button/button.css:6` `font-weight: bold`) whose label comes from
+    // `library.css:30` (`font-size: .875rem` = 14px). The bold weight is what makes the
+    // reference's pills 1-4px wider than a regular run of the same text.
+    let font = TextStyle::gui(TAG_FONT_SIZE).bold();
     let measured_tags: Vec<(&'static data::Tag, Arc<text::TextLayout>, f32)> =
         std::iter::once(&data::ALL_TAG)
             .chain(tags.iter())
@@ -555,15 +570,16 @@ fn filter_bar(
                     rw_i18n::t(tag.id, tag.default)
                 };
                 let natural = text::cached_gui_layout(ui.ctx(), &label, font, Overflow::Visible);
-                let natural_w = natural.size.x + 32.0;
+                // `tag-button.css:5` (`padding: .625rem 1rem` = 16px each side)
+                let natural_w = natural.size.x + TAG_PAD_X * 2.0;
                 if tag_area_width >= 48.0 && natural_w > tag_area_width {
                     let elided = text::cached_gui_layout(
                         ui.ctx(),
                         &label,
                         font,
-                        Overflow::Ellipsis((tag_area_width - 32.0).max(16.0)),
+                        Overflow::Ellipsis((tag_area_width - TAG_PAD_X * 2.0).max(16.0)),
                     );
-                    let w = (elided.size.x + 32.0).min(tag_area_width);
+                    let w = (elided.size.x + TAG_PAD_X * 2.0).min(tag_area_width);
                     (tag, elided, w)
                 } else {
                     (tag, natural, natural_w)
@@ -609,6 +625,9 @@ fn filter_bar(
     };
     draw_filter_icon(ui, icon_rect, pal.looks_secondary, rtl);
 
+    // `components/filter/filter.css:104-123`: the input is `0.75rem` (12px) with
+    // `.filter-input::placeholder { font-size: 0.875rem }` (14px) and `padding-left: 3rem`
+    // (48px) in LTR / `padding-right: 3rem` in RTL (the icon side stays at 2rem = 32px).
     let input_rect = if rtl {
         Rect::from_min_max(
             pos2(filter_rect.left() + 32.0, filter_rect.top()),
@@ -629,7 +648,13 @@ fn filter_bar(
         )
         .id(egui::Id::unique("library-search"))
         .right_aligned(rtl)
-        .hint_text(rw_i18n::t("gui.library.filterPlaceholder", "Search")),
+        // `filter.css:125-134` (.filter-input::placeholder font-size: 0.875rem = 14px,
+        // `padding: 0 0 0 0.25rem` = 4px inset in LTR / `0 0.25rem 0 0` in RTL)
+        .hint_text_styled(
+            rw_i18n::t("gui.library.filterPlaceholder", "Search"),
+            TextStyle::gui(14.0),
+        )
+        .hint_inset(4.0),
     );
     if response.changed() {
         filter_changed = true;
@@ -643,14 +668,16 @@ fn filter_bar(
     }
 
     if !lib.filter_query.is_empty() {
+        // `components/filter/filter.css:44-70`: `.x-icon-wrapper` is a `1.25rem` (20px) box at
+        // `margin: 0.625rem` (10px) from the pill's right edge (LTR) / left edge (RTL).
         let x_rect = if rtl {
-            Rect::from_center_size(
-                pos2(filter_rect.left() + 20.0, filter_rect.center().y),
+            Rect::from_min_size(
+                pos2(filter_rect.left() + 10.0, filter_rect.top() + 10.0),
                 vec2(20.0, 20.0),
             )
         } else {
-            Rect::from_center_size(
-                pos2(filter_rect.right() - 20.0, filter_rect.center().y),
+            Rect::from_min_size(
+                pos2(filter_rect.right() - 10.0 - 20.0, filter_rect.top() + 10.0),
                 vec2(20.0, 20.0),
             )
         };
@@ -661,13 +688,16 @@ fn filter_bar(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
-        let c = x_rect.center();
-        let r = 3.5;
-        let stroke = Stroke::new(2.0, pal.looks_secondary);
-        ui.painter()
-            .line_segment([c + vec2(-r, -r), c + vec2(r, r)], stroke);
-        ui.painter()
-            .line_segment([c + vec2(r, -r), c + vec2(-r, r)], stroke);
+        // `.x-icon` is the 9x8 `icon--x.svg` with `margin: 0.25rem` = 4px inside the wrapper
+        // (`filter.css:89-95`, `components/filter/icon--x.svg:1`), recolored like the filter icon.
+        let icon_rect = x_rect.shrink(4.0);
+        egui::Image::new(crate::target_pane::widgets::recolored_svg_from(
+            include_bytes!("../../../../assets/gui/components/filter/icon--x.svg"),
+            "icon--x",
+            "#855CD6",
+            pal.looks_secondary,
+        ))
+        .paint_at(ui, icon_rect);
         if resp.clicked() {
             filter_changed = true;
             lib.filter_query.clear();
@@ -679,15 +709,24 @@ fn filter_bar(
         }
     }
 
-    // 区切り線（`transform: scaleY(1.39)` で 55.6px）
-    let divider_height = FILTER_HEIGHT * 1.39;
-    let mut dy = bar.center().y - divider_height / 2.0;
-    while dy < bar.center().y + divider_height / 2.0 {
+    // 区切り線: `divider.css:3` (`border-right: 1px dashed`) を
+    // `library.css:51-54` (`.divider { transform: scaleY(1.39); height: $library-filter-bar-height }`)
+    // で 1.39 倍に伸ばしたもの。Blink は 1px の dashed 境界線を 3px のダッシュ + 1.5px の隙間で
+    // 描くので、拡大後はダッシュ 4.17px・周期 6.26px・全体 55.6px になる（ピクセル比較の
+    // 参照画像で dash 4.17 / period 6.26 を確認）。
+    const DIVIDER_SCALE: f32 = 1.39;
+    const DIVIDER_DASH: f32 = 3.0 * DIVIDER_SCALE;
+    const DIVIDER_PERIOD: f32 = 4.5 * DIVIDER_SCALE;
+    let divider_height = FILTER_HEIGHT * DIVIDER_SCALE;
+    let divider_top = bar.center().y - divider_height / 2.0;
+    let mut dy = divider_top;
+    while dy < divider_top + divider_height {
+        let dash_end = (dy + DIVIDER_DASH).min(divider_top + divider_height);
         ui.painter().line_segment(
-            [pos2(divider_x, dy), pos2(divider_x, dy + 3.0)],
+            [pos2(divider_x, dy), pos2(divider_x, dash_end)],
             Stroke::new(1.0, pal.ui_black_transparent),
         );
-        dy += 6.0;
+        dy += DIVIDER_PERIOD;
     }
 
     let tags_top = bar.top() + 16.0;
@@ -715,11 +754,26 @@ fn filter_bar(
             pal.looks_secondary
         };
         ui.painter().rect_filled(button, TAG_HEIGHT / 2.0, fill);
-        galley.paint(
+        // `tag-button.css:4-10` paints white text on an opaque `$looks-secondary`/`$data-primary`
+        // pill, so Blink rasterizes the label with LCD (subpixel) coverage.
+        let text_pos = button.center() - galley.size / 2.0;
+        #[cfg(target_arch = "wasm32")]
+        if text::paint_opaque(
+            ui.ctx(),
             ui.painter(),
-            button.center() - galley.size / 2.0,
+            Rect::from_min_size(text_pos, galley.size),
+            &galley,
             Color32::WHITE,
-        );
+            fill,
+        )
+        .is_some()
+        {
+            // 描画済み
+        } else {
+            galley.paint(ui.painter(), text_pos, Color32::WHITE);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        galley.paint(ui.painter(), text_pos, Color32::WHITE);
         if resp.clicked() {
             filter_changed = true;
             lib.selected_tag = tag.tag.to_string();
@@ -769,6 +823,19 @@ fn grid(
     }
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
+        // `.library-scroll-grid` is a plain `overflow-y: auto` box
+        // (`components/library/library.css:4-16`); TurboWarp paints no fade over its edges.
+        // egui 0.37 does: `ScrollFadeStyle` defaults to `strength 0.5, size 20.0`
+        // (`egui-0.37 src/style.rs:804-812`) and `paint_fade_areas_impl`
+        // (`src/containers/scroll_area.rs:1706-1750`) lays a 20px gradient of the scroll area's
+        // background (`$ui-secondary` here) over the bottom edge whenever content overflows.
+        // In the canonical `library-backdrop` capture that washed the last 20px of row 4 toward
+        // `$ui-secondary` (measured alpha 0.502 on the final row) — 11063 of the scenario's
+        // 39561 mismatched pixels.
+        ui.spacing_mut().scroll.fade = egui::style::ScrollFadeStyle {
+            strength: 0.0,
+            size: 0.0,
+        };
         let output = scroll.show(ui, |ui| {
             let _perf = crate::scroll_span("library-grid-paint");
             ui.set_min_width(width);
@@ -880,13 +947,41 @@ fn grid(
                     note_style,
                     Overflow::Wrap((width - 32.0).max(40.0)),
                 );
+                let note_bounds = Rect::from_min_max(
+                    pos2(origin.x + 16.0, note_top + 8.0),
+                    pos2(origin.x + width - 16.0, note_top + 44.0),
+                );
+                // `tw-removed-trademarks/removed-trademarks.css:1-3` only sets `opacity: .75`;
+                // the text is HTML on the opaque `$ui-secondary` grid (`library.css:9`), so Blink
+                // still uses LCD (subpixel) coverage, composited at 75% by the layer.
+                #[cfg(target_arch = "wasm32")]
+                if !rtl
+                    && text::paint_opaque(
+                        ui.ctx(),
+                        ui.painter(),
+                        Rect::from_min_size(note_bounds.min, note_layout.size),
+                        &note_layout,
+                        muted_text_color(pal),
+                        pal.ui_secondary,
+                    )
+                    .is_some()
+                {
+                    // 描画済み
+                } else {
+                    paint_layout_aligned(
+                        ui.painter(),
+                        &note_layout,
+                        note_bounds,
+                        note_style,
+                        muted_text_color(pal),
+                        rtl,
+                    );
+                }
+                #[cfg(not(target_arch = "wasm32"))]
                 paint_layout_aligned(
                     ui.painter(),
                     &note_layout,
-                    Rect::from_min_max(
-                        pos2(origin.x + 16.0, note_top + 8.0),
-                        pos2(origin.x + width - 16.0, note_top + 44.0),
-                    ),
+                    note_bounds,
                     note_style,
                     muted_text_color(pal),
                     rtl,
@@ -1145,7 +1240,16 @@ fn ordinary_item(
     let name = text::cached_gui_layout(
         ui.ctx(), &item.name, TextStyle::gui(16.0), Overflow::Ellipsis(name_rect.width()),
     );
-    name.paint(ui.painter(), name_rect.center() - name.size / 2.0, pal.text_primary);
+    // `.library-item-name` is HTML text inside a `$ui-white` card (library-item.css:17,91-104), so
+    // Chromium paints it with LCD (subpixel) coverage. The reference capture shows the coloured
+    // glyph fringes (`max chroma 110`); the grayscale painter only reaches 30.
+    paint_text_on_card(
+        ui,
+        name_rect.center() - name.size / 2.0,
+        &name,
+        pal.text_primary,
+        pal.ui_white,
+    );
 
     // サウンドの再生ボタン (`play-button.css:11-13,24,33,37`: 2.5rem = 40px circle, top/right .5rem = 8px, icon 50% = 20px)
     if kind == LibraryKind::Sound {
@@ -1157,14 +1261,7 @@ fn ordinary_item(
             )
             .on_hover_cursor(CursorIcon::PointingHand);
         let playing = lib.playing == Some(data_index);
-        let button = if rtl {
-            Rect::from_min_size(pos2(inner.left() + 8.0, inner.top() + 8.0), vec2(40.0, 40.0))
-        } else {
-            Rect::from_min_size(
-                pos2(inner.right() - 8.0 - 40.0, inner.top() + 8.0),
-                vec2(40.0, 40.0),
-            )
-        };
+        let button = sound_play_button_rect(inner, rtl);
         let play_resp = ui
             .interact(
                 button,
@@ -1173,7 +1270,7 @@ fn ordinary_item(
             )
             .on_hover_cursor(CursorIcon::PointingHand);
         ui.painter()
-            .circle_filled(button.center(), 20.0, SOUND_PRIMARY);
+            .circle_filled(button.center(), PLAY_BUTTON_SIZE / 2.0, SOUND_PRIMARY);
         if playing
             && let Some(started_at) = lib.playing_started_at
             && let Some(sound) = item.sound.as_ref()
@@ -1183,7 +1280,13 @@ fn ordinary_item(
             let duration = sound.sample_count as f64 / sound.rate as f64;
             if duration > 0.0 {
                 let progress = ((time - started_at) / duration).clamp(0.0, 1.0) as f32;
-                paint_progress_ring(ui.painter(), button.center(), 40.0, 2.0, progress);
+                paint_progress_ring(
+                    ui.painter(),
+                    button.center(),
+                    PLAY_BUTTON_SIZE,
+                    2.0,
+                    progress,
+                );
                 if progress < 1.0 {
                     ui.ctx().request_repaint();
                 }
@@ -1196,7 +1299,10 @@ fn ordinary_item(
         };
         frame::image_fit(
             ui,
-            Rect::from_center_size(button.center(), vec2(20.0, 20.0)),
+            Rect::from_center_size(
+                button.center(),
+                vec2(PLAY_ICON_WIDTH, PLAY_ICON_HEIGHT),
+            ),
             icon,
         );
         if image_resp.hovered() {
@@ -1259,6 +1365,64 @@ fn ordinary_item(
         *action = Some(Action::Select(data_index));
     }
     hovered
+}
+
+/// Paint a label that sits on an opaque `$ui-white` library card through Blink's LCD rasterizer.
+///
+/// `.library-item` fills `$ui-white` (scratch-gui components/library-item/library-item.css:17) and
+/// `.library-item-name` (library-item.css:91-104) is HTML text on top of it, so Chromium paints it
+/// with subpixel coverage: the reference capture of `library-sound` reaches `max chroma 110` on the
+/// tile name, while the grayscale painter (`text::TextLayout::paint`) only reaches 30.
+///
+/// The library modal is `.modal-content.full-screen` (`components/modal/modal.css:30-46`), i.e.
+/// outside the blocks workspace, so the workspace zoom never drops Chromium to grayscale here —
+/// unlike the target-pane labels, this deliberately skips [`text::lcd_text_enabled`].
+fn paint_text_on_card(
+    ui: &Ui,
+    position: egui::Pos2,
+    layout: &text::TextLayout,
+    color: Color32,
+    background: Color32,
+) {
+    #[cfg(target_arch = "wasm32")]
+    if text::paint_opaque_raw(
+        ui.painter(),
+        Rect::from_min_size(position, layout.size),
+        layout,
+        color,
+        background,
+    )
+    .is_some()
+    {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = background;
+    layout.paint(ui.painter(), position, color);
+}
+
+/// The `PlayButton` circle inside a sound-library card.
+///
+/// `components/library-item/library-item.jsx:238-245` renders `<PlayButton>` as the card's last
+/// child, and `components/play-button/play-button.css:22-26,32-38` positions it absolutely at
+/// `top: .5rem` / `right: .5rem` (LTR). `.library-item` is `box-sizing: border-box` (inherited from
+/// `.modal-content *`, `components/modal/modal.css:17`) with a 2px border
+/// (`library-item.css:11-12`), so those offsets are measured from the *padding* box: for a card
+/// spanning x=16..176 the reference circle spans x=126..165, not x=128..167.
+fn sound_play_button_rect(card: Rect, rtl: bool) -> Rect {
+    let padding_box = card.shrink(ITEM_BORDER_WIDTH);
+    let min = if rtl {
+        pos2(
+            padding_box.left() + PLAY_BUTTON_INSET,
+            padding_box.top() + PLAY_BUTTON_INSET,
+        )
+    } else {
+        pos2(
+            padding_box.right() - PLAY_BUTTON_INSET - PLAY_BUTTON_SIZE,
+            padding_box.top() + PLAY_BUTTON_INSET,
+        )
+    };
+    Rect::from_min_size(min, vec2(PLAY_BUTTON_SIZE, PLAY_BUTTON_SIZE))
 }
 
 fn paint_sized_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture) {
@@ -2052,6 +2216,26 @@ mod tests {
         assert_eq!(placed[1].outer.height(), 380.0);
         assert_eq!(placed[0].row_bottom, 388.0);
         assert_eq!(placed[1].row_bottom, 388.0);
+    }
+
+    #[test]
+    fn sound_play_button_measures_from_the_card_padding_box() {
+        // Canonical 1280x720 layout: the first sound card spans x=16..176, y=138..298
+        // (components/library/library.css:13 grid padding 8px + library-item.css:9 margin 8px).
+        let card = Rect::from_min_size(pos2(16.0, 138.0), vec2(ITEM_SIZE, ITEM_SIZE));
+        let ltr = sound_play_button_rect(card, false);
+        assert_eq!(ltr.width(), PLAY_BUTTON_SIZE);
+        assert_eq!(ltr.height(), PLAY_BUTTON_SIZE);
+        // `right: .5rem` from the 2px-border padding box: 174 - 8 - 40 = 126.
+        assert_eq!(ltr.left(), 126.0);
+        // `top: .5rem` from the border-box top: 138 + 2 + 8 = 148.
+        assert_eq!(ltr.top(), 148.0);
+        assert_eq!(ltr.right(), 166.0);
+        assert_eq!(ltr.bottom(), 188.0);
+
+        let rtl = sound_play_button_rect(card, true);
+        assert_eq!(rtl.left(), 26.0);
+        assert_eq!(rtl.top(), 148.0);
     }
 
     #[test]

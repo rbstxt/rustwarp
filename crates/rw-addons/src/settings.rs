@@ -113,14 +113,18 @@ impl SettingsStore {
     }
 
     pub fn enabled(&self, id: &str) -> bool {
-        let Some(addon) = manifest(id).filter(|addon| self.supported(addon)) else {
+        manifest(id).is_some_and(|addon| self.enabled_manifest(addon))
+    }
+
+    pub(crate) fn enabled_manifest(&self, addon: &Manifest) -> bool {
+        if !self.supported(addon) {
             return false;
-        };
+        }
         if let Some(forced) = &self.forced {
-            return forced.contains(id);
+            return forced.contains(&addon.id);
         }
         self.storage
-            .get(id)
+            .get(&addon.id)
             .and_then(|overrides| overrides.get("enabled"))
             .map_or_else(|| self.default_enabled(addon), js_truthy)
     }

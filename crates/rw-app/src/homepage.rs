@@ -67,25 +67,16 @@ pub fn is_homepage(state: &AppState) -> bool {
 }
 
 /// この文書自体がプレイヤー（ホームページ）か。`?player=1` も `web/routing.js` の
-/// `MODULE.home` も Rust 側では `player_only` になる。プロジェクトページ `/<id>` は
-/// URL が違うので、`/` 以外では初期化しない（起動直後、メタデータ到着前の
-/// `project_id == None` で featured を開いてしまわないため）。
+/// `MODULE.home` も Rust 側では `player_only` になる。
+///
+/// URL の pathname は見ない: ピクセル比較のキャプチャは `/editor.html?pixeltest=1`
+/// をプレイヤー文書として使う（`crates/rw-app/src/pixel_test.rs` が `player_only` を
+/// 立てる）ので、pathname で弾くと `homepage` / `homepage-dark` が TurboWarp と
+/// 同じ `isHomepage`（render-interface.jsx:216）にならず、入力欄のフォーカスも
+/// featured 一覧の自動オープンも起きない。プロジェクトページ `/<id>` は
+/// `requested_project_id` が入るので `is_homepage` 側で除外できる。
 fn is_player_document(state: &AppState) -> bool {
-    state.player_only && !state.fullscreen && !state.embedded && root_document()
-}
-
-/// `location.pathname` が `/`（末尾スラッシュのみ）か。
-fn root_document() -> bool {
-    #[cfg(target_arch = "wasm32")]
-    {
-        web_sys::window()
-            .and_then(|window| window.location().pathname().ok())
-            .is_some_and(|path| path.trim_matches('/').is_empty())
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        true
-    }
+    state.player_only && !state.fullscreen && !state.embedded
 }
 
 /// ステージ下の `.section` 群（入力欄 → description → 説明 → featured）を描く。

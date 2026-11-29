@@ -586,9 +586,18 @@
   {
     "name": "stage-player",
     "page": "player",
+    "masks": [
+      {"selector": "[class*=\"studioview\"]", "reason": "The featured-projects studio feed (tw-studioview/studioview.js, studio 27205657) is fetched live from the Scratch API, so its cards, thumbnails and titles differ between capture runs regardless of the build under test. RustWarp renders no feed here (docs/pixel-parity.md) and the two runs of this scenario differed only inside this band."}
+    ],
     "regions": [
       {"id": "stage", "bounds": [399, 100, 881, 462]},
       {"id": "green_flag_overlay", "bounds": [600, 241, 680, 321]}
+    ],
+    "masks": [
+      {
+        "selector": "[class*=\"studioview_studioview-list_\"]",
+        "reason": "The featured-project feed is fetched live from Scratch and differs between two captures of the same pinned TurboWarp build (its project titles and thumbnails depend on the studio contents and the CDN at capture time). RustWarp draws no live feed in the player capture (docs/pixel-parity.md), so this band is not a RustWarp difference."
+      }
     ],
     "steps": []
   },
@@ -688,6 +697,12 @@
   {
     "name": "loading-project",
     "page": "loading",
+    "steps": []
+  },
+  {
+    "name": "crash-message",
+    "page": "crash",
+    "query": {"project_url": "https://example.com/not-a-project.sb3"},
     "steps": []
   },
   {

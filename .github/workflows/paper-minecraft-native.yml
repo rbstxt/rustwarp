@@ -70,19 +70,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
         with:
-          # Separate key so this job does not thrash the main native cache.
+          # The target cache drops the V8 archive but retains its Cargo build metadata.
+          # Cache downloaded dependencies and build the harness against a fresh target.
           shared-key: paper-minecraft-native
+          cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main' }}
-
-      - name: Guard rusty_v8 cached static library
-        run: |
-          # v8's build.rs writes librusty_v8.a outside Cargo's build/deps dirs, which rust-cache
-          # prunes. Rebuild it rather than linking a stale/missing archive.
-          if [ -d target ] && ! find target -name 'librusty_v8.a' -size +0c -print -quit | grep -q .; then
-            echo "librusty_v8.a missing from restored target cache; clearing stale v8 build artifacts"
-            rm -rf target/*/build/v8-* target/*/build/v8.fslock target/*/deps/libv8* target/*/deps/v8* target/*/.fingerprint/v8-* target/*/gn_out
-            cargo clean -p v8
-          fi
 
       - name: Build the harness
         run: cargo build --release --locked -p rw-app --example paper_minecraft

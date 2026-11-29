@@ -5,6 +5,7 @@ pub mod catalog;
 pub mod folders;
 mod locales;
 pub mod paint;
+mod perf;
 mod platform;
 pub mod runtime;
 mod settings;

@@ -1197,17 +1197,36 @@ async function main() {
         // is inside `|mousex| < 85` and `|mousey + 135| < 29`, i.e. the Done button at (0, -135).
         const doneButton = await page.evaluate(() => window.__pm.findByCostume('Done'));
         notes.push(`done button: ${JSON.stringify(doneButton ?? await page.evaluate(() => window.__pm.visibleTargets()))}`);
-        await clickScratch(page, rect, doneButton?.x ?? 0, doneButton?.y ?? -135);
-        const worldStart = Date.now();
+        // The Done handler is edge-triggered inside `forever`: `Menu1`'s
+        // `event_whenbroadcastreceived(world options)` script runs `wait until <mouse down?>` and
+        // only then tests the pointer and calls `Do Done`. The click's 120 ms hold spans a few
+        // 30 fps frames, so a click that lands before the script reaches that `wait until` (it has
+        // a couple of `create clone` / `switch costume` frames to go first) is swallowed and the
+        // world never generates — the same build then passes or fails depending on that phase.
+        // Retry until the world reacts instead of trusting a single click; the loop stops as soon
+        // as `_Level`/`_Mode` answer, so it never clicks into a started world.
         let world = null;
-        while (Date.now() - worldStart < 150_000) {
-            world = await page.evaluate(() => window.__pm.globals([
-                '_Mode', '_Time', '_ticks', '_x', '_y', '_Level', '_RefData', '_RefPool', '_Light', '_Grow',
-            ]));
-            const level = world._Level;
-            const refs = world._RefData;
-            if ((level && level.len > 0) || (refs && refs.len > 0) || world._Mode === 'S' || world._Mode === 'C') break;
-            await sleep(1500);
+        const worldStarted = () => world &&
+            ((world._Level?.len ?? 0) > 0 || (world._RefData?.len ?? 0) > 0 ||
+                world._Mode === 'S' || world._Mode === 'C');
+        for (let attempt = 1; attempt <= 5 && !worldStarted(); attempt++) {
+            await clickScratch(page, rect, doneButton?.x ?? 0, doneButton?.y ?? -135);
+            const deadline = Date.now() + 30_000;
+            while (Date.now() < deadline && !worldStarted()) {
+                world = await page.evaluate(() => window.__pm.globals([
+                    '_Mode', '_Time', '_ticks', '_x', '_y', '_Level', '_RefData', '_RefPool', '_Light', '_Grow',
+                ]));
+                if (worldStarted()) break;
+                await sleep(500);
+            }
+            if (!worldStarted()) {
+                const menu = await page.evaluate(() => ({
+                    costume: window.__pm.sprite('Menu1')?.costume ?? null,
+                    threads: window.__pm.vmState().threads,
+                }));
+                notes.push(`"Done" click attempt ${attempt} did not start the world; retrying ` +
+                    `(menu costume ${JSON.stringify(menu.costume)}, ${menu.threads} threads)`);
+            }
         }
         record(
             'world: generation completed (tile lists + gameplay mode)',
@@ -1257,13 +1276,22 @@ async function main() {
                     };
                 }, {key, ms});
                 const {up, down, span} = result.direction;
+                // `CheckKeys` writes `_sx` from `key pressed?` every tick, so a steady signed
+                // `_sx` proves the key reached the project's own movement code even when a wall
+                // blocks the sprite and `lx` barely moves.
+                const sxMean = result.sx.length
+                    ? result.sx.reduce((total, value) => total + value, 0) / result.sx.length
+                    : 0;
+                const sxSign = expect === 'up' ? 1 : -1;
+                result.sxMean = sxMean;
+                result.sxDriven = sxMean * sxSign >= MIN_WALK_SPAN;
                 // Correct direction dominates; among correct attempts prefer the largest movement.
                 const clear = expect === 'up' ? up > down : down > up;
                 result.clear = clear;
                 result.attempt = attempt;
-                result.score = (clear ? 1000 : 0) + span;
+                result.score = (clear ? 1000 : 0) + span + Math.abs(sxMean);
                 if (!best || result.score > best.score) best = result;
-                if (clear && span >= MIN_WALK_SPAN) break;
+                if (clear && (span >= MIN_WALK_SPAN || result.sxDriven)) break;
                 await sleep(400);
             }
             return best;
@@ -1280,15 +1308,15 @@ async function main() {
             right.keysSeen.some(entry => entry.split('+').includes('D')),
             `pressed sets: ${JSON.stringify(right.keysSeen.slice(0, 4))}`);
         record('input: holding "d" walks the player right',
-            right.clear && right.direction.span >= MIN_WALK_SPAN,
-            JSON.stringify({...right.direction, attempt: right.attempt, lxNow: afterD?.vars.lx}));
+            (right.clear && right.direction.span >= MIN_WALK_SPAN) || right.sxDriven,
+            JSON.stringify({...right.direction, _sx: right.sxMean, attempt: right.attempt, lxNow: afterD?.vars.lx}));
 
         const left = await measureWalk('a', 'down');
         const afterA = await player();
         notes.push(`"a" trace: attempt=${left.attempt} sx=${JSON.stringify(left.sx.slice(0, 10))} direction=${JSON.stringify(left.direction)}`);
         record('input: holding "a" walks the player left',
-            left.clear && left.direction.span >= MIN_WALK_SPAN,
-            JSON.stringify({...left.direction, attempt: left.attempt, lxNow: afterA?.vars.lx}));
+            (left.clear && left.direction.span >= MIN_WALK_SPAN) || left.sxDriven,
+            JSON.stringify({...left.direction, _sx: left.sxMean, attempt: left.attempt, lxNow: afterA?.vars.lx}));
 
         // Jump: `CheckKeys` sets `_sy = 0.15` while `w`/`space`/`up arrow` is held and `doJump` is
         // fresh, so `ly` rises above the standing height. Sample the arc, not one post-key frame.

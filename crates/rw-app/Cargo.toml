@@ -16,6 +16,11 @@ crate-type = ["cdylib", "rlib"]
 name = "rustwarp"
 path = "src/main.rs"
 
+[[example]]
+name = "rw_addons_page"
+path = "web/addons_page.rs"
+crate-type = ["cdylib"]
+
 [dependencies]
 egui.workspace = true
 eframe.workspace = true
