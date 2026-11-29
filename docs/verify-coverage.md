@@ -124,35 +124,39 @@ with `settingsOpened: true` and a 0px paint delta), `Verify Extras (b9)` is gree
 
 ## Measured results
 
-Final run: [46172204529](https://github.com/rbstxt/rustwarp/actions/runs/46172204529) on branch head
-`f5ce3a0` (merged `origin/integration` `14400ae2`). `Verify Extras (vreg)`: **8/9 passed, 1 failed**.
+Final run: [46235923136](https://github.com/rbstxt/rustwarp/actions/runs/46235923136) (dispatch on
+`fix/vreg10-block-count-label`, merged `origin/integration` `6055b0e`). `Verify Extras (vreg)`:
+**11/11 passed**.
 
 | Check | Result | Measured |
 | --- | --- | --- |
 | `vreg_1_block_field_commit` | pass | Enter/blur/Tab committed `42`/`7`/`9`; field pixels changed 72px |
 | `vreg_2_ask_prompt_focus_enter` | pass | `#answer` focused, typed `RustWarp`, `ANSWER='RustWarp'`, prompt hidden |
 | `vreg_3_block_dropdown_plain` | pass | popup 180×315 anchored at the pill, second row selected `up arrow` |
-| `vreg_4_cards_reference_colors` | pass | light selected fill 4618 vs ref 4520, accent 3183 vs 3166; dark 6906 vs 6786, accent 3161 vs 3147; unselected background 61219 vs 61158; costume/sound tiles within reference counts |
+| `vreg_4_cards_reference_colors` | pass | light selected fill 4582/ref 4520, accent 3153/3166, unselected background 61126/ref 61158; costume and sound tiles within the reference counts (dark likewise) |
 | `vreg_5_define_args_reference` | pass | pink define bbox identical (338,106,311×63) in both; labels `textArg`, `numArg`, `boolArg` |
 | `vreg_6_find_bar_flag_green_min_height` | pass | one-match list 138px (≥128), 160 `#4cbf56` pixels |
-| `vreg_7_ja_chrome_layout` | pass | all ja labels present; tabs 1.44%, sprite_info 1.47%, sprite_list 1.72% vs reference |
-| `vreg_8_locale_live_switch` | **fail** | menu/tabs/sprite-info become Japanese and `vm.getLocale()==='ja'`, but the workspace block stays `move 10 steps` (block-region pixel delta 0) and the category rail/flyout stay English |
-| `vreg_9_selected_shape_screenshot` | pass | 60fps, max gap 17ms; clipped 60ms, full 96ms, Settings modal 63ms |
-| `vreg_10_block_count_label` | not in that run's report | added before the `46231262783` integration run; the assertions were rewritten here — see *`vreg_10` — why it failed on `integration`* |
+| `vreg_7_ja_chrome_layout` | pass | all ja labels present; tabs 0.53%, sprite_info 1.12%, sprite_list 1.72% vs reference |
+| `vreg_8_locale_live_switch` | pass | `vm.getLocale()==='ja'`, block region changed 1237px, `歩動かす` / `ファイル` / `コード` painted without a reload |
+| `vreg_9_selected_shape_screenshot` | pass | 60fps, max gap 17ms; clipped 50ms, full 78ms, Settings modal 52ms |
+| `vreg_10_block_count_label` | pass | all four combinations: label `0 blocks` / `0 ブロック` equal to the reference, ink gap 9px after the button (ref 9–10), ink box identical, ink-mass ratio 0.993–1.006, glyph-coverage L1 0.083–0.140 at a 0.40–0.45px phase — see *`vreg_10` — why it failed on `integration`* |
 
-### Branch vs integration (`14400ae2`, run 46171527327)
+### Branch vs integration (Verify)
+
+Integration push run [46231262783](https://github.com/rbstxt/rustwarp/actions/runs/46231262783)
+against this branch's dispatch [46235923136](https://github.com/rbstxt/rustwarp/actions/runs/46235923136):
 
 | Job | Integration | This branch |
 | --- | --- | --- |
-| `Verify Extras (b4)` | failure (`page.screenshot` timeout) | **success** |
-| `Verify Extras (b9)` | success | success |
-| `Verify Extras (b11)` | success | success |
-| `Verify Extras (w4)` | pending at comparison time | success |
+| `Verify Extras (vreg)` | failure (`vreg_10`) | **success** (11/11) |
+| `Verify Batches (b10-b12)` | failure | **success** |
+| `Verify Batches (b1-b3)` | failure | failure (same batch checks) |
 | `Verify Batches (b4-b6)` | failure | failure (same batch checks) |
-| `Verify Batches (b7-b9)` | failure | success |
-| `Verify Batches (b10-b12)` | failure | failure (same batch checks) |
-| `Verify Batches (b1-b3)` | success | success |
-| `Verify Multi-Zoom Pixeldiff` | success | success |
+| `Verify Batches (b7-b9)` | success | success |
+| `Verify Extras (b4)` / `b11` / `drag` / `paint-addons` / `spl` | failure | failure (same checks) |
+| `Verify Multi-Zoom Pixeldiff` | failure | failure (same regions) |
+| `Verify Extras (b5..b10, b12, w4, glow, paint-text)` | success | success |
+| PR `CI` (`Native`, `Web`, `CI gate`) | — | success |
 
 ### `vreg_10` — why it failed on `integration` (check bug, not a product bug)
 
