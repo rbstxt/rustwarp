@@ -105,6 +105,10 @@ const ENV_CSS = `
 .rw-webgl-link:hover {
     text-decoration: underline;
 }
+/* components/crash-message/crash-message.css:5-31, ported value for value:
+   \`.crash-wrapper { background-color: $menu-bar-background; width: 100%; height: 100%;
+    display: flex; justify-content: center; align-items: center }\`. The wrapper is the root of the
+   page here, so \`position: fixed; inset: 0\` stands in for the bounding box the boundary renders in. */
 .rw-crash-wrapper {
     position: fixed;
     inset: 0;
@@ -115,49 +119,51 @@ const ENV_CSS = `
     display: flex;
     justify-content: center;
     align-items: center;
-    overflow: auto;
     font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
 }
+/* \`.body { width: 50%; color: white; text-align: center }\` — no padding, no max-width. */
 .rw-crash-body {
     width: 50%;
-    max-width: 640px;
-    min-width: 280px;
     color: #ffffff;
     text-align: center;
-    padding: 16px;
-    box-sizing: border-box;
 }
+/* \`playground/interface.css:4-10\` sets \`h1..p { margin: 0; padding: 0; border: 0 }\` for the editor
+   document; this page has no other stylesheet, so restate it for the two text paragraphs. */
 .rw-crash-body p {
     color: inherit;
-    margin: 12px 0;
-    line-height: 1.5;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    font-size: 1rem;
+    line-height: 1.5em;
 }
-.rw-crash-header {
-    font-size: 24px;
+/* \`.header { font-size: 1.5em; font-weight: bold }\` (\`crash-message.css:33-36\`).
+   Specificity note: upstream is \`p { font-size: 1rem }\` (0,0,1) vs \`.header { font-size: 1.5em }\`
+   (0,1,0), so the class wins. The base rule above is \`.rw-crash-body p\` (0,1,1), which would beat a
+   bare \`.rw-crash-header\` (0,1,0), so scope the override to keep the upstream winner. */
+.rw-crash-body .rw-crash-header {
+    font-size: 1.5em;
     font-weight: bold;
 }
+/* \`.error-message { white-space: pre-wrap; font-family: monospace }\` (\`crash-message.css:42-45\`):
+   the 16px \`p\` size and 24px line box are inherited, not restated. */
 .rw-crash-error {
     white-space: pre-wrap;
-    word-break: break-word;
     font-family: monospace;
-    font-size: 13px;
-    max-height: 240px;
-    overflow: auto;
-    text-align: left;
-    background: rgb(0 0 0 / 18%);
-    padding: 10px 12px;
-    border-radius: 4px;
 }
+/* \`.reloadButton { border: 1px solid $motion-primary; border-radius: 0.25rem;
+   padding: 0.5rem 2rem; background: white; color: $motion-primary; font-weight: bold;
+   font-size: 0.875rem; cursor: pointer }\` (\`crash-message.css:21-31\`). */
 .rw-crash-reload {
-    border: 1px solid #4c97ff;
-    border-radius: 4px;
-    padding: 8px 32px;
+    border: 1px solid var(--motion-primary, #4c97ff);
+    border-radius: 0.25rem;
+    padding: 0.5rem 2rem;
     background: #ffffff;
-    color: #4c97ff;
+    color: var(--motion-primary, #4c97ff);
+    font: inherit;
     font-weight: bold;
-    font-size: 14px;
+    font-size: 0.875rem;
     cursor: pointer;
-    margin-top: 8px;
 }
 .rw-invalid-embed {
     position: fixed;
@@ -445,7 +451,18 @@ export function showWebGlModal({onBack} = {}) {
     return mountScreen('rw-webgl-modal', overlay);
 }
 
-export function showCrashMessage(errorMessage) {
+/**
+ * TurboWarp's crash screen (`components/crash-message/crash-message.jsx`).
+ *
+ * This DOM copy is what a wasm trap leaves on screen: the panic hook runs, then execution aborts
+ * inside the instance, so the Rust screen in `crates/rw-gui/src/modals/crash_message.rs` can never
+ * present that frame. Both copies follow the same CSS and are diffed against Reference TurboWarp by
+ * `tools/verify/extras/verify_crash_screens.mjs`.
+ *
+ * `strings` carries the localized labels the Rust side resolved (`gui.crashMessage.label`,
+ * `tw.gui.crashMessage.description`, `gui.crashMessage.reload`), because a panic cannot run i18n.
+ */
+export function showCrashMessage(errorMessage, strings = null) {
     const wrapper = document.createElement('div');
     wrapper.className = 'rw-crash-wrapper';
     wrapper.setAttribute('role', 'alert');
@@ -460,10 +477,12 @@ export function showCrashMessage(errorMessage) {
 
     const header = document.createElement('p');
     header.className = 'rw-crash-header';
-    header.textContent = 'Oops! Something went wrong.';
+    header.textContent = strings?.label ?? 'Oops! Something went wrong.';
 
     const desc = document.createElement('p');
-    desc.textContent = 'We are so sorry, but it looks like the page has crashed. Please refresh your page to try again.';
+    // `crash-message.jsx:26-31` concatenates three strings, so the sentence has single spaces.
+    desc.textContent = strings?.description
+        ?? 'We are so sorry, but it looks like the page has crashed. Please refresh your page to try again.';
 
     body.append(img, header, desc);
 
@@ -477,7 +496,8 @@ export function showCrashMessage(errorMessage) {
     const reload = document.createElement('button');
     reload.type = 'button';
     reload.className = 'rw-crash-reload';
-    reload.textContent = 'Reload';
+    reload.textContent = strings?.reload ?? 'Reload';
+    // `containers/error-boundary.jsx:44-46` (`window.location.replace(origin + pathname)`).
     reload.addEventListener('click', () => window.location.reload());
     body.append(reload);
 

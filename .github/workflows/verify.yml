@@ -277,6 +277,9 @@ jobs:
           - id: paint-text
             needs_ref: true
             cmd: node tools/verify/extras/verify_paint_text.mjs --out=tools/verify/out/extras/paint-text.json --shots-dir=tools/verify/out/extras/paint-text-shots
+          - id: crash
+            needs_ref: true
+            cmd: node tools/verify/extras/verify_crash_screens.mjs --out=tools/verify/out/extras/crash.json
           - id: glow
             needs_ref: true
             cmd: node tools/verify/extras/verify_glow_parity.mjs --out=tools/verify/out/extras/glow.json

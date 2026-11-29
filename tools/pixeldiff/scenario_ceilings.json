@@ -108,6 +108,10 @@
       "measuredPct": 0.938,
       "ceilingPct": 0.99
     },
+    "crash-message": {
+      "measuredPct": 3.17,
+      "ceilingPct": 3.22
+    },
     "costumes-bitmap": {
       "measuredPct": 1.434,
       "ceilingPct": 1.49
