@@ -593,6 +593,12 @@
       {"id": "stage", "bounds": [399, 100, 881, 462]},
       {"id": "green_flag_overlay", "bounds": [600, 241, 680, 321]}
     ],
+    "masks": [
+      {
+        "selector": "[class*=\"studioview_studioview-list_\"]",
+        "reason": "The featured-project feed is fetched live from Scratch and differs between two captures of the same pinned TurboWarp build (its project titles and thumbnails depend on the studio contents and the CDN at capture time). RustWarp draws no live feed in the player capture (docs/pixel-parity.md), so this band is not a RustWarp difference."
+      }
+    ],
     "steps": []
   },
   {

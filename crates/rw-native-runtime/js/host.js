@@ -117,14 +117,156 @@
         });
     });
 
-    vm.on('workspaceUpdate', ({xml}) => {
+    // -------------------------------------------------------------------------
+    // Workspace materialization (editor only)
+    // -------------------------------------------------------------------------
+    // A player never builds a block workspace, which is why TurboWarp's player opens
+    // #700594743 in ~2 seconds while an editor that eagerly serializes it hangs: 1,413 block
+    // records whose `next` pointers share a tail expand to ~1M copies under a recursive walk.
+    //
+    // `scratch-vm`'s `emitWorkspaceUpdate` is the recursive encoder (`blocks.toXML`), and it
+    // returns early only when nothing listens to `workspaceUpdate`. So the listener is attached
+    // lazily, when the UI actually enters the editor, and `emitWorkspaceUpdate` is wrapped to
+    // validate the graph first. `rw_core::Event::WorkspaceUpdate` is never emitted in player mode.
+    const WORKSPACE_LIMITS = {
+        maxBlocks: 250_000,
+        maxDepth: 500,
+    };
+    const BLOCK_SHARED_MESSAGE = 'A block belongs to more than one script.';
+    const BLOCK_CYCLE_MESSAGE = 'Project contains a loop in its scripts.';
+    const BLOCK_LIMIT_MESSAGE = 'Project exceeds the maximum block limit.';
+    const BLOCK_DEPTH_MESSAGE = 'Project exceeds the maximum script nesting limit.';
+
+    let inEditorMode = false;
+    let workspaceRejected = false;
+    let workspaceListenerAttached = false;
+
+    function isBlockRecord(value) {
+        return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+    }
+
+    function inputRefs(block) {
+        const refs = [];
+        const inputs = block.inputs;
+        if (!inputs || typeof inputs !== 'object') return refs;
+        for (const key in inputs) {
+            if (!Object.prototype.hasOwnProperty.call(inputs, key)) continue;
+            const input = inputs[key];
+            if (Array.isArray(input)) {
+                const kind = input[0];
+                if ((kind === 1 || kind === 2) && typeof input[1] === 'string') {
+                    refs.push(input[1]);
+                } else if (kind === 3) {
+                    if (typeof input[1] === 'string') refs.push(input[1]);
+                    if (typeof input[2] === 'string' && input[2] !== input[1]) refs.push(input[2]);
+                }
+            } else if (input && typeof input === 'object') {
+                if (typeof input.block === 'string') refs.push(input.block);
+                if (typeof input.shadow === 'string' && input.shadow !== input.block) {
+                    refs.push(input.shadow);
+                }
+            }
+        }
+        return refs;
+    }
+
+    /**
+     * Iterative single-owner walk over one target's blocks. Throws an `Error` whose message is
+     * TurboWarp's invalid-project text when the graph shares a block or contains a cycle.
+     *
+     * `owned` visits each record at most once, so #700594743 fails after ~1,413 steps instead of
+     * expanding to 998,471 copies. Repeats of a block still on the walk path are cycles.
+     */
+    function walkBlocks(blocksMap, roots) {
+        const owned = new Set();
+        const onChain = new Set();
+        const stack = [];
+        for (let i = roots.length - 1; i >= 0; i--) {
+            stack.push({id: roots[i], depth: 0, exit: false});
+        }
+        while (stack.length > 0) {
+            const frame = stack.pop();
+            if (frame.exit) {
+                onChain.delete(frame.id);
+                continue;
+            }
+            const id = frame.id;
+            if (typeof id !== 'string') continue;
+            if (!isBlockRecord(blocksMap[id])) continue;
+            if (owned.has(id)) {
+                throw new Error(onChain.has(id) ? BLOCK_CYCLE_MESSAGE : BLOCK_SHARED_MESSAGE);
+            }
+            owned.add(id);
+            if (owned.size > WORKSPACE_LIMITS.maxBlocks) {
+                throw new Error(
+                    `${BLOCK_LIMIT_MESSAGE.replace(/\.$/, '')} (${WORKSPACE_LIMITS.maxBlocks}).`);
+            }
+            if (frame.depth > WORKSPACE_LIMITS.maxDepth) {
+                throw new Error(
+                    `${BLOCK_DEPTH_MESSAGE.replace(/\.$/, '')} (${WORKSPACE_LIMITS.maxDepth}).`);
+            }
+            onChain.add(id);
+            stack.push({id, depth: frame.depth, exit: true});
+            const block = blocksMap[id];
+            const children = [];
+            for (const ref of inputRefs(block)) {
+                children.push({id: ref, depth: frame.depth + 1, exit: false});
+            }
+            if (typeof block.next === 'string') {
+                // `next` keeps the same depth: a 1,411-block linear chain is fine.
+                children.push({id: block.next, depth: frame.depth, exit: false});
+            }
+            for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]);
+        }
+        return owned.size;
+    }
+
+    /** Validate the editing target's block graph, throwing on a shared block or cycle. */
+    function validateEditingTargetBlocks(target) {
+        const blocksMap = target.blocks._blocks;
+        const roots = [];
+        for (const id in blocksMap) {
+            if (!Object.prototype.hasOwnProperty.call(blocksMap, id)) continue;
+            if (isBlockRecord(blocksMap[id]) && blocksMap[id].topLevel) roots.push(id);
+        }
+        walkBlocks(blocksMap, roots);
+    }
+
+    const origEmitWorkspaceUpdate = vm.emitWorkspaceUpdate.bind(vm);
+    const forwardWorkspaceUpdate = ({xml}) => {
+        if (!inEditorMode) return;
         if (vm.editingTarget) {
             emit('workspaceUpdate', {
                 target: vm.editingTarget.id,
                 xml: xml || '',
             });
         }
-    });
+    };
+    vm.emitWorkspaceUpdate = function fastNativeEmitWorkspaceUpdate() {
+        // Player / fullscreen / embed: never build or serialize a workspace (2 s vs. a freeze).
+        if (!inEditorMode) return;
+        if (workspaceRejected) return;
+        const target = vm.editingTarget;
+        if (!target) return;
+        try {
+            validateEditingTargetBlocks(target);
+        } catch (error) {
+            workspaceRejected = true;
+            emit('projectLoadError', {kind: 'invalid', message: String(error?.message ?? error)});
+            return;
+        }
+        origEmitWorkspaceUpdate();
+    };
+
+    /** Attach the workspace listener on first entry into the editor, then refresh once. */
+    function enterEditorWorkspace() {
+        if (!inEditorMode) return;
+        if (!workspaceListenerAttached) {
+            workspaceListenerAttached = true;
+            vm.on('workspaceUpdate', forwardWorkspaceUpdate);
+        }
+        vm.emitWorkspaceUpdate();
+    }
 
     vm.on('PROJECT_CHANGED', () => emit('projectChanged'));
     runtime.on('HAS_CLOUD_DATA_UPDATE', has => emit('hasCloudVariablesChanged', {
@@ -181,6 +323,8 @@
     function loadProjectBytes(uint8Array) {
         loadPending = true;
         lastLoadError = null;
+        // A new project resets any previous workspace rejection: the graph is different now.
+        workspaceRejected = false;
         emit('projectLoadStart', {creating: false});
         return vm.loadProject(uint8Array).then(() => {
             loadPending = false;
@@ -294,6 +438,24 @@
     }
 
     const rawHandlers = {
+        /**
+         * `tw.setInEditor` from the native UI. The player / fullscreen / embed never materialize a
+         * block workspace (TurboWarp's player opens #700594743 in ~2 s precisely because of that);
+         * entering the editor validates and builds it once.
+         */
+        setInEditor(enabled) {
+            const next = Boolean(
+                typeof enabled === 'object' && enabled !== null
+                    ? (enabled.enabled ?? enabled.inEditor ?? enabled.value)
+                    : enabled,
+            );
+            const changed = next !== inEditorMode;
+            inEditorMode = next;
+            if (next && changed) {
+                workspaceRejected = false;
+                enterEditorWorkspace();
+            }
+        },
         getSoundBuffer(index, target) {
             if (typeof index === 'object' && index !== null) {
                 target = index.target ?? index.id;
