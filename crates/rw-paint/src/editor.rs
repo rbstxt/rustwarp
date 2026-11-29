@@ -2015,7 +2015,9 @@ impl Editor {
         self.view.zoom = DEFAULT_ZOOM;
         let conversion_bounds = self.fit_conversion_bounds.take();
         let height_change = if conversion_bounds.is_some() && self.document.is_bitmap() {
-            f64::from(toolbar::FORMAT_ROW_DELTA)
+            // scratch-paint helper/view.js:187-207 fits in the vector canvas before conversion.
+            // containers/paper-canvas.jsx:77-79,321-341 then resizes the view for the bitmap layout.
+            f64::from(toolbar::FORMAT_CANVAS_HEIGHT_DELTA)
         } else {
             0.0
         };
