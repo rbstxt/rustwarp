@@ -281,6 +281,28 @@ thread_local! {
         std::cell::RefCell::new(PageProbe::default());
 }
 
+/// `ProjectInput` -> `setProjectId` -> `location.href = '/<id>'`.
+///
+/// `lib/tw-navigation-utils.js:5-11` navigates the document under the wildcard router, so
+/// TurboWarp's history is `[/, /<id>]` (measured; a fresh document load, not a
+/// `history.pushState`). The web runtime forwards that to the host, which sets
+/// `location.href`; a runtime without a document (native tests) keeps loading in place.
+fn navigate_project_route(rt: &mut dyn Runtime, id: &str) {
+    #[cfg(target_arch = "wasm32")]
+    {
+        rt.send(Command::Raw {
+            method: "tw.openProjectRoute".into(),
+            args_json: serde_json::json!([id]).to_string(),
+        });
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        rt.send(Command::LoadProjectId {
+            id: id.to_owned(),
+        });
+    }
+}
+
 fn probe(update: impl FnOnce(&mut PageProbe)) {
     #[cfg(target_arch = "wasm32")]
     PAGE_PROBE.with(|slot| update(&mut slot.borrow_mut()));
@@ -345,13 +367,18 @@ pub(crate) fn project_input_id() -> egui::Id {
 
 /// `<input>` の値。`${PROJECT_BASE}${projectId}` で、既定プロジェクト `'0'` は
 /// 空文字（project-input.jsx:93-95）。
+///
+/// 読み込みが失敗しても TurboWarp はルートの ID を出し続ける（`/1` の unshared
+/// 画面でも入力欄は `…/projects/1`）。RustWarp の `project_id` はメタデータ到着時に
+/// しか埋まらないので、`requested_project_id` を先に見る。
 pub(crate) fn project_input_text(state: &AppState) -> String {
-    let suffix = state
+    let id = state
         .project_id
         .as_deref()
+        .or(state.requested_project_id.as_deref())
         .filter(|id| !id.is_empty() && *id != "0")
         .unwrap_or("");
-    format!("https://scratch.mit.edu/projects/{suffix}")
+    format!("https://scratch.mit.edu/projects/{id}")
 }
 
 /// `ProjectInput` の入力欄。
@@ -386,14 +413,19 @@ pub fn project_input(
     let focus_orig_key = input_id.with("focus_orig");
     let dirty_key = input_id.with("dirty");
     let pending_select_key = input_id.with("pending_select_all");
+    // `componentDidUpdate` が見るのは表示中の ID（`projectState.projectId`）なので、
+    // ルート由来の `requested_project_id` も含めて比べる。
+    let effective_id = state
+        .project_id
+        .clone()
+        .or_else(|| state.requested_project_id.clone());
     let last_id = ui.ctx().data(|d| d.get_temp::<Option<String>>(last_id_key));
-    let mut text_val = if last_id.as_ref() != Some(&state.project_id) {
+    let mut text_val = if last_id.as_ref() != Some(&effective_id) {
         ui.ctx()
-            .data_mut(|d| d.insert_temp(last_id_key, state.project_id.clone()));
+            .data_mut(|d| d.insert_temp(last_id_key, effective_id.clone()));
         // `componentDidUpdate`: 既定プロジェクト以外になったら `this.input.blur()`（相手は
         // ページ遷移なので、RustWarp でもフォーカス枠と tooltip を消す）。
-        let is_default_project = state
-            .project_id
+        let is_default_project = effective_id
             .as_deref()
             .is_none_or(|id| id.is_empty() || id == "0");
         if !is_default_project {
@@ -501,8 +533,13 @@ pub fn project_input(
         }
         let trimmed = text_val.trim();
         if let Some(id) = extract_scratch_id(trimmed) {
-            if state.project_id.as_deref() != Some(id.as_str()) {
-                rt.send(Command::LoadProjectId { id });
+            if state.project_id.as_deref() != Some(id.as_str())
+                && state.requested_project_id.as_deref() != Some(id.as_str())
+            {
+                // `setProjectId` は wildcard ルーティングで `location.href = '/<id>'`
+                // （`lib/tw-navigation-utils.js:5-11`）。TurboWarp は新しい文書として
+                // 読み込む（履歴 `[/, /<id>]`、実測）ので、ページ側でも同じ遷移をする。
+                navigate_project_route(rt, &id);
             }
         } else if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
             && !trimmed.starts_with("https://scratch.mit.edu/projects/")
@@ -1664,9 +1701,9 @@ fn paint_project_card(
 
     if resp.clicked() {
         probe(|p| p.clicks.push(format!("project:{}", proj.id)));
-        rt.send(Command::LoadProjectId {
-            id: proj.id.clone(),
-        });
+        // `FeaturedProjects.handleSelect` -> `setProjectId` も `location.href = '/<id>'`
+        // （featured-projects.jsx:43-45 + tw-navigation-utils.js:5-11）。
+        navigate_project_route(rt, &proj.id);
     }
 }
 

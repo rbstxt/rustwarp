@@ -504,8 +504,13 @@ try {
     );
 
     // =================================================================================
-    // 4. Project input: paste a URL and press Enter -> navigates
+    // 4. Project input: paste a URL and press Enter -> new document at `/<id>`
     // =================================================================================
+    // `setProjectId` under the wildcard router does `location.href = '/<id>'`
+    // (`lib/tw-navigation-utils.js:5-11`), so TurboWarp loads a *new document*:
+    // measured history is `[/, /<id>]` and the old page is gone. The Rust player page
+    // forwards Enter to the host (`tw.openProjectRoute`), so assert the same thing.
+    const historyBefore = await page.evaluate(() => history.length);
     let typedLoaded = false;
     for (let attempt = 0; attempt < 3 && !typedLoaded; attempt++) {
         await clickRect(async () => (await probeNow()).projectInput);
@@ -514,7 +519,14 @@ try {
         await page.keyboard.type('https://scratch.mit.edu/projects/123456789/');
         await page.keyboard.press('Enter');
         try {
-            await page.waitForFunction(() => location.pathname.includes('123456789'), null, {timeout: 20000});
+            // Wait for the navigation, not for an in-place load: the document that
+            // replaces this one installs the probe hook again from scratch.
+            await page.waitForFunction(
+                () => typeof window.__rustwarpProjectPage === 'function' &&
+                    location.pathname.includes('123456789'),
+                null,
+                {timeout: 20000},
+            );
             typedLoaded = true;
         } catch {
             // The click may have landed before the input took focus; try again.
@@ -527,12 +539,20 @@ try {
         })).catch(reason => ({evaluateFailed: String(reason)}));
         console.error('project input diagnostic: ' + JSON.stringify(diagnostic));
     }
+    const historyAfter = await page.evaluate(() => history.length);
     check(
-        'typing a Scratch URL + Enter loads that project',
-        (await page.evaluate(() => location.pathname)).includes('123456789'),
-        {pathname: await page.evaluate(() => location.pathname)},
-        'project-input.jsx:65-90 (extractProjectId + blur -> setProjectId)',
+        'typing a Scratch URL + Enter opens a new document at /<id>',
+        typedLoaded &&
+            (await page.evaluate(() => location.pathname)) === '/123456789' &&
+            historyAfter === historyBefore + 1,
+        {
+            pathname: await page.evaluate(() => location.pathname),
+            historyBefore,
+            historyAfter,
+        },
+        'project-input.jsx:65-90 (blur -> setProjectId) + tw-navigation-utils.js:5-11 (location.href)',
     );
+    await page.waitForFunction(() => window.vm?.runtime?.targets?.length > 0, null, {timeout: TIMEOUT});
 
     // =================================================================================
     // 5. See Inside: player -> editor -> player (menu-bar tw-see-inside.jsx)
@@ -627,6 +647,13 @@ try {
         await errPage.waitForTimeout(2500);
         const errTexts = await errPage.evaluate(() =>
             window.__rwVerify.fillTexts.map(entry => entry.text));
+        const errProbe = await errPage.evaluate(() => {
+            const probe = window.__rustwarpProjectPage?.();
+            return {
+                probe: probe ? JSON.parse(probe) : null,
+                canvas: document.querySelector('#rustwarp-canvas')?.offsetWidth ?? 0,
+            };
+        });
         if (status === 404) {
             check(
                 'HTTP 404 shows the unshared project notice',
@@ -643,6 +670,23 @@ try {
                 'components/tw-project-load-error/project-load-error.jsx (tw.legalReason.title)',
             );
         }
+        // TurboWarp keeps showing the *requested* id in the project input and drops the
+        // stage header (controls) entirely: `.center` contains `.wrapper` + the page
+        // sections, so the input sits below the error panel at `…/projects/<id>`.
+        check(
+            `HTTP ${status} keeps the requested project id in the input`,
+            errTexts.some(text => text === `https://scratch.mit.edu/projects/${META.id}`),
+            {errTexts: errTexts.filter(text => text.includes('scratch.mit.edu/projects'))},
+            'project-input.jsx:93-95 (value = PROJECT_BASE + projectState.projectId)',
+        );
+        check(
+            `HTTP ${status} hides the stage header instead of drawing it over the panel`,
+            // The probe's `projectInput` is only written by the page sections; the stage
+            // header would move `projectInput` onto the stage frame if it were drawn.
+            errProbe.probe === null || errProbe.probe.stageFrame === null,
+            errProbe,
+            'containers/gui.jsx:79-91 (the whole GUI is replaced by the error surface)',
+        );
         await ctx.close();
     }
 

@@ -503,6 +503,18 @@ pub struct AppState {
     pub block_drop_targets: Vec<(TargetId, [f32; 4])>,
     /// HTTP 404 (Unshared) / 451 (Legal) プロジェクト読込エラー状態。
     pub project_load_error: Option<(ProjectLoadErrorKind, Option<String>)>,
+    /// プレイヤー文書（`isHomepage`）でプロジェクト読み込みが失敗したときのメッセージ。
+    ///
+    /// TurboWarp はこの失敗を React のエラーバウンダリで受け取り、ステージの位置に
+    /// `CrashMessage`（"Oops! Something went wrong." + Reload、`components/crash-message/*`）
+    /// を出す（`containers/gui.jsx:79-91` + `containers/error-boundary.jsx:78-84`）。
+    /// エディターの "Could not load project" モーダル（sb3fix / View Restore Points、
+    /// `components/tw-invalid-project-modal/*`）は別の画面。
+    pub player_document_error: Option<String>,
+    /// `ProjectInput` が表示する要求中のプロジェクト ID。読み込みが成功する前
+    /// （unshared / legal）でも TurboWarp は入力欄に `…/projects/<id>` を出す
+    /// （`project-input.jsx:93-95` はルート由来の `projectState.projectId` を出す）。
+    pub requested_project_id: Option<String>,
     /// Currently connected hardware/BLE extension IDs (`microbit`, `ev3`, `boost`, `wedo2`, `gdxfor`).
     pub connected_peripherals: std::collections::BTreeSet<String>,
     /// Category ID to scroll to & select in `rw-blocks` once present in the toolbox (`"*"` = next added extension).
@@ -564,6 +576,8 @@ impl Default for AppState {
             dragging_block: false,
             block_drop_targets: Vec::new(),
             project_load_error: None,
+            player_document_error: None,
+            requested_project_id: None,
             connected_peripherals: std::collections::BTreeSet::new(),
             pending_select_category: None,
         }
@@ -598,12 +612,21 @@ impl AppState {
                 self.pending_select_category = None;
                 self.has_started = !self.player_only && !self.embedded;
                 self.project_load_error = None;
+                self.player_document_error = None;
             }
             Event::ProjectLoadError { kind, message, more_url } => {
                 self.modals.hide_loader();
                 match kind {
                     ProjectLoadErrorKind::Invalid => {
-                        self.modals.show_invalid_project(message.clone());
+                        // プレイヤー文書では `containers/gui.jsx:79-91` が既知でないエラーを
+                        // そのまま投げ、`containers/error-boundary.jsx` の `CrashMessage` が
+                        // ステージの位置に出る。エディターだけが "Could not load project"
+                        // モーダル（sb3fix / View Restore Points）を出す。
+                        if self.player_only && !self.embedded {
+                            self.player_document_error = Some(message.clone());
+                        } else {
+                            self.modals.show_invalid_project(message.clone());
+                        }
                     }
                     ProjectLoadErrorKind::Unshared | ProjectLoadErrorKind::Legal => {
                         self.project_load_error = Some((*kind, more_url.clone()));
@@ -630,6 +653,10 @@ impl AppState {
             } => {
                 self.project_title.clone_from(title);
                 self.project_id.clone_from(project_id);
+                // メタデータ（読み込み）が ID を返したらルート由来の要求 ID は不要。
+                if project_id.is_some() {
+                    self.requested_project_id = None;
+                }
                 if let Some(default_flag) = is_default {
                     self.is_default_title = *default_flag;
                 } else {
@@ -684,6 +711,9 @@ impl AppState {
                     self.fullscreen = *fullscreen;
                     if !*player_only {
                         self.has_started = true;
+                        // 「See inside」でエディターへ移ったらプレイヤー文書の
+                        // クラッシュ面は残さない。
+                        self.player_document_error = None;
                     }
                 }
             }
@@ -732,6 +762,9 @@ impl AppState {
                 self.modals.close_unknown_platform(*id);
             }
             Event::ProjectLoadStart { creating } => {
+                // 新しい読み込みは前回の失敗表示を消す（TurboWarp は新しいエラーが
+                // 来るまで前の画面を残さない）。
+                self.player_document_error = None;
                 if !self.pixel_test_mode {
                     let title = if *creating {
                         LoaderTitle::CreatingProject
@@ -787,7 +820,15 @@ impl AppState {
                         | "restorePoints.load"
                 ) {
                     self.modals.hide_loader();
-                    self.modals.show_invalid_project(message.clone());
+                    // プレイヤー文書（`isHomepage`）は `?project_url=` の失敗も
+                    // React のエラーバウンダリで受けるので、ステージの位置に
+                    // `CrashMessage` を出す（`containers/gui.jsx:79-91`）。
+                    // エディターだけが "Could not load project" モーダルを出す。
+                    if self.player_only && !self.embedded {
+                        self.player_document_error = Some(message.clone());
+                    } else {
+                        self.modals.show_invalid_project(message.clone());
+                    }
                 } else if matches!(
                     op,
                     "saveProject" | "tw.saveToHandle" | "tw.saveAsNew" | "tw.smartSave"
@@ -1023,6 +1064,60 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn player_document_failures_use_the_crash_surface_not_the_editor_modal() {
+        // `containers/gui.jsx:79-91` + `containers/error-boundary.jsx:78-84`: an unknown
+        // load error in the player document becomes the in-stage CrashMessage; the editor
+        // keeps the "Could not load project" modal (sb3fix / View Restore Points).
+        let mut state = AppState {
+            player_only: true,
+            ..Default::default()
+        };
+        state.apply(&Event::ProjectLoadError {
+            kind: ProjectLoadErrorKind::Invalid,
+            message: "TypeError: Failed to fetch".into(),
+            more_url: None,
+        });
+        assert_eq!(
+            state.player_document_error.as_deref(),
+            Some("TypeError: Failed to fetch")
+        );
+        assert!(
+            !state.modals.any_modal_open(),
+            "no editor modal in the player"
+        );
+
+        // A retry clears the previous surface, a successful load too.
+        state.apply(&Event::ProjectLoadStart { creating: false });
+        assert_eq!(state.player_document_error, None);
+        state.player_document_error = Some("boom".into());
+        state.apply(&Event::ProjectLoaded);
+        assert_eq!(state.player_document_error, None);
+
+        // The editor keeps the modal.
+        let mut editor = AppState::default();
+        editor.apply(&Event::ProjectLoadError {
+            kind: ProjectLoadErrorKind::Invalid,
+            message: "Corrupted zip".into(),
+            more_url: None,
+        });
+        assert_eq!(editor.player_document_error, None);
+        assert!(editor.modals.any_modal_open());
+
+        // Embeds are a separate document with no page and keep the modal path too.
+        let mut embed = AppState {
+            player_only: true,
+            embedded: true,
+            ..Default::default()
+        };
+        embed.apply(&Event::ProjectLoadError {
+            kind: ProjectLoadErrorKind::Invalid,
+            message: "boom".into(),
+            more_url: None,
+        });
+        assert_eq!(embed.player_document_error, None);
+    }
 
     #[test]
     fn project_loaded_clears_deleted_asset_kind_and_pending_category() {

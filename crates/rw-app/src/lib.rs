@@ -229,6 +229,7 @@ impl RustWarpApp {
             settings_button: url_config.settings_button,
             fullscreen_background: url_config.fullscreen_background,
             has_started: !url_config.player_only && !url_config.embedded,
+            requested_project_id: url_config.requested_project_id.clone(),
             ..Default::default()
         };
 
@@ -1260,7 +1261,7 @@ impl eframe::App for RustWarpApp {
             && let Some((err_kind, more_url)) = state.project_load_error.clone()
         {
             state.stage_rect = None;
-            rw_gui::modals::project_load_error::show(
+            let _ = rw_gui::modals::project_load_error::show(
                 ui,
                 viewport,
                 err_kind,
@@ -1651,7 +1652,7 @@ fn show_embed(
     draw_stage_frame(ui, frame, theme, stage_radius);
     if let Some((err_kind, more_url)) = state.project_load_error.clone() {
         state.stage_rect = None;
-        rw_gui::modals::project_load_error::show(
+        let _ = rw_gui::modals::project_load_error::show(
             ui,
             viewport,
             err_kind,
@@ -1705,21 +1706,40 @@ fn show_player(
     );
     let stage_radius = addons.active().stage_radius(STAGE_RADIUS as f32);
     paint_stage_surround(ui, body, frame, theme.page_background, stage_radius);
-    component_ui(ui, menu, |ui| {
-        rw_gui::stage_header::show_player_with_addons(ui, state, rt, theme, menu, addons)
-    });
-    draw_stage_frame(ui, frame, theme, stage_radius);
-    if let Some((err_kind, more_url)) = state.project_load_error.clone() {
+    // TurboWarp renders `.wrapper` inside `.center` instead of the stage area when the
+    // player document fails: `containers/gui.jsx:79-91` swaps the whole GUI (stage header
+    // + stage) for the error surface, and the project page sections continue below it.
+    // Measured `/1`: surface 482x307.5 at y=56, project input at y=371.5.
+    let load_error = state.project_load_error.clone();
+    let document_error = if load_error.is_some() {
+        None
+    } else {
+        state.player_document_error.clone()
+    };
+    let surface_bottom = if let Some((err_kind, more_url)) = load_error {
         state.stage_rect = None;
         rw_gui::modals::project_load_error::show(
             ui,
-            frame.shrink(STAGE_BORDER),
+            surface_rect(menu, viewport),
             err_kind,
             more_url.as_deref(),
             rt,
             theme,
-        );
+        )
+    } else if let Some(message) = document_error {
+        state.stage_rect = None;
+        rw_gui::modals::project_load_error::show_crash(
+            ui,
+            surface_rect(menu, viewport),
+            &message,
+            rt,
+            theme,
+        )
     } else {
+        component_ui(ui, menu, |ui| {
+            rw_gui::stage_header::show_player_with_addons(ui, state, rt, theme, menu, addons)
+        });
+        draw_stage_frame(ui, frame, theme, stage_radius);
         addons.paint_gamepad_cursor(
             ui,
             frame.shrink(STAGE_BORDER),
@@ -1733,7 +1753,8 @@ fn show_player(
         } else {
             draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
         }
-    }
+        frame.bottom()
+    };
 
     // ステージ下の `.section` 群（render-interface.jsx:255-300）。
     // `pixel_capture`（`stage-player` のピクセル比較）ではライブの featured feed を
@@ -1744,13 +1765,15 @@ fn show_player(
             ui,
             theme,
             frame.left(),
-            frame.bottom(),
+            surface_bottom,
             width + 2.0,
         );
     } else {
-        project_page::probe_stage_frame(frame);
+        if state.stage_rect.is_some() {
+            project_page::probe_stage_frame(frame);
+        }
         let below_rect = Rect::from_min_max(
-            pos2(viewport.left(), frame.bottom() + 8.0),
+            pos2(viewport.left(), surface_bottom + 8.0),
             viewport.max,
         );
         if below_rect.is_positive() {
@@ -1845,7 +1868,7 @@ fn show_fullscreen(
     draw_stage_frame(ui, frame, theme, stage_radius);
     if let Some((err_kind, more_url)) = state.project_load_error.clone() {
         state.stage_rect = None;
-        rw_gui::modals::project_load_error::show(
+        let _ = rw_gui::modals::project_load_error::show(
             ui,
             viewport,
             err_kind,
@@ -1865,6 +1888,11 @@ fn show_fullscreen(
     if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
         state.fullscreen = false;
     }
+}
+
+/// プレイヤー画面のエラー面は `.center` のステージ位置（`.menu` の直後）に置く。
+fn surface_rect(menu: Rect, viewport: Rect) -> Rect {
+    Rect::from_min_max(menu.min, pos2(menu.max.x, viewport.max.y))
 }
 
 fn rect_to_array(rect: Rect) -> [f32; 4] {

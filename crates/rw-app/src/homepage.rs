@@ -53,14 +53,17 @@ const FOOTER_LINK_MARGIN_BOTTOM: f32 = 10.0;
 /// ホームページ（既定プロジェクトを表示しているプレイヤー画面）かどうか。
 ///
 /// プロジェクトページ `/<id>` も同じ `isHomepage` ブロックを描くが、featured 一覧は
-/// 既定プロジェクトのときだけ自動で開く（featured-projects.jsx:28-36）。
-/// そのため `project_id` が `None` / `"0"` のときだけホームページ固有の初期化を行う。
+/// 既定プロジェクトのときだけ自動で開き（featured-projects.jsx:28-36）、入力欄の
+/// フォーカスも既定プロジェクトのときだけ（project-input.jsx:49-52）。
+/// TurboWarp の `/1`（unshared）は featured を開かず入力欄にもフォーカスしないので、
+/// ルートが要求した ID（`requested_project_id`）があるときはホームページ扱いにしない。
 pub fn is_homepage(state: &AppState) -> bool {
     is_player_document(state)
         && state
             .project_id
             .as_deref()
             .is_none_or(|id| id.is_empty() || id == "0")
+        && state.requested_project_id.is_none()
 }
 
 /// この文書自体がプレイヤー（ホームページ）か。`?player=1` も `web/routing.js` の
@@ -444,6 +447,14 @@ mod tests {
             "a project page must keep featured collapsed"
         );
         state.project_id = None;
+        // `/1` (unshared) keeps the route id, so the input shows it and the grid stays
+        // collapsed like TurboWarp.
+        state.requested_project_id = Some("1".to_owned());
+        assert!(
+            !is_homepage(&state),
+            "a requested project id is not the default project"
+        );
+        state.requested_project_id = None;
         state.fullscreen = true;
         assert!(!is_homepage(&state), "fullscreen is not the homepage");
         state.fullscreen = false;
