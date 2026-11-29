@@ -409,8 +409,6 @@ fn reload(rt: &mut dyn Runtime) {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
     /// `.body p { margin: 0.75rem 0 }` collapses between the five paragraphs of the
     /// unshared notice, so the surface is `32 (padding) + 12 (first margin) + text +
     /// 4*12 (between) + 12+8 (button) + button height`.
