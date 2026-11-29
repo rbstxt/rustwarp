@@ -25,6 +25,16 @@ pub fn css_ease(t: f32) -> f32 {
     const X2: f32 = 0.25;
     const Y2: f32 = 1.0;
     let t = t.clamp(0.0, 1.0);
+    // The curve is pinned at both ends (`ease` is `0 -> 0`, `1 -> 1`). Bisection in f32 cannot
+    // reach the exact endpoints (it settles ~6e-7 away), and callers use `css_ease` on a 0..=1
+    // animation value, so return the endpoints exactly instead of leaking that error into
+    // "fully closed" / "fully open" states.
+    if t <= 0.0 {
+        return 0.0;
+    }
+    if t >= 1.0 {
+        return 1.0;
+    }
     let bezier = |p1: f32, p2: f32, u: f32| {
         // B(u) = 3(1-u)^2 u p1 + 3(1-u) u^2 p2 + u^3
         let v = 1.0 - u;
@@ -32,7 +42,7 @@ pub fn css_ease(t: f32) -> f32 {
     };
     // Invert x(u) = t, then read y(u).
     let (mut low, mut high) = (0.0_f32, 1.0_f32);
-    for _ in 0..18 {
+    for _ in 0..24 {
         let mid = (low + high) / 2.0;
         if bezier(X1, X2, mid) < t {
             low = mid;
@@ -40,7 +50,7 @@ pub fn css_ease(t: f32) -> f32 {
             high = mid;
         }
     }
-    bezier(Y1, Y2, (low + high) / 2.0)
+    bezier(Y1, Y2, (low + high) / 2.0).clamp(0.0, 1.0)
 }
 
 impl Theme {
