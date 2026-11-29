@@ -1062,7 +1062,12 @@ async function main() {
         await page.addInitScript(pageInit);
         await page.addInitScript(installFrameTools);
 
-        const url = `${BASE_URL}#${PROJECT_ID}`;
+        // `web/index.html` (`/`) is the player-only homepage since PR #102
+        // (`web/routing.js`: `/<id>` alone is the project page, `/<id>/editor` is the
+        // editor). This harness plays the project through the editor (`#project-file`
+        // upload path, keyboard on the editor canvas, `editor.html` reference build),
+        // so it keeps the legacy `#<id>` hash on the editor document.
+        const url = `${BASE_URL}editor.html#${PROJECT_ID}`;
         notes.push(`load url: ${url}`);
         await page.goto(url, {waitUntil: 'domcontentloaded', timeout: TIMEOUT});
 
