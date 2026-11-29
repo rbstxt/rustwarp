@@ -197,12 +197,22 @@ async function clickRustWarp(page, point) {
  * The tab bar and the two addon `.button-group`s as the reference DOM lays them out (CSS px at
  * 1280x720, DPR 1). `addonGroups` keeps each group's button rects in DOM order (toggle, then
  * settings — `addons/paint-snap/ui.js:56-78`, `addons/onion-skinning/userscript.js:582-606`).
+ *
+ * A group that the reference has not injected (addons disabled, or the addon still waiting for
+ * the paint editor) is reported in `missing` instead of aborting the run: the caller falls back to
+ * `ADDON_GROUP_ORIGIN`, which is the same geometry, so the pixel comparison still happens and one
+ * broken element cannot hide the other checks' results.
  */
 async function referenceChrome(page, addons = []) {
+    const missing = [];
     for (const name of addons) {
-        await page.locator(`.sa-${name}-group`).first().waitFor({ timeout: 15000 });
+        try {
+            await page.locator(`.sa-${name}-group`).first().waitFor({ timeout: 10000 });
+        } catch {
+            missing.push(name);
+        }
     }
-    return page.evaluate(names => {
+    const chrome = await page.evaluate(names => {
         const rectOf = el => {
             const r = el.getBoundingClientRect();
             return { x: r.x, y: r.y, w: r.width, h: r.height };
@@ -211,15 +221,31 @@ async function referenceChrome(page, addons = []) {
             /^(Costumes|コスチューム)$/.test(el.textContent.trim())
         );
         const addonGroups = {};
+        const addonDiag = {};
         for (const name of names) {
-            const group = document.querySelector(`.sa-${name}-group`);
+            const groups = [...document.querySelectorAll(`.sa-${name}-group`)];
+            addonDiag[name] = groups.map(el => ({
+                display: getComputedStyle(el).display,
+                cls: el.className,
+                w: el.getBoundingClientRect().width,
+                parent: el.parentElement ? el.parentElement.className : null,
+            }));
+            const group = groups[0];
             if (!group) continue;
             addonGroups[name] = [...group.children]
                 .filter(el => el.classList.contains(`sa-${name}-button`))
                 .map(rectOf);
         }
-        return { costumesTab: tab ? rectOf(tab) : null, addonGroups };
+        const zoom = document.querySelector("[class^='paint-editor_zoom-controls']");
+        return {
+            costumesTab: tab ? rectOf(tab) : null,
+            addonGroups,
+            addonDiag,
+            wrapper: Boolean(document.querySelector('.sa-paintEditorZoomControls-wrapper')),
+            zoomPresent: Boolean(zoom || document.querySelector('.sa-paintEditorZoomControls-wrapper')),
+        };
     }, addons);
+    return { ...chrome, missing };
 }
 
 async function captureRow(page, savePath) {
@@ -373,12 +399,15 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
     if (!wanted(id)) return null;
     const rect = { x: 340, y: 160, w: 420, h: 460 };
     const addonId = addon === 'paint-snap' ? 'sa-paint-snap' : 'sa-onion';
-    // Reference-side opener: the addon userscript's settings half is a real DOM button.
+    // Reference-side opener: the addon userscript's settings half is a real DOM button. When the
+    // reference did not inject the group (see `referenceChrome`), click the documented geometry
+    // instead — the reference lays the row out at the same CSS px, and the pixel diff below is
+    // what decides the check.
     const openReference = async (refPage, chrome) => {
         const settings = (chrome?.addonGroups?.[addon] ?? [])[1];
-        if (!settings) throw new Error(`reference ${addonId} settings button not found`);
-        const point = center(settings);
+        const point = settings ? center(settings) : addonSettingsButton(ADDON_GROUP_ORIGIN[addonId]);
         await refPage.mouse.click(point.x, point.y);
+        return settings ? 'dom' : 'fallback';
     };
 
     const context = await browser.newContext({
@@ -399,6 +428,7 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
         let refContext = null;
         let refPage = null;
         let chrome = null;
+        const refConsole = [];
         if (refUrl) {
             refContext = await browser.newContext({
                 viewport: VIEWPORT,
@@ -407,6 +437,14 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
             });
             await refContext.addInitScript(contextScript({ addons: BOTH_ADDONS, theme, locale }));
             refPage = await refContext.newPage();
+            refPage.on('pageerror', err => {
+                if (refConsole.length < 10) refConsole.push(`pageerror: ${String(err)}`);
+            });
+            refPage.on('console', msg => {
+                if (msg.type() === 'error' && refConsole.length < 10) {
+                    refConsole.push(`console: ${msg.text()}`);
+                }
+            });
             // The pinned TurboWarp build's root is the project page; the editor (and therefore
             // the menu bar, sprite pane and costume editor) is `editor.html`, same entry
             // `verify_paint_text.mjs:266-268` and `verify_sprite_list_behaviour.mjs:184` use.
@@ -436,6 +474,18 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
             theme,
             locale,
             addon,
+            // `dom` when the reference's own addon button supplied the click point, `fallback`
+            // when the documented geometry had to; `refAddon` records what the reference page
+            // actually mounted so a missing group is diagnosable from the report.
+            refAddon: chrome
+                ? {
+                    missing: chrome.missing,
+                    groups: chrome.addonDiag?.[addon] ?? [],
+                    wrapper: chrome.wrapper,
+                    zoom: chrome.zoomPresent,
+                    console: refConsole,
+                }
+                : null,
             // Every popover row is one button group tall and the popover keeps its 1px
             // `$ui-black-transparent` border plus `$ui-modal-background` fill.
             rwBorderPx: hasLightBorder(rwPng, { x: 0, y: 0, w: rect.w, h: rect.h }),
@@ -457,7 +507,7 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
         }
         let refPng;
         try {
-            await openReference(refPage, chrome);
+            details.refSettingsSource = await openReference(refPage, chrome);
             await refPage.waitForTimeout(900);
             refPng = await capturePngSafe(refPage, {
                 savePath: OPTS.shots ? join(SHOTS_DIR, `popover-${label}-ref.png`) : null,

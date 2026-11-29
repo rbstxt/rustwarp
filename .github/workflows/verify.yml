@@ -353,6 +353,9 @@ jobs:
           ${{ matrix.extra.cmd }}
       - name: Upload extra report
         if: always()
+        # Artifact storage flakes (run 46312132064: five `CreateArtifact` request timeouts) must
+        # not turn a green verdict red: the step above is the check, this only keeps the report.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: verify-extras-${{ matrix.extra.id }}
