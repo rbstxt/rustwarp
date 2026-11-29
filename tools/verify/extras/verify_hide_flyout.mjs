@@ -222,6 +222,12 @@ async function sampleMove(page, isRef, to, durationMs) {
                         t: performance.now() - start,
                         x: state.flyout[0],
                         width: state.flyout[2],
+                        // The addon state RustWarp publishes next to the rect: `progress` is the
+                        // addon's own transition value and `open` mirrors `flyout_visible`
+                        // (`addon_hooks.rs::publish_debug_flyout`). Together they tell a stale
+                        // rect apart from a transition that never started.
+                        p: state.progress,
+                        open: state.open === true,
                     });
                 }
                 if (window.__rwHfSampling) requestAnimationFrame(step);
@@ -341,7 +347,28 @@ function curveVerdict(refResult, rwResult) {
         close: compareCurves(refCloseCurve, rwCloseCurve),
         refEnds: { closed: refClosed, open: refOpen },
         rwEnds: { closed: rwClosed, open: rwOpen },
+        // Raw RustWarp samples (rounded, capped) so a failing curve can be read straight from
+        // the report instead of needing another CI run to instrument it.
+        rwSeries: {
+            open: series(rwResult.opening.internal),
+            close: series(rwResult.closing.internal),
+        },
+        refCounts: {
+            open: refResult.opening.internal.length,
+            close: refResult.closing.internal.length,
+        },
     };
+}
+
+/// Report-sized copy of a sampled series: 0.1 precision, newest 80 points.
+function series(samples) {
+    const round = value => (typeof value === 'number' ? Math.round(value * 10) / 10 : value);
+    return samples.slice(-80).map(s => ({
+        t: round(s.t),
+        x: round(s.x),
+        ...(typeof s.p === 'number' ? { p: round(s.p) } : {}),
+        ...(typeof s.open === 'boolean' ? { open: s.open } : {}),
+    }));
 }
 
 function endStatePass(refResult, rwResult) {
@@ -409,6 +436,8 @@ async function main() {
                                 closeSamples: verdict.close.deltas,
                                 refEnds: verdict.refEnds,
                                 rwEnds: verdict.rwEnds,
+                                rwSeries: verdict.rwSeries,
+                                refCounts: verdict.refCounts,
                                 refLock: ref.lock,
                                 rwLock: rw.lock,
                                 refPageErrors: ref.pageErrors,
@@ -464,6 +493,8 @@ async function main() {
                                     ends,
                                     refLock: ref.lock,
                                     rwLock: rw.lock,
+                                    rwSeries: verdict.rwSeries,
+                                    refCounts: verdict.refCounts,
                                 },
                                 pass ? null : 'hover-mode curve or lock button differs'
                             );
