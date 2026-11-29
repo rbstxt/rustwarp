@@ -179,10 +179,14 @@ async function routeProjectStatus(page, status) {
         }));
 }
 
-// The deployed build hashes class names and uses kebab-case
-// (`crash-message_crash-wrapper_25B61`), so match the stem, not a local build's camelCase.
+// The expected build hashes class names and keeps the `.css` local as-is
+// (`crash-message_crash-wrapper_25B61`; `webpack.config.js:98-104` `localIdentName:
+// '[name]_[local]_[hash:base64:5]'` — `camelCase: true` adds camelCase *exports*, not DOM classes).
+// Match the stem, never the JavaScript export name.
 const REF_CRASH = '[class*="crash-message_crash-wrapper_"]';
 const REF_LOAD_ERROR = '[class*="project-load-error_wrapper_"]';
+// `page.evaluate` bodies run in the page and cannot read module scope, so hand them the selectors.
+const SURFACES = {crash: REF_CRASH, loadError: REF_LOAD_ERROR};
 
 async function openRefCrash(page, refBase) {
     await routeBrokenProject(page);
@@ -238,8 +242,8 @@ function refCrashMetrics() {
     };
 }
 
-/** The reference load-error DOM (`project-load-error.jsx:46-125`). */
-function refLoadErrorMetrics() {
+/** The reference load-error DOM (`project-load-error.jsx:46-125`). `crashSelector` is `REF_CRASH`. */
+function refLoadErrorMetrics(crashSelector) {
     const body = document.querySelector('[class*="project-load-error_body_"]');
     if (!body) return null;
     const box = el => {
@@ -260,7 +264,7 @@ function refLoadErrorMetrics() {
         button: box(body.querySelector('[class*="project-load-error_button_"]')),
         children,
         text: body.innerText.replace(/\s+/g, ' ').trim(),
-        crash: Boolean(document.querySelector(REF_CRASH)),
+        crash: Boolean(document.querySelector(crashSelector)),
     };
 }
 
@@ -461,7 +465,7 @@ async function checkLoadError(browser, rwBase, refBase, { kind, status, projectI
         await waitForFrames(ref.page, 6);
         await ref.page.waitForTimeout(250);
         refShot = await capturePng(ref.page);
-        refDom = await ref.page.evaluate(refLoadErrorMetrics);
+        refDom = await ref.page.evaluate(refLoadErrorMetrics, REF_CRASH);
     } finally {
         await ref.context.close();
     }
@@ -539,10 +543,10 @@ async function checkNotConfused(browser, refBase) {
     let unknown = {};
     try {
         await openRefCrash(broken.page, refBase);
-        unknown = await broken.page.evaluate(() => ({
-            crash: Boolean(document.querySelector('[class*="crash-message_crashWrapper_"]')),
-            friendly: Boolean(document.querySelector('[class*="project-load-error_wrapper_"]')),
-        }));
+        unknown = await broken.page.evaluate(selectors => ({
+            crash: Boolean(document.querySelector(selectors.crash)),
+            friendly: Boolean(document.querySelector(selectors.loadError)),
+        }), SURFACES);
     } finally {
         await broken.context.close();
     }
@@ -553,10 +557,10 @@ async function checkNotConfused(browser, refBase) {
         await routeProjectStatus(known.page, 404);
         await known.page.goto(`${refBase}999999404/editor`, { waitUntil: 'domcontentloaded', timeout: 30000 });
         await known.page.waitForTimeout(4000);
-        friendly = await known.page.evaluate(() => ({
-            crash: Boolean(document.querySelector('[class*="crash-message_crashWrapper_"]')),
-            friendly: Boolean(document.querySelector('[class*="project-load-error_wrapper_"]')),
-        }));
+        friendly = await known.page.evaluate(selectors => ({
+            crash: Boolean(document.querySelector(selectors.crash)),
+            friendly: Boolean(document.querySelector(selectors.loadError)),
+        }), SURFACES);
     } finally {
         await known.context.close();
     }
