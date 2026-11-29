@@ -242,14 +242,39 @@ pub fn modal<R>(
             let center = pos2(header.center().x, header.center().y);
 
             // タイトル（左右 320px を無視して画面中央に置く）
-            text::paint_aligned(
-                ui.painter(),
-                center,
-                Align2::CENTER_CENTER,
+            // `components/modal/modal.css:100-107` (`.header-item-title { letter-spacing: 0.4px }`).
+            let title_style = TextStyle::gui(16.0).letter_spacing(0.4);
+            let title_layout = text::layout(
+                ui.ctx(),
                 &spec.title,
-                TextStyle::gui(16.0),
-                pal.header_foreground,
+                title_style,
+                Overflow::Visible,
             );
+            let title_pos = pos2(
+                center.x - title_layout.size.x / 2.0,
+                // Blink rounds the centred flex line box to a whole CSS pixel
+                // (`text::paint_aligned`'s `aligned_position` did the same before).
+                (center.y - title_layout.size.y / 2.0).round(),
+            );
+            // `.header` has the opaque `$ui-modal-header-background` fill, so Blink paints the
+            // title with LCD (subpixel) coverage; `paint_opaque` reproduces its fringes.
+            #[cfg(target_arch = "wasm32")]
+            if text::paint_opaque(
+                ui.ctx(),
+                ui.painter(),
+                Rect::from_min_size(title_pos, title_layout.size),
+                &title_layout,
+                pal.header_foreground,
+                pal.header_background,
+            )
+            .is_some()
+            {
+                // 描画済み
+            } else {
+                title_layout.paint(ui.painter(), title_pos, pal.header_foreground);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            title_layout.paint(ui.painter(), title_pos, pal.header_foreground);
 
             let rtl = rw_i18n::is_rtl();
             if fullscreen {
@@ -279,13 +304,14 @@ pub fn modal<R>(
                         icon_rect,
                         Color32::WHITE,
                     );
-                    text::paint_aligned(
-                        ui.painter(),
+                    paint_header_label(
+                        ui,
                         pos2(icon_rect.left() - 8.0, button.center().y),
                         Align2::RIGHT_CENTER,
-                        rw_i18n::t("gui.modal.back", "Back"),
+                        &rw_i18n::t("gui.modal.back", "Back"),
                         TextStyle::gui(16.0),
                         pal.header_foreground,
+                        pal.header_background,
                     );
                 } else {
                     let icon_rect = Rect::from_center_size(
@@ -294,13 +320,14 @@ pub fn modal<R>(
                     );
                     egui::Image::new(rw_theme::gui_asset!("lib/assets/icon--back.svg"))
                         .paint_at(ui, icon_rect);
-                    text::paint_aligned(
-                        ui.painter(),
+                    paint_header_label(
+                        ui,
                         pos2(icon_rect.right() + 8.0, button.center().y),
                         Align2::LEFT_CENTER,
-                        rw_i18n::t("gui.modal.back", "Back"),
+                        &rw_i18n::t("gui.modal.back", "Back"),
                         TextStyle::gui(16.0),
                         pal.header_foreground,
+                        pal.header_background,
                     );
                 }
                 if resp.clicked() {
@@ -331,13 +358,14 @@ pub fn modal<R>(
                                     vec2(24.0, 24.0),
                                 ),
                             );
-                        text::paint_aligned(
-                            ui.painter(),
+                        paint_header_label(
+                            ui,
                             pos2(help_rect.right() - 24.0, help_rect.center().y),
                             Align2::RIGHT_CENTER,
-                            rw_i18n::t("gui.modal.help", "Help"),
+                            &rw_i18n::t("gui.modal.help", "Help"),
                             TextStyle::gui(12.0),
                             pal.header_foreground,
+                            pal.header_background,
                         );
                     } else {
                         egui::Image::new(rw_theme::gui_asset!("lib/assets/icon--help.svg"))
@@ -348,13 +376,14 @@ pub fn modal<R>(
                                     vec2(24.0, 24.0),
                                 ),
                             );
-                        text::paint_aligned(
-                            ui.painter(),
+                        paint_header_label(
+                            ui,
                             pos2(help_rect.left() + 24.0, help_rect.center().y),
                             Align2::LEFT_CENTER,
-                            rw_i18n::t("gui.modal.help", "Help"),
+                            &rw_i18n::t("gui.modal.help", "Help"),
                             TextStyle::gui(12.0),
                             pal.header_foreground,
+                            pal.header_background,
                         );
                     }
                     if resp.clicked() {
@@ -386,6 +415,44 @@ pub fn modal<R>(
         help_clicked,
         body_rect,
     }
+}
+
+/// Paint a header label on the opaque modal header with LCD (subpixel) coverage.
+///
+/// `components/modal/modal.css:70` fills `.header` with `$ui-modal-header-background`, an opaque
+/// colour, so Blink rasterizes the "Back"/"Help" labels there with subpixel coverage while the
+/// shared grayscale painter would only produce flat edges.
+fn paint_header_label(
+    ui: &Ui,
+    anchor: egui::Pos2,
+    align: Align2,
+    value: &str,
+    style: TextStyle,
+    color: Color32,
+    background: Color32,
+) {
+    let layout = text::layout(ui.ctx(), value, style, Overflow::Visible);
+    // Same rounding as `text::paint_aligned` (`aligned_position`).
+    let mut position = align.anchor_size(anchor, layout.size).min;
+    if align.y() == egui::Align::Center {
+        position.y = position.y.round();
+    }
+    #[cfg(target_arch = "wasm32")]
+    if background.a() == u8::MAX
+        && text::paint_opaque(
+            ui.ctx(),
+            ui.painter(),
+            Rect::from_min_size(position, layout.size),
+            &layout,
+            color,
+            background,
+        )
+        .is_some()
+    {
+        return;
+    }
+    let _ = background;
+    layout.paint(ui.painter(), position, color);
 }
 
 /// 右上（RTL では左上）の × ボタン。`components/close-button/close-button.css` の `large`。

@@ -211,18 +211,18 @@ export function encodeWorkspaceBinary(vm) {
     // Roots come from `_scripts` in workspace order like `blocks.toXML()`
     // (`scratch-vm/src/engine/blocks.js:1171`), plus any `topLevel` record the script list has not
     // caught up with yet, so no reachable block is dropped.
-    const roots = [];
-    const seenRoots = new Set();
+    const rootIds = new Set();
     const scripts = target.blocks._scripts;
     if (Array.isArray(scripts)) {
         for (const id of scripts) {
-            if (typeof id === 'string' && blocksMap[id] && seenRoots.add(id)) roots.push(id);
+            if (typeof id === 'string' && blocksMap[id]) rootIds.add(id);
         }
     }
     for (const k in blocksMap) {
         if (!Object.prototype.hasOwnProperty.call(blocksMap, k)) continue;
-        if (blocksMap[k]?.topLevel && seenRoots.add(k)) roots.push(k);
+        if (blocksMap[k]?.topLevel) rootIds.add(k);
     }
+    const roots = Array.from(rootIds);
     const walk = traverseBlockGraph(blocksMap, roots, {
         maxBlocks: PROJECT_LIMITS.maxTargetBlocks,
         maxDepth: PROJECT_LIMITS.maxInputDepth,

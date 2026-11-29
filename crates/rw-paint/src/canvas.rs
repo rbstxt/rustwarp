@@ -973,6 +973,19 @@ fn scrollbars(
     result
 }
 
+/// Everything the baked checkerboard depends on.
+#[derive(Clone, Copy, PartialEq)]
+struct CheckerKey {
+    board: [f64; 4],
+    workspace: [f64; 4],
+    center: (f64, f64),
+    zoom: f64,
+    canvas: [f32; 4],
+    size: [usize; 2],
+    dark: bool,
+    bitmap: bool,
+}
+
 #[derive(Clone, Copy, PartialEq)]
 struct Checkerboard {
     board: Rect,
@@ -989,27 +1002,6 @@ impl Checkerboard {
             dark,
             bitmap,
         }
-    }
-
-    fn colors(self, on_board: bool) -> (Color32, Color32) {
-        // scratch-paint helper/layer.js:183-186,304-305,320,333
-        // (#FFFFFF / #D9E3F2 / #ECF1F9 light, #111 / #222 / #333 dark, tile opacity 0.55)
-        let light = if self.dark {
-            if on_board { [17; 3] } else { [51; 3] }
-        } else if on_board {
-            [255; 3]
-        } else {
-            [236, 241, 249]
-        };
-        let tile = if self.dark { [34; 3] } else { [217, 227, 242] };
-        let blend = |cov: f64| {
-            let [r, g, b] = std::array::from_fn(|i| {
-                let b = f64::from(light[i]);
-                (b + (f64::from(tile[i]) - b) * cov * CHECKER_OPACITY).round() as u8
-            });
-            Color32::from_rgb(r, g, b)
-        };
-        (blend(0.0), blend(1.0))
     }
 
     fn color(self, point: Point, extent: f64, outside: Color32) -> Color32 {
@@ -1041,68 +1033,120 @@ impl Checkerboard {
         Color32::from_rgb(r, g, b)
     }
 
-    fn tile_texture(self, ui: &Ui, on_board: bool) -> TextureHandle {
-        let id = egui::Id::unique(("paint-checker-tile", self.dark, self.bitmap, on_board));
-        if let Some(handle) = ui.ctx().data(|data| data.get_temp::<TextureHandle>(id)) {
+    /// Box-filtered checkerboard baked at device resolution.
+    ///
+    /// scratch-paint draws the tiles as a paper.js path (`helper/layer.js:190-232`) whose cells are
+    /// `CHECKERBOARD_SIZE` project units (`layer.js:7,322,332`), anchored at the artboard centre:
+    /// the 180x136 cell grid is even in both axes, so a cell boundary passes through `CENTER` and
+    /// the cell right/below it is the tile colour (`layer.js:307-317`, `_makeBackgroundPaper`
+    /// even-odd fill). On screen that is a 8 x zoom px lattice whose edges land on fractional
+    /// positions: the reference resolves them with a one-pixel coverage ramp (e.g. row 298 crosses
+    /// at x=302.30, 311.34, 320.30 ...), while a nearest-neighbour tiled texture snaps them to whole
+    /// pixels. Baking the coverage reproduces those fractional edges.
+    fn background_texture(self, ui: &Ui, map: Mapping) -> TextureHandle {
+        let ppp = ui.ctx().pixels_per_point();
+        let canvas = map.canvas;
+        let size = [
+            ((canvas.width() * ppp).round() as usize).max(1),
+            ((canvas.height() * ppp).round() as usize).max(1),
+        ];
+        let key = CheckerKey {
+            board: [self.board.x0, self.board.y0, self.board.x1, self.board.y1],
+            workspace: [
+                self.workspace.x0,
+                self.workspace.y0,
+                self.workspace.x1,
+                self.workspace.y1,
+            ],
+            center: (map.view.center.x, map.view.center.y),
+            zoom: map.view.zoom,
+            canvas: [canvas.min.x, canvas.min.y, canvas.max.x, canvas.max.y],
+            size,
+            dark: self.dark,
+            bitmap: self.bitmap,
+        };
+        let id = egui::Id::new("paint-checker-background");
+        let cached = ui
+            .ctx()
+            .data(|data| data.get_temp::<(CheckerKey, TextureHandle)>(id));
+        if let Some((cached_key, handle)) = cached
+            && cached_key == key
+        {
             return handle;
         }
-        let (a, b) = self.colors(on_board);
-        let pixels = if self.bitmap {
-            vec![a, b, b, a]
-        } else {
-            vec![b, a, a, b]
-        };
-        let options = TextureOptions {
-            magnification: TextureFilter::Nearest,
-            minification: TextureFilter::Nearest,
-            wrap_mode: TextureWrapMode::Repeat,
-            mipmap_mode: None,
-        };
-        let handle = ui.ctx().load_texture(
-            "Costume checker tile",
-            ColorImage::new([2, 2], pixels),
-            options,
-        );
-        ui.ctx()
-            .data_mut(|data| data.insert_temp(id, handle.clone()));
-        handle
-    }
 
-    /// GPU-tiled 2x2 repeating checkerboard with UV coordinates anchored to artboard center.
-    fn show(self, ui: &Ui, painter: &egui::Painter, map: Mapping) {
         // scratch-paint containers/paper-canvas.css:8,11 (#D9E3F2 light, #222 dark)
         let outside = if self.dark {
             PAPER_CANVAS_BG_DARK
         } else {
             PAPER_CANVAS_BG_LIGHT
         };
-        painter.rect_filled(map.canvas, 0.0, outside);
-
-        let period_px = ((2.0 * CHECKERBOARD_SIZE) as f32 * map.view.zoom as f32).max(8.0);
-        let origin = map.to_screen(self.board.center());
-        let paint_tiled = |target: egui::Rect, on_board: bool| {
-            let clipped = target.intersect(map.canvas);
-            if !clipped.is_positive() {
-                return;
+        let board_center = self.board.center();
+        let zoom = map.view.zoom;
+        // Screen points per device pixel, and the same in world units.
+        let step = 1.0 / f64::from(ppp);
+        let extent = step / zoom;
+        let mut pixels = Vec::with_capacity(size[0] * size[1]);
+        for py in 0..size[1] {
+            let sy = f64::from(canvas.min.y) + (py as f64 + 0.5) * step;
+            let wy = map.view.center.y + (sy - f64::from(canvas.center().y)) / zoom;
+            for px in 0..size[0] {
+                let sx = f64::from(canvas.min.x) + (px as f64 + 0.5) * step;
+                let wx = map.view.center.x + (sx - f64::from(canvas.center().x)) / zoom;
+                let point = Point::new(wx, wy);
+                if !self.workspace.contains(point) {
+                    pixels.push(outside);
+                    continue;
+                }
+                // scratch-paint helper/layer.js:183-186,304-305,320,333
+                let on_board = self.board.contains(point);
+                let light = if self.dark {
+                    if on_board { [17; 3] } else { [51; 3] }
+                } else if on_board {
+                    [255; 3]
+                } else {
+                    [236, 241, 249]
+                };
+                let tile = if self.dark { [34; 3] } else { [217, 227, 242] };
+                let x = stripe_coverage(wx - board_center.x, extent);
+                let y = stripe_coverage(wy - board_center.y, extent);
+                let coverage = if self.bitmap {
+                    x + y - 2.0 * x * y
+                } else {
+                    1.0 - x - y + 2.0 * x * y
+                };
+                let [r, g, b] = std::array::from_fn(|i| {
+                    let base = f64::from(light[i]);
+                    (base + (f64::from(tile[i]) - base) * coverage * CHECKER_OPACITY).round() as u8
+                });
+                pixels.push(Color32::from_rgb(r, g, b));
             }
-            let handle = self.tile_texture(ui, on_board);
-            let uv = egui::Rect::from_min_max(
-                pos2(
-                    (clipped.min.x - origin.x) / period_px,
-                    (clipped.min.y - origin.y) / period_px,
-                ),
-                pos2(
-                    (clipped.max.x - origin.x) / period_px,
-                    (clipped.max.y - origin.y) / period_px,
-                ),
-            );
-            painter.image(handle.id(), clipped, uv, Color32::WHITE);
-        };
-
-        if !self.bitmap {
-            paint_tiled(map.rect(self.workspace), false);
         }
-        paint_tiled(map.rect(self.board), true);
+        let options = TextureOptions {
+            magnification: TextureFilter::Nearest,
+            minification: TextureFilter::Nearest,
+            wrap_mode: TextureWrapMode::ClampToEdge,
+            mipmap_mode: None,
+        };
+        let handle = ui.ctx().load_texture(
+            "Costume checkerboard",
+            ColorImage::new(size, pixels),
+            options,
+        );
+        ui.ctx()
+            .data_mut(|data| data.insert_temp(id, (key, handle.clone())));
+        handle
+    }
+
+    /// Exact-coverage checkerboard covering the whole paper view.
+    fn show(self, ui: &Ui, painter: &egui::Painter, map: Mapping) {
+        let handle = self.background_texture(ui, map);
+        painter.image(
+            handle.id(),
+            map.canvas,
+            egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
     }
 }
 

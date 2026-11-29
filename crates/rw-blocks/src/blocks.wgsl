@@ -35,11 +35,11 @@ fn to_target_color(c: vec4<f32>) -> vec4<f32> {
 struct VertexOutput {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec4<f32>,
-    // Block-body edge coverage terms, all in device pixels:
-    //   x: signed distance from the block path (positive outwards)
-    //   y: stroke half-width (0 for a filled edge)
-    //   z: device-pixel extent of the fragment footprint measured along the edge normal
-    //   w: 0 = plain solid, 1 = stroked edge, 2 = filled edge
+    // Block-body edge coverage terms:
+    //   x: signed perpendicular distance from the block path in device pixels (positive outwards)
+    //   y: stroke width in device pixels
+    //   z: unused (0)
+    //   w: 0 = plain solid, 1 = stroke, 2 = filled edge
     @location(1) aa: vec4<f32>,
 }
 
@@ -54,34 +54,30 @@ struct VertexOutput {
     // core/workspace_svg.js:878-880): every stroke scales linearly with `zoom * ppp`, so the
     // stroke's device-pixel width is `extrude.x * px_per_wu`.
     //
-    // Skia rasterizes that stroked path with analytic area coverage: a device pixel centre
-    // `d` px from the path is covered by a band of half-width `h` px for
-    // `clamp(h + L/2 - |d|, 0, min(2h, L)) / L` of its area, where `L` is the pixel's extent
-    // along the edge normal (1 for an axis-aligned edge, sqrt(2) at 45 degrees). fs_main below
-    // evaluates exactly that, so the geometry only has to carry `d`.
+    // Skia rasterizes the filled block path with analytic area coverage: a device pixel centre
+    // `d` px from the path is covered by `clamp(0.5 - d / L, 0, 1)` of its area, where `L` is the
+    // pixel's extent along the edge normal (1 for an axis-aligned edge, sqrt(2) at 45 degrees).
+    // fs_main evaluates that for fills and filters the outline separately.
     let px_per_wu = max(view.zoom * view.ppp, 0.001);
     var world_pos = position;
-    var aa = vec4<f32>(0.0, 0.0, 1.0, 0.0);
+    var aa = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     let n_len = length(normal);
     if n_len > 0.0001 {
-        // A device pixel spans `|nx| + |ny|` device pixels measured along the (unit) edge normal:
-        // 1 for an axis-aligned edge, sqrt(2) at 45 degrees.
-        let extent_px = (abs(normal.x) + abs(normal.y)) / n_len;
         if extrude.x > -50.0 {
-            // Stroke ring vertex (geometry.rs `AA_FILL_*` sentinels are <= -100): `extrude.x` is
-            // the stroke width with its sign selecting the ring side, and `extrude.y` is the signed
-            // device-pixel distance from that side's band edge.
-            let side = sign(extrude.x);
-            let half_wu = abs(extrude.x) * 0.5;
-            let half_px = half_wu * px_per_wu;
-            let offset_px = side * half_px + extrude.y;
+            // Stroke ring (geometry.rs `triangulate_stroke_ring`): `extrude.x` is the stroke width
+            // with its sign selecting the ring side. The miter affects vertex position only.
+            // Its projection onto either adjoining edge normal is one, so the offset itself
+            // is the edge distance in pixels, including at a 90-degree join.
+            let stroke_px = abs(extrude.x) * px_per_wu;
+            let core = max(0.0, 0.5 * stroke_px - 0.5);
+            let offset_px = sign(extrude.x) * core + extrude.y;
             world_pos = position + normal * (offset_px / px_per_wu);
-            aa = vec4<f32>(offset_px * n_len, half_px, extent_px, 1.0);
+            aa = vec4<f32>(offset_px, stroke_px, 0.0, 1.0);
         } else if extrude.x < -150.0 {
             // Fill fringe vertex (geometry.rs `AA_FILL_FRINGE`) `extrude.y` device pixels from the
             // block path.
             world_pos = position + normal * (extrude.y / px_per_wu);
-            aa = vec4<f32>(extrude.y * n_len, 0.0, extent_px, 2.0);
+            aa = vec4<f32>(extrude.y, 0.0, 0.0, 2.0);
         } else {
             // Filled block boundary (geometry.rs `AA_FILL_INSET`): pull the hard interior edge one
             // device pixel inside so it meets the analytic fill fringe without overlapping it,
@@ -93,19 +89,49 @@ struct VertexOutput {
     return VertexOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), color, aa);
 }
 
+fn stroke_coverage(distance: f32, width: f32, gradient: vec2<f32>) -> f32 {
+    let half_width = 0.5 * width;
+    // Skia AAHairLinePathRenderer.cpp:135-145 and :830-834. The one-pixel ramp
+    // carries the paint alpha for a hairline, and borders a solid core for wider strokes.
+    let core = max(half_width - 0.5, 0.0);
+    let ramp = min(width, 1.0) * clamp(1.0 + core - abs(distance), 0.0, 1.0);
+    if width >= 1.0 || min(abs(gradient.x), abs(gradient.y)) > 0.001 {
+        return ramp;
+    }
+
+    // Chromium also uses Skia's multisampled path tessellator. For axis-aligned edges,
+    // the four Vulkan samples project to a regular quarter-pixel grid with the first
+    // sample 1/8 px from the pixel edge (SwiftShader src/Pipeline/Constants.hpp:26-31).
+    let edges = (vec2<f32>(-half_width, half_width) - distance + 0.375) * 4.0;
+    let samples = clamp(ceil(edges), vec2<f32>(0.0), vec2<f32>(4.0));
+    let sampled = 0.25 * (samples.y - samples.x);
+
+    // Resolve a stroke contained in one pixel against the subpixel grid. Use the
+    // hairline ramp where the band crosses a pixel edge or small shifts can flip a
+    // sample. The weight repeats with the pixel grid, so it agrees on both sides.
+    // 1/16 px is the legacy raster precision (SwiftShader src/Vulkan/VkConfig.hpp:101).
+    let phase = abs(distance - round(distance));
+    let inside = smoothstep(0.0, 0.03125, 0.5 - half_width - phase);
+    let clearance = abs(edges - round(edges));
+    let stable = smoothstep(0.125, 0.25, min(clearance.x, clearance.y));
+    return mix(ramp, sampled, inside * stable);
+}
+
 fn edge_coverage(aa: vec4<f32>) -> f32 {
-    let extent = max(aa.z, 0.001);
+    // `aa.x` is the perpendicular distance to the block path in device pixels and the fill fringe
+    // advances it by exactly one device pixel per device pixel crossed, so its screen-space
+    // derivative *is* the pixel footprint's extent along the edge normal: 1 for an axis-aligned
+    // edge, sqrt(2) at 45 degrees. `fwidth` keeps it correct whatever the miter length at the
+    // edge's endpoints; taking it from the vertex normal made the ramp sqrt(2) px wide on the
+    // 90-degree corners that bound every straight block edge.
+    let gradient = vec2<f32>(dpdx(aa.x), dpdy(aa.x));
+    let extent = max(abs(gradient.x) + abs(gradient.y), 0.001);
     if aa.w > 1.5 {
         // Filled half-plane, `aa.x` px from the pixel centre (Skia's non-hairline area coverage).
         return clamp(0.5 - aa.x / extent, 0.0, 1.0);
     }
     if aa.w > 0.5 {
-        // Stroke band of half-width `aa.y` centred on the path.
-        return clamp(
-            (aa.y + 0.5 * extent - abs(aa.x)) / extent,
-            0.0,
-            min(2.0 * aa.y, extent) / extent,
-        );
+        return stroke_coverage(aa.x, aa.y, gradient);
     }
     return 1.0;
 }

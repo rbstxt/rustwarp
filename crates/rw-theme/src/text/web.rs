@@ -42,6 +42,13 @@ extern "C" {
 
     #[wasm_bindgen(method, setter = direction)]
     fn set_direction(this: &CanvasDirectionExt, value: &str);
+
+    /// `CanvasRenderingContext2D.letterSpacing` — CSS `letter-spacing` for canvas text.
+    /// Not bound by `web-sys` 0.3.107 yet, so it shares this extern block with `direction`.
+    type CanvasLetterSpacingExt;
+
+    #[wasm_bindgen(method, setter = letterSpacing)]
+    fn set_letter_spacing(this: &CanvasLetterSpacingExt, value: &str);
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -50,6 +57,7 @@ struct RunKey {
     font: Font,
     weight: Weight,
     size: u32,
+    letter_spacing: u32,
     rtl: bool,
 }
 
@@ -60,6 +68,7 @@ impl RunKey {
             font: style.font,
             weight: style.weight,
             size: style.size.to_bits(),
+            letter_spacing: style.letter_spacing.to_bits(),
             rtl: super::is_rtl(),
         }
     }
@@ -96,6 +105,7 @@ struct Canvas {
     element: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
     last_font: Option<(Font, Weight, u32)>,
+    last_letter_spacing: Option<u32>,
     last_rtl: Option<bool>,
 }
 
@@ -157,6 +167,7 @@ impl Canvas {
             element,
             ctx,
             last_font: None,
+            last_letter_spacing: None,
             last_rtl: None,
         })
     }
@@ -166,6 +177,18 @@ impl Canvas {
         if self.last_font != Some(key) {
             self.ctx.set_font(&style.canvas_font());
             self.last_font = Some(key);
+        }
+        // `CanvasRenderingContext2D.letterSpacing` (Chromium 99+) applies CSS `letter-spacing`
+        // to `fillText` and `measureText`, including the extra advance after the last glyph,
+        // which is what Blink's own text layout does for `modal.css:105` (`0.4px`). `web-sys`
+        // 0.3.107 has no binding for it yet, so it goes through the same extern pattern as
+        // `direction` below.
+        if self.last_letter_spacing != Some(style.letter_spacing.to_bits()) {
+            let value = format!("{}px", style.letter_spacing);
+            self.ctx
+                .unchecked_ref::<CanvasLetterSpacingExt>()
+                .set_letter_spacing(&value);
+            self.last_letter_spacing = Some(style.letter_spacing.to_bits());
         }
     }
 
@@ -262,8 +285,11 @@ pub(super) fn line_metrics(
         .dyn_into::<web_sys::HtmlElement>()
         .ok()?;
     let line_height = line_height.map_or_else(|| "normal".into(), |px| format!("{px}px"));
+    // CSS `letter-spacing` must be part of the probe so a spaced run gets its own line box
+    // (`components/modal/modal.css:105`), and the cache key above already carries it.
+    let letter_spacing = style.letter_spacing;
     row.style().set_css_text(&format!(
-        "all:initial;position:absolute;left:-10000px;visibility:hidden;white-space:pre;display:block;font:{};line-height:{line_height}",
+        "all:initial;position:absolute;left:-10000px;visibility:hidden;white-space:pre;display:block;font:{};line-height:{line_height};letter-spacing:{letter_spacing}px",
         style.canvas_font(),
     ));
     marker
@@ -319,11 +345,13 @@ fn draw_atlas_into_canvas(
     if canvas.element.width() != width {
         canvas.element.set_width(width);
         canvas.last_font = None;
+        canvas.last_letter_spacing = None;
         canvas.last_rtl = None;
     }
     if canvas.element.height() != height {
         canvas.element.set_height(height);
         canvas.last_font = None;
+        canvas.last_letter_spacing = None;
         canvas.last_rtl = None;
     }
     canvas.set_direction(super::is_rtl());
@@ -513,11 +541,13 @@ fn rasterize(
         if canvas.element.width() < width as u32 {
             canvas.element.set_width(width.next_power_of_two() as u32);
             canvas.last_font = None;
+            canvas.last_letter_spacing = None;
             canvas.last_rtl = None;
         }
         if canvas.element.height() < height as u32 {
             canvas.element.set_height(height.next_power_of_two() as u32);
             canvas.last_font = None;
+            canvas.last_letter_spacing = None;
             canvas.last_rtl = None;
         }
         canvas.set_font(style);
