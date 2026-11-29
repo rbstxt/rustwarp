@@ -1351,6 +1351,15 @@ async function injectBlocksViaVm(page, blockDefs) {
     await page.waitForTimeout(300);
 }
 
+function waitForEditorTextFocus(page) {
+    return page.waitForFunction(() => {
+        const input = document.activeElement;
+        return input?.tagName === 'INPUT' &&
+            input.previousElementSibling?.id === 'rustwarp-canvas' &&
+            input.style.pointerEvents === 'none';
+    }, null, { timeout: 5000 });
+}
+
 async function runBatch3({ baseUrl, editorUrl }, browser) {
     const checks = [];
 
@@ -1372,118 +1381,92 @@ async function runBatch3({ baseUrl, editorUrl }, browser) {
             await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
-            // Inject 2 scripts into Sprite1 so Find Bar has multiple matching blocks ("when", "move")
+            // The Code tab indexes event hats, custom blocks, variables, lists and broadcasts.
+            // Two identical hats form one result with two carousel positions.
+            // scratch-gui addons/addons/find-bar/userscript.js:183-190,218-244,278-280.
             await injectBlocksViaVm(page, [
-                { id: 'fb_hat1', opcode: 'event_whenflagclicked', inputs: {}, fields: {}, next: 'fb_move1', topLevel: true, shadow: false, x: 60, y: 60 },
-                { id: 'fb_move1', opcode: 'motion_movesteps', parent: 'fb_hat1', inputs: { STEPS: { name: 'STEPS', block: 'fb_s1', shadow: 'fb_s1' } }, fields: {}, next: null, topLevel: false, shadow: false },
-                { id: 'fb_s1', opcode: 'math_number', parent: 'fb_move1', inputs: {}, fields: { NUM: { name: 'NUM', value: '10' } }, next: null, topLevel: false, shadow: true },
-                { id: 'fb_hat2', opcode: 'event_whenflagclicked', inputs: {}, fields: {}, next: 'fb_move2', topLevel: true, shadow: false, x: 60, y: 200 },
-                { id: 'fb_move2', opcode: 'motion_movesteps', parent: 'fb_hat2', inputs: { STEPS: { name: 'STEPS', block: 'fb_s2', shadow: 'fb_s2' } }, fields: {}, next: null, topLevel: false, shadow: false },
-                { id: 'fb_s2', opcode: 'math_number', parent: 'fb_move2', inputs: {}, fields: { NUM: { name: 'NUM', value: '20' } }, next: null, topLevel: false, shadow: true },
+                { id: 'fb_hat1', opcode: 'event_whenflagclicked', inputs: {}, fields: {}, next: null, topLevel: true, shadow: false, x: 60, y: 60 },
+                { id: 'fb_hat2', opcode: 'event_whenflagclicked', inputs: {}, fields: {}, next: null, topLevel: true, shadow: false, x: 60, y: 200 },
             ]);
 
-            // Click empty workspace area (550, 350) so block workspace has egui focus!
+            const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
+            const modKey = `${mod}+f`;
+            const inputRegion = { x: 320, y: 59, w: 202, h: 26 };
+            const dropdownRegion = { x: 310, y: 90, w: 230, h: 160 };
+            // scratch-gui addons/addons/find-bar/userstyle.css:102 uses #aaffaa for matched text.
+            const highlightedPixels = png => scanRegion(png, dropdownRegion, (r, g, b) =>
+                Math.abs(r - 170) <= 4 && g >= 251 && Math.abs(b - 170) <= 4
+            ).matches;
+            const captureWhen = async (name, ready) => {
+                for (let attempt = 0; ; attempt++) {
+                    await page.waitForTimeout(150);
+                    const png = await capturePng(page, shot(name));
+                    if (ready(png) || attempt === 7) return png;
+                }
+            };
+            const typeQuery = async query => {
+                await page.keyboard.press(`${mod}+a`);
+                await page.keyboard.type(query);
+            };
+
             await page.mouse.click(550, 350);
-            await waitForFrames(page, 4);
+            await page.waitForFunction(() => document.activeElement?.id === 'rustwarp-canvas',
+                null, { timeout: 5000 });
             const pngBeforeFind = await capturePng(page, shot('b3_find_before'));
-
-            // Trigger Ctrl+F (or Meta+F on macOS; test Control+f first, also check if Meta+f works)
-            const modKey = process.platform === 'darwin' ? 'Meta+f' : 'Control+f';
             await page.keyboard.press(modKey);
-            await waitForFrames(page, 6);
-            await page.waitForTimeout(150);
-
-            // Type "move" — if Ctrl/Cmd+F focused Find Bar, the query input + dropdown will change!
-            await clearTextTelemetry(page);
-            await page.keyboard.type('move');
-            await waitForFrames(page, 6);
-            await page.waitForTimeout(150);
-
-            const pngAfterFind = await capturePng(page, shot('b3_find_open'));
-            // Find Bar input sits around x=258..422, y=60..86; dropdown opens below y=86..380, x=250..760
-            const dropdownDiff = diffRegion(pngBeforeFind, pngAfterFind, { x: 250, y: 88, w: 520, h: 300 });
-            const inputDiff = diffRegion(pngBeforeFind, pngAfterFind, { x: 255, y: 58, w: 240, h: 30 });
-
-            const focusedFromWorkspace = inputDiff.changed >= 15 && dropdownDiff.changed >= 200;
-
-            // If Ctrl/Cmd+F did not focus Find Bar from workspace, click the Find Bar directly so we still
-            // accurately measure dropdown width, tab-scoping, carousel, and two-step Escape independently!
-            let effectivePngAfterFind = pngAfterFind;
-            if (!focusedFromWorkspace) {
+            const shortcutFocused = await waitForEditorTextFocus(page).then(() => true, () => false);
+            if (!shortcutFocused) {
                 await page.mouse.click(330, 72);
-                await waitForFrames(page, 4);
-                await page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a');
-                await page.keyboard.type('move');
-                await waitForFrames(page, 6);
-                await page.waitForTimeout(150);
-                effectivePngAfterFind = await capturePng(page, shot('b3_find_open_clicked'));
+                await waitForEditorTextFocus(page);
             }
-            const effectiveDropdownDiff = diffRegion(pngBeforeFind, effectivePngAfterFind, { x: 250, y: 88, w: 520, h: 300 });
-            const dropdownWidth = effectiveDropdownDiff.bbox?.w ?? 0;
-            const dropdownWidthOk = dropdownWidth >= 200;
+            await typeQuery('flag');
+            const pngAfterFind = await captureWhen('b3_find_open', png => highlightedPixels(png) >= 20);
+            const flagHighlightPx = highlightedPixels(pngAfterFind);
+            const dropdownDiff = diffRegion(pngBeforeFind, pngAfterFind, dropdownRegion);
+            const inputDiff = diffRegion(pngBeforeFind, pngAfterFind, inputRegion);
+            const focusedFromWorkspace = shortcutFocused && inputDiff.changed >= 15 && flagHighlightPx >= 20;
+            const dropdownWidth = dropdownDiff.bbox?.w ?? 0;
+            const dropdownWidthOk = flagHighlightPx >= 20 && dropdownWidth >= 200;
 
-            // Check tab-scoped: search for "costume1" while on Code tab — if tab-scoped, it should NOT list costume1!
-            await page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a');
-            await page.keyboard.type('costume1');
-            await waitForFrames(page, 6);
-            await page.waitForTimeout(120);
-            const pngCostumeQueryOnCode = await capturePng(page, shot('b3_find_costume_on_code'));
-            const costumeOnCodeDiff = diffRegion(pngBeforeFind, pngCostumeQueryOnCode, { x: 250, y: 88, w: 520, h: 300 });
-            // Switch query back to "move" to check carousel ◀ 1/N ▶
-            await page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a');
+            // Enter chooses the flag result. Require the actual counter in each carousel position.
             await clearTextTelemetry(page);
-            await page.keyboard.type('move');
-            await waitForFrames(page, 6);
-            await page.waitForTimeout(120);
-
-            // Press Enter to select match and check for carousel ◀ 1/N ▶ (either in dropdown or beside find bar!)
             await page.keyboard.press('Enter');
-            await waitForFrames(page, 6);
-            await page.waitForTimeout(150);
-            const pngAfterEnter = await capturePng(page, shot('b3_find_after_enter'));
-            const findTexts = await getTextTelemetry(page);
-            // Check for carousel region strictly to the right of the 164px find input (x=430..580, y=54..90)
-            const carouselBarDiff = diffRegion(pngBeforeFind, pngAfterEnter, { x: 430, y: 54, w: 150, h: 36 });
-            const hasCarouselText = [...findTexts.fillTexts, ...findTexts.measureTexts].some(
-                e => /\d+\s*\/\s*\d+/.test(e.text) || e.text.includes('◀') || e.text.includes('▶')
-            );
-            const hasCarousel = hasCarouselText || carouselBarDiff.changed >= 40;
+            const sawFirstPosition = await waitForPaintedText(page, '1 / 2', { timeoutMs: 3000 });
+            await page.keyboard.press('ArrowRight');
+            const sawSecondPosition = await waitForPaintedText(page, '2 / 2', { timeoutMs: 3000 });
+            const hasCarousel = sawFirstPosition && sawSecondPosition;
 
-            // Test two-step Escape:
-            // Focus Find Bar, type "move" so dropdown is open + query non-empty
+            // Escape clears the query and keeps focus on the first press, then blurs on the second.
+            // scratch-gui addons/addons/find-bar/userscript.js:118-127.
+            await page.keyboard.press('Escape');
+            const pngAfterEsc1 = await captureWhen('b3_find_after_esc1', png => highlightedPixels(png) < 20);
+            const esc1ClearedQuery = highlightedPixels(pngAfterEsc1) < 20 &&
+                diffRegion(pngAfterFind, pngAfterEsc1, inputRegion).changed >= 15 &&
+                await page.evaluate(() => document.activeElement?.tagName === 'INPUT');
+            await page.keyboard.press('Escape');
+            const esc2Blurred = await page.waitForFunction(() =>
+                document.activeElement?.tagName !== 'INPUT', null, { timeout: 3000 }
+            ).then(() => true, () => false);
+            const twoStepEscape = esc1ClearedQuery && esc2Blurred;
+
+            // Compare actual highlighted result text for the same query on both tabs.
             await page.mouse.click(330, 72);
-            await waitForFrames(page, 4);
-            await page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a');
-            await page.keyboard.type('move');
-            await waitForFrames(page, 6);
-            const pngBeforeEsc = await capturePng(page, shot('b3_find_before_esc'));
-            // 1st Escape: should close dropdown while keeping query/focus
-            await page.keyboard.press('Escape');
-            await waitForFrames(page, 6);
-            const pngAfterEsc1 = await capturePng(page, shot('b3_find_after_esc1'));
-            // 2nd Escape: should clear query / blur
-            await page.keyboard.press('Escape');
-            await waitForFrames(page, 6);
-            const pngAfterEsc2 = await capturePng(page, shot('b3_find_after_esc2'));
-
-            const esc1ChangedDropdown = diffRegion(pngBeforeEsc, pngAfterEsc1, { x: 250, y: 88, w: 520, h: 300 }).changed >= 100;
-            const esc2ChangedBar = diffRegion(pngAfterEsc1, pngAfterEsc2, { x: 250, y: 54, w: 320, h: 38 }).changed >= 15;
-            const twoStepEscape = esc1ChangedDropdown && esc2ChangedBar;
-
-            // Tab-scoping check: compare "costume1" results on Code tab vs Costumes tab
+            await waitForEditorTextFocus(page);
+            await typeQuery('costume1');
+            const pngCostumeQueryOnCode = await captureWhen('b3_find_costume_on_code', png =>
+                diffRegion(pngAfterEsc1, png, inputRegion).changed >= 15
+            );
+            const costumeOnCodePx = highlightedPixels(pngCostumeQueryOnCode);
             await page.mouse.click(125, 72);
             await waitForFrames(page, 6);
-            const pngCostumesTabBefore = await capturePng(page, shot('b3_find_costumes_before'));
             await page.mouse.click(330, 72);
-            await waitForFrames(page, 4);
-            await page.keyboard.press(process.platform === 'darwin' ? 'Meta+a' : 'Control+a');
-            await page.keyboard.type('costume1');
-            await waitForFrames(page, 6);
-            const pngCostumesTabAfter = await capturePng(page, shot('b3_find_costumes_open'));
-            const costumeOnCostumeDiff = diffRegion(pngCostumesTabBefore, pngCostumesTabAfter, { x: 250, y: 88, w: 520, h: 300 });
+            await waitForEditorTextFocus(page);
+            await typeQuery('costume1');
+            const pngCostumesTabAfter = await captureWhen('b3_find_costumes_open', png => highlightedPixels(png) >= 20);
+            const costumeOnCostumesPx = highlightedPixels(pngCostumesTabAfter);
             const tabScoped =
-                costumeOnCodeDiff.changed < 80 ||
-                (costumeOnCostumeDiff.changed > 0 && (costumeOnCodeDiff.bbox?.h ?? 0) < (costumeOnCostumeDiff.bbox?.h ?? 0));
+                diffRegion(pngAfterEsc1, pngCostumeQueryOnCode, inputRegion).changed >= 15 &&
+                costumeOnCodePx < 20 && costumeOnCostumesPx >= 20;
 
             const pass =
                 focusedFromWorkspace &&
@@ -1494,11 +1477,11 @@ async function runBatch3({ baseUrl, editorUrl }, browser) {
                 diag.pageErrors.length === 0;
 
             const reasons = [];
-            if (!focusedFromWorkspace) reasons.push(`Ctrl/Cmd+F failed when workspace focused (inputDiff=${inputDiff.changed}, dropdownDiff=${dropdownDiff.changed})`);
-            if (!dropdownWidthOk) reasons.push(`Find Bar dropdown too narrow (${dropdownWidth}px < 200px)`);
-            if (!tabScoped) reasons.push(`Find Bar not tab-scoped (costume1 on Code diff=${costumeOnCodeDiff.changed}px, h=${costumeOnCodeDiff.bbox?.h ?? 0})`);
-            if (!hasCarousel) reasons.push(`carousel ◀ 1/N ▶ not detected (barDiff=${carouselBarDiff.changed}, text=${hasCarouselText})`);
-            if (!twoStepEscape) reasons.push(`two-step Escape failed (esc1Dropdown=${esc1ChangedDropdown}, esc2Bar=${esc2ChangedBar})`);
+            if (!focusedFromWorkspace) reasons.push(`Ctrl/Cmd+F failed when workspace focused (focus=${shortcutFocused}, inputDiff=${inputDiff.changed}px, highlight=${flagHighlightPx}px)`);
+            if (!dropdownWidthOk) reasons.push(`Find Bar result missing or too narrow (${dropdownWidth}px, highlight=${flagHighlightPx}px)`);
+            if (!tabScoped) reasons.push(`Find Bar not tab-scoped (costume1 highlight on Code=${costumeOnCodePx}px, on Costumes=${costumeOnCostumesPx}px)`);
+            if (!hasCarousel) reasons.push(`carousel positions missing (1 / 2=${sawFirstPosition}, 2 / 2=${sawSecondPosition})`);
+            if (!twoStepEscape) reasons.push(`two-step Escape failed (cleared=${esc1ClearedQuery}, blurred=${esc2Blurred})`);
 
             checks.push(
                 checkResult(
@@ -1509,15 +1492,17 @@ async function runBatch3({ baseUrl, editorUrl }, browser) {
                         modKey,
                         focusedFromWorkspace,
                         dropdownWidth,
-                        dropdownBbox: effectiveDropdownDiff.bbox,
+                        dropdownBbox: dropdownDiff.bbox,
+                        flagHighlightPx,
                         tabScoped,
-                        costumeOnCodeDiffPx: costumeOnCodeDiff.changed,
-                        costumeOnCostumeDiffPx: costumeOnCostumeDiff.changed,
+                        costumeOnCodePx,
+                        costumeOnCostumesPx,
                         hasCarousel,
-                        carouselBarDiffPx: carouselBarDiff.changed,
+                        sawFirstPosition,
+                        sawSecondPosition,
                         twoStepEscape,
-                        esc1ChangedDropdown,
-                        esc2ChangedBar,
+                        esc1ClearedQuery,
+                        esc2Blurred,
                     },
                     reasons.join('; ') || null
                 )
@@ -2152,12 +2137,7 @@ async function runBatch4({ baseUrl, editorUrl }, browser) {
                     fieldAdded = Boolean(after && after.w > before.w);
                 }
                 if (!fieldAdded) throw new Error(`Click did not add the ${label} field to the procedure preview`);
-                await page.waitForFunction(() => {
-                    const input = document.activeElement;
-                    return input?.tagName === 'INPUT' &&
-                        input.previousElementSibling?.id === 'rustwarp-canvas' &&
-                        input.style.pointerEvents === 'none';
-                }, null, { timeout: 5000 });
+                await waitForEditorTextFocus(page);
                 await clearTextTelemetry(page);
                 await page.keyboard.type(label);
                 return waitForPaintedText(page, label, { timeoutMs: 5000 });
@@ -2175,10 +2155,10 @@ async function runBatch4({ baseUrl, editorUrl }, browser) {
                 previewPngBeforeReorder = await capturePng(page, shot('b4_reorder_before'));
                 pinkBlock = readPreview(previewPngBeforeReorder);
             }
-            // Every argument editor is a white shadow reporter in TurboWarp, so a
-            // white-pixel bbox spans all of them. The remove icon and reorder arrows are
-            // orange, are only painted for the focused part, and are centred on its pill,
-            // so use their bbox centre as the focused pill centre.
+            // The last input is selected and can only move left. Its active left arrow is
+            // the leftmost orange control, followed by the remove icon. The disabled right
+            // arrow is dimmed. See scratch-gui addons/addons/reorder-custom-inputs/arrows.css:1-7
+            // and scratch-blocks media/icons/remove.svg.
             const activeControls = pinkBlock.bbox
                 ? scanRegion(
                       previewPngBeforeReorder,
@@ -2191,54 +2171,10 @@ async function runBatch4({ baseUrl, editorUrl }, browser) {
                       (r, g, b) => r > 220 && g > 60 && g < 160 && b < 100
                   )
                 : { bbox: null };
-            const focusedPill = {
-                bbox: activeControls.bbox
-                    ? {
-                          x: Math.round(
-                              activeControls.bbox.x + activeControls.bbox.w / 2 - 1
-                          ),
-                          y: pinkBlock.bbox.y + 6,
-                          w: 2,
-                          h: Math.max(10, pinkBlock.bbox.h - 8),
-                      }
-                    : null,
-            };
-
-            // Look for a '<' reorder arrow button near the focused pill:
-            // TurboWarp / RustWarp places '<' either:
-            //   (a) below-left of the focused pill (y = pill.bottom + 8..44, x = pill.cx - 48..pill.cx - 8)
-            //   (b) above-left of the remove icon (y = pill.top - 42..pill.top - 6, x = pill.cx - 56..pill.cx - 14)
-            // Preview bg is ui_primary (#e9f1fc = 233,241,252). Any icon/arrow pixels differ significantly from ui_primary.
-            const isArrowOrIconPixel = (r, g, b) =>
-                Math.abs(r - 233) + Math.abs(g - 241) + Math.abs(b - 252) > 45;
-
-            let leftArrowTarget = null;
-            if (focusedPill.bbox) {
-                const pillCx = Math.round(focusedPill.bbox.x + focusedPill.bbox.w / 2);
-                const aboveLeftZone = {
-                    x: pillCx - 54,
-                    y: focusedPill.bbox.y - 40,
-                    w: 38,
-                    h: 32,
-                };
-                const belowLeftZone = {
-                    x: pillCx - 46,
-                    y: focusedPill.bbox.y + focusedPill.bbox.h + 10,
-                    w: 40,
-                    h: 36,
-                };
-                const aboveScan = scanRegion(previewPngBeforeReorder, aboveLeftZone, isArrowOrIconPixel);
-                const belowScan = scanRegion(previewPngBeforeReorder, belowLeftZone, isArrowOrIconPixel);
-                const chosen = aboveScan.matches >= 14 ? aboveScan : belowScan.matches >= 14 ? belowScan : null;
-                if (chosen?.bbox) {
-                    leftArrowTarget = {
-                        x: Math.round(chosen.bbox.x + chosen.bbox.w / 2),
-                        y: Math.round(chosen.bbox.y + chosen.bbox.h / 2),
-                        matches: chosen.matches,
-                        placement: chosen === aboveScan ? 'above-left' : 'below-left',
-                    };
-                }
-            }
+            const leftArrowTarget = activeControls.bbox?.w >= 25 ? {
+                x: activeControls.bbox.x + 4,
+                y: Math.round(activeControls.bbox.y + activeControls.bbox.h / 2),
+            } : null;
 
             let previewChangedOnArrowClick = false;
             let reorderChangedPx = 0;
@@ -2300,6 +2236,8 @@ async function runBatch4({ baseUrl, editorUrl }, browser) {
 
             const pass =
                 modalVisible &&
+                firstArgPainted &&
+                secondBoolPainted &&
                 Boolean(leftArrowTarget) &&
                 previewChangedOnArrowClick &&
                 orderSwappedInVm &&
@@ -2308,6 +2246,7 @@ async function runBatch4({ baseUrl, editorUrl }, browser) {
             const reasons = [];
             if (!flyoutReady) reasons.push('My Blocks flyout never painted the "Make a Block" button');
             if (!modalVisible) reasons.push('Make a Block modal did not open');
+            if (!firstArgPainted || !secondBoolPainted) reasons.push('both named arguments did not appear in the preview');
             if (!leftArrowTarget) reasons.push('no < reorder arrow control rendered near focused custom block input');
             if (leftArrowTarget && !previewChangedOnArrowClick) reasons.push('clicking < arrow did not change preview layout');
             if (!orderSwappedInVm) {
@@ -2328,7 +2267,7 @@ async function runBatch4({ baseUrl, editorUrl }, browser) {
                         secondBoolPainted,
                         modalTextSample,
                         pinkBlockBbox: pinkBlock.bbox,
-                        focusedPillBbox: focusedPill.bbox,
+                        activeControlsBbox: activeControls.bbox,
                         leftArrowTarget,
                         previewChangedOnArrowClick,
                         reorderChangedPx,
@@ -2641,13 +2580,9 @@ async function runBatch5({ baseUrl, editorUrl }, browser) {
             // Open Advanced Settings modal by clicking "Advanced" in menu bar (x=420, y=24)
             await clearTextTelemetry(page);
             await page.mouse.click(420, 24);
-            await waitForFrames(page, 8);
-            await page.waitForTimeout(250);
+            const settingsModalOpened = await waitForPaintedText(page, 'Advanced Settings', { timeoutMs: 5000 });
+            if (!settingsModalOpened) throw new Error('Advanced Settings modal did not open');
             const modalPng = await capturePng(page, shot('b5_modal_over_monitor'));
-            const modalText = await getTextTelemetry(page);
-            const settingsModalOpened = [...modalText.fillTexts, ...modalText.measureTexts].some(e =>
-                e.text.includes('Advanced Settings')
-            );
 
             // (A) Check if monitor renders ABOVE the modal!
             // Check both DOM hit-testing (`document.elementFromPoint`) and pixel color at monitorBeforeBox:
