@@ -4,6 +4,7 @@
 //! SPDX-License-Identifier: GPL-3.0-only
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use egui::{
     Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Id, Label, Layout, Margin, Rect,
@@ -18,6 +19,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::catalog::{CATALOG, Manifest, NoticeKind, Setting, SettingKind, manifest};
 use crate::locales::{Locale, display_value};
+use crate::perf::span;
 use crate::platform::Platform;
 use crate::settings::SettingsStore;
 
@@ -64,6 +66,10 @@ macro_rules! icon_tinted {
 pub struct SettingsPage {
     locale: Locale,
     search: String,
+    search_cache: SearchCache,
+    card_heights: HashMap<&'static str, f32>,
+    card_text: HashMap<&'static str, CardText>,
+    text_scale: f32,
     closed_groups: BTreeSet<&'static str>,
     open_danger: bool,
     debug: bool,
@@ -75,6 +81,20 @@ pub struct SettingsPage {
     error: Option<String>,
     json: String,
 }
+
+#[derive(Default)]
+struct SearchCache {
+    query: String,
+    fields: Vec<(&'static Manifest, SearchFields)>,
+    results: Arc<[&'static Manifest]>,
+}
+
+#[derive(Default)]
+struct CardText {
+    title: Option<(bool, text::TextLayout)>,
+    description: Option<(f32, text::TextLayout)>,
+}
+
 
 enum Dialog {
     ResetAll,
@@ -139,7 +159,18 @@ impl SettingsPage {
         theme: &Theme,
         locale: &str,
     ) -> PageOutcome {
-        self.locale.set(locale);
+        let _layout = (!self.first_frame).then(|| span("addons-first-layout"));
+        let locale_changed = {
+            let _locale = (!self.first_frame).then(|| span("addons-locale"));
+            self.locale.set(locale)
+        };
+        if locale_changed {
+            self.search_cache = SearchCache::default();
+        }
+        if locale_changed || self.text_scale != ui.pixels_per_point() {
+            self.card_text.clear();
+            self.text_scale = ui.pixels_per_point();
+        }
         self.escape_consumed = false;
         let modal_open_before = self.dialog.is_some() || self.error.is_some();
         let had_focus_before = ui.ctx().text_edit_focused();
@@ -359,10 +390,7 @@ impl SettingsPage {
         } else {
             icon_tinted!("clear", colors.text)
         };
-        mark.paint_at(
-            ui,
-            Rect::from_center_size(button.center(), vec2(16.0, 16.0)),
-        );
+        paint_icon(ui, mark, Rect::from_center_size(button.center(), vec2(16.0, 16.0)));
         if clear.clicked() {
             self.search.clear();
             platform.clear_search();
@@ -419,21 +447,14 @@ impl SettingsPage {
         colors: &Colors<'_>,
     ) {
         if !self.search.is_empty() {
-            let terms = words(&self.search);
-            let mut matches: Vec<_> = CATALOG
-                .addons
-                .iter()
-                .filter(|addon| store.supported(addon))
-                .filter_map(|addon| rank(addon, &terms, &self.locale).map(|score| (addon, score)))
-                .collect();
-            matches.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let matches = self.search_cache.results(&self.search, &self.locale, store);
             if matches.is_empty() {
                 ui.with_layout(Layout::top_down(Align::Center), |ui| {
                     ui.label(colors.text(self.locale.label("noResults"), 16.0).italics());
                 });
             }
-            for (addon, _) in matches.into_iter().take(20) {
-                self.card(ui, addon, store, dirty, colors);
+            for &addon in matches.iter() {
+                self.visible_card(ui, addon, store, dirty, colors);
             }
             return;
         }
@@ -500,7 +521,7 @@ impl SettingsPage {
             if open {
                 ui.add_space(10.0);
                 for addon in group {
-                    self.card(ui, addon, store, dirty, colors);
+                    self.visible_card(ui, addon, store, dirty, colors);
                 }
             } else {
                 ui.add_space(10.0);
@@ -508,15 +529,45 @@ impl SettingsPage {
         }
     }
 
-    fn card(
+    fn visible_card(
         &mut self,
         ui: &mut Ui,
-        addon: &Manifest,
+        addon: &'static Manifest,
         store: &mut SettingsStore,
         dirty: &BTreeSet<String>,
         colors: &Colors<'_>,
     ) {
-        ui.push_id(&addon.id, |ui| {
+        // settings.css:288-356 (50px header, 1px border on each side, 10px gap).
+        const CLOSED_HEIGHT: f32 = 52.0 + 10.0;
+        let enabled = store.enabled_manifest(addon);
+        let height = if enabled {
+            self.card_heights.get(addon.id.as_str()).copied().unwrap_or(CLOSED_HEIGHT)
+        } else {
+            CLOSED_HEIGHT
+        };
+        let top = ui.cursor().top();
+        let margin = f32::from(colors.shadow.blur) + f32::from(colors.shadow.offset[1].abs());
+        let clip = ui.clip_rect();
+        if top > clip.bottom() + margin || top + height < clip.top() - margin {
+            ui.add_space(height);
+        } else {
+            self.card(ui, addon, store, dirty, colors);
+            if enabled {
+                self.card_heights.insert(&addon.id, ui.cursor().top() - top);
+            }
+        }
+    }
+
+    fn card(
+        &mut self,
+        ui: &mut Ui,
+        addon: &'static Manifest,
+        store: &mut SettingsStore,
+        dirty: &BTreeSet<String>,
+        colors: &Colors<'_>,
+    ) {
+        let card_id = ui.scope_id().with(&addon.id);
+        ui.scope_builder(UiBuilder::new().scope_id(card_id), |ui| {
             // scratch-gui addons/settings/settings.css:288-356 (card radius 5px, header 50px, switch 40x22, icon 16px, title 14px)
             Frame::new()
                 .fill(if dirty.contains(&addon.id) {
@@ -531,7 +582,7 @@ impl SettingsPage {
                     ui.set_min_width(ui.available_width());
                     let (header, _) =
                         ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
-                    let enabled = store.enabled(&addon.id);
+                    let enabled = store.enabled_manifest(addon);
                     let x = header.left() + 10.0;
                     let switch =
                         Rect::from_center_size(pos2(x + 20.0, header.center().y), vec2(40.0, 22.0));
@@ -545,23 +596,13 @@ impl SettingsPage {
                         pos2(switch.right() + 16.0, header.center().y),
                         vec2(16.0, 16.0),
                     );
-                    glyph.paint_at(ui, glyph_rect);
-                    let name = self.locale.addon(&addon.id, "name", &addon.name);
-                    let title_text = if self.debug {
-                        format!("{name}  ({})", addon.id)
-                    } else {
-                        name.to_owned()
-                    };
+                    paint_icon(ui, glyph, glyph_rect);
                     let title_left = glyph_rect.right() + 8.0;
-                    let title_style = TextStyle::gui(14.0);
-                    let title_right =
-                        title_left + text::measure_width(ui.ctx(), &title_text, title_style);
-                    text::paint_aligned(
+                    let title = self.card_title(ui, addon);
+                    let title_right = title_left + title.size.x;
+                    title.paint(
                         ui.painter(),
-                        pos2(title_left, header.center().y),
-                        Align2::LEFT_CENTER,
-                        &title_text,
-                        title_style,
+                        pos2(title_left, (header.center().y - title.size.y * 0.5).round()),
                         colors.text,
                     );
                     let toggle = Rect::from_min_max(
@@ -604,16 +645,8 @@ impl SettingsPage {
                     };
                     let text_left = self.tags(ui, addon, title_right, header, tag_end);
                     if !enabled && text_left + 10.0 < end {
-                        let desc = self
-                            .locale
-                            .addon(&addon.id, "description", &addon.description);
-                        let avail = (end - (text_left + 10.0)).max(0.0);
-                        let layout = text::layout(
-                            ui.ctx(),
-                            desc,
-                            TextStyle::gui(14.0),
-                            Overflow::Ellipsis(avail),
-                        );
+                        let avail = end - (text_left + 10.0);
+                        let layout = self.card_description(ui, addon, avail);
                         layout.paint(
                             ui.painter(),
                             pos2(text_left + 10.0, header.center().y - layout.size.y * 0.5),
@@ -626,6 +659,36 @@ impl SettingsPage {
                 });
             ui.add_space(10.0);
         });
+    }
+
+    fn card_title(&mut self, ui: &Ui, addon: &'static Manifest) -> &text::TextLayout {
+        let entry = self.card_text.entry(&addon.id).or_default();
+        if entry.title.as_ref().is_none_or(|(debug, _)| *debug != self.debug) {
+            let name = self.locale.addon(&addon.id, "name", &addon.name);
+            let title = if self.debug {
+                std::borrow::Cow::Owned(format!("{name}  ({})", addon.id))
+            } else {
+                std::borrow::Cow::Borrowed(name)
+            };
+            let layout = text::layout(ui.ctx(), &title, TextStyle::gui(14.0), Overflow::Visible);
+            entry.title = Some((self.debug, layout));
+        }
+        &entry.title.as_ref().expect("assigned title layout").1
+    }
+
+    fn card_description(
+        &mut self,
+        ui: &Ui,
+        addon: &'static Manifest,
+        width: f32,
+    ) -> &text::TextLayout {
+        let entry = self.card_text.entry(&addon.id).or_default();
+        if entry.description.as_ref().is_none_or(|(available, _)| *available != width) {
+            let description = self.locale.addon(&addon.id, "description", &addon.description);
+            let layout = text::layout(ui.ctx(), description, TextStyle::gui(14.0), Overflow::Ellipsis(width));
+            entry.description = Some((width, layout));
+        }
+        &entry.description.as_ref().expect("assigned description layout").1
     }
 
     fn tags(&self, ui: &Ui, addon: &Manifest, mut x: f32, header: Rect, right: f32) -> f32 {
@@ -1459,6 +1522,11 @@ fn paint_switch(ui: &Ui, rect: Rect, enabled: bool, colors: &Colors<'_>) {
         .circle_filled(pos2(x, rect.center().y), 6.0, Color32::WHITE);
 }
 
+fn paint_icon(ui: &Ui, icon: egui::Image<'_>, rect: Rect) {
+    let _span = span("addons-icons");
+    icon.paint_at(ui, rect);
+}
+
 fn paint_expand(ui: &Ui, rect: Rect, color: Color32, expanded: bool, size: f32) {
     let icon = icon_tinted!("expand", color);
     let icon = if expanded {
@@ -1466,7 +1534,7 @@ fn paint_expand(ui: &Ui, rect: Rect, color: Color32, expanded: bool, size: f32) 
     } else {
         icon
     };
-    icon.paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
+    paint_icon(ui, icon, Rect::from_center_size(rect.center(), vec2(size, size)));
 }
 
 fn notice(ui: &mut Ui, message: &str, kind: NoticeKind) {
@@ -1495,7 +1563,7 @@ fn notice(ui: &mut Ui, message: &str, kind: NoticeKind) {
                 pos2(rect.left() + 8.0, rect.center().y),
                 vec2(16.0, 16.0),
             );
-            icon!("info").paint_at(ui, icon_rect);
+            paint_icon(ui, icon!("info"), icon_rect);
             layout.paint(
                 ui.painter(),
                 pos2(rect.left() + 26.0, rect.center().y - layout.size.y * 0.5),
@@ -1533,7 +1601,39 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn rank(addon: &Manifest, terms: &[String], locale: &Locale) -> Option<f32> {
+type SearchFields = Vec<(f32, Vec<String>)>;
+
+impl SearchCache {
+    fn results(
+        &mut self,
+        query: &str,
+        locale: &Locale,
+        store: &SettingsStore,
+    ) -> Arc<[&'static Manifest]> {
+        if self.query != query {
+            self.query = query.to_owned();
+            let terms = words(query);
+            if terms.is_empty() {
+                self.results = Arc::default();
+                return Arc::clone(&self.results);
+            }
+            if self.fields.is_empty() {
+                self.fields = CATALOG.addons.iter()
+                    .map(|addon| (addon, search_fields(addon, locale)))
+                    .collect();
+            }
+            let mut matches: Vec<_> = self.fields.iter()
+                .filter(|(addon, _)| store.supported(addon))
+                .filter_map(|(addon, fields)| rank(fields, &terms).map(|score| (*addon, score)))
+                .collect();
+            matches.sort_by(|a, b| b.1.total_cmp(&a.1));
+            self.results = matches.into_iter().take(20).map(|(addon, _)| addon).collect();
+        }
+        Arc::clone(&self.results)
+    }
+}
+
+fn search_fields(addon: &Manifest, locale: &Locale) -> SearchFields {
     let mut fields = Vec::new();
     let mut add = |weight, text: &str| fields.push((weight, words(text)));
     add(1.0, &addon.id);
@@ -1582,10 +1682,14 @@ fn rank(addon: &Manifest, terms: &[String], locale: &Locale) -> Option<f32> {
             locale.addon(&addon.id, &format!("info-{}", info.id), &info.text),
         );
     }
+    fields
+}
+
+fn rank(fields: &SearchFields, terms: &[String]) -> Option<f32> {
     let mut score = 0.0;
     for term in terms {
         let mut max: f32 = 0.0;
-        for (weight, words) in &fields {
+        for (weight, words) in fields {
             for word in words {
                 if let Some(index) = word.find(term) {
                     max = max.max(weight * if index == 0 { 1.5 } else { 1.0 });
