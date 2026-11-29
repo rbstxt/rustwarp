@@ -163,7 +163,10 @@ async function openEditorPage(browser, baseUrl, { localStorageInit = null, hookB
         diag.panics.push({ kind: 'crash', text: 'Page crashed' });
     });
 
-    await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 25000 });
+    // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
+    // the editor document is `editor.html`, which the local static server answers and
+    // Cloudflare Pages canonicalises to `/editor`.
+    await page.goto(new URL('editor.html', baseUrl).href, { waitUntil: 'domcontentloaded', timeout: 25000 });
     await page.waitForFunction(
         () => {
             const canvas = document.getElementById('rustwarp-canvas');

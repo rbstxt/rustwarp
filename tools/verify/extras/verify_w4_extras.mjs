@@ -566,10 +566,10 @@ function makeResult(id, wp, name, pass, details = {}, reason = null) {
 // Check 1: w4_mic_indicator (WP-2)
 // ============================================================================
 
-async function check_w4_mic_indicator(baseUrl, browser) {
+async function check_w4_mic_indicator({ editorUrl }, browser) {
     const { context, page, pageErrors } = await createIsolatedPage(browser);
     try {
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         const stageOverlaysRect = await page.evaluate(() => {
@@ -732,10 +732,10 @@ async function check_w4_mic_indicator(baseUrl, browser) {
 // Check 2: w4_target_highlight_and_block_drop (WP-3)
 // ============================================================================
 
-async function check_w4_target_highlight_and_block_drop(baseUrl, browser) {
+async function check_w4_target_highlight_and_block_drop({ editorUrl }, browser) {
     const { context, page, pageErrors } = await createIsolatedPage(browser);
     try {
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         // Load deterministic 2-sprite SB3 (Sprite1 has motion_movesteps at (80,80); Sprite2 has 0 blocks)
@@ -1013,7 +1013,7 @@ async function check_w4_target_highlight_and_block_drop(baseUrl, browser) {
 // Check 3: w4_player_metadata_author_description (WP-4)
 // ============================================================================
 
-async function check_w4_player_metadata_author_description(baseUrl, browser) {
+async function check_w4_player_metadata_author_description({ baseUrl, editorUrl }, browser) {
     const { context, page, pageErrors } = await createIsolatedPage(browser);
     try {
         const cloudSb3 = buildCloudProjectSb3();
@@ -1238,7 +1238,7 @@ async function runProjectErrorCase(baseUrl, browser, { projectId, status, bodyOb
     }
 }
 
-async function check_w4_http_404_451_load_error(baseUrl, browser) {
+async function check_w4_http_404_451_load_error({ baseUrl, editorUrl }, browser) {
     const res404 = await runProjectErrorCase(baseUrl, browser, {
         projectId: '999999404',
         status: 404,
@@ -1341,7 +1341,7 @@ async function check_w4_http_404_451_load_error(baseUrl, browser) {
 // Check 5: w4_auto_select_extension_category (WP-7)
 // ============================================================================
 
-async function check_w4_auto_select_extension_category(baseUrl, browser) {
+async function check_w4_auto_select_extension_category({ editorUrl }, browser) {
     const { context, page, pageErrors } = await createIsolatedPage(browser);
     try {
         // Prevent Extension Library from stalling on external gallery metadata
@@ -1354,7 +1354,7 @@ async function check_w4_auto_select_extension_category(baseUrl, browser) {
             })
         );
 
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         const FLYOUT_RECT = { x: 64, y: 100, w: 244, h: 550 };
@@ -1504,7 +1504,7 @@ async function check_w4_auto_select_extension_category(baseUrl, browser) {
 // Check 6: w4_project_title_select_all_and_clean_blur (WP-9)
 // ============================================================================
 
-async function check_w4_project_title_select_all_and_clean_blur(baseUrl, browser) {
+async function check_w4_project_title_select_all_and_clean_blur({ baseUrl, editorUrl }, browser) {
     // Part A: Editor Menu Bar Project Title Input (select-all on focus + unchanged blur does not mark dirty)
     let editorDetails = {};
     let playerDetails = {};
@@ -1514,7 +1514,7 @@ async function check_w4_project_title_select_all_and_clean_blur(baseUrl, browser
     {
         const { context, page, pageErrors } = await createIsolatedPage(browser);
         try {
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Install PROJECT_CHANGED counter & beforeunload dirty probe
@@ -1738,13 +1738,17 @@ async function main() {
     const checks = [];
 
     await withStaticSite(OPTS.build, async baseUrl => {
+        // `web/index.html` (`/`) is the player-only homepage since PR #102
+        // (`web/routing.js`). Editor checks load `editor.html`; the `?player=1`
+        // project-page checks stay on the site root.
+        const site = { baseUrl, editorUrl: new URL('editor.html', baseUrl).href };
         const browser = await launchBrowser();
         try {
             for (const [id, fn] of ALL_CHECKS) {
                 if (OPTS.only && !OPTS.only.has(id)) continue;
                 const ct0 = Date.now();
                 try {
-                    const res = await fn(baseUrl, browser);
+                    const res = await fn(site, browser);
                     res.durationMs = Date.now() - ct0;
                     checks.push(res);
                 } catch (err) {

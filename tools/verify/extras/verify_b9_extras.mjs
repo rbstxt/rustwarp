@@ -606,7 +606,7 @@ async function countRestorePointsInIdb(page) {
 // GROUP 1: .sb3 Extension Security Prompt + InvalidProject + 0-Costume sb3fix
 // ============================================================================
 
-async function checkG1ExtensionSecurityPrompt(baseUrl, browser) {
+async function checkG1ExtensionSecurityPrompt({ editorUrl }, browser) {
     const id = 'g1_sb3_ext_security_prompt_preserves_targets';
     const name = '.sb3 untrusted extensionURLs opens Security Manager modal & denying preserves existing targets';
     const ctx = await createContext(browser);
@@ -624,7 +624,7 @@ async function checkG1ExtensionSecurityPrompt(baseUrl, browser) {
             });
         });
 
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         // Mutate existing sprite so we can detect whether denying preserves existing targets (0 blank wipe)
@@ -750,14 +750,14 @@ async function checkG1ExtensionSecurityPrompt(baseUrl, browser) {
     }
 }
 
-async function checkG1CorruptSb3InvalidProjectModal(baseUrl, browser) {
+async function checkG1CorruptSb3InvalidProjectModal({ editorUrl }, browser) {
     const id = 'g1_corrupt_sb3_invalid_project_modal';
     const name = 'Corrupt "not a zip" .sb3 opens InvalidProject modal with 0 pageErrors';
     const ctx = await createContext(browser);
     try {
         const page = await ctx.newPage();
         const diag = attachDiag(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         const beforePng = await capturePng(page, 'g1_corrupt_before');
@@ -816,14 +816,14 @@ async function checkG1CorruptSb3InvalidProjectModal(baseUrl, browser) {
     }
 }
 
-async function checkG1ZeroCostumeSb3FixRecovery(baseUrl, browser) {
+async function checkG1ZeroCostumeSb3FixRecovery({ editorUrl }, browser) {
     const id = 'g1_zero_costume_sb3_sb3fix_recovery';
     const name = '0-costume sprite .sb3 recovers cleanly via @turbowarp/sb3fix with placeholder costume & 0 TypeErrors';
     const ctx = await createContext(browser);
     try {
         const page = await ctx.newPage();
         const diag = attachDiag(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         await page.evaluate(() => {
@@ -918,14 +918,14 @@ async function checkG1ZeroCostumeSb3FixRecovery(baseUrl, browser) {
 // GROUP 2: COMPILE_ERROR dropdown + beforeunload / TWSaveStatus / doc.title + file_load .sb2
 // ============================================================================
 
-async function checkG2CompileErrorDropdown(baseUrl, browser) {
+async function checkG2CompileErrorDropdown({ editorUrl }, browser) {
     const id = 'g2_compile_error_menubar_dropdown';
     const name = 'COMPILE_ERROR shows real Compiler Error dropdown on menu bar';
     const ctx = await createContext(browser);
     try {
         const page = await ctx.newPage();
         const diag = attachDiag(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         const beforeBarPng = await capturePng(page, 'g2_compile_before');
@@ -990,14 +990,14 @@ async function checkG2CompileErrorDropdown(baseUrl, browser) {
     }
 }
 
-async function checkG2DirtyBeforeunloadSaveStatusDocTitle(baseUrl, browser) {
+async function checkG2DirtyBeforeunloadSaveStatusDocTitle({ editorUrl }, browser) {
     const id = 'g2_dirty_beforeunload_save_status_doc_title';
     const name = 'Mutating sprite activates beforeunload, TWSaveStatus dirty indicator, document.title sync & dirty confirm';
     const ctx = await createContext(browser);
     try {
         const page = await ctx.newPage();
         const diag = attachDiag(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         // 1. Clean state: beforeunload should NOT block
@@ -1132,14 +1132,14 @@ async function checkG2DirtyBeforeunloadSaveStatusDocTitle(baseUrl, browser) {
     }
 }
 
-async function checkG2FileLoadSb2NoMouseMove(baseUrl, browser) {
+async function checkG2FileLoadSb2NoMouseMove({ editorUrl }, browser) {
     const id = 'g2_file_load_sb2_no_mouse_move_and_title';
     const name = 'File > Load .sb2 accepts .sb2, loads without moving mouse (no stall) & sets project title';
     const ctx = await createContext(browser);
     try {
         const page = await ctx.newPage();
         const diag = attachDiag(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         // Open File menu -> click "Load from your computer" (2nd item) and catch filechooser.
@@ -1262,7 +1262,7 @@ async function checkG2FileLoadSb2NoMouseMove(baseUrl, browser) {
 // GROUP 3: Locale + Live prefers-color-scheme + ?size 4096 clamp + ?fullscreen/See Inside warpTimer + 0 FPS
 // ============================================================================
 
-async function checkG3LocaleReloadVmHtmlNoPollution(baseUrl, browser) {
+async function checkG3LocaleReloadVmHtmlNoPollution({ editorUrl }, browser) {
     const id = 'g3_locale_ja_reload_vm_html_no_pollution';
     const name = 'Locale (?locale=ja, ?locale=ar RTL, reload vm.getLocale(), <html lang dir>, no tw:language pollution)';
     const details = {};
@@ -1272,7 +1272,7 @@ async function checkG3LocaleReloadVmHtmlNoPollution(baseUrl, browser) {
     try {
         const page = await ctxJa.newPage();
         const diag = attachDiag(page);
-        await page.goto(`${baseUrl}?locale=ja`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(`${editorUrl}?locale=ja`, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         const strings = await getAllTelemetryStrings(page);
@@ -1303,7 +1303,7 @@ async function checkG3LocaleReloadVmHtmlNoPollution(baseUrl, browser) {
     const ctxAr = await createContext(browser, { locale: 'en' });
     try {
         const page = await ctxAr.newPage();
-        await page.goto(`${baseUrl}?locale=ar`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(`${editorUrl}?locale=ar`, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
         const arInfo = await page.evaluate(() => ({
             vmLocale: window.vm?.getLocale?.() ?? null,
@@ -1330,7 +1330,7 @@ async function checkG3LocaleReloadVmHtmlNoPollution(baseUrl, browser) {
     });
     try {
         const page = await ctxReload.newPage();
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
         await page.reload({ waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
@@ -1366,14 +1366,14 @@ async function checkG3LocaleReloadVmHtmlNoPollution(baseUrl, browser) {
     return result(id, 3, name, pass, details, reasons.join('; ') || null);
 }
 
-async function checkG3LivePrefersColorScheme(baseUrl, browser) {
+async function checkG3LivePrefersColorScheme({ editorUrl }, browser) {
     const id = 'g3_live_prefers_color_scheme';
     const name = 'Live prefers-color-scheme change updates theme without reload';
     const ctx = await createContext(browser, { colorScheme: 'light' });
     try {
         const page = await ctx.newPage();
         const diag = attachDiag(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         const initialPng = await capturePng(page, 'g3_scheme_light_init');
@@ -1436,7 +1436,7 @@ async function checkG3LivePrefersColorScheme(baseUrl, browser) {
     }
 }
 
-async function checkG3SizeClampFullscreenWarpTimerZeroFps(baseUrl, browser) {
+async function checkG3SizeClampFullscreenWarpTimerZeroFps({ baseUrl, editorUrl }, browser) {
     const id = 'g3_size_4096_fullscreen_warptimer_see_inside_zero_fps';
     const name = '?size=99999x99999 clamps to 4096, ?fullscreen warpTimer:false, See Inside warpTimer:true, 0 FPS';
     const details = {};
@@ -1447,7 +1447,7 @@ async function checkG3SizeClampFullscreenWarpTimerZeroFps(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachDiag(page);
-            await page.goto(`${baseUrl}?size=99999x99999`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(`${editorUrl}?size=99999x99999`, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             const size = await page.evaluate(() => ({
                 stageWidth: window.vm.runtime.stageWidth,
@@ -1541,7 +1541,7 @@ async function checkG3SizeClampFullscreenWarpTimerZeroFps(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachDiag(page);
-            await page.goto(`${baseUrl}?fps=0`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(`${editorUrl}?fps=0`, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             const urlZeroFps = await page.evaluate(() => window.vm?.runtime?.frameLoop?.framerate ?? null);
 
@@ -1607,7 +1607,7 @@ async function checkG3SizeClampFullscreenWarpTimerZeroFps(baseUrl, browser) {
 //          + Restore Points ?player/?embed guard & Dropdown Escape + videoReady/NotAllowedError
 // ============================================================================
 
-async function checkG4EmbedFullscreenAndAllowFullscreen(baseUrl, browser) {
+async function checkG4EmbedFullscreenAndAllowFullscreen({ baseUrl, editorUrl }, browser) {
     const id = 'g4_embed_fullscreenchange_and_allowfullscreen_false';
     const name = 'Embed fullscreenchange resync & allowfullscreen=false hides fullscreen button';
     const details = {};
@@ -1765,7 +1765,7 @@ async function checkG4EmbedFullscreenAndAllowFullscreen(baseUrl, browser) {
     return result(id, 4, name, pass, details, reasons.join('; ') || null);
 }
 
-async function checkG4Embed482x412ModalWidthClamp(baseUrl, browser) {
+async function checkG4Embed482x412ModalWidthClamp({ baseUrl, editorUrl }, browser) {
     const id = 'g4_embed_482x412_modal_width_clamp';
     const name = '482x412 embed Advanced Settings modal clamps width inside viewport with clickable close button';
     const ctx = await createContext(browser, { viewport: { width: 482, height: 412 } });
@@ -1881,7 +1881,7 @@ async function checkG4Embed482x412ModalWidthClamp(baseUrl, browser) {
     }
 }
 
-async function checkG4RestorePointsGuardAndDropdownEscape(baseUrl, browser) {
+async function checkG4RestorePointsGuardAndDropdownEscape({ baseUrl, editorUrl }, browser) {
     const id = 'g4_restore_points_player_embed_guard_and_dropdown_escape';
     const name = 'Restore Points disabled in ?player/?embed & interval dropdown Escape closes dropdown first';
     const details = {};
@@ -1918,7 +1918,7 @@ async function checkG4RestorePointsGuardAndDropdownEscape(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachDiag(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Open File menu (140, 24) -> click its last row, "Restore points".
@@ -2085,14 +2085,14 @@ async function checkG4RestorePointsGuardAndDropdownEscape(baseUrl, browser) {
     return result(id, 4, name, pass, details, reasons.join('; ') || null);
 }
 
-async function checkG4VideoProviderReadyAndNotAllowed(baseUrl, browser) {
+async function checkG4VideoProviderReadyAndNotAllowed({ editorUrl }, browser) {
     const id = 'g4_video_provider_videoReady_and_NotAllowedError';
     const name = 'VideoProvider exposes videoReady & NotAllowedError produces 0 unhandled rejections';
     const ctx = await createContext(browser);
     try {
         const page = await ctx.newPage();
         const diag = attachDiag(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         const videoRes = await page.evaluate(async () => {
@@ -2223,6 +2223,10 @@ async function main() {
     const checks = [];
 
     await withStaticSite(cli.build, async baseUrl => {
+        // `web/index.html` (`/`) is the player-only homepage since PR #102
+        // (`web/routing.js`). Editor checks load `editor.html`; `?player`, `?embed`,
+        // `?fullscreen` and the iframe embed fixtures keep the site root.
+        const site = { baseUrl, editorUrl: new URL('editor.html', baseUrl).href };
         const browser = await launchChromium();
         try {
             for (const fn of ALL_CHECKS) {
@@ -2231,7 +2235,7 @@ async function main() {
                 }
                 const ct0 = Date.now();
                 try {
-                    const res = await fn(baseUrl, browser);
+                    const res = await fn(site, browser);
                     res.durationMs = Date.now() - ct0;
                     checks.push(res);
                 } catch (err) {

@@ -178,7 +178,13 @@ async function openHost(browser, url, { isRef }) {
     await context.addInitScript(installTelemetryScript(), { localStorageInit });
     const page = await context.newPage();
     const diag = attachPageDiagnostics(page);
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    // `url` is the RustWarp site root for `isRef: false` (whose editor document has been
+    // `editor.html` since PR #102, `web/routing.js`) and the pinned scratch-gui
+    // `editor.html` URL otherwise.
+    await page.goto(isRef ? url : new URL('editor.html', url).href, {
+        waitUntil: 'domcontentloaded',
+        timeout: 30000,
+    });
     if (isRef) {
         await waitForRefReady(page);
     } else {

@@ -25,6 +25,30 @@ export const { PNG } = requireFromPixeldiff('pngjs');
 
 export const VIEWPORT = { width: 1280, height: 720 };
 
+/**
+ * The editor document, relative to a site root.
+ *
+ * `web/index.html` (`/`) is the player-only homepage since PR #102
+ * (`web/routing.js` — `/` homepage, `/editor` editor; `web/webpack.config.cjs` emits both
+ * `index.html` and `editor.html` from the same shell). Cloudflare Pages serves the editor at
+ * `/editor` and 308-canonicalises `/editor.html` to it, while the static servers these harnesses
+ * use (`tools/pixeldiff/static-site.mjs` and the CI `serve.py`) only answer the real file. So
+ * every harness that wants the editor appends `editor.html` to the site root; `/`, `?player=1`,
+ * `?embed`, `?fullscreen` and `addons.html` stay exactly as they were.
+ */
+export const EDITOR_PAGE = 'editor.html';
+
+/** `editor.html` resolved against a `withStaticSite` root, optionally with a search string. */
+export function editorUrl(baseUrl, search = '') {
+    const url = new URL(EDITOR_PAGE, baseUrl);
+    if (search) {
+        for (const [key, value] of new URLSearchParams(search.replace(/^\?/, ''))) {
+            url.searchParams.set(key, value);
+        }
+    }
+    return url.href;
+}
+
 export function getChromiumLaunchOptions({ webgl2Only = false, extraArgs = [] } = {}) {
     const envGpuArgs = (process.env.VERIFY_GPU_ARGS ?? process.env.SMOKE_GPU_ARGS ?? '')
         .split(/\s+/)
