@@ -441,10 +441,17 @@ impl Workspace {
 
         /// Collect a whole subtree iteratively (used to reject an over-deep chain completely, so its
         /// blocks cannot come back as thousands of overlapping orphan roots).
-        fn collect_subtree(blocks: &BTreeMap<Id, Block>, root: &Id, out: &mut BTreeSet<Id>) {
+        fn collect_subtree(
+            blocks: &BTreeMap<Id, Block>,
+            already: &BTreeSet<Id>,
+            root: &Id,
+            out: &mut BTreeSet<Id>,
+        ) {
             let mut pending = vec![root.clone()];
             while let Some(id) = pending.pop() {
-                if !out.insert(id.clone()) {
+                // Blocks in `already` were fully collected by an earlier rejection, so skipping them
+                // keeps the total work linear even for a payload full of over-deep branches.
+                if already.contains(&id) || !out.insert(id.clone()) {
                     continue;
                 }
                 let Some(block) = blocks.get(&id) else {
@@ -500,7 +507,7 @@ impl Workspace {
                             }
                             if child_depth > MAX_EXPRESSION_DEPTH {
                                 let mut dropped = BTreeSet::new();
-                                collect_subtree(&self.blocks, &child, &mut dropped);
+                                collect_subtree(&self.blocks, &rejected, &child, &mut dropped);
                                 report.deep_inputs += dropped.len();
                                 rejected.extend(dropped);
                                 continue;
