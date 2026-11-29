@@ -32,7 +32,8 @@ pub(crate) const MAX_INGEST_BINARY_BYTES: usize = 64 * 1024 * 1024;
 pub(crate) struct IngestReport {
     /// Blocks kept in the resulting workspace.
     pub blocks: usize,
-    /// Roots skipped because the block budget was already exhausted.
+    /// Declared roots that no longer exist in the payload (for example a root id repeated inside a
+    /// `<next>` chain), so the editor can mention them instead of silently losing a stack.
     pub dropped_roots: usize,
     /// Blocks dropped while the block budget was exhausted.
     pub dropped_blocks: usize,
@@ -547,11 +548,13 @@ impl Workspace {
                 break;
             };
             if discovered.len() >= MAX_INGEST_BLOCKS {
-                report.dropped_blocks += self
+                // Budget exhausted: the remaining unreached stacks are skipped, not silently kept.
+                let remaining = self
                     .blocks
                     .keys()
                     .filter(|id| !owner.contains_key(*id) && !rejected.contains(*id))
                     .count();
+                report.dropped_blocks += remaining;
                 break;
             }
             roots.push(seed.clone());
@@ -590,10 +593,12 @@ impl Workspace {
             }
         }
         let mut seen_roots = BTreeSet::new();
-        self.roots = roots
+        let kept_roots: Vec<Id> = roots
             .into_iter()
             .filter(|root| reachable.contains(root) && seen_roots.insert(root.clone()))
             .collect();
+        report.dropped_roots += self.roots.len().saturating_sub(kept_roots.len());
+        self.roots = kept_roots;
         self.comments.retain(|_, comment| {
             comment
                 .block
