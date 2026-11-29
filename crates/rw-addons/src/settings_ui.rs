@@ -7,8 +7,8 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use egui::{
-    Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Rect, Response, Sense,
-    Shadow, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Painter, Pos2, Rect,
+    Response, Sense, Shadow, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use rw_theme::{
     Mode, Theme,
@@ -229,7 +229,8 @@ impl SettingsPage {
         let width = (area.width() - gutter * 2.0).clamp(0.0, SECTION_MAX_WIDTH);
         let left = area.center().x - width * 0.5;
         let header = Rect::from_min_size(area.min, vec2(area.width(), HEADER_HEIGHT));
-        ui.painter().add(colors.shadow.as_shape(header, 0));
+        // settings.css:52-57 (`background-color: $ui-secondary`, `box-shadow: 0 2px 5px $shadow`)
+        paint_box_shadow(ui.painter(), header, 0.0, &colors.shadow);
         ui.painter().rect_filled(header, 0, theme.ui_secondary);
         let resolve_hash = |query: String, locale: &Locale| {
             manifest(&query).map_or(query.clone(), |addon| {
@@ -272,7 +273,14 @@ impl SettingsPage {
                 .max_rect(list)
                 .layout(Layout::top_down(Align::Min)),
         );
-        body.set_clip_rect(list.intersect(ui.clip_rect()));
+        // `.addons` (settings.css:155-160) is a full-width scroller with `padding: 10px 20px`, so a
+        // card's `box-shadow` is visible inside the gutter; only the header edge clips it. Clipping
+        // to the 1240px `.section` would cut the 1px penumbra column on both sides of every card.
+        let clip = Rect::from_min_max(
+            pos2(area.left(), list.top()),
+            pos2(area.right(), list.bottom()),
+        );
+        body.set_clip_rect(clip.intersect(ui.clip_rect()));
         body.spacing_mut().item_spacing = vec2(0.0, 0.0);
         body.visuals_mut().override_text_color = Some(colors.text);
 
@@ -337,12 +345,14 @@ impl SettingsPage {
             ui.painter()
                 .rect_filled(search.expand(3.0), 7, colors.theme.looks_transparent);
         }
-        ui.painter().rect(
+        // settings.css:92-100 (`.search-container`: 1px `$ui-black-transparent` border, radius 4px,
+        // `$ui-secondary` background painted under the border).
+        paint_bordered_box(
+            ui.painter(),
             search,
             4,
             colors.theme.ui_secondary,
             colors.border(),
-            StrokeKind::Inside,
         );
         // settings.css:101-110 (150px input, `padding: 10px 0 10px 15px`, 1px container border).
         // `rw_theme::TextInput` paints through Canvas2D with the page's
@@ -354,13 +364,14 @@ impl SettingsPage {
         );
         // The HTML placeholder sits under the caret, so paint it before the editable run.
         if self.search.is_empty() {
-            text::paint_aligned(
+            let layout = text::layout(ui.ctx(), tip, TextStyle::gui(14.0), Overflow::Visible);
+            paint_text_opaque_aligned(
                 ui.painter(),
                 pos2(field.left(), search.center().y),
                 Align2::LEFT_CENTER,
-                tip,
-                TextStyle::gui(14.0),
+                &layout,
                 colors.placeholder,
+                colors.theme.ui_secondary,
             );
         }
         let response = ui.add(
@@ -468,7 +479,8 @@ impl SettingsPage {
         // settings.css:131-153 (12px bold label, 12px horizontal padding, 1px border, height 36)
         let title = self.locale.label("addonFeedback");
         let feedback_style = TextStyle::gui(12.0).bold();
-        let text_width = text::measure_width(ui.ctx(), title, feedback_style);
+        let text_layout = text::layout(ui.ctx(), title, feedback_style, Overflow::Visible);
+        let text_width = text_layout.size.x;
         let feedback = Rect::from_min_size(
             pos2(search.right() + 10.0, search.top() + 1.0),
             vec2(text_width + 26.0, 36.0),
@@ -476,20 +488,20 @@ impl SettingsPage {
         let feedback_resp = ui
             .interact(feedback, search_id.with("feedback"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        ui.painter().rect(
+        paint_bordered_box(
+            ui.painter(),
             feedback,
             4,
             colors.theme.ui_secondary,
             colors.border(),
-            StrokeKind::Inside,
         );
-        text::paint_aligned(
+        paint_text_opaque_aligned(
             ui.painter(),
             feedback.center(),
             Align2::CENTER_CENTER,
-            title,
-            feedback_style,
+            &text_layout,
             colors.text,
+            colors.theme.ui_secondary,
         );
         if feedback_resp.clicked() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(
@@ -613,14 +625,15 @@ impl SettingsPage {
         let x = rect.left() + 38.0;
         let cy = rect.center().y;
         let style = TextStyle::gui(16.0);
-        let label_right = x + text::measure_width(ui.ctx(), &label, style);
-        text::paint_aligned(
+        let layout = text::layout(ui.ctx(), &label, style, Overflow::Visible);
+        let label_right = x + layout.size.x;
+        paint_text_opaque_aligned(
             ui.painter(),
             pos2(x, cy),
             Align2::LEFT_CENTER,
-            &label,
-            style,
+            &layout,
             colors.text,
+            colors.page,
         );
         let rule_end = rect.right() - 6.0;
         let rule_start = label_right + 16.0;
@@ -693,6 +706,13 @@ impl SettingsPage {
                 vec2(content_width, CARD_HEADER),
             );
             let cy = header.center().y;
+            // settings.css:203-212 (`.addon-dirty { background-color: $ui-tertiary }`, otherwise the
+            // card keeps the page background). Painted under the border below.
+            let fill = if dirty.contains(&addon.id) {
+                colors.theme.ui_tertiary
+            } else {
+                colors.page
+            };
 
             // settings.css:280-316 (switch 40x22, border 1px, radius 12, knob 12px)
             let switch = Rect::from_min_size(
@@ -712,7 +732,8 @@ impl SettingsPage {
             paint_icon(ui, glyph, glyph_rect);
 
             let title_left = glyph_rect.right() + 8.0;
-            let title_right = self.paint_card_title(ui, addon, title_left, cy, colors.text);
+            let title_right =
+                self.paint_card_title(ui, addon, title_left, cy, colors.text, fill);
 
             // settings.css:252-278 (`.addon-operations` right-aligned; reset icon 16x18, radius 4)
             let ops_left = if enabled && !addon.settings.is_empty() {
@@ -747,6 +768,9 @@ impl SettingsPage {
                 let desc_left = tag_end + 10.0;
                 if desc_left < ops_left {
                     let layout = self.card_description(ui, addon, ops_left - desc_left);
+                    // settings.css:242-250 (`.inline-description { opacity: 0.7 }`). Chromium drops
+                    // the text to grayscale coverage inside a transparent layer, so the reference's
+                    // description has no coloured fringes and stays on the grayscale painter.
                     layout.paint(
                         ui.painter(),
                         pos2(desc_left, cy - layout.size.y * 0.5),
@@ -786,22 +810,25 @@ impl SettingsPage {
 
             // settings.css:203-212 (`.addon` radius 5px, border 1px, shadow; `.addon-dirty` fill)
             let card = Rect::from_min_size(origin, vec2(width, height + CARD_BORDER * 2.0));
-            let fill = if dirty.contains(&addon.id) {
-                colors.theme.ui_tertiary
-            } else {
-                colors.page
-            };
-            ui.painter()
-                .set(shadow_idx, colors.shadow.as_shape(card, CARD_RADIUS));
+            ui.painter().set(
+                shadow_idx,
+                box_shadow_shapes(card, f32::from(CARD_RADIUS), &colors.shadow),
+            );
+            // Chromium paints the card's own background under its translucent 1px border
+            // (`background-clip: border-box`), so the border is the flat 15% black over `fill`
+            // that the reference shows as `rgb(217,217,217)`. `StrokeKind::Inside` alone would
+            // composite it over the shadow behind the card.
             ui.painter().set(
                 frame_idx,
-                egui::Shape::Rect(egui::epaint::RectShape::new(
-                    card,
-                    CARD_RADIUS,
-                    fill,
-                    colors.border(),
-                    StrokeKind::Inside,
-                )),
+                egui::Shape::Vec(vec![
+                    egui::Shape::rect_filled(card, CARD_RADIUS, fill),
+                    egui::Shape::rect_stroke(
+                        card,
+                        CARD_RADIUS,
+                        colors.border(),
+                        StrokeKind::Inside,
+                    ),
+                ]),
             );
             ui.advance_cursor_after_rect(card);
         });
@@ -814,6 +841,7 @@ impl SettingsPage {
         left: f32,
         cy: f32,
         color: Color32,
+        background: Color32,
     ) -> f32 {
         let entry = self.card_text.entry(&addon.id).or_default();
         let style = TextStyle::gui(14.0);
@@ -822,10 +850,12 @@ impl SettingsPage {
             text::layout(ui.ctx(), name, style, Overflow::Visible)
         });
         let paint = |layout: &text::TextLayout, x| {
-            layout.paint(
+            paint_text_opaque(
                 ui.painter(),
                 pos2(x, (cy - layout.size.y * 0.5).round()),
+                layout,
                 color,
+                background,
             );
             x + layout.size.x
         };
@@ -890,7 +920,9 @@ impl SettingsPage {
                 continue;
             }
             let message = self.locale.label(key);
-            let width = text::measure_width(ui.ctx(), message, TextStyle::gui(14.0)) + 10.0;
+            let style = TextStyle::gui(14.0);
+            let label = text::layout(ui.ctx(), message, style, Overflow::Visible);
+            let width = label.size.x + 10.0;
             let rect = Rect::from_min_size(
                 pos2(x + 10.0, cy - TAG_HEIGHT * 0.5),
                 vec2(width, TAG_HEIGHT),
@@ -898,24 +930,29 @@ impl SettingsPage {
             if rect.right() > right {
                 break;
             }
-            ui.painter().rect_filled(rect, 4, rgb(border));
+            // settings.css:322-334 (`.tag`: radius 4px, `padding: 2px 5px`, `border-bottom: 2px`).
+            // Chromium paints the background under the whole border box and draws the 2px bottom
+            // border along the rounded bottom corners only, so the top edge keeps the background's
+            // own anti-aliased edge instead of a dark border rim.
+            let fill = rgb(fill);
+            ui.painter().rect_filled(rect, 4, fill);
             ui.painter().rect_filled(
-                Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 2.0)),
+                Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max),
                 CornerRadius {
-                    nw: 4,
-                    ne: 4,
-                    sw: 2,
-                    se: 2,
+                    nw: 0,
+                    ne: 0,
+                    sw: 4,
+                    se: 4,
                 },
-                rgb(fill),
+                rgb(border),
             );
-            text::paint_aligned(
+            paint_text_opaque_aligned(
                 ui.painter(),
                 pos2(rect.center().x, rect.center().y - 1.0),
                 Align2::CENTER_CENTER,
-                message,
-                TextStyle::gui(14.0),
+                &label,
                 text_color,
+                fill,
             );
             x = rect.right();
         }
@@ -1636,6 +1673,8 @@ impl SettingsPage {
                 TextStyle::gui(16.0),
                 Overflow::Wrap(ui.available_width()),
             );
+            // settings.css:518-540 (`.footer { opacity: 0.8 }` over `$page-background`). The opacity
+            // layer drops Chromium to grayscale coverage, so this run keeps the grayscale painter.
             layout.paint(
                 ui.painter(),
                 pos2(left, ui.cursor().min.y),
@@ -1656,6 +1695,7 @@ impl SettingsPage {
         let layout = text::layout(ui.ctx(), &version, style, Overflow::Visible);
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), layout.size.y), Sense::click());
+        // `.footer { opacity: 0.8 }` (518-532) composites in a layer, so grayscale like above.
         layout.paint(
             ui.painter(),
             pos2(rect.left(), rect.top()),
@@ -1934,15 +1974,17 @@ fn css_button(ui: &mut Ui, rect: Rect, id: Id, label: &str, colors: &Colors<'_>)
     } else {
         colors.theme.ui_secondary
     };
-    ui.painter()
-        .rect(rect, 4, fill, colors.border(), StrokeKind::Inside);
-    text::paint_aligned(
+    // settings.css:70-90 (`.button`: `background: $ui-secondary`, 1px `$ui-black-transparent`
+    // border, radius 4px), painted under the border like Chromium's border-box background.
+    paint_bordered_box(ui.painter(), rect, 4, fill, colors.border());
+    let layout = text::layout(ui.ctx(), label, TextStyle::gui(14.0), Overflow::Visible);
+    paint_text_opaque_aligned(
         ui.painter(),
         rect.center(),
         Align2::CENTER_CENTER,
-        label,
-        TextStyle::gui(14.0),
+        &layout,
         colors.text,
+        fill,
     );
     response
 }
@@ -2000,8 +2042,9 @@ fn paint_switch(ui: &Ui, rect: Rect, enabled: bool, colors: &Colors<'_>) {
     } else {
         rgb(0x333333)
     };
-    ui.painter()
-        .rect(rect, 12, fill, colors.border(), StrokeKind::Inside);
+    // The switch's own background is painted under its translucent 1px border, so the border
+    // reads as #2b2b2b (15% black over #333) like the reference, not as 15% black over the page.
+    paint_bordered_box(ui.painter(), rect, 12, fill, colors.border());
     let x = if enabled {
         rect.right() - 10.0
     } else {
@@ -2024,6 +2067,153 @@ fn paint_expand(ui: &Ui, rect: Rect, color: Color32, expanded: bool, size: f32) 
         icon
     };
     paint_icon(ui, icon, Rect::from_center_size(rect.center(), vec2(size, size)));
+}
+
+/// Paint a text run with the browser's LCD (subpixel) rasterizer when it sits on an opaque surface.
+///
+/// The reference settings page is a plain HTML document, so every label Chromium draws on an opaque
+/// background carries coloured coverage fringes (`settings.css` `body`/`.addon` `$page-background`
+/// and `$ui-secondary` header). `layout.paint` reads coverage back from a transparent canvas, which
+/// is always grayscale; `text::paint_opaque` renders the same run on an opaque tile instead.
+/// `background` must be the fully opaque colour under the run.
+fn paint_text_opaque(
+    painter: &egui::Painter,
+    position: Pos2,
+    layout: &text::TextLayout,
+    color: Color32,
+    background: Color32,
+) {
+    #[cfg(target_arch = "wasm32")]
+    if text::paint_opaque(
+        painter.ctx(),
+        painter,
+        Rect::from_min_size(position, layout.size),
+        layout,
+        color,
+        background,
+    )
+    .is_some()
+    {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = background;
+    layout.paint(painter, position, color);
+}
+
+/// `paint_text_opaque` positioned by its CSS line box, mirroring `text::paint_aligned`'s rounding.
+fn paint_text_opaque_aligned(
+    painter: &egui::Painter,
+    anchor: Pos2,
+    align: Align2,
+    layout: &text::TextLayout,
+    color: Color32,
+    background: Color32,
+) {
+    let mut position = align.anchor_size(anchor, layout.size).min;
+    if align.y() == egui::Align::Center {
+        // Blink flexbox `align-items: center` snaps the line box to a whole CSS pixel.
+        position.y = position.y.round();
+    }
+    paint_text_opaque(painter, position, layout, color, background);
+}
+
+/// Error function for the Gaussian CSS shadow falloff. Abramowitz & Stegun 7.1.26,
+/// |error| < 1.5e-7 — far below one 8-bit alpha step. `core` has no `erf`.
+fn erf(x: f32) -> f32 {
+    const A: [f32; 6] = [
+        0.070_523_076,   // a1
+        0.042_282_01,    // a2
+        0.009_270_527,   // a3
+        0.000_152_014_3, // a4
+        0.000_276_567_2, // a5
+        0.000_043_063_8, // a6
+    ];
+    let ax = x.abs();
+    let poly = 1.0
+        + ax * (A[0] + ax * (A[1] + ax * (A[2] + ax * (A[3] + ax * (A[4] + ax * A[5])))));
+    let value = 1.0 - 1.0 / poly.powi(16);
+    if x < 0.0 { -value } else { value }
+}
+
+/// Paint `box-shadow: <dx> <dy> <blur> <spread> <color>` the way Chromium composites it under an
+/// element with an opaque background: the penumbra only shows outside the border box.
+///
+/// `epaint::Shadow` blurs *inward* (`RectShape::blur_width` widens the feather ring inside the
+/// rect), so its penumbra disappears outside the element and it darkens the inner half of a
+/// translucent 1px border — RustWarp drew `rgb(185,185,185)` along a card's bottom border where the
+/// reference draws the flat 15% black over white `rgb(217,217,217)`
+/// (settings.css:203-212 `box-shadow: 0 2px 5px $shadow`, `$ui-black-transparent` border).
+///
+/// CSS Backgrounds 3 §7.1 defines the blur radius as twice the standard deviation, so a band `d` px
+/// outside the shadow edge has composite alpha `A * Phi(-d / sigma)`. Band `j` is the 1px ring
+/// `expand(j)` produces around the shadow box, whose centre sits `j - 0.5` px outside that edge, so
+/// one ring per band reproduces the reference along the straight edges and around the rounded
+/// corners. For a card's `0 2px 5px` shadow the rows below the border box are
+/// 227/233/239/245/249/252/254 (reference.png, y=152..158), exactly what the rings produce.
+fn paint_box_shadow(painter: &Painter, border_box: Rect, corner: f32, shadow: &Shadow) {
+    painter.add(box_shadow_shapes(border_box, corner, shadow));
+}
+
+/// The shapes for `paint_box_shadow`, for callers that reserve their paint slot up front.
+fn box_shadow_shapes(border_box: Rect, corner: f32, shadow: &Shadow) -> egui::Shape {
+    let blur = f32::from(shadow.blur);
+    let alpha = f32::from(shadow.color.a()) / 255.0;
+    if blur <= 0.0 || alpha <= 0.0 {
+        return egui::Shape::Noop;
+    }
+    let sigma = blur * 0.5;
+    let [dx, dy] = shadow.offset;
+    let shadow_box = border_box
+        .translate(vec2(f32::from(dx), f32::from(dy)))
+        .expand(f32::from(shadow.spread));
+    let [r, g, b, _] = shadow.color.to_srgba_unmultiplied();
+    // Bands inside the shadow box are only visible where the offset pushes the border box outside
+    // it; paint `max(|dx|, |dy|) + 1` of them so those strips are covered too.
+    let inside = i32::from(dx).abs().max(i32::from(dy).abs()) + 1;
+    // Past five px out the falloff is below one 8-bit step on the reference's blur curve.
+    const OUTSIDE: i32 = 5;
+    let mut shapes = Vec::new();
+    for j in (-inside..=OUTSIDE).rev() {
+        // Band `j` is the 1px ring `expand(j)` turns into; an `Inside` stroke on it covers
+        // `[edge + j - 1, edge + j]`, whose centre sits `j - 0.5` px outside the shadow edge.
+        let distance = j as f32 - 0.5;
+        let band = alpha * 0.5 * (1.0 - erf(distance / (sigma * std::f32::consts::SQRT_2)));
+        let a = (band * 255.0).round().clamp(0.0, 255.0) as u8;
+        if a == 0 {
+            continue;
+        }
+        let radius = (corner + j as f32).max(0.0).round() as u8;
+        shapes.push(egui::Shape::rect_stroke(
+            shadow_box.expand(j as f32),
+            CornerRadius::same(radius),
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(r, g, b, a)),
+            StrokeKind::Inside,
+        ));
+    }
+    egui::Shape::Vec(shapes)
+}
+
+/// Paint a CSS border box: an opaque background over the *whole* border box, then the 1px
+/// translucent border on top.
+///
+/// `epaint`'s `StrokeKind::Inside` shrinks the fill by the stroke width, so a translucent border
+/// would otherwise composite over whatever is behind the element (the focus halo, a box-shadow, the
+/// page) instead of over the element's own background. Chromium's `background-clip: border-box`
+/// paints the background under the border, which is why `$ui-black-transparent` over white is the
+/// flat `rgb(217,217,217)` in the reference.
+fn paint_bordered_box(
+    painter: &Painter,
+    rect: Rect,
+    radius: impl Into<CornerRadius>,
+    fill: Color32,
+    border: Stroke,
+) {
+    let radius = radius.into();
+    painter.rect_filled(rect, radius, fill);
+    if !border.is_empty() {
+        painter.rect_stroke(rect, radius, border, StrokeKind::Inside);
+    }
 }
 
 /// Draw a `.notice` box and return its height.
@@ -2261,6 +2451,45 @@ mod tests {
             output.textures_delta.clear();
             assert!(output.shapes.len() > 20);
         }
+    }
+
+    #[test]
+    fn box_shadow_bands_match_the_reference_falloff() {
+        // settings.css:203-212 `box-shadow: 0 2px 5px $shadow` with
+        // `$shadow = hsla(0, 0%, 0%, 0.15)` (lib/themes/gui/light.js:68). The rows directly below a
+        // card's border box read 227/233/239/245/249/252/254 in the reference capture
+        // (`canonical/addon-settings/reference.png`, y=152..158 at x=400), i.e.
+        // `255 - 0.15 * Phi(-d / 2.5)` for each 1px band's centre `d` px outside the shadow edge.
+        let shadow = Shadow {
+            offset: [0, 2],
+            blur: 5,
+            spread: 0,
+            color: Color32::from_black_alpha(38),
+        };
+        let card = Rect::from_min_size(pos2(20.0, 100.0), vec2(1240.0, 52.0));
+        let egui::Shape::Vec(bands) = box_shadow_shapes(card, 5.0, &shadow) else {
+            panic!("a box shadow must paint as a band list");
+        };
+        let alphas: Vec<u8> = bands
+            .iter()
+            .map(|shape| match shape {
+                egui::Shape::Rect(rect) => rect.stroke.color.a(),
+                other => panic!("expected rect bands, got {other:?}"),
+            })
+            .collect();
+        // Bands are emitted outermost first (j = 5 down to -3) so each nearer ring composites over
+        // the farther one's feather; the innermost three only cover the strip between the border box
+        // and the shadow box, which the card's own background hides.
+        assert_eq!(alphas, vec![1, 3, 6, 10, 16, 22, 28, 32, 35]);
+        // The first seven rings are the ones outside the border box (rows 152..158), nearest last.
+        assert_eq!(
+            alphas[..7]
+                .iter()
+                .rev()
+                .map(|a| 255 - i32::from(*a))
+                .collect::<Vec<_>>(),
+            vec![227, 233, 239, 245, 249, 252, 254]
+        );
     }
 
     #[test]
