@@ -1005,6 +1005,17 @@ export function createHost(editorCanvas) {
             }
         },
         'tw.reload': () => window.location.reload(),
+        // `ProjectInput` の Enter は TurboWarp では `setProjectId` → `location.href = '/<id>'`
+        // （`lib/tw-navigation-utils.js:5-11`、wildcard ルーティング）。新しい文書として
+        // 読み込むので、履歴は `[/, /<id>]` になる。RustWarp のプレイヤー画面も同じ
+        // 遷移にして、ホスト内ロード（`loadProjectId`）で URL だけ書き換えるのではなく
+        // 実際にその URL を開く。
+        'tw.openProjectRoute': id => {
+            const raw = String(id ?? '').trim();
+            const numeric = /^#?(\d+)$/.exec(raw)?.[1];
+            if (!numeric) throw new Error(`Invalid Scratch project ID: ${raw}`);
+            window.location.href = `/${numeric}`;
+        },
         'tw.setInEditor': next => {
             const ed = Boolean(next);
             if (ed && awaitingFullscreenExit) {

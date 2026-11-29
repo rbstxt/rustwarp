@@ -259,14 +259,25 @@ try {
     };
     const texts = () => page.evaluate(() => window.__rwVerify.fillTexts.map(entry => entry.text));
     const openedUrls = () => page.evaluate(() => window.__openedUrls.slice());
-    const probeNow = () => page.evaluate(() => JSON.parse(window.__rustwarpProjectPage()));
+    // A navigation (project input / featured card, `location.href = '/<id>'`) replaces
+    // the document and the new one installs `window.__rustwarpProjectPage` again, so
+    // probe reads just before that must not throw.
+    const probeNow = () => page.evaluate(async () => {
+        for (let attempt = 0; attempt < 200; attempt++) {
+            if (typeof window.__rustwarpProjectPage === 'function') {
+                return JSON.parse(window.__rustwarpProjectPage());
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw new Error('window.__rustwarpProjectPage was never installed');
+    });
 
     /**
-     * The page below the stage scrolls inside an egui ScrollArea, so the featured
-     * panel sits below the 720px fold at 1280x720 (render-interface.jsx has the same
-     * order: input, description, blurb, featured). Wheel over the empty gutter to the
-     * left of the 480px column so nested scroll areas (the description box) do not
-     * swallow the scroll, then return the element's on-screen rect.
+     * The whole player document scrolls as one (menu bar, stage, sections and footer
+     * are all normal flow, exactly like turbowarp.org's `html, body` scroll), so the
+     * featured panel sits below the 720px fold at 1280x720. Wheel over the empty gutter
+     * to the left of the 480px column so the description box (which has its own
+     * `overflow: auto`) does not swallow the scroll, then return the on-screen rect.
      */
     // egui animates wheel scrolling, so a rect read right after `mouse.wheel` is still
     // moving and a click at its centre misses small targets. Wait until two reads agree.
@@ -448,6 +459,29 @@ try {
         {stageFrame, projectInput, intro, featured, footerTop},
         'render-interface.jsx:210-260 (.center width = max(480, stage) + 2)',
     );
+
+    // The document scrolls as one: the menu bar is not sticky (`.menu` has no
+    // `position`, components/menu-bar/menu-bar.css:1-36), so it leaves the viewport
+    // together with the stage. One scroll area reaches both the menu bar and the footer.
+    const menuPhotos = [];
+    for (const target of [0, 1200]) {
+        await page.mouse.move(100, 600);
+        await page.mouse.wheel(0, target === 0 ? -2000 : 2000);
+        await page.waitForTimeout(400);
+        const p = await probeNow();
+        menuPhotos.push({scroll: target, stageFrame: p.stageFrame});
+    }
+    check(
+        'the whole document scrolls as one (stage leaves the viewport, menu bar is not sticky)',
+        // Scrolling the document by 1200px moves the stage off the top of the viewport
+        // (the probe stops reporting a rect once it is not visible). An inner scroll area
+        // below the stage would have kept the stage pinned, so this is the difference.
+        menuPhotos[0].stageFrame !== null &&
+            menuPhotos[0].stageFrame[1] > 0 &&
+            menuPhotos[1].stageFrame === null,
+        {menuPhotos},
+        'playground/interface.css:46-63 (no position: fixed/sticky on .menu or .center)',
+    );
     const inputFonts = await page.evaluate(() => window.__rwVerify.measureTexts
         .filter(entry => entry.text.startsWith('https://scratch.mit.edu/projects/'))
         .map(entry => entry.font));
@@ -495,17 +529,40 @@ try {
         before,
         {timeout: TIMEOUT},
     );
+    // The card navigates to `/7001` as a new document (TurboWarp's wildcard
+    // `location.href`), so wait for that document's player page.
+    let cardLoadedNewDocument = false;
+    try {
+        await page.waitForFunction(
+            () => typeof window.__rustwarpProjectPage === 'function' &&
+                location.pathname === '/7001',
+            null,
+            {timeout: TIMEOUT},
+        );
+        cardLoadedNewDocument = true;
+    } catch {
+        // fall back to the in-place load path below
+    }
     check(
-        'clicking a featured card loads its project',
-        (await page.evaluate(() => location.pathname)).includes('7001') ||
-            (await page.evaluate(() => window.vm?.runtime?.projectId)) === '7001',
-        {pathname: await page.evaluate(() => location.pathname)},
-        'studioview.js:147-160 + featured-projects.jsx:43-45',
+        'clicking a featured card opens /<id> as a new document',
+        cardLoadedNewDocument,
+        {
+            pathname: await page.evaluate(() => location.pathname),
+            projectId: await page.evaluate(() => window.vm?.runtime?.projectId ?? null),
+        },
+        'studioview.js:147-160 + featured-projects.jsx:43-45 + tw-navigation-utils.js:5-11',
     );
+    await page.waitForFunction(() => window.vm?.runtime?.targets?.length > 0, null, {timeout: TIMEOUT});
+    await waitForPage();
 
     // =================================================================================
-    // 4. Project input: paste a URL and press Enter -> navigates
+    // 4. Project input: paste a URL and press Enter -> new document at `/<id>`
     // =================================================================================
+    // `setProjectId` under the wildcard router does `location.href = '/<id>'`
+    // (`lib/tw-navigation-utils.js:5-11`), so TurboWarp loads a *new document*:
+    // measured history is `[/, /<id>]` and the old page is gone. The Rust player page
+    // forwards Enter to the host (`tw.openProjectRoute`), so assert the same thing.
+    const historyBefore = await page.evaluate(() => history.length);
     let typedLoaded = false;
     for (let attempt = 0; attempt < 3 && !typedLoaded; attempt++) {
         await clickRect(async () => (await probeNow()).projectInput);
@@ -514,7 +571,14 @@ try {
         await page.keyboard.type('https://scratch.mit.edu/projects/123456789/');
         await page.keyboard.press('Enter');
         try {
-            await page.waitForFunction(() => location.pathname.includes('123456789'), null, {timeout: 20000});
+            // Wait for the navigation, not for an in-place load: the document that
+            // replaces this one installs the probe hook again from scratch.
+            await page.waitForFunction(
+                () => typeof window.__rustwarpProjectPage === 'function' &&
+                    location.pathname.includes('123456789'),
+                null,
+                {timeout: 20000},
+            );
             typedLoaded = true;
         } catch {
             // The click may have landed before the input took focus; try again.
@@ -527,12 +591,20 @@ try {
         })).catch(reason => ({evaluateFailed: String(reason)}));
         console.error('project input diagnostic: ' + JSON.stringify(diagnostic));
     }
+    const historyAfter = await page.evaluate(() => history.length);
     check(
-        'typing a Scratch URL + Enter loads that project',
-        (await page.evaluate(() => location.pathname)).includes('123456789'),
-        {pathname: await page.evaluate(() => location.pathname)},
-        'project-input.jsx:65-90 (extractProjectId + blur -> setProjectId)',
+        'typing a Scratch URL + Enter opens a new document at /<id>',
+        typedLoaded &&
+            (await page.evaluate(() => location.pathname)) === '/123456789' &&
+            historyAfter === historyBefore + 1,
+        {
+            pathname: await page.evaluate(() => location.pathname),
+            historyBefore,
+            historyAfter,
+        },
+        'project-input.jsx:65-90 (blur -> setProjectId) + tw-navigation-utils.js:5-11 (location.href)',
     );
+    await page.waitForFunction(() => window.vm?.runtime?.targets?.length > 0, null, {timeout: TIMEOUT});
 
     // =================================================================================
     // 5. See Inside: player -> editor -> player (menu-bar tw-see-inside.jsx)
@@ -627,6 +699,13 @@ try {
         await errPage.waitForTimeout(2500);
         const errTexts = await errPage.evaluate(() =>
             window.__rwVerify.fillTexts.map(entry => entry.text));
+        const errProbe = await errPage.evaluate(() => {
+            const probe = window.__rustwarpProjectPage?.();
+            return {
+                probe: probe ? JSON.parse(probe) : null,
+                canvas: document.querySelector('#rustwarp-canvas')?.offsetWidth ?? 0,
+            };
+        });
         if (status === 404) {
             check(
                 'HTTP 404 shows the unshared project notice',
@@ -643,6 +722,24 @@ try {
                 'components/tw-project-load-error/project-load-error.jsx (tw.legalReason.title)',
             );
         }
+        // TurboWarp keeps showing the *requested* id in the project input and drops the
+        // stage header (controls) entirely: `.center` contains `.wrapper` + the page
+        // sections, so the input sits below the error panel at `…/projects/<id>`.
+        check(
+            `HTTP ${status} keeps the requested project id in the input`,
+            errTexts.some(text => text === `https://scratch.mit.edu/projects/${META.id}`),
+            {errTexts: errTexts.filter(text => text.includes('scratch.mit.edu/projects'))},
+            'project-input.jsx:93-95 (value = PROJECT_BASE + projectState.projectId)',
+        );
+        check(
+            `HTTP ${status} draws the panel in the stage's slot instead of the stage`,
+            // `containers/gui.jsx:79-91` replaces the stage GUI (stage header + stage) with
+            // the error surface, so no stage frame is recorded while the panel is up. The
+            // menu bar and its See inside button stay, exactly like turbowarp.org.
+            errProbe.probe !== null && errProbe.probe.stageFrame === null,
+            errProbe,
+            'containers/gui.jsx:79-91 (the whole GUI is replaced by the error surface)',
+        );
         await ctx.close();
     }
 

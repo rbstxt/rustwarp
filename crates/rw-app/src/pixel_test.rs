@@ -45,6 +45,8 @@ pub(super) struct Driver {
     reloading: bool,
     project_loaded: bool,
     ready_frames: u8,
+    /// `finish_frame` を呼んだ回数。待ち条件が満たされないまま固まらないための上限。
+    frames_waited: u32,
 }
 
 fn is_loopback_location(location: &web_sys::Location) -> bool {
@@ -93,6 +95,7 @@ impl Driver {
                             "Invalid capture profile or browser viewport",
                         ));
                     };
+                    let is_homepage = name.starts_with("homepage");
                     let generation = {
                         let mut queue = queue.borrow_mut();
                         queue.submitted += 1;
@@ -108,7 +111,15 @@ impl Driver {
                     let queue = Rc::clone(&queue);
                     let ctx = ctx.clone();
                     future_to_promise(async move {
-                        let deadline = js_sys::Date::now() + 9_000.0;
+                        // ホームページは featured のネットワーク画像 6 枚を待つので、
+                        // ほかのシナリオより長めに取る（`capture-rustwarp.mjs` も
+                        // ホームページだけ `goto` を 20 秒で待つ）。
+                        let budget = if is_homepage {
+                            18_000.0
+                        } else {
+                            9_000.0
+                        };
+                        let deadline = js_sys::Date::now() + budget;
                         loop {
                             {
                                 let queue = queue.borrow();
@@ -169,6 +180,7 @@ impl Driver {
             reloading: false,
             project_loaded: false,
             ready_frames: 0,
+            frames_waited: 0,
         })
     }
 
@@ -256,9 +268,12 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     let previous_size = state.custom_stage_size;
     state.custom_stage_size = StageSize::default();
     state.fullscreen = name == "stage-fullscreen";
-    state.player_only = name == "stage-player";
+    // `stage-player` はページ本文を省略したキャプチャ専用モード、`homepage` /
+    // `homepage-dark` は既定プロジェクトのままプレイヤー画面
+    // （render-interface.jsx:216 の `isHomepage`）。
+    state.player_only = name == "stage-player" || name.starts_with("homepage");
     state.embedded = false;
-    state.has_started = name != "stage-player";
+    state.has_started = name != "stage-player" && !name.starts_with("homepage");
     state.tab =
         if name.starts_with("costumes-") || matches!(name, "library-costume" | "context-costume") {
             EditorTab::Costumes
@@ -349,7 +364,7 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     app.sound.test_state(name, state, app.rt.as_mut());
     app.addons.test_state(name == "addon-pause");
     let preferences = Preferences {
-        mode: if name == "theme-dark" {
+        mode: if matches!(name, "theme-dark" | "homepage-dark") {
             Mode::Dark
         } else {
             Mode::Light
@@ -364,6 +379,7 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     };
     let name = name.to_owned();
     driver.ready_frames = 0;
+    driver.frames_waited = 0;
     driver.active = Some(request);
     app.apply_theme(ctx, preferences);
     ctx.style_mut_of(ctx.theme(), |style| {
@@ -386,11 +402,25 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
     }
     let name = request.name.as_str();
     let needs_costume = app.state.tab == EditorTab::Costumes;
+    // ホームページは featured 一覧（スタジオ 27205657）を自動で開くので、フィードが
+    // 届くまでキャプチャしない（`featuredProjectsLoaded`; rw-core lib.rs:660-676）。
+    let needs_featured = name.starts_with("homepage");
+    // プレイヤー画面にはスプライトのサムネイルが無い（`targets` はステージだけ）。
+    // それなのに `thumbnails_ready` を待つと、存在しないサムネイルを永遠に待って
+    // `homepage` のキャプチャがタイムアウトする（2 回目のパスで実際に起きた）。
     let needs_thumbnails = !matches!(
         name,
         "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project" | "crash-message"
-    );
-    let ready = !ctx.has_pending_images()
+    ) && !needs_featured;
+    // ホームページの featured サムネイルは egui のテクスチャローダーが読み込む
+    // ネットワーク画像で、`has_pending_images` が 9 秒の JS 期限まで落ち着かないこと
+    // があった（キャプチャ欠落の原因）。撮影側の `settle()` は
+    // `window.rustwarpTest.thumbnailsPending()` でローダーの queue を待つので、ここでは
+    // フィードの到着だけを見て、あとは `ready_frames` で安定を判断する。
+    let featured_ready = app.state.featured_projects_loaded
+        && (!app.state.featured_projects.is_empty() || app.state.featured_projects_done);
+    let images_settled = !needs_featured && !ctx.has_pending_images();
+    let ready = (!needs_featured || featured_ready) && images_settled
         // A library dialog covers the editor, so `rw-app` skips rendering it (including the paint
         // editor) while it is open: `crates/rw-app/src/lib.rs` `library_covers_editor`. Requiring
         // the paint editor for a costume library capture then waits for something the app
@@ -405,7 +435,11 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
     } else {
         0
     };
-    if driver.ready_frames >= 3 {
+    // 待ち条件が永久に満たされない場合でも、シナリオ 1 つでスイート全体を止めない
+    // （`web/tests` 側は 9 秒でタイムアウトする）。十分に描画したら撮る。
+    driver.frames_waited = driver.frames_waited.saturating_add(1);
+    let gave_up = driver.frames_waited >= 120;
+    if driver.ready_frames >= 3 || gave_up {
         driver.queue.borrow_mut().rendered = request.generation;
     }
 }

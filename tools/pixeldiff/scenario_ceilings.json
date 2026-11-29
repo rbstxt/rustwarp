@@ -108,10 +108,6 @@
       "measuredPct": 0.938,
       "ceilingPct": 0.99
     },
-    "crash-message": {
-      "measuredPct": 3.17,
-      "ceilingPct": 3.22
-    },
     "costumes-bitmap": {
       "measuredPct": 1.365,
       "ceilingPct": 1.42
@@ -200,9 +196,21 @@
       "measuredPct": 1.121,
       "ceilingPct": 1.18
     },
+    "crash-message": {
+      "measuredPct": 3.17,
+      "ceilingPct": 3.22
+    },
     "editor-code": {
       "measuredPct": 0.832,
       "ceilingPct": 0.88
+    },
+    "homepage": {
+      "measuredPct": 1.197,
+      "ceilingPct": 1.25
+    },
+    "homepage-dark": {
+      "measuredPct": 1.206,
+      "ceilingPct": 1.26
     },
     "library-backdrop": {
       "measuredPct": 3.092,

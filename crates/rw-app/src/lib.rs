@@ -28,6 +28,7 @@ use rw_theme::{
     text::{self, TextStyle},
 };
 
+mod homepage;
 #[cfg(target_arch = "wasm32")]
 mod addons_page;
 #[cfg(target_arch = "wasm32")]
@@ -237,6 +238,7 @@ impl RustWarpApp {
             settings_button: url_config.settings_button,
             fullscreen_background: url_config.fullscreen_background,
             has_started: !url_config.player_only && !url_config.embedded,
+            requested_project_id: url_config.requested_project_id.clone(),
             ..Default::default()
         };
 
@@ -1343,7 +1345,7 @@ impl eframe::App for RustWarpApp {
             && let Some((err_kind, more_url)) = state.project_load_error.clone()
         {
             state.stage_rect = None;
-            rw_gui::modals::project_load_error::show(
+            let _ = rw_gui::modals::project_load_error::show(
                 ui,
                 viewport,
                 err_kind,
@@ -1742,7 +1744,7 @@ fn show_embed(
     draw_stage_frame(ui, frame, theme, stage_radius);
     if let Some((err_kind, more_url)) = state.project_load_error.clone() {
         state.stage_rect = None;
-        rw_gui::modals::project_load_error::show(
+        let _ = rw_gui::modals::project_load_error::show(
             ui,
             viewport,
             err_kind,
@@ -1777,106 +1779,172 @@ fn show_player(
     pixel_capture: bool,
     addons: &mut rw_addons::Addons,
 ) -> Option<Preferences> {
-    let changed_theme = rw_gui::menu_bar::show_player(ui, state, rt, theme);
+    // TurboWarp のプレイヤー文書は**ページ全体が 1 つのスクロール**。`html, body` が
+    // スクロールし、メニューバーも一緒に流れる（`.menu` と `.center` は通常フローの
+    // 要素で、`position: fixed` / `sticky` は無い。components/menu-bar/menu-bar.css:1-36、
+    // playground/interface.css:46-63）。ここでも内側に ScrollArea を入れ子にせず、
+    // 文書全体を 1 つの `ScrollArea` にする。
+    let stage_radius = addons.active().stage_radius(STAGE_RADIUS as f32);
+    let load_error = state.project_load_error.clone();
+    let document_error = if load_error.is_some() {
+        None
+    } else {
+        state.player_document_error.clone()
+    };
     let (width, height) = stage_dimensions(DisplaySize::Full, state.custom_stage_size);
     let stage_col_w = width.max(480.0) + 2.0;
-    let menu = Rect::from_min_size(
-        pos2(
-            ((viewport.width() - stage_col_w) / 2.0).floor(),
-            metrics::MENU_BAR_HEIGHT + metrics::SPACE,
-        ),
-        vec2(stage_col_w, HEADER_HEIGHT),
-    );
     let frame_w = width + 2.0;
-    let frame_x = (menu.min.x + (menu.width() - frame_w) / 2.0).floor();
-    let frame = Rect::from_min_size(pos2(frame_x, menu.bottom()), vec2(frame_w, height + 2.0));
-    let body = Rect::from_min_max(
-        viewport.min + vec2(0.0, metrics::MENU_BAR_HEIGHT),
-        viewport.max,
-    );
-    let stage_radius = addons.active().stage_radius(STAGE_RADIUS as f32);
-    paint_stage_surround(ui, body, frame, theme.page_background, stage_radius);
-    component_ui(ui, menu, |ui| {
-        rw_gui::stage_header::show_player_with_addons(ui, state, rt, theme, menu, addons)
-    });
-    draw_stage_frame(ui, frame, theme, stage_radius);
-    if let Some((err_kind, more_url)) = state.project_load_error.clone() {
-        state.stage_rect = None;
-        rw_gui::modals::project_load_error::show(
-            ui,
-            frame.shrink(STAGE_BORDER),
-            err_kind,
-            more_url.as_deref(),
-            rt,
-            theme,
-        );
-    } else {
-        addons.paint_gamepad_cursor(
-            ui,
-            frame.shrink(STAGE_BORDER),
-            state.custom_stage_size.width,
-            state.custom_stage_size.height,
-        );
-        state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
 
-        if state.modals.loader.visible {
-            project_page::loading_spinner(ui.painter(), frame.shrink(STAGE_BORDER), theme, stage_radius);
-        } else {
-            draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
-        }
-    }
+    let mut changed_theme = None;
+    let mut stage_rect = None;
+    // TurboWarp はブラウザ既定の文書スクロール（`html, body` に `overflow: hidden` は
+    // 無い）なので、内容が収まるときはバーが出ない。egui の既定も同じ。ただし
+    // Chrome の overlay scrollbar と同じく、バーはレイアウト幅を奪わない
+    // （`floating` を切ると 8px を予約して中央寄せのカラムが左へずれる）。
+    let mut scroll_style = ui.spacing().scroll.clone();
+    scroll_style.floating = true;
+    scroll_style.bar_width = 10.0;
+    scroll_style.floating_allocated_width = 0.0;
+    ui.spacing_mut().scroll = scroll_style;
+    egui::ScrollArea::vertical()
+        .id_salt("tw_player_document_scroll")
+        .auto_shrink([false, false])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        .show_viewport(ui, |ui, view| {
+            // この `ui` の座標系はスクロール後の画面座標で、`ui.max_rect().min` が
+            // コンテンツ先頭（スクロールで上へ動く）。
+            let origin = ui.max_rect().min;
+            let visible = ui.clip_rect();
+            // `view` はコンテンツ座標での可視範囲。文書先頭（= `.container` の
+            // `top: 0`）は画面座標で `origin.y` になる。
+            let _ = view;
 
-    // ステージ下の `.section` 群（render-interface.jsx:255-300）。
-    // `pixel_capture`（`stage-player` のピクセル比較）ではライブの featured feed を
-    // 出さないので、説明文だけをステージ直下に置く（docs/pixel-parity.md の
-    // 「The player capture omits the live featured-project feed」）。
-    if pixel_capture {
-        project_page::pixel_capture_sections(
-            ui,
-            theme,
-            frame.left(),
-            frame.bottom(),
-            width + 2.0,
-        );
-    } else {
-        project_page::probe_stage_frame(frame);
-        let below_rect = Rect::from_min_max(
-            pos2(viewport.left(), frame.bottom() + 8.0),
-            viewport.max,
-        );
-        if below_rect.is_positive() {
-            component_ui(ui, below_rect, |ui| {
-                egui::ScrollArea::vertical()
-                    .id_salt("tw_player_below_scroll")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        let top_y = ui.cursor().top();
-                        let sections_end = project_page::sections(
-                            ui,
-                            state,
-                            rt,
-                            theme,
-                            frame.left(),
-                            top_y - 8.0,
-                            width + 2.0,
-                        );
-                        // `{isHomepage && <Footer />}` は `.center` の外側（render-interface.jsx:302）
-                        // なのでページ幅 `viewport.width()` で描く。
-                        let footer_end = project_page::footer_bar(
-                            ui,
-                            theme,
-                            viewport.left(),
-                            viewport.width(),
-                            sections_end,
-                        );
-                        ui.allocate_exact_size(
-                            vec2(viewport.width(), (footer_end - top_y + 16.0).max(0.0)),
-                            Sense::hover(),
+            // `.container { position: absolute; top: 0; left: 0; width: 100% }`
+            // （interface.css:46-50）— ページ幅。上端はコンテンツの先頭、高さは
+            // 画面の下端まで（地色を塗る範囲として使う）。
+            let page = Rect::from_min_max(
+                pos2(viewport.left(), origin.y),
+                pos2(viewport.right(), viewport.bottom()),
+            );
+            // `.menu { margin-bottom: 8px }`（interface.css:56-58）。中身はメニューバー
+            // （$menu-bar-height = 48px）だけ。
+            let menu_bar = Rect::from_min_size(page.min, vec2(page.width(), metrics::MENU_BAR_HEIGHT));
+            let menu = Rect::from_min_size(
+                pos2(
+                    page.left() + ((page.width() - stage_col_w) / 2.0).floor(),
+                    menu_bar.bottom() + metrics::SPACE,
+                ),
+                vec2(stage_col_w, HEADER_HEIGHT),
+            );
+            let frame_x = (menu.min.x + (menu.width() - frame_w) / 2.0).floor();
+            let frame = Rect::from_min_size(pos2(frame_x, menu.bottom()), vec2(frame_w, height + 2.0));
+
+            // エラー時はステージの位置（`.menu` の直後）にエラー面を出す
+            // （`containers/gui.jsx:79-91` が GUI 全体を差し替える）。
+            let surface_bottom = if let Some((err_kind, more_url)) = load_error.clone() {
+                rw_gui::modals::project_load_error::show(
+                    ui,
+                    Rect::from_min_max(menu.min, pos2(menu.max.x, visible.bottom())),
+                    err_kind,
+                    more_url.as_deref(),
+                    rt,
+                    theme,
+                ) + menu.min.y
+            } else if let Some(message) = document_error.clone() {
+                rw_gui::modals::project_load_error::show_crash(
+                    ui,
+                    Rect::from_min_max(menu.min, pos2(menu.max.x, visible.bottom())),
+                    &message,
+                    rt,
+                    theme,
+                ) + menu.min.y
+            } else {
+                // `.container { background-color: $page-background }`（interface.css:46-50）
+                // — ページ全体の地色。ステージの位置だけ穴を残す（egui の canvas は
+                // scratch-render の canvas の上にあるので、塗るとステージが隠れる）。
+                let page_bg = Rect::from_min_max(
+                    pos2(page.left(), menu_bar.bottom()),
+                    pos2(page.right(), page.bottom()),
+                );
+                if page_bg.intersects(visible) {
+                    paint_stage_surround(ui, page_bg, frame, theme.page_background, stage_radius);
+                }
+                if menu_bar.intersects(visible) {
+                    component_ui(ui, menu_bar, |ui| {
+                        changed_theme = rw_gui::menu_bar::show_player(ui, state, rt, theme);
+                    });
+                }
+                if menu.intersects(visible) {
+                    component_ui(ui, menu, |ui| {
+                        rw_gui::stage_header::show_player_with_addons(
+                            ui, state, rt, theme, menu, addons,
                         );
                     });
-            });
-        }
-    }
+                }
+                if frame.intersects(visible) {
+                    draw_stage_frame(ui, frame, theme, stage_radius);
+                    addons.paint_gamepad_cursor(
+                        ui,
+                        frame.shrink(STAGE_BORDER),
+                        state.custom_stage_size.width,
+                        state.custom_stage_size.height,
+                    );
+                    if state.modals.loader.visible {
+                        project_page::loading_spinner(
+                            ui.painter(),
+                            frame.shrink(STAGE_BORDER),
+                            theme,
+                            stage_radius,
+                        );
+                    } else {
+                        draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
+                    }
+                    // JS は `position: fixed` の canvas をこの矩形へ置く。egui の
+                    // 座標系はすでにスクロール後（画面座標）なので、そのまま渡す。
+                    stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
+                }
+                frame.bottom()
+            };
+
+            // ステージ下の `.section` 群（render-interface.jsx:255-300）。
+            // `pixel_capture`（`stage-player` のピクセル比較）はライブの featured feed を
+            // 出さない（docs/pixel-parity.md）。
+            let sections_end = if pixel_capture {
+                project_page::pixel_capture_sections(
+                    ui,
+                    theme,
+                    frame.left(),
+                    surface_bottom,
+                    width + 2.0,
+                )
+            } else {
+                // プローブは画面座標（スクロール後）を記録する。Playwright は
+                // ステージ直下の要素の位置をこの矩形と比べる。エラー面がステージの
+                // 位置を占めているフレームはステージが無いので記録しない。
+                if stage_rect.is_some() {
+                    project_page::probe_stage_frame(frame);
+                }
+                homepage::sections(
+                    ui,
+                    state,
+                    rt,
+                    theme,
+                    frame.left(),
+                    surface_bottom,
+                    width + 2.0,
+                )
+            };
+            // `{isHomepage && <Footer />}` は `.center` の外側（render-interface.jsx:302）
+            // なのでページ幅で描く。
+            let footer_end = homepage::footer(ui, theme, page.left(), page.width(), sections_end);
+            // 文書全体の高さを確定させる（要素を置かないと ScrollArea が高さを知らない）。
+            ui.allocate_exact_size(
+                vec2(page.width(), (footer_end - origin.y).max(0.0)),
+                Sense::hover(),
+            );
+        });
+
+    state.stage_rect = stage_rect;
     changed_theme
 }
 
@@ -1946,7 +2014,7 @@ fn show_fullscreen(
     draw_stage_frame(ui, frame, theme, stage_radius);
     if let Some((err_kind, more_url)) = state.project_load_error.clone() {
         state.stage_rect = None;
-        rw_gui::modals::project_load_error::show(
+        let _ = rw_gui::modals::project_load_error::show(
             ui,
             viewport,
             err_kind,

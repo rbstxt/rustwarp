@@ -15,6 +15,13 @@ pub struct UrlConfig {
     pub fullscreen_background: Option<[u8; 4]>,
     pub project_title: Option<String>,
     pub pixel_test: bool,
+    /// The project id the URL asks for (`/<id>`, `#<id>`, `/<id>/<mode>`).
+    ///
+    /// TurboWarp keeps this in `projectState.projectId` from the route, so the
+    /// project input shows `.../projects/<id>` even when the load fails (an unshared
+    /// project or a legal takedown). RustWarp's `project_id` only arrives with the
+    /// metadata event, so the route id is kept separately.
+    pub requested_project_id: Option<String>,
 }
 
 impl UrlConfig {
@@ -96,6 +103,21 @@ impl UrlConfig {
             || (wildcard_id && wildcard_segment.is_empty())
             || wildcard_segment == "player"
             || unknown_page;
+        // `WildcardRouter.parseURL` puts the numeric segment in `projectId` whatever the
+        // page type is, so `/1/editor` and `/#1` both show `.../projects/1` in the input.
+        // The default project id (`0`) is not a project to display.
+        config.requested_project_id = if wildcard_id {
+            path_lower
+                .trim_start_matches('/')
+                .split('/')
+                .next()
+                .filter(|id| !id.is_empty() && *id != "0")
+                .map(str::to_owned)
+        } else if hash_has_bare_id {
+            Some(hash_lower.trim_start_matches('/').to_owned())
+        } else {
+            None
+        };
         let editor_path = editor_path || wildcard_segment == "editor";
         config.player_only = config.embedded
             || (!editor_path && !editor_hash && (player_path || player_hash || param_truthy("player")));
@@ -646,6 +668,34 @@ mod tests {
         assert!(cfg.fullscreen);
         let cfg = UrlConfig::parse("/embed", "", "");
         assert!(cfg.embedded);
+    }
+
+    /// `ProjectInput` shows the route id even before a successful load, so `/1`
+    /// (unshared) keeps `.../projects/1` like TurboWarp.
+    #[test]
+    fn route_id_is_kept_for_the_project_input() {
+        assert_eq!(
+            UrlConfig::parse("/1", "", "").requested_project_id.as_deref(),
+            Some("1")
+        );
+        assert_eq!(
+            UrlConfig::parse("/10128407/editor", "", "")
+                .requested_project_id
+                .as_deref(),
+            Some("10128407")
+        );
+        assert_eq!(
+            UrlConfig::parse("/", "", "#1").requested_project_id.as_deref(),
+            Some("1")
+        );
+        // No numeric route segment -> the default project's empty input.
+        assert_eq!(UrlConfig::parse("/", "", "").requested_project_id, None);
+        assert_eq!(
+            UrlConfig::parse("/editor", "", "").requested_project_id,
+            None
+        );
+        // The default project id is not a project to display.
+        assert_eq!(UrlConfig::parse("/0", "", "").requested_project_id, None);
     }
 
     /// The bare `/` document is the homepage (player-only), like turbowarp.org.

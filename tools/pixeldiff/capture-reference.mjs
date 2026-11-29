@@ -5,6 +5,7 @@ import {launchBrowser, profiles, referenceDir, root, screenshot, selection, sett
 import {layoutJson, platformFonts, readLayout} from './layout.mjs';
 import {stubFeaturedStudio, waitForFeaturedStudio} from './featured-stub.mjs';
 import {withReference} from './reference-source.mjs';
+import {stubFeaturedProjects} from './featured-fixture.mjs';
 
 const {names, states} = selection('all');
 const stage = '[class*="stage_stage_"] canvas';
@@ -134,6 +135,8 @@ async function capture(page, dir, editor, state, profile, provenance) {
     if (state.page === 'loading') await page.addInitScript(() => {
         window.showOpenFilePicker = undefined;
     });
+    // The homepage shows the live studio feed; pin it so both captures match.
+    if (state.name.startsWith('homepage')) await stubFeaturedProjects(page);
     // `stage-player` has no stage mask and no `steps`, so everything the diff measures
     // below the stage is the home column. Freeze the two network round trips that column
     // owns before the document loads (see featured-stub.mjs for the measurements).

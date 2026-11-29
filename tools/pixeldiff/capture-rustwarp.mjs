@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import {out, profiles, root, screenshot, selection, settle, viewport, withBrowser, withPage} from './common.mjs';
 
 import {withStaticSite} from './static-site.mjs';
+import {stubFeaturedProjects} from './featured-fixture.mjs';
 
 const {names, states} = selection('canonical');
 
@@ -51,6 +52,7 @@ async function capture(address) {
             for (const {name} of states) {
                 try {
                     await withPage(browser, profile, async page => {
+                        if (name.startsWith('homepage')) await stubFeaturedProjects(page);
                         await page.goto(url.href, {waitUntil: 'domcontentloaded', timeout: 15000});
                         const hasHook = await page.waitForFunction(
                             () => typeof window.rustwarpTest?.goto === 'function', null, {timeout: 8000}
@@ -64,11 +66,14 @@ async function capture(address) {
                         }
                         const resolved = await page.evaluate(async ({name, options}) => {
                             let timer;
+                            // The homepage waits for the six featured-project images, which are
+                            // network textures; everything else settles within the default budget.
+                            const budget = name.startsWith('homepage') ? 20000 : 10000;
                             try {
                                 return await Promise.race([
                                     window.rustwarpTest.goto(name, options),
                                     new Promise((_, reject) => {
-                                        timer = setTimeout(() => reject(new Error('goto timed out')), 10000);
+                                        timer = setTimeout(() => reject(new Error('goto timed out')), budget);
                                     })
                                 ]);
                             } finally {
