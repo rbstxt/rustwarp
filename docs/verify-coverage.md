@@ -37,6 +37,7 @@ source location written next to the assertion.
 | | `tools/verify/extras/verify_b8_extras.mjs` :: `b8_extra_6_multilocale_labels_and_rtl_duration` | Sound editor multi-locale labels and RTL duration order | — | — |
 | (g) Zoom rendering — scale with zoom, crisp at max | `tools/verify/verify_zoom_pixeldiff.mjs` (all cases) | 20-case matrix `zmin 0.3 / zdefault 0.675 / z1.0 / z2.0 / zmax 3.0` × light/dark × en/ja against Reference TurboWarp, `>16/255` workspace ceilings 0.72–3.13%, 11-region breakdown | Covered; no gap | — (this file also probes the selected-shape paint stall that broke the b4 extras screenshots) |
 | (h) Extra animations — RustWarp fading/animating chrome that TurboWarp switches instantly | — | Nothing asserted timing: menu/context-menu/popup/modal open, tab switch, hover fill and wheel scroll were never compared across frames | egui's `Style::animation_time` (0.2 s) faded every area, window, popup, collapsing header and scroll bar; `ScrollAnimation` animated `scroll_to_rect`; `unprocessed_wheel_delta` spread a mouse-wheel notch over ~0.2 s; the stage-header toggle icons ran an invented `scale(0.92)` press animation | `vreg_11_no_extra_menu_animation` |
+| (i) Bundled addon chrome — a Scratch Addons UI element that RustWarp draws itself (block-count label in the menu bar) | — | The block-count addon had no check at all: nothing asserted the label's text, its slot in `.menu-bar_main-menu`, or that RustWarp's painted label matches TurboWarp's | The addon's label was invented as `Blocks: N` flush against the right edge of the bar; nothing tied the Rust menu-bar painter to the addon's `msg("blocks", {num})` plural span | `vreg_10_block_count_label` |
 | Screenshot reliability (Part 2) | `tools/verify/verify_batches.mjs` :: `b9_settings_modal_dark_and_uploads` | Dark Advanced Settings + sprite uploads | Timed out at `page.screenshot` on `dde28c3` | harness fix in `helpers.mjs` + `vreg_9_selected_shape_screenshot` |
 
 ## What the new checks assert
@@ -62,9 +63,23 @@ source location written next to the assertion.
   `tabs_bar`/`sprite_info`/`sprite_list` region diffs vs Reference TurboWarp ≤4%/5%/5%.
 - **`vreg_8_locale_live_switch`** — Settings → Language → 日本語 updates blocks (`歩動かす`), menu
   (`ファイル`) and tabs (`コード`) without a reload, and persists `tw:language=ja`.
-- **`vreg_9_selected_shape_screenshot`** — reproduces the b4 check-3a stall (Costumes tab, selected
-  shape, select all): the rAF loop must stay ≥5fps with max gap ≤1s, and a clipped 540×540 capture
-  must complete in 8s. Full-surface timing and frame/canvas diagnostics are reported in `details`.
+- **`vreg_10_block_count_label`** — enables the `block-count` addon and asserts the label three ways
+  per (locale, theme), for en/ja × light/dark:
+  1. **Text** — Reference TurboWarp's span is `order: 1`, 8px after the feedback link, `12px/700`,
+     and RustWarp paints the identical string: `0 blocks` in English (`{num, plural, one {1 block}
+     other {# blocks}}`, `addons-l10n/en.json:112`) and `0 ブロック` in Japanese
+     (`addons-l10n/ja.json:91`) — never `Blocks: N`.
+  2. **Slot** — in pixels, the label ink starts the same distance after the **Feedback button's right
+     edge** as in the reference (one `gap: 0.5rem`, `menu-bar.css:5-11`, plus the glyph's left side
+     bearing), and it is not flush against the account-info group (the original P0). The comparison
+     is deliberately relative: the two builds' Feedback labels differ by construction
+     (`RustWarp GitHub` vs the localized `TurboWarp Feedback`, `docs/pixel-parity.md:62`), which moves
+     every absolute x in the band, so an absolute screen-rect diff can never be green.
+  3. **Form** — the label's ink box (width/height/top row, `12px` bold inherited from `.menu-bar`,
+     `menu-bar.css:31-33` + `css/units.css:25`) and its per-column glyph-coverage profile match the
+     reference at the best sub-pixel phase (L1 < 0.25 of the reference ink mass, ink-mass ratio
+     0.9–1.11). A `Blocks: N` prefix, a different font size/weight, or a label pinned elsewhere all
+     fail this.
 - **`vreg_11_no_extra_menu_animation`** — opens the menu-bar `File` drop-down and the Sprite1 context
   menu and captures the frame right after the opening click plus a settled frame 12 frames later.
   Both menus must have painted (`changed ≥ 200` px versus the closed state) and the settled frame
@@ -123,6 +138,7 @@ Final run: [46172204529](https://github.com/rbstxt/rustwarp/actions/runs/4617220
 | `vreg_7_ja_chrome_layout` | pass | all ja labels present; tabs 1.44%, sprite_info 1.47%, sprite_list 1.72% vs reference |
 | `vreg_8_locale_live_switch` | **fail** | menu/tabs/sprite-info become Japanese and `vm.getLocale()==='ja'`, but the workspace block stays `move 10 steps` (block-region pixel delta 0) and the category rail/flyout stay English |
 | `vreg_9_selected_shape_screenshot` | pass | 60fps, max gap 17ms; clipped 60ms, full 96ms, Settings modal 63ms |
+| `vreg_10_block_count_label` | not in that run's report | added before the `46231262783` integration run; the assertions were rewritten here — see *`vreg_10` — why it failed on `integration`* |
 
 ### Branch vs integration (`14400ae2`, run 46171527327)
 
@@ -138,23 +154,59 @@ Final run: [46172204529](https://github.com/rbstxt/rustwarp/actions/runs/4617220
 | `Verify Batches (b1-b3)` | success | success |
 | `Verify Multi-Zoom Pixeldiff` | success | success |
 
-### Real bug kept as a failing check
+### `vreg_10` — why it failed on `integration` (check bug, not a product bug)
 
-**Live locale switch does not relocalize the block workspace** (`vreg_8_locale_live_switch`).
-After Settings → Language → 日本語 the menu bar (`ファイル`, `編集`), tabs (`コード`,
-`コスチューム`, `音`) and sprite info switch, and `vm.getLocale()` is `ja`, but:
+`vreg_10_block_count_label` failed on every integration push run before this change
+([46231262783](https://github.com/rbstxt/rustwarp/actions/runs/46231262783)):
+`en/light: RustWarp painted no block-count label match in []; ...; ja/light: menu-bar band 16.32% >
+12% (2506px in 320x48)`. The product was already correct — PR #129 (`ac6e7bf`) had moved the label to
+`N blocks` one 8px bar gap after the Feedback button, and the captured frames show it there. Two
+defects were in the check:
 
-- the injected `move 10 steps` block still reads `move 10 steps` (English) — the block-region
-  screenshot diff before/after is exactly 0 pixels;
-- the category rail (`Motion`, `Looks`, `Sound`, …) and the flyout remain English;
-- no `歩動かす` text is ever rasterized after the switch.
+1. **Telemetry race.** The check called `clearTextTelemetry(page)` and then captured after a fixed
+   "6 rAF + 250 ms" window. `rw-theme` rasterizes each run's glyph tile once and caches it
+   (`crates/rw-theme/src/text/web.rs` `TextureCache`), so `fillText` is only called on the frame that
+   *first* paints a run; the label repaints from the cache afterwards. The cleared array therefore
+   stayed empty even though `0 blocks` / `0 ブロック` was on screen, and the check reported "painted no
+   block-count label in []". Fixed with `waitForPaintedLabel`, a wall-clock poll of the telemetry for
+   `/^(\d+) (blocks?|ブロック)$/` (the reason `helpers.mjs` already exposes `waitForPaintedText`
+   for the Make-a-Block flow).
+2. **Absolute screen-rect diff over an intentionally different label.** The pixel assertion was
+   `diffRegion(refPng, rwPng, { x: 960, y: 0, w: 320, h: 48 }) <= 12%`. That band contains the
+   Feedback button, whose label is intentionally different (`RustWarp GitHub` vs the localized
+   `TurboWarp Feedback`, `docs/pixel-parity.md:62`); that difference alone moves the button's right
+   edge by 21px (en) / 48px (ja) and shifts every label x with it. Measured on the same captures,
+   the band diffs were 7.57% (en/light), 7.92% (en/dark), 16.32% (ja/light) and 16.84% (ja/dark) with
+   the label in the right place, so the ja cases could never pass at any threshold below the brand
+   difference. It now measures the label itself: ink start relative to the button edge, and the ink
+   box + per-column coverage profile against the reference label.
 
-Evidence screenshot: `tools/verify/out/ci-v5/user-regressions-shots/vreg8_after_switch.png`
-(local artifact from a run; the CI artifact `verify-extras-vreg` carries the same images).
+Measured on the failing run's own captures (offline replay of the new functions):
 
-The find-bar bug (`green flag` colour / 128px minimum) was real on `dde28c3` (39px panel, 0 green
-pixels) and is fixed by the `9df613d` change that landed in integration during this task; the check
-now measures 138px and 160 green pixels and passes.
+| Case | ink gap rw/ref | ink box rw vs ref | mass ratio | profile L1 |
+| --- | --- | --- | --- | --- |
+| en/light | 9 / 10 px | (979,19) 47×9 vs (1001,19) 47×9 | 0.996 | 0.140 |
+| en/dark | 9 / 10 px | (979,19) 47×9 vs (1001,19) 47×9 | 0.993 | 0.120 |
+| ja/light | 9 / 9 px | (1042,18) 57×12 vs (1091,18) 56×12 | 1.001 | 0.099 |
+| ja/dark | 9 / 9 px | (1042,18) 57×11 vs (1091,18) 56×11 | 1.006 | 0.083 |
+
+Negative cases replayed against the same reference: a label re-pasted flush at the trailing edge
+(P0) fails `gap`/`flush`/`width`/`mass`/`profile`; a `N ブロック` label substituted for `0 blocks`
+(wrong string) fails `height`/`width`/`mass`/`profile` (L1 0.66); a vertically shifted label fails
+`top`; a deleted label fails `no ink`.
+
+Two other checks in the same job had real product bugs behind them: `vreg_8_locale_live_switch`
+(`0ab5776` + the rw-i18n revision in the rw-blocks palette signature) and the find-bar bug
+(`vreg_6_find_bar_flag_green_min_height`; `9df613d` → 138px list, 160 green pixels). `vreg_10` had
+none — the label was already where TurboWarp puts it.
+
+#### Live locale switch (fixed)
+
+`vreg_8_locale_live_switch` used to be kept as a failing check: after Settings → Language → 日本語 the
+menu bar (`ファイル`, `編集`), tabs (`コード`, `コスチューム`, `音`) and sprite info switched, and
+`vm.getLocale()` was `ja`, but the injected `move 10 steps` block still read `move 10 steps`, the
+category rail and flyout stayed English, and no `歩動かす` text was ever rasterized (block-region diff
+exactly 0 px).
 
 ## Running
 
@@ -185,5 +237,6 @@ In CI: workflow `Verify`, job `Verify Extras (vreg)` (`.github/workflows/verify.
 | `5a3c833` | Find-bar dynamic sizing / empty collapse | `b11x_find_bar_scroll_height` |
 | `eaaa557` | Find-bar fixtures match indexed items | `b11x_find_bar_scroll_height` |
 | `9df613d` (landed during this task) | Green-flag find result colour + 128px min height | `vreg_6_find_bar_flag_green_min_height` (failed on `dde28c3`: 39px/0 green px; now 138px/160 green px) |
+| `ac6e7bf` (PR #129) | Block-count label: `N blocks` plural one 8px bar gap after the Feedback item | `vreg_10_block_count_label` (check fixed here: telemetry poll + label-relative pixel assertions) |
 | `35b889b` / `ac1b098` | Zoom-scaled strokes, atlas text, dropdown pill at zoom | `verify_zoom_pixeldiff.mjs` (20-case matrix) |
 | `381d2a5` | Same-frame modifier races, text focus leaks | `b4_extra_4_canvas_mod_shift_f` + `b3_find_bar` |

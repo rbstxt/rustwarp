@@ -114,6 +114,202 @@ function countClose(a, b, { abs = 120, rel = 0.45 } = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// Menu-bar label measurement (used by check 10)
+// ---------------------------------------------------------------------------
+
+// `.menu-bar` fill: light `var(--looks-secondary)` = theme `looks_secondary` = `#ff4c4c`
+// (lib/themes/gui/light.js:58, lib/themes/accent/red.js:6); dark `#333333` (lib/themes/gui/dark.js:20).
+const MENU_BAR_BACKGROUND = { light: ACCENT_RED, dark: [51, 51, 51] };
+const MENU_BAR_HEIGHT = 48; // css/units.css:8 `$menu-bar-height: 3rem`
+// `.account-info-group` holds the trailing save-status/inline-alert slot and is flush with the
+// trailing edge of `.menu-bar` (components/menu-bar/menu-bar.css:8,139-143); its children add
+// `padding: 0 0.5rem` (save-status.css:5, alerts/inline-message.css:11) so `1280 - 8` is its
+// leftmost possible ink.
+const ACCOUNT_INFO_LEFT = 1272;
+// `$menu-bar-button-size` is `2.5rem` (css/units.css) and the `.feedback-button` is 34px tall
+// (components/menu-bar/menu-bar.css:108-112), so the bar's tallest opaque run is 34 rows.
+const FEEDBACK_BUTTON_ROWS = 25; // 34px minus the 4px corner radius on each side
+// Measured on integration run `46231262783`: the two builds' ink gap after the button reads 9px
+// (RustWarp) vs 9-10px (reference) because each button's rounded corner stops reading as a
+// full-height white column at a slightly different x (`border-radius: 4px`,
+// components/menu-bar/menu-bar.css:108-112). 2px keeps both, while the P0 misplacement — a label
+// pinned to the trailing edge, ~250px right — is orders of magnitude outside it.
+const GAP_TOLERANCE = 2;
+
+/**
+ * Right edge (last column) of the white Feedback button in a menu-bar capture.
+ *
+ * `.feedback-button { background-color: white; height: 34px }` with `border-radius: 4px`
+ * (reference/scratch-gui/src/components/menu-bar/menu-bar.css:108-112) is the only pure-white run
+ * in the bar, in both themes (`ui-white` is `#111111` in dark), so a column holding at least
+ * `FEEDBACK_BUTTON_ROWS` near-white rows is inside it.
+ */
+function feedbackButtonRightEdge(png) {
+    const xMax = png.width - 1;
+    let edge = null;
+    for (let x = 0; x <= xMax; x++) {
+        let rows = 0;
+        for (let y = 2; y < Math.min(png.height, MENU_BAR_HEIGHT) - 2; y++) {
+            const idx = (y * png.width + x) * 4;
+            if (png.data[idx] >= 250 && png.data[idx + 1] >= 250 && png.data[idx + 2] >= 250) rows++;
+        }
+        if (rows >= FEEDBACK_BUTTON_ROWS) edge = x;
+    }
+    return edge;
+}
+
+/**
+ * Ink box of the block-count span, i.e. the label text painted on the right of the Feedback
+ * button. The span inherits the bar's `color`: `$menu-bar-foreground` `#ffffff` in light
+ * (lib/themes/gui/light.js:60) and the same `#ffffff` in dark via `.menu-bar`
+ * (components/menu-bar/menu-bar.css:31-33), so a label texel has both a high green and
+ * blue channel while the bar fill has at most 76 (light `#ff4c4c`) / 51 (dark `#333333`). `170`
+ * is above both fills and below the ~200 a 40% coverage white-on-red edge texel reaches, so it
+ * finds the glyph ink and not the `gap: 0.5rem` gutter.
+ *
+ * The scan stops after `LABEL_EMPTY_RUN` consecutive empty columns, so a separate item further
+ * right — `TWSaveStatus` / an inline alert in the `.account-info-group` slot, which the RustWarp
+ * host leaves hidden but the reference harness can make visible (docs/pixel-parity.md:63) — is
+ * never merged into the label box. The label's own word space measures ≤3 empty columns at this
+ * size, and any separate flex child is at least one `gap: 0.5rem` (8px) away.
+ */
+const LABEL_EMPTY_RUN = 12;
+
+function labelInkBox(png, xFrom, xTo = png.width, yFrom = 2, yTo = MENU_BAR_HEIGHT - 2) {
+    let left = Infinity, top = Infinity, right = -1, bottom = -1;
+    let emptyRun = 0;
+    for (let x = Math.max(0, xFrom); x < xTo; x++) {
+        let columnInk = false;
+        for (let y = yFrom; y < yTo; y++) {
+            const idx = (y * png.width + x) * 4;
+            if (png.data[idx + 1] >= 170 && png.data[idx + 2] >= 170) {
+                columnInk = true;
+                if (x < left) left = x;
+                if (y < top) top = y;
+                if (x > right) right = x;
+                if (y > bottom) bottom = y;
+            }
+        }
+        if (right < 0) continue; // still in the leading `gap: 0.5rem`
+        emptyRun = columnInk ? 0 : emptyRun + 1;
+        if (emptyRun >= LABEL_EMPTY_RUN) break;
+    }
+    if (right < 0) return null;
+    return { x: left, y: top, w: right - left + 1, h: bottom - top + 1, right, bottom };
+}
+
+/**
+ * Text coverage of one pixel: how far it moved from the bar fill toward the label's white, as a
+ * fraction of the full fill→foreground distance (max channel delta, which is RGB-value order
+ * preserving for `#ffffff` over `#ff4c4c`/`#333333`).
+ */
+function textCoverage(rgb, background) {
+    const span = Math.max(1, 255 - background[0], 255 - background[1], 255 - background[2]);
+    const delta = Math.max(rgb[0] - background[0], rgb[1] - background[1], rgb[2] - background[2]);
+    return Math.max(0, Math.min(1, delta / span));
+}
+
+/** Per-column ink coverage of a label box (`box` from {@link labelInkBox}) plus 2px of context. */
+function labelColumnProfile(png, box, background, pad = 2) {
+    const profile = [];
+    const x0 = Math.max(0, box.x - pad);
+    const x1 = Math.min(png.width, box.right + 1 + pad);
+    for (let x = x0; x < x1; x++) {
+        let column = 0;
+        for (let y = Math.max(0, box.y - pad); y < Math.min(png.height, box.bottom + 1 + pad); y++) {
+            const idx = (y * png.width + x) * 4;
+            column += textCoverage([png.data[idx], png.data[idx + 1], png.data[idx + 2]], background);
+        }
+        profile.push(column);
+    }
+    return profile;
+}
+
+/** Total label ink (sum of {@link textCoverage} over the box), i.e. glyph coverage area. */
+function labelInkMass(png, box, background) {
+    let mass = 0;
+    for (let y = box.y; y <= box.bottom; y++) {
+        for (let x = box.x; x <= box.right; x++) {
+            const idx = (y * png.width + x) * 4;
+            mass += textCoverage([png.data[idx], png.data[idx + 1], png.data[idx + 2]], background);
+        }
+    }
+    return mass;
+}
+
+/** Resample a column profile with a fractional horizontal shift (linear interpolation). */
+function shiftProfile(profile, shift) {
+    const n = profile.length;
+    const out = new Array(n);
+    for (let i = 0; i < n; i++) {
+        const t = i + shift;
+        const i0 = Math.floor(t);
+        const frac = t - i0;
+        const a = i0 >= 0 && i0 < n ? profile[i0] : 0;
+        const b = i0 + 1 >= 0 && i0 + 1 < n ? profile[i0 + 1] : 0;
+        out[i] = a * (1 - frac) + b * frac;
+    }
+    return out;
+}
+
+/**
+ * Best L1 distance between two column profiles over sub-pixel horizontal shifts in ±1px,
+ * normalised by the reference ink mass.
+ *
+ * Chromium shapes and rasterizes both builds' labels from the same 12px bold Helvetica, so the
+ * glyph runs agree to within the quarter-pixel horizontal phase each side rounds to
+ * (`rw-theme`'s `X_PHASES`, reference/scratch-blocks/core/field.js:243-254); comparing at the best
+ * phase keeps a phase difference from reading as a text difference, while a different string,
+ * font size, weight or colour still produces a large residual.
+ */
+function bestProfileDistance(candidate, reference) {
+    const n = Math.max(candidate.length, reference.length);
+    const pad = p => (p.length === n ? p : [...p, ...new Array(n - p.length).fill(0)]);
+    const a = pad(candidate);
+    const b = pad(reference);
+    const mass = b.reduce((sum, v) => sum + v, 0) || 1;
+    let best = Infinity;
+    let bestShift = 0;
+    for (let step = -20; step <= 20; step++) {
+        const shift = step * 0.05;
+        const shifted = shiftProfile(a, shift);
+        let distance = 0;
+        for (let i = 0; i < n; i++) distance += Math.abs(shifted[i] - b[i]);
+        distance /= mass;
+        if (distance < best) {
+            best = distance;
+            bestShift = shift;
+        }
+    }
+    return { distance: best, shift: bestShift };
+}
+
+/**
+ * Poll the canvas-text telemetry until a string matching `re` has been rasterized.
+ *
+ * `rw-theme` caches each run's tile and only calls `fillText` on the frame that first paints it,
+ * so the array must not be cleared before this (a cleared array stays empty until a *different*
+ * run is painted). Polling the wall clock rather than counting frames removes the race that made
+ * the previous version read an empty telemetry array even though the label was on screen
+ * (helpers.mjs `waitForPaintedText` for the same reason).
+ */
+async function waitForPaintedLabel(page, re, { timeoutMs = 10000, intervalMs = 50 } = {}) {
+    const deadline = Date.now() + timeoutMs;
+    for (;;) {
+        const hit = await page.evaluate(source => {
+            const state = window.__rwVerify;
+            if (!state) return false;
+            const pattern = new RegExp(source);
+            return [...state.fillTexts, ...state.measureTexts]
+                .some(entry => pattern.test(String(entry.text || '').trim()));
+        }, re.source);
+        if (hit) return true;
+        if (Date.now() >= deadline) return false;
+        await page.waitForTimeout(intervalMs);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Host helpers
 // ---------------------------------------------------------------------------
 
@@ -1181,14 +1377,26 @@ async function checkSelectedShapeScreenshot(browser, rwUrl) {
  * (components/menu-bar/menu-bar.css:5-11,31-33). The text is the Scratch Addons ICU plural, so
  * English reads `1 block` / `N blocks` (addons-l10n/en.json:112) and Japanese `N ブロック`
  * (addons-l10n/ja.json:91) — never `Blocks: N`.
+ *
+ * The label is therefore asserted three ways per (locale, theme):
+ *
+ * 1. Text (DOM vs DOM): the reference span is `order: 1`, 8px after the feedback link, 12px/700,
+ *    and RustWarp paints the exact same string (`measureText`/`fillText` telemetry).
+ * 2. Slot (pixels, theme-neutral): the label ink starts one bar gap after the *button's right
+ *    edge*, not after its glyph ink, and it is not flush against the account-info group. The
+ *    comparison is against the reference's own measured gap, because the two builds' Feedback
+ *    labels differ by construction (`RustWarp GitHub` vs the localized `TurboWarp Feedback`,
+ *    docs/pixel-parity.md:62), which moves every absolute x in the band.
+ * 3. Form (pixels): the label's ink box (height, width, vertical position) and its glyph
+ *    coverage profile match the reference. The previous version compared the two captures over a
+ *    fixed 320×48 screen rect, which conflated the label with that intentional Feedback-label
+ *    difference and with the brand text's own glyph edges, so it could never pass once the slot
+ *    moved right of 960px.
  */
 async function checkBlockCountLabel(browser, rwUrl, refUrl) {
     const id = 'vreg_10_block_count_label';
-    const title = 'block-count label: `N blocks` / `N ブロック` plural form, 8px after the Feedback button, matching Reference TurboWarp (light + dark, en + ja)';
+    const title = 'block-count label: `N blocks` / `N ブロック` plural form, one 8px bar gap after the Feedback button, same ink box and glyph coverage as Reference TurboWarp (light + dark, en + ja)';
     const addons = { ...DISABLED_ADDONS, 'block-count': { enabled: true } };
-    // The span ends where the Feedback item ends (~992px); the account-info group starts at 1272px.
-    // Capture from the tail of the Feedback button to the trailing edge so a misplaced label shows.
-    const REGION = { x: 960, y: 0, w: 320, h: 48 };
     // English `{num, plural, one {1 block} other {# blocks}}` / ja `{num, plural, other {# ブロック}}`.
     const LABEL_RE = /^(\d+) (blocks?|ブロック)$/;
 
@@ -1205,14 +1413,18 @@ async function checkBlockCountLabel(browser, rwUrl, refUrl) {
                 await rw.page.mouse.move(640, 400);
                 await waitForFrames(rw.page, 8);
                 await rw.page.waitForTimeout(250);
-                await clearTextTelemetry(rw.page);
-                // Park the pointer off the bar and repaint once so telemetry holds the settled frame.
+                // `rw-theme` caches each run's rasterized tile and only calls `fillText` on the
+                // frame that first paints it, so a cleared telemetry array is refilled only when
+                // the bar repaints with a different run — which is why the previous version
+                // reported "painted no block-count label" while the label was on screen. Poll the
+                // wall clock for the label instead of assuming a fixed frame window.
+                const painted = await waitForPaintedLabel(rw.page, LABEL_RE, { timeoutMs: 10000 });
                 await rw.page.mouse.move(640, 401);
                 await waitForFrames(rw.page, 6);
                 rwPng = await capturePngSafe(rw.page, { savePath: shot(`vreg10_${locale}_${theme}_rw`) });
                 const tel = await getTextTelemetry(rw.page);
                 rwTexts = [...tel.fillTexts, ...tel.measureTexts].map(t => t.text);
-                details[key] = { rwPageErrors: rw.diag.pageErrors };
+                details[key] = { rwPageErrors: rw.diag.pageErrors, labelPaintedBeforeCapture: painted };
             } finally {
                 await rw.context.close();
             }
@@ -1292,14 +1504,83 @@ async function checkBlockCountLabel(browser, rwUrl, refUrl) {
                 failures.push(`${key}: expected the Japanese plural "0 ブロック", got ${JSON.stringify(rwLabel)}`);
             }
 
-            // 3. Pixels in the menu-bar band where the span lives match the reference.
-            const diff = diffRegion(refPng, rwPng, REGION, 18);
-            details[key].diff = { pct: Number((diff.ratio * 100).toFixed(2)), changed: diff.changed };
-            // The account-info group and the Feedback tail carry independent differences; the band
-            // around the span is the assertion. Structural floor as in check 7.
-            if (diff.ratio > 0.12) {
-                failures.push(`${key}: menu-bar band ${(diff.ratio * 100).toFixed(2)}% > 12% (${diff.changed}px in ${REGION.w}x${REGION.h})`);
+            // 3. Slot and form in pixels, against the reference's own measured slot.
+            const background = MENU_BAR_BACKGROUND[theme];
+            const rwButtonRight = feedbackButtonRightEdge(rwPng);
+            const refButtonRight = feedbackButtonRightEdge(refPng);
+            const rwBox = rwButtonRight == null ? null : labelInkBox(rwPng, rwButtonRight + 1, ACCOUNT_INFO_LEFT);
+            const refBox = refButtonRight == null ? null : labelInkBox(refPng, refButtonRight + 1, ACCOUNT_INFO_LEFT);
+            const measurement = {
+                rwButtonRight,
+                refButtonRight,
+                rwBox,
+                refBox,
+                rwLabelLeft: rwBox ? rwBox.x : null,
+                refLabelLeft: refBox ? refBox.x : null,
+                rwGap: rwBox && rwButtonRight != null ? rwBox.x - rwButtonRight : null,
+                refGap: refBox && refButtonRight != null ? refBox.x - refButtonRight : null,
+            };
+
+            if (rwButtonRight == null || refButtonRight == null) {
+                failures.push(`${key}: could not locate the white Feedback button (rw=${rwButtonRight}, ref=${refButtonRight})`);
+            } else if (!refBox) {
+                failures.push(`${key}: reference block-count ink not found right of the Feedback button (comparison invalid)`);
+            } else if (!rwBox) {
+                failures.push(`${key}: RustWarp painted no block-count ink right of the Feedback button`);
+            } else {
+                // 3a. Slot: one `gap: 0.5rem` between the Feedback item box and the span box
+                // (components/menu-bar/menu-bar.css:5-11). The reference span's DOM x sits 8px after
+                // the feedback *link* box, which is the 34px button box, so the painted ink starts
+                // `8px + the glyph's left side bearing` after the button's right edge. Both builds
+                // are measured the same way, so the assertion is "same gap as the reference"; the
+                // 1px measured spread comes from where each button's rounded corner stops reading
+                // as a full-height white column, and any real misplacement (the P0 pinned the label
+                // ~250px to the right) is far outside it.
+                if (Math.abs(measurement.rwGap - measurement.refGap) > GAP_TOLERANCE) {
+                    failures.push(`${key}: label ink starts ${measurement.rwGap}px after the Feedback button, reference ${measurement.refGap}px (one 8px bar gap plus side bearing)`);
+                }
+                // 3b. Not flush against the account-info group (the original P0: label pinned to
+                // the trailing edge of the bar).
+                if (rwBox.right >= ACCOUNT_INFO_LEFT - 8) {
+                    failures.push(`${key}: label runs to x=${rwBox.right}, flush against the account-info group at ${ACCOUNT_INFO_LEFT}`);
+                }
+                // 3c. Form: the span inherits the bar's 12px bold Helvetica
+                // (`$menu-bar-standard-font-size` 0.75rem, css/units.css:25, menu-bar.css:31-33), so
+                // the ink box height and the baseline row must agree with the reference. The en/ja
+                // labels differ by one pixel of ink width (rounding), hence the tolerance.
+                if (Math.abs(rwBox.h - refBox.h) > 2) {
+                    failures.push(`${key}: label ink height ${rwBox.h}px vs reference ${refBox.h}px`);
+                }
+                if (Math.abs(rwBox.y - refBox.y) > 1) {
+                    failures.push(`${key}: label ink top y=${rwBox.y} vs reference y=${refBox.y}`);
+                }
+                if (Math.abs(rwBox.w - refBox.w) > 2) {
+                    failures.push(`${key}: label ink width ${rwBox.w}px vs reference ${refBox.w}px`);
+                }
+                // 3d. Glyph coverage: same string and font means the column coverage profile
+                // matches to within the quarter-pixel phase each side rounds to. A different
+                // string, size, weight, colour or a clipped/hidden span does not.
+                const rwProfile = labelColumnProfile(rwPng, rwBox, background);
+                const refProfile = labelColumnProfile(refPng, refBox, background);
+                const rwMass = labelInkMass(rwPng, rwBox, background);
+                const refMass = labelInkMass(refPng, refBox, background);
+                const { distance, shift } = bestProfileDistance(rwProfile, refProfile);
+                const massRatio = refMass > 0 ? rwMass / refMass : 0;
+                measurement.rwInkMass = Number(rwMass.toFixed(1));
+                measurement.refInkMass = Number(refMass.toFixed(1));
+                measurement.massRatio = Number(massRatio.toFixed(3));
+                measurement.profileDistance = Number(distance.toFixed(3));
+                measurement.profileShift = shift;
+                // Measured on integration `46231262783`-era builds: 0.99–1.01 mass ratio and
+                // 0.083–0.14 normalised L1 at the best phase (a wrong string is ≥0.45).
+                if (!(massRatio > 0.9 && massRatio < 1.11)) {
+                    failures.push(`${key}: label ink mass ${rwMass.toFixed(1)} vs reference ${refMass.toFixed(1)} (ratio ${massRatio.toFixed(2)})`);
+                }
+                if (!(distance < 0.25)) {
+                    failures.push(`${key}: label glyph coverage L1 ${distance.toFixed(3)} > 0.25 vs reference at best phase (${shift}px)`);
+                }
             }
+            details[key] = { ...(details[key] || {}), measurement };
             failures.push(...rw.diag.pageErrors.map(e => `${key} rw pageError: ${e}`));
         }
     }
