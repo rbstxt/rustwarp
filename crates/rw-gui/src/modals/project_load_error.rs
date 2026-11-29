@@ -191,10 +191,15 @@ pub fn show(
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);
                 layout.paint(&painter, pos2(x, y), Color32::WHITE);
+                // `project-load-error.css:42-47` `.link { text-decoration: underline }`: Chromium
+                // draws the decoration at the font's underline position, 2px below the baseline
+                // (measured on the reference at 1280x720: baseline row 419, underline row 421), not
+                // at the bottom of the 1.5 line box.
+                let underline_y = link_rect.top() + layout.baseline + 2.0;
                 painter.line_segment(
                     [
-                        Pos2::new(link_rect.left(), link_rect.bottom() - 2.0),
-                        Pos2::new(link_rect.right(), link_rect.bottom() - 2.0),
+                        Pos2::new(link_rect.left(), underline_y),
+                        Pos2::new(link_rect.right(), underline_y),
                     ],
                     Stroke::new(1.0, Color32::WHITE),
                 );
