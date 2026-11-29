@@ -273,7 +273,14 @@ impl SettingsPage {
                 .max_rect(list)
                 .layout(Layout::top_down(Align::Min)),
         );
-        body.set_clip_rect(list.intersect(ui.clip_rect()));
+        // `.addons` (settings.css:155-160) is a full-width scroller with `padding: 10px 20px`, so a
+        // card's `box-shadow` is visible inside the gutter; only the header edge clips it. Clipping
+        // to the 1240px `.section` would cut the 1px penumbra column on both sides of every card.
+        let clip = Rect::from_min_max(
+            pos2(area.left(), list.top()),
+            pos2(area.right(), list.bottom()),
+        );
+        body.set_clip_rect(clip.intersect(ui.clip_rect()));
         body.spacing_mut().item_spacing = vec2(0.0, 0.0);
         body.visuals_mut().override_text_color = Some(colors.text);
 
