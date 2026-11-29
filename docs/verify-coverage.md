@@ -127,6 +127,27 @@ with `settingsOpened: true` and a 0px paint delta), `Verify Extras (b9)` is gree
 
 ## Measured results
 
+### Batch 1–6 and Batch 4 extras
+
+The two integration reports [46235960051](https://github.com/rbstxt/rustwarp/actions/runs/46235960051)
+and [46260619850](https://github.com/rbstxt/rustwarp/actions/runs/46260619850) both show three failures:
+
+- `b2_ui_text_and_addons_settings` checks the four straight edges of the unchecked 20px
+  volume-slider checkbox. The light theme's 15%-black border over white is about #d9d9d9
+  (`scratch-gui/src/lib/themes/gui/light.js:19`). The previous scan discarded that color.
+- `b4_drag_drop_and_reorder_inputs` waits for each add-input card to become interactive and
+  for the new argument field to appear and receive focus before typing. The check still
+  requires the left arrow to reorder both named arguments in the VM prototype.
+- `b4_extra_5_folders_deep` verifies the remove label on first open and uses the popup pixels
+  on reopen, when the unchanged menu labels can come from the text texture cache. It checks
+  that removal preserves the five sprites and their order.
+
+The later report also failed `b3_find_bar`, `b3_searchable_dropdowns`,
+`b5_modal_monitor_zorder_and_bleed`, `b6_blocks_i18n_and_define_return`, and
+`b6_extension_buttons_icons_and_script_glow`. The workspace encoder rejected ordinary
+projects when both the script list and the block records supplied the same root ID.
+Integration commit `34934d0` deduplicates those roots before the ownership check.
+
 Final run: [46245563855](https://github.com/rbstxt/rustwarp/actions/runs/46245563855) (dispatch on
 `fix/vreg10-block-count-label` at `6d8a6cc`, merged `origin/integration` `9e80e7b`).
 `Verify Extras (vreg)`: **11/11 passed**.

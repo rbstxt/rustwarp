@@ -1145,29 +1145,33 @@ async function runBatch2({ baseUrl, editorUrl }, browser) {
             await volPage.goto(`${baseUrl}addons.html#vol-slider`, { waitUntil: 'domcontentloaded', timeout: 15000 });
             await waitForAddonsCanvasReady(volPage);
             const volSettingsPng = await capturePng(volPage, shot('b2_settings_vol_checkbox'));
-            // Scan strictly to the right of the "ALWAYS SHOW SLIDER" label (x=435..560, y=165..220)
-            // for a visible unchecked checkbox outline (12..22px square box with contrast < 215 luminance).
+            // Locate the unchecked control to the right of its label. The 20px control has
+            // rounded corners and a 1px, 15%-black border over white (#d9d9d9).
+            // scratch-gui addons/settings/settings.css:416-440,
+            // components/tw-fancy-checkbox/checkbox.css:7-12, lib/themes/gui/light.js:19.
             const checkboxBoxDetected = (() => {
-                for (let y = 165; y <= 215; y += 1) {
-                    for (let x = 435; x <= 560; x += 1) {
-                        for (const sz of [14, 16, 18, 20]) {
+                for (let y = 155; y <= 230; y++) {
+                    for (let x = 380; x <= 510; x++) {
+                        // Allow one raster pixel of difference in where the opposing edges land.
+                        for (const sz of [18, 19, 20]) {
+                            const c = getPixel(volSettingsPng, x + Math.floor(sz / 2), y + Math.floor(sz / 2));
+                            const inside = luminance(c[0], c[1], c[2]);
+                            if (inside < 245) continue;
+                            const isBorder = (px, py) => {
+                                const [r, g, b] = getPixel(volSettingsPng, px, py);
+                                return Math.max(r, g, b) - Math.min(r, g, b) <= 4 &&
+                                    inside - luminance(r, g, b) >= 20;
+                            };
                             let topEdge = 0, botEdge = 0, leftEdge = 0, rightEdge = 0;
-                            for (let d = 1; d < sz - 1; d++) {
-                                const tp = getPixel(volSettingsPng, x + d, y);
-                                const bp = getPixel(volSettingsPng, x + d, y + sz);
-                                const lp = getPixel(volSettingsPng, x, y + d);
-                                const rp = getPixel(volSettingsPng, x + sz, y + d);
-                                if (luminance(tp[0], tp[1], tp[2]) < 215) topEdge++;
-                                if (luminance(bp[0], bp[1], bp[2]) < 215) botEdge++;
-                                if (luminance(lp[0], lp[1], lp[2]) < 215) leftEdge++;
-                                if (luminance(rp[0], rp[1], rp[2]) < 215) rightEdge++;
+                            for (let d = 4; d <= sz - 4; d++) {
+                                if (isBorder(x + d, y)) topEdge++;
+                                if (isBorder(x + d, y + sz)) botEdge++;
+                                if (isBorder(x, y + d)) leftEdge++;
+                                if (isBorder(x + sz, y + d)) rightEdge++;
                             }
-                            const need = Math.floor((sz - 2) * 0.75);
+                            const need = sz - 8;
                             if (topEdge >= need && botEdge >= need && leftEdge >= need && rightEdge >= need) {
-                                const c = getPixel(volSettingsPng, x + Math.floor(sz / 2), y + Math.floor(sz / 2));
-                                if (luminance(c[0], c[1], c[2]) > 210) {
-                                    return { found: true, x, y, size: sz };
-                                }
+                                return { found: true, x, y, size: sz };
                             }
                         }
                     }
@@ -2125,42 +2129,51 @@ async function runBatch4({ baseUrl, editorUrl }, browser) {
             }
             const modalTextSample = await samplePaintedTexts(page, 16);
 
-            // Add an input through a dialog card (Card 0 = number/text at 425, Card 1 = boolean at
-            // 640, both y=390) and type its label. The card click has to be processed by an egui
-            // frame before keystrokes reach the new pill, so wait on the wall clock and retype only
-            // when the label never appears as painted text.
+            const previewRegion = { x: 300, y: 120, w: 680, h: 150 };
+            const readPreview = png => scanRegion(
+                png,
+                previewRegion,
+                (r, g, b) => r > 230 && g >= 85 && g <= 125 && b >= 110 && b <= 150
+            );
+            // Wait for each card to become interactive and for the new field to appear and
+            // receive focus before typing. The header can paint a frame ahead of card hit testing.
             const addInput = async (cardX, label) => {
+                const before = readPreview(await capturePng(page)).bbox;
+                if (!before) throw new Error(`Make a Block preview missing before adding ${label}`);
+                await page.mouse.move(cardX, 390);
+                await page.waitForFunction(() =>
+                    document.getElementById('rustwarp-canvas')?.style.cursor === 'pointer',
+                    null, { timeout: 5000 });
                 await page.mouse.click(cardX, 390);
-                await page.waitForTimeout(300);
-                await page.keyboard.type(label);
-                const painted = await waitForPaintedText(page, label, { timeoutMs: 4000 });
-                if (!painted) {
-                    await page.keyboard.type(label);
-                    await waitForPaintedText(page, label, { timeoutMs: 4000 });
+                let fieldAdded = false;
+                for (let attempt = 0; attempt < 8 && !fieldAdded; attempt++) {
+                    await page.waitForTimeout(150);
+                    const after = readPreview(await capturePng(page)).bbox;
+                    fieldAdded = Boolean(after && after.w > before.w);
                 }
-                return painted;
+                if (!fieldAdded) throw new Error(`Click did not add the ${label} field to the procedure preview`);
+                await page.waitForFunction(() => {
+                    const input = document.activeElement;
+                    return input?.tagName === 'INPUT' &&
+                        input.previousElementSibling?.id === 'rustwarp-canvas' &&
+                        input.style.pointerEvents === 'none';
+                }, null, { timeout: 5000 });
+                await clearTextTelemetry(page);
+                await page.keyboard.type(label);
+                return waitForPaintedText(page, label, { timeoutMs: 5000 });
             };
             const firstArgPainted = await addInput(425, 'firstArg');
             // Adding the second input leaves part 2 ("secondBool") focused.
             const secondBoolPainted = await addInput(640, 'secondBool');
 
-            const previewRegion = { x: 300, y: 120, w: 680, h: 150 };
             let previewPngBeforeReorder = await capturePng(page, shot('b4_reorder_before'));
-            let pinkBlock = scanRegion(
-                previewPngBeforeReorder,
-                previewRegion,
-                (r, g, b) => r > 230 && g >= 85 && g <= 125 && b >= 110 && b <= 150
-            );
+            let pinkBlock = readPreview(previewPngBeforeReorder);
             // The preview repaints on its own egui frame; re-capture instead of scanning a frame
             // that still shows the dialog before the inputs were added.
             for (let attempt = 0; attempt < 2 && !pinkBlock.bbox; attempt++) {
                 await page.waitForTimeout(300);
                 previewPngBeforeReorder = await capturePng(page, shot('b4_reorder_before'));
-                pinkBlock = scanRegion(
-                    previewPngBeforeReorder,
-                    previewRegion,
-                    (r, g, b) => r > 230 && g >= 85 && g <= 125 && b >= 110 && b <= 150
-                );
+                pinkBlock = readPreview(previewPngBeforeReorder);
             }
             // Every argument editor is a white shadow reporter in TurboWarp, so a
             // white-pixel bbox spans all of them. The remove icon and reorder arrows are

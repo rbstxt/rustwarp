@@ -1752,15 +1752,19 @@ async function runCheck5(browser, rwUrl, shot) {
 
         // 5c: Right-click Squad (or Hero) folder -> remove folder
         const removeMenu = await openContextMenuAt(835, 586, { x: 780, y: 420, w: 320, h: 300 });
+        await captureCssPng(page, shot('c5_remove_folder_menu'));
         let removeFolderOk = false;
         let namesAfterRemove = [];
-        if (removeMenu.texts.some(t => /remove folder/i.test(t)) && removeMenu.bbox) {
-            // Item 1 ("remove folder") is at bbox.y + 5 + 32 + 16 = bbox.y + 53
+        // The same two menu labels can reuse their text textures after reopening. Check the
+        // labels on first open and require a fresh popup in the second screenshot.
+        if (hasRemoveFolderMenu && removeMenu.bbox) {
+            // Second row: 5px menu padding and 8px row padding around 0.85rem text
+            // (scratch-gui components/context-menu/context-menu.css:5-12,20-24).
             await page.mouse.click(removeMenu.bbox.x + 55, removeMenu.bbox.y + 53);
             await waitForFrames(page, 10);
             await page.waitForTimeout(250);
             namesAfterRemove = await spriteNames();
-            removeFolderOk = namesAfterRemove.every(n => !n.includes('//')) && namesAfterRemove.length === 5;
+            removeFolderOk = namesAfterRemove.join(',') === 'Red,Green,Blue,Yellow,Solo';
         } else {
             await page.keyboard.press('Escape');
             await waitForFrames(page, 4);
