@@ -300,7 +300,11 @@ impl PaintAddons {
         if settings_clicked {
             egui::Popup::toggle_id(ui.ctx(), settings_id);
         }
-        let open = egui::Popup::is_id_open(ui.ctx(), settings_id);
+        // The popup is shown from the state read *before* the click: `addon_popup` builds an
+        // `egui::Popup` with `CloseOnClickOutside`, and the click that opened it is outside the
+        // popup's rect, so showing it on the same frame closes it again immediately (the popover
+        // never appeared — see `verify_paint_addon_row.mjs`). One frame later the click is over
+        // and the popup stays open.
         addon_popup(
             ui,
             settings_id,
@@ -383,7 +387,8 @@ impl PaintAddons {
         if settings_clicked {
             egui::Popup::toggle_id(ui.ctx(), settings_id);
         }
-        let open = egui::Popup::is_id_open(ui.ctx(), settings_id);
+        // Same one-frame deferral as `show_snap_controls`: showing the popup on the click frame
+        // makes `CloseOnClickOutside` treat the opening click as an outside click.
         addon_popup(
             ui,
             settings_id,
