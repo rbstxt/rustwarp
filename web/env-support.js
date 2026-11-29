@@ -137,8 +137,11 @@ const ENV_CSS = `
     font-size: 1rem;
     line-height: 1.5em;
 }
-/* `.header { font-size: 1.5em; font-weight: bold }` (`crash-message.css:33-36`). */
-.rw-crash-header {
+/* `.header { font-size: 1.5em; font-weight: bold }` (`crash-message.css:33-36`).
+   Specificity note: upstream is `p { font-size: 1rem }` (0,0,1) vs `.header { font-size: 1.5em }`
+   (0,1,0), so the class wins. The base rule above is `.rw-crash-body p` (0,1,1), which would beat a
+   bare `.rw-crash-header` (0,1,0), so scope the override to keep the upstream winner. */
+.rw-crash-body .rw-crash-header {
     font-size: 1.5em;
     font-weight: bold;
 }
