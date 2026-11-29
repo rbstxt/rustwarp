@@ -359,6 +359,7 @@ jobs:
             tools/verify/out/extras/user-regressions-shots
             tools/verify/out/extras/${{ matrix.extra.id }}/**
             tools/verify/out/extras/${{ matrix.extra.id }}-shots
+            tools/verify/out/extras/crash-shots
           if-no-files-found: ignore
           retention-days: 7
 
@@ -413,7 +414,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: verify-extras-crash
-          path: tools/verify/out/extras/crash.json
+          path: |
+            tools/verify/out/extras/crash.json
+            tools/verify/out/extras/crash-shots
           if-no-files-found: ignore
           retention-days: 7
 

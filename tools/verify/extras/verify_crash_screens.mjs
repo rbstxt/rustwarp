@@ -112,6 +112,12 @@ const PARITY_CEILING = 0.02;
 // carry no such residual and keep `PARITY_CEILING`.
 const CRASH_PARITY_CEILING = 0.0322;
 
+// The Reference crash is an uncaught project-document parse failure: `containers/gui.jsx:96`
+// rethrows anything that is not a friendly 404/451 error during render, so React reports the
+// SyntaxError to `window.onerror` before `containers/error-boundary.jsx:78-84` paints the screen.
+// That error *is* the mechanism under test, so ignore exactly it and fail on anything else.
+const EXPECTED_REF_ERROR = /not-a-project.*is not valid JSON|Unexpected token 'o'/i;
+
 const results = [];
 
 function record(id, title, pass, details = {}, reason = null) {
@@ -348,7 +354,10 @@ async function checkCrashParity(browser, rwBase, refBase) {
         if (!refDom.button) failures.push('reference crash screen has no reload button');
     }
     if (!rwGeometry) failures.push('RustWarp reported no crash geometry');
-    if (refErrors.length) failures.push(`reference page errors: ${refErrors.slice(0, 2).join(' | ')}`);
+    const unexpectedRefErrors = refErrors.filter(error => !EXPECTED_REF_ERROR.test(error));
+    if (unexpectedRefErrors.length) {
+        failures.push(`reference page errors: ${unexpectedRefErrors.slice(0, 2).join(' | ')}`);
+    }
     record(
         'crash_screen_parity',
         'Crash screen matches Reference TurboWarp over the whole viewport',
@@ -359,6 +368,7 @@ async function checkCrashParity(browser, rwBase, refBase) {
             refBody: refDom?.body ?? null,
             refButton: refDom?.button ?? null,
             rustwarpGeometry: rwGeometry,
+            referenceErrors: refErrors.slice(0, 3),
             rustwarpErrors: rwErrors.slice(0, 3),
         },
         failures.join('; '),
