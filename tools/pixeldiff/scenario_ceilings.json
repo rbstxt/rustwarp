@@ -229,32 +229,32 @@
       "ceilingPct": 0.46
     },
     "menu-compiler-errors": {
-      "measuredPct": 0.816,
-      "ceilingPct": 0.86
+      "measuredPct": 0.652,
+      "ceilingPct": 0.71
     },
     "menu-edit": {
-      "measuredPct": 2.45,
-      "ceilingPct": 2.5
+      "measuredPct": 0.69,
+      "ceilingPct": 0.74
     },
     "menu-file": {
-      "measuredPct": 0.839,
-      "ceilingPct": 0.89
+      "measuredPct": 0.681,
+      "ceilingPct": 0.74
     },
     "menu-settings": {
-      "measuredPct": 1.668,
-      "ceilingPct": 1.72
+      "measuredPct": 0.659,
+      "ceilingPct": 0.71
     },
     "menu-settings-accent": {
-      "measuredPct": 1.834,
-      "ceilingPct": 1.88
+      "measuredPct": 0.669,
+      "ceilingPct": 0.72
     },
     "menu-settings-block-colors": {
-      "measuredPct": 2.034,
-      "ceilingPct": 2.08
+      "measuredPct": 0.782,
+      "ceilingPct": 0.84
     },
     "menu-settings-language": {
-      "measuredPct": 2.636,
-      "ceilingPct": 2.68
+      "measuredPct": 0.635,
+      "ceilingPct": 0.69
     },
     "modal-advanced-settings": {
       "measuredPct": 8.515,
