@@ -133,9 +133,19 @@ async function capture(page, dir, editor, state, profile, provenance) {
     if (state.page === 'loading') await page.addInitScript(() => {
         window.showOpenFilePicker = undefined;
     });
+    if (state.page === 'crash') {
+        // `containers/error-boundary.jsx:78-84`: a project document that cannot be parsed throws out
+        // of `containers/gui.jsx:79-91` and the whole tree becomes the crash screen. Serve the
+        // project URL as non-JSON so the failure and its message are the same in both builds.
+        await page.route(state.query.project_url, route => route.fulfill({
+            status: 200, contentType: 'text/plain', body: 'not-a-project'
+        }));
+    }
     await page.goto(stateUrl(editor, state, locale), {waitUntil: 'domcontentloaded', timeout: 20000});
     if (state.page === 'addons') {
         await page.locator('[class*="settings_addon-header_"]').first().waitFor();
+    } else if (state.page === 'crash') {
+        await page.locator('[class*="crash-message_crashWrapper_"]').waitFor();
     } else {
         await page.locator(stage).waitFor();
         await page.locator(loader).first().waitFor({state: 'hidden'});

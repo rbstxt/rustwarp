@@ -683,6 +683,12 @@
     "steps": []
   },
   {
+    "name": "crash-message",
+    "page": "crash",
+    "query": {"project_url": "https://example.com/not-a-project.sb3"},
+    "steps": []
+  },
+  {
     "name": "alert-saving",
     "steps": [
       {"action": "alert", "alertId": "saving"},
