@@ -338,6 +338,9 @@ impl Editor {
             // invisible stand-in for the open flyout, so only "hover" reacts to that area.
             let over_placeholder = toggle == FlyoutToggle::Hover
                 && pointer.is_some_and(|point| self.hide_flyout_open_rect.contains(point));
+            // `MouseEvent.buttons !== 0`: a button is held, i.e. the same condition upstream
+            // reads as `e.buttons` in `onmouseleave`.
+            let held = ui.input(|input| input.pointer.any_down());
             let inside = over_categories || over_flyout || over_placeholder;
             let entered = inside && !self.flyout_hover_inside;
             let left = !inside && self.flyout_hover_inside;
@@ -358,14 +361,24 @@ impl Editor {
             } else if left {
                 if self.flyout_lock.unwrap_or(false) {
                     // userscript.js:83
-                } else if self.drag.is_some() {
-                    // Dragging a block or the scrollbar: close on the next mouseup
+                } else if held || self.drag.is_some() {
+                    // `if (e && e.buttons) { closeOnMouseUp = true; return; }` — "dragging a block
+                    // or scrollbar" closes on the next mouseup and must NOT close now
                     // (userscript.js:84-87).
+                    //
+                    // The upstream test is the *event's* `buttons`, not the drag state: a real
+                    // `mouseleave` carries the buttons that are down when it fires. Reading
+                    // `self.drag` here is one frame too early, because `start_drag` runs later in
+                    // the same frame (`input.rs`), so a press-and-move-off-the-palette frame saw
+                    // `drag == None` and closed the palette before the drag even began.
                     self.flyout_close_on_release = true;
                 } else {
                     self.set_flyout_open(now, false, speed);
                 }
-            } else if self.drag.is_some() && !inside && !self.flyout_lock.unwrap_or(false) {
+            } else if (held || self.drag.is_some())
+                && !inside
+                && !self.flyout_lock.unwrap_or(false)
+            {
                 // A drag that left the palette without a leaving event still arms the deferred
                 // close, which is what userscript.js:84-87 does for the scrollbar case.
                 self.flyout_close_on_release = true;
