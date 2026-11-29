@@ -1,12 +1,12 @@
 //! Costume editor hooks for onion skins, paint-snap, vector transforms, stage eyedropper, and tool defaults.
 
 use egui::{
-    Color32, CornerRadius, CursorIcon, Id, Image, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
-    pos2, vec2,
+    Color32, CornerRadius, CursorIcon, Id, Image, Pos2, Rect, RectAlign, Sense, Stroke, StrokeKind,
+    Ui, Vec2, emath::GuiRounding as _, pos2, vec2,
 };
 use rw_theme::{
     Theme,
-    text::{self, TextStyle},
+    text::{self, Overflow, TextStyle},
 };
 
 use crate::{Addons, SettingsStore};
@@ -20,46 +20,53 @@ use crate::{Addons, SettingsStore};
 /// scratch-paint components/paint-editor/paint-editor.css:51-57 (border: 1px solid $ui-pane-border,
 /// border-radius: 0, padding: .35rem), :66-86 (4px radius only on the outer corners, no border-left
 /// on later buttons), :104-106 (.button-group-button-icon width/height 1.25rem = 20px).
-const ADDON_BUTTON_PAD: f32 = 5.59375; // .35rem
-const ADDON_BUTTON_ICON: f32 = 20.0; // 1.25rem
-const ADDON_BUTTON_RADIUS: u8 = 4; // 0.25rem
+const ADDON_BUTTON_PAD: f32 = 5.59375; // paint-editor.css:55 (.35rem in Chromium layout units)
+const ADDON_BUTTON_ICON: f32 = 1.25 * rw_theme::REM; // paint-editor.css:105-106
+const ADDON_BUTTON_RADIUS: u8 = 4; // paint-editor.css:49,66-86 (.25rem)
+const BUTTON_BORDER: f32 = 1.0; // paint-editor.css:53
 /// One `.button-group-button`: padding + icon + its own border. The first button of a group also
 /// carries the group's left border, so it is 1px wider (scratch-paint
 /// components/paint-editor/paint-editor.css:58-60 `[dir="ltr"] .button-group-button { border-left: none }`).
-const ADDON_BUTTON_FIRST: f32 = 2.0 * ADDON_BUTTON_PAD + ADDON_BUTTON_ICON + 2.0;
-const ADDON_BUTTON_REST: f32 = 2.0 * ADDON_BUTTON_PAD + ADDON_BUTTON_ICON + 1.0;
+const ADDON_BUTTON_REST: f32 = ADDON_BUTTON_ICON + 2.0 * ADDON_BUTTON_PAD + BUTTON_BORDER;
+const ADDON_BUTTON_FIRST: f32 = ADDON_BUTTON_REST + BUTTON_BORDER;
 /// Two-button group (toggle + settings) of each addon; measured live at 65.375 × 33.1875px.
 pub const ADDON_GROUP_WIDTH: f32 = ADDON_BUTTON_FIRST + ADDON_BUTTON_REST;
 pub const ADDON_GROUP_HEIGHT: f32 = ADDON_BUTTON_FIRST;
 /// scratch-paint components/button-group/button-group.css:5-6 (`margin: 0 0 0 $space`, `$space`
-/// is `0.5rem` in css/units.css:5). Each addon group is its own `.button-group`, so every group
+/// is `0.5rem` in css/units.css:11). Each addon group is its own `.button-group`, so every group
 /// carries this margin and they stack 8px apart (measured live: 548.875 + 65.375 + 8 = 622.25).
 pub const ADDON_GROUP_GAP: f32 = 8.0;
 
 /// Paint editor base font size: scratch-gui components/asset-panel/asset-panel.css:10
 /// (`font-size: 0.85rem` = 13.6px), inherited by the addon controls and their popovers.
-const ADDON_FONT: f32 = 13.6;
-/// The label line box Chromium gives 13.6px Helvetica Neue (`line-height: normal`).
-const ADDON_LINE: f32 = 16.5;
-/// A `.button-group-button` whose only child is a `1em` icon: `.35rem` padding + the 17.4875px
-/// line box the inline icon sits in + 1px border. Measured live in both addon popovers.
-const SHRUNK_BUTTON_HEIGHT: f32 = 29.6875;
+const ADDON_FONT: f32 = 0.85 * rw_theme::REM;
+const ADDON_STYLE: TextStyle = TextStyle::gui(ADDON_FONT);
+const NUMBER_BUTTON_CONTENT: f32 = 20.0; // paint-snap/ui.js:137, onion-skinning/userscript.js:631
+const NUMBER_GROUP_WIDTH: f32 =
+    2.0 * ADDON_BUTTON_REST + NUMBER_BUTTON_CONTENT + 2.0 * ADDON_BUTTON_PAD + 2.0 * BUTTON_BORDER;
+const TOGGLE_ICON: f32 = ADDON_FONT; // paint-snap/userstyle.css:120-123 (1em)
+const TOGGLE_BUTTON_WIDTH: f32 = TOGGLE_ICON + 2.0 * ADDON_BUTTON_PAD + BUTTON_BORDER;
+const TOGGLE_GROUP_WIDTH: f32 = 2.0 * TOGGLE_BUTTON_WIDTH + BUTTON_BORDER;
 
 // --- paint-snap / onion-skinning settings popovers -------------------------
 // scratch-gui addons/paint-snap/userstyle.css:28-54 & addons/onion-skinning/style.css:29-56
 const POPUP_PAD: f32 = 4.0; // padding: 4px
 const POPUP_RADIUS: u8 = 4; // border-radius: 4px
+const POPUP_BORDER: f32 = 1.0; // userstyle.css:34, style.css:42
+const POPUP_WRAPPER: f32 = 1.95 * rw_theme::REM; // userstyle.css:23-24, style.css:30-31
 const POPUP_GAP: f32 = 0.25 * ADDON_FONT; // gap: 0.25em
 const POPUP_SEP_MARGIN: f32 = 4.0; // userstyle.css:97 (margin: 4px)
+const POPUP_SEP_BORDER: f32 = 1.0; // userstyle.css:96 (border-bottom)
+const POPUP_TITLE_MARGIN: f32 = 4.0; // userstyle.css:113 (margin-left)
 const POPUP_LIFT: f32 = 22.0; // userstyle.css:50 (bottom: calc(100% + 22px))
 const POPUP_TIP_W: f32 = 14.0; // ui.js:48-49 (svg width 14, height 7)
 const POPUP_TIP_H: f32 = 7.0;
 const POPUP_SHADOW_BLUR: u8 = 8; // userstyle.css:35 (box-shadow: 0 0 8px 1px rgba(0, 0, 0, 0.3))
 const POPUP_SHADOW_SPREAD: u8 = 1;
 /// `.sa-paint-snap-settings-section-title { font-size: 1.2em; font-weight: 500 }`
-/// (addons/paint-snap/userstyle.css:109-114); 1.2em of 13.6px = 16.32px, line box 20px.
+/// (addons/paint-snap/userstyle.css:109-114).
 const POPUP_TITLE_FONT: f32 = 1.2 * ADDON_FONT;
-const POPUP_TITLE_LINE: f32 = 20.0;
+const POPUP_TITLE_STYLE: TextStyle = TextStyle::gui(POPUP_TITLE_FONT).weight(text::Weight::Medium);
 /// `.sa-paint-snap-settings-separator { border-bottom: 1px solid currentColor; margin: 4px;
 /// opacity: 0.25 }` (userstyle.css:94-99).
 const POPUP_SEP_ALPHA: f32 = 0.25;
@@ -261,15 +268,15 @@ impl PaintAddons {
         };
         // The group hugs the slot's right edge; the slot's trailing 8px is its `.button-group`
         // `margin-left`.
-        let group =
-            Rect::from_min_max(pos2(area.right() - ADDON_GROUP_WIDTH, area.top()), area.max);
+        let group = addon_group_rect(area, rtl);
         let hits = addon_group(
             ui,
             group,
             theme,
+            rtl,
             [
-                (ordered[0], if rtl { open } else { snap.enabled }),
-                (ordered[1], if rtl { snap.enabled } else { open }),
+                (ordered[0], !rtl && snap.enabled),
+                (ordered[1], rtl && snap.enabled),
             ],
         );
         let (toggle_clicked, settings_clicked) = if rtl {
@@ -308,11 +315,10 @@ impl PaintAddons {
         addon_popup(
             ui,
             settings_id,
-            group,
-            rtl,
+            popup_anchor(group, rtl),
             open,
             theme,
-            // ui.js:19-26,83-92: the popover's tooltip arrow points at the settings button.
+            true,
             |ui| snap_settings(ui, snap, theme),
         );
         // ui.js:95-98: closing the popover with nothing enabled switches snapping back off.
@@ -360,12 +366,23 @@ impl PaintAddons {
         };
         // The group hugs the slot's right edge; the slot's trailing 8px is its `.button-group`
         // `margin-left`.
-        let group =
-            Rect::from_min_max(pos2(area.right() - ADDON_GROUP_WIDTH, area.top()), area.max);
+        let group = addon_group_rect(area, rtl);
         let hits = if rtl {
-            addon_group(ui, group, theme, [(setup, open), (toggle, onion.show)])
+            addon_group(
+                ui,
+                group,
+                theme,
+                rtl,
+                [(setup, false), (toggle, onion.show)],
+            )
         } else {
-            addon_group(ui, group, theme, [(toggle, onion.show), (setup, open)])
+            addon_group(
+                ui,
+                group,
+                theme,
+                rtl,
+                [(toggle, onion.show), (setup, false)],
+            )
         };
         let (toggle_clicked, settings_clicked) = if rtl {
             (hits[1], hits[0])
@@ -392,11 +409,10 @@ impl PaintAddons {
         addon_popup(
             ui,
             settings_id,
-            group,
-            rtl,
+            popup_anchor(group, rtl),
             open,
             theme,
-            // userscript.js:752-761: same 14×7 tooltip arrow as paint-snap.
+            false,
             |ui| {
                 onion_settings(ui, onion, theme);
                 // userscript.js:543-557 (settingsChanged): zero counts or opacity disable it.
@@ -480,6 +496,18 @@ struct AddonButtonSpec {
     title: &'static str,
 }
 
+fn addon_group_rect(slot: Rect, rtl: bool) -> Rect {
+    let left = if rtl {
+        slot.left()
+    } else {
+        slot.right() - ADDON_GROUP_WIDTH
+    };
+    Rect::from_min_size(
+        pos2(left, slot.top()),
+        vec2(ADDON_GROUP_WIDTH, ADDON_GROUP_HEIGHT),
+    )
+}
+
 /// The addon groups are appended to `.sa-paintEditorZoomControls-wrapper`, a
 /// `flex-direction: row-reverse` row (`addons/api.js:378-390`), each with
 /// `margin: 0 0 0 $space` from `.button-group` (scratch-paint
@@ -501,16 +529,13 @@ fn addon_group(
     ui: &Ui,
     rect: Rect,
     theme: &Theme,
+    rtl: bool,
     buttons: [(AddonButtonSpec, bool); 2],
 ) -> [bool; 2] {
-    let widths = [ADDON_BUTTON_FIRST, ADDON_BUTTON_REST];
     let mut hit = [false; 2];
-    let mut x = rect.right() - (widths[0] + widths[1]);
-    for (index, (spec, enabled)) in buttons.into_iter().enumerate() {
-        let button =
-            Rect::from_min_size(pos2(x, rect.top()), vec2(widths[index], ADDON_GROUP_HEIGHT));
-        hit[index] = addon_button(ui, button, spec, enabled, theme, index);
-        x += widths[index];
+    let rects = group_buttons(rect, [ADDON_BUTTON_ICON; 2], rtl);
+    for (index, (button, (spec, enabled))) in rects.into_iter().zip(buttons).enumerate() {
+        hit[index] = addon_button(ui, button, spec, enabled, theme, index, rtl);
     }
     hit
 }
@@ -523,6 +548,7 @@ fn addon_button(
     enabled: bool,
     theme: &Theme,
     index: usize,
+    rtl: bool,
 ) -> bool {
     let id = ui
         .id()
@@ -533,22 +559,21 @@ fn addon_button(
         .on_hover_text(spec.title);
     // addons/paint-snap/userstyle.css:7-12 & addons/onion-skinning/style.css:15-20: an enabled
     // button is filled with `$looks-secondary` and its icon is forced to white.
-    if enabled {
-        ui.painter().rect_filled(rect, 0.0, theme.looks_secondary);
-    } else if response.hovered() || response.is_pointer_button_down_on() {
-        // scratch-paint components/button/button.css:5-10 (`.highlighted`, `:active`).
-        ui.painter().rect_filled(rect, 0.0, theme.looks_transparent);
-    }
-    // paint-editor.css:51-52 (border, radius 0), :58-60 (`border-left: none` on later buttons),
-    // :66-86 (4px on the outer corners).
-    button_border(ui, rect, theme, index, 2);
+    let fill = if enabled {
+        theme.looks_secondary
+    } else if response.is_pointer_button_down_on() {
+        theme.looks_transparent // scratch-paint components/button/button.css:8-10
+    } else {
+        Color32::TRANSPARENT
+    };
+    paint_group_button(ui, rect, theme, fill, index, 2, rtl);
     // paint-editor.css:53-56 (padding .35rem) and :104-106 (1.25rem icon). Only the first button
     // of a group has a left border to offset (`border-left: none` on later ones).
     paint_addon_icon(
         ui,
         Rect::from_min_size(
             pos2(
-                rect.left() + ADDON_BUTTON_PAD + if index == 0 { 1.0 } else { 0.0 },
+                button_content_left(rect, index, rtl),
                 rect.center().y - ADDON_BUTTON_ICON / 2.0,
             ),
             Vec2::splat(ADDON_BUTTON_ICON),
@@ -565,7 +590,15 @@ fn addon_button(
 /// only on the group's outer corners and no leading border on later buttons
 /// (scratch-paint components/paint-editor/paint-editor.css:51-86). Dropping the shared inner side
 /// leaves exactly one 1px divider between adjacent buttons instead of two.
-fn button_border(ui: &Ui, rect: Rect, theme: &Theme, index: usize, count: usize) {
+fn paint_group_button(
+    ui: &Ui,
+    rect: Rect,
+    theme: &Theme,
+    fill: Color32,
+    index: usize,
+    count: usize,
+    rtl: bool,
+) {
     let first = index == 0;
     let last = index + 1 == count;
     let radius = CornerRadius {
@@ -574,26 +607,38 @@ fn button_border(ui: &Ui, rect: Rect, theme: &Theme, index: usize, count: usize)
         ne: if last { ADDON_BUTTON_RADIUS } else { 0 },
         se: if last { ADDON_BUTTON_RADIUS } else { 0 },
     };
-    let painter = if first {
-        ui.painter().clone()
-    } else if rw_i18n::is_rtl() {
-        // [dir="rtl"] drops `border-right` instead (paint-editor.css:62-86).
-        ui.painter().with_clip_rect(Rect::from_min_max(
-            rect.min,
-            pos2(rect.right() - 1.0, rect.bottom()),
-        ))
-    } else {
-        ui.painter().with_clip_rect(Rect::from_min_max(
-            pos2(rect.left() + 1.0, rect.top()),
-            rect.max,
-        ))
-    };
-    painter.rect_stroke(
-        rect,
+    let rect = rect.round_to_pixels(ui.pixels_per_point());
+    ui.painter().rect_filled(rect, radius, fill);
+    // Move the omitted border outside the clip so the horizontal edges reach the divider.
+    let mut outline = rect;
+    if rtl && !last {
+        outline.max.x += BUTTON_BORDER;
+    } else if !rtl && !first {
+        outline.min.x -= BUTTON_BORDER;
+    }
+    ui.painter().with_clip_rect(rect).rect_stroke(
+        outline,
         radius,
-        Stroke::new(1.0, theme.paint_ui_pane_border),
+        Stroke::new(BUTTON_BORDER, theme.paint_ui_pane_border),
         StrokeKind::Inside,
     );
+}
+
+fn button_widths<const N: usize>(contents: [f32; N], rtl: bool) -> [f32; N] {
+    let mut widths = contents.map(|width| width + 2.0 * ADDON_BUTTON_PAD + BUTTON_BORDER);
+    widths[if rtl { N - 1 } else { 0 }] += BUTTON_BORDER;
+    widths
+}
+
+fn button_content_left(rect: Rect, index: usize, rtl: bool) -> f32 {
+    // In RTL every button has a left border (paint-editor.css:62-64).
+    rect.left()
+        + ADDON_BUTTON_PAD
+        + if rtl || index == 0 {
+            BUTTON_BORDER
+        } else {
+            0.0
+        }
 }
 
 /// Paint an addon icon through the filters its own CSS applies.
@@ -640,11 +685,7 @@ fn paint_addon_icon(
     // (`rw-paint/src/toolbar.rs`, `rw-gui/src/menu_bar/browser_icon.rs`). Without it the icons
     // fell through to `egui::Image`'s ⚠️ error glyph (paint-addon row, run 46314072810).
     egui::Image::from_bytes(
-        format!(
-            "bytes://addon-paint/{key}/{}/{}.svg",
-            svg.len(),
-            rect.left().to_bits()
-        ),
+        format!("bytes://addon-paint/{key}/{}.svg", svg.len()),
         replaced.into_bytes(),
     )
     .show_loading_spinner(false)
@@ -686,34 +727,44 @@ fn recolor_hex(source: &str, map: impl Fn(u8, u8, u8) -> [u8; 3]) -> String {
 /// box-shadow: 0 0 8px 1px rgba(0, 0, 0, 0.3); background: $ui-modal-background;
 /// color: $ui-text-primary; gap: 0.25em; display: flex; flex-direction: column`
 /// (scratch-gui addons/paint-snap/userstyle.css:28-48, addons/onion-skinning/style.css:29-56).
-fn popup_frame(theme: &Theme) -> egui::Frame {
-    egui::Frame::new()
+fn popup_frame(theme: &Theme, shadow: bool) -> egui::Frame {
+    let frame = egui::Frame::new()
         .inner_margin(POPUP_PAD as i8)
         .corner_radius(CornerRadius::same(POPUP_RADIUS))
         .fill(theme.ui_modal_background)
-        .stroke(Stroke::new(1.0, theme.paint_ui_pane_border))
-        .shadow(egui::Shadow {
+        .stroke(Stroke::new(POPUP_BORDER, theme.ui_black_transparent));
+    if shadow {
+        // Only paint-snap declares box-shadow (paint-snap/userstyle.css:35).
+        frame.shadow(egui::Shadow {
             offset: [0, 0],
             blur: POPUP_SHADOW_BLUR,
             spread: POPUP_SHADOW_SPREAD,
-            color: theme.shadow,
+            color: Color32::from_black_alpha((0.3_f32 * 255.0).round() as u8),
         })
+    } else {
+        frame
+    }
 }
 
-/// Show an addon's settings popover above its group.
-///
-/// The `.sa-…-settings-wrapper` overlays the settings button (`width/height: 1.95rem`,
-/// `left: 50%`, `display: grid; justify-items: center`, userstyle.css:19-26) and the page sits
-/// `bottom: calc(100% + 22px)` of it (userstyle.css:50): 22px above the row's top edge,
-/// horizontally centered on the settings button. The 14×7 tip polygon hangs below the box
-/// (userstyle.css:83-92).
+/// The absolute wrapper starts midway across the group and centers its contents
+/// (paint-snap/userstyle.css:19-26, onion-skinning/style.css:26-33).
+fn popup_anchor(group: Rect, rtl: bool) -> Rect {
+    let x = group.center().x + if rtl { -POPUP_WRAPPER } else { POPUP_WRAPPER } / 2.0;
+    Rect::from_center_size(
+        pos2(x, group.top() + POPUP_WRAPPER / 2.0),
+        Vec2::splat(POPUP_WRAPPER),
+    )
+}
+
+/// The popup's bottom edge is 22px above the wrapper's top
+/// (paint-snap/userstyle.css:49-54, onion-skinning/style.css:56-60).
 fn addon_popup(
     ui: &Ui,
     id: Id,
-    group: Rect,
-    rtl: bool,
+    anchor: Rect,
     open: bool,
     theme: &Theme,
+    shadow: bool,
     content: impl FnOnce(&mut Ui),
 ) {
     if !open {
@@ -727,18 +778,10 @@ fn addon_popup(
     // `CloseOnClickOutside` still closes it (that removes the entry, `open` turns false and this
     // stops re-arming it).
     egui::Popup::open_id(ui.ctx(), id);
-    let wrapper = 1.95 * rw_theme::REM; // 31.2px
-    let center_x = if rtl {
-        group.left() + ADDON_BUTTON_REST / 2.0
-    } else {
-        group.right() - ADDON_BUTTON_REST / 2.0
-    };
-    let anchor = Rect::from_center_size(
-        pos2(center_x, group.top() + wrapper / 2.0),
-        Vec2::splat(wrapper),
-    );
     let shown = egui::Popup::new(id, ui.ctx().clone(), anchor, ui.layer_id())
-        .frame(popup_frame(theme))
+        .align(RectAlign::TOP)
+        .align_alternatives(&[])
+        .frame(popup_frame(theme, shadow))
         .gap(POPUP_LIFT)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .show(|ui| {
@@ -751,15 +794,16 @@ fn addon_popup(
         let painter = ui
             .ctx()
             .layer_painter(egui::LayerId::new(egui::Order::Tooltip, id.with("tip")));
-        paint_popup_tip(&painter, shown.response.rect, anchor.center().x, theme);
+        paint_popup_tip(&painter, shown.response.rect, theme);
     }
 }
 
-/// The `0,0 7,7 14,0` polygon below the popover (`userstyle.css:83-92` / `style.css:64-73`):
-/// filled with `$ui-modal-background` and stroked with `$ui-black-transparent`.
-fn paint_popup_tip(painter: &egui::Painter, popup: Rect, center_x: f32, theme: &Theme) {
-    let top = popup.bottom() - 1.0;
-    let left = center_x - POPUP_TIP_W / 2.0;
+/// The `0,0 7,7 14,0` polygon from paint-snap/ui.js:46-54 and onion-skinning/userscript.js:753-761,
+/// centered below the box, filled with `$ui-modal-background` and stroked with
+/// `$ui-black-transparent` (userstyle.css:83-92, style.css:90-99).
+fn paint_popup_tip(painter: &egui::Painter, popup: Rect, theme: &Theme) {
+    let top = popup.bottom() - POPUP_BORDER;
+    let left = popup.center().x - POPUP_TIP_W / 2.0;
     painter.add(egui::Shape::convex_polygon(
         vec![
             pos2(left, top),
@@ -767,128 +811,156 @@ fn paint_popup_tip(painter: &egui::Painter, popup: Rect, center_x: f32, theme: &
             pos2(left + POPUP_TIP_W, top),
         ],
         theme.ui_modal_background,
-        Stroke::new(1.0, theme.paint_ui_pane_border),
+        Stroke::new(POPUP_BORDER, theme.ui_black_transparent),
     ));
 }
 
-/// One `.sa-…-settings-line`: `display: flex; justify-content: flex-end; align-items: baseline;
-/// gap: 0.25em` (paint-snap userstyle.css:56-60, onion style.css:59-64). The row is as tall as
-/// the control group it right-aligns, and the label shares the group's baseline.
+/// The first inline-flex button supplies the group's baseline. The inherited font's x-height
+/// positions a `vertical-align: middle` image (scratch-paint paint-editor.css:104-108).
+fn icon_middle(ui: &Ui) -> f32 {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(ink) = text::measure_ink("x", ADDON_STYLE) {
+        return ink.ink_ascent as f32 / 2.0;
+    }
+    let line = text::layout(ui.ctx(), "x", ADDON_STYLE, Overflow::Visible);
+    line.baseline - line.size.y / 2.0
+}
+
+#[derive(Clone, Copy)]
+struct ControlSize {
+    size: Vec2,
+    baseline: f32,
+}
+
+fn icon_control_size(ui: &Ui, width: f32, icon: f32, middle: f32) -> ControlSize {
+    let line = text::layout(ui.ctx(), "x", ADDON_STYLE, Overflow::Visible);
+    let ascent = line.baseline.max(icon / 2.0 + middle);
+    let descent = (line.size.y - line.baseline).max(icon / 2.0 - middle);
+    let inset = ADDON_BUTTON_PAD + BUTTON_BORDER;
+    ControlSize {
+        size: vec2(width, ascent + descent + 2.0 * inset),
+        baseline: inset + ascent,
+    }
+}
+
+/// The label and group share a baseline and sit at the end of the flex row
+/// (paint-snap/userstyle.css:56-60, onion-skinning/style.css:62-67).
 fn settings_line(
     ui: &mut Ui,
     label: &str,
     theme: &Theme,
     width: f32,
+    group: ControlSize,
+    gap: f32,
     control: impl FnOnce(&mut Ui, Rect),
 ) {
-    let style = TextStyle::gui(ADDON_FONT).line_height(ADDON_LINE);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, ADDON_GROUP_HEIGHT), Sense::hover());
-    // `align-items: baseline` gives the 16.5px label line box the same baseline as the 33.2px
-    // control group, so it hangs from the row top by its own line box (measured live: a 20.5px
-    // label box inside a 33.2px row).
-    text::paint_aligned(
+    let layout = text::layout(ui.ctx(), label, ADDON_STYLE, Overflow::Visible);
+    let baseline = group.baseline.max(layout.baseline);
+    let descent = (group.size.y - group.baseline).max(layout.size.y - layout.baseline);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, baseline + descent), Sense::hover());
+    let rtl = rw_i18n::is_rtl();
+    let group_x = if rtl {
+        rect.left()
+    } else {
+        rect.right() - group.size.x
+    };
+    let label_x = if rtl {
+        group_x + group.size.x + gap
+    } else {
+        group_x - gap - layout.size.x
+    };
+    layout.paint(
         ui.painter(),
-        pos2(rect.left(), rect.top() + ADDON_LINE / 2.0),
-        egui::Align2::LEFT_CENTER,
-        label,
-        style,
+        pos2(label_x, rect.top() + baseline - layout.baseline),
         theme.text_primary,
     );
     control(
         ui,
-        Rect::from_min_max(pos2(rect.right() - ADDON_GROUP_WIDTH, rect.top()), rect.max),
+        Rect::from_min_size(
+            pos2(group_x, rect.top() + baseline - group.baseline),
+            group.size,
+        ),
     );
 }
 
 /// `.sa-…-settings-section-title { font-size: 1.2em; font-weight: 500; align-self: flex-start;
 /// margin-left: 4px }` (paint-snap userstyle.css:109-114); 1.2 × 13.6px = 16.32px.
 fn section_title(ui: &mut Ui, title: &str, theme: &Theme, width: f32) {
-    let style = TextStyle::gui(POPUP_TITLE_FONT)
-        .weight(rw_theme::text::Weight::Medium)
-        .line_height(POPUP_TITLE_LINE);
-    let (rect, _) = ui.allocate_exact_size(vec2(width, POPUP_TITLE_LINE), Sense::hover());
-    text::paint_aligned(
-        ui.painter(),
-        pos2(rect.left() + POPUP_PAD, rect.top() + POPUP_TITLE_LINE / 2.0),
-        egui::Align2::LEFT_CENTER,
-        title,
-        style,
-        theme.text_primary,
-    );
+    let layout = text::layout(ui.ctx(), title, POPUP_TITLE_STYLE, Overflow::Visible);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, layout.size.y), Sense::hover());
+    let x = if rw_i18n::is_rtl() {
+        rect.right() - layout.size.x
+    } else {
+        rect.left() + POPUP_TITLE_MARGIN
+    };
+    layout.paint(ui.painter(), pos2(x, rect.top()), theme.text_primary);
 }
 
 /// `.sa-…-settings-separator { flex-grow: 1; border-bottom: 1px solid currentColor; margin: 4px;
 /// opacity: 0.25 }` (paint-snap userstyle.css:94-99).
 fn settings_separator(ui: &mut Ui, theme: &Theme, width: f32) {
-    let (rect, _) =
-        ui.allocate_exact_size(vec2(width, 2.0 * POPUP_SEP_MARGIN + 1.0), Sense::hover());
-    let y = rect.top() + POPUP_SEP_MARGIN + 0.5;
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(width, 2.0 * POPUP_SEP_MARGIN + POPUP_SEP_BORDER),
+        Sense::hover(),
+    );
+    let y = rect.top() + POPUP_SEP_MARGIN + POPUP_SEP_BORDER / 2.0;
     ui.painter().line_segment(
         [
             pos2(rect.left() + POPUP_SEP_MARGIN, y),
             pos2(rect.right() - POPUP_SEP_MARGIN, y),
         ],
-        Stroke::new(1.0, theme.text_primary.gamma_multiply(POPUP_SEP_ALPHA)),
+        Stroke::new(
+            POPUP_SEP_BORDER,
+            theme.text_primary.gamma_multiply(POPUP_SEP_ALPHA),
+        ),
     );
 }
 
-/// Lay out a `.button-group` of `count` icon buttons whose content is `icon` px wide. The 1px
-/// borders add one per side, except that later buttons drop their leading border
-/// (scratch-paint components/paint-editor/paint-editor.css:51-86).
-///
-/// Measured live in the Reference rows: a 1.25rem icon gives 33.1875px buttons, and the
-/// `data-shrink="true"` 1em icons (`userstyle.css:120-123`) give the 29.6875px pair that the
-/// `align-items: baseline` rows shrink to.
-fn small_group(ui: &Ui, rect: Rect, icon: f32, count: usize) -> (Rect, Vec<Rect>) {
-    let height = if icon >= ADDON_BUTTON_ICON {
-        ADDON_GROUP_HEIGHT
-    } else {
-        // padding + the button's own line box (`17.4875px` for 13.6px text) + border.
-        SHRUNK_BUTTON_HEIGHT
-    };
-    let widths: Vec<f32> = (0..count)
-        .map(|index| 2.0 * ADDON_BUTTON_PAD + icon + if index == 0 { 2.0 } else { 1.0 })
-        .collect();
-    let total: f32 = widths.iter().sum();
-    let top = rect.center().y - height / 2.0;
-    let mut x = rect.right() - total;
-    let mut buttons = Vec::with_capacity(count);
-    for width in widths {
-        buttons.push(Rect::from_min_size(pos2(x, top), vec2(width, height)));
+/// Split an inline flex group into adjacent border boxes (scratch-paint paint-editor.css:51-86).
+fn group_buttons<const N: usize>(rect: Rect, contents: [f32; N], rtl: bool) -> [Rect; N] {
+    let mut x = rect.left();
+    button_widths(contents, rtl).map(|width| {
+        let button = Rect::from_min_size(pos2(x, rect.top()), vec2(width, rect.height()));
         x += width;
-    }
-    (
-        Rect::from_min_size(pos2(rect.right() - total, top), vec2(total, height)),
-        buttons,
-    )
+        button
+    })
 }
 
 /// The `On` / `Off` pair of a `paint-snap` settings row (`addons/paint-snap/ui.js:102-133`).
 /// Returns `true` when either half was clicked.
-fn on_off_pair(ui: &Ui, rect: Rect, on: bool, theme: &Theme) -> bool {
+fn on_off_pair(ui: &Ui, rect: Rect, icon_y: f32, on: bool, theme: &Theme) -> bool {
     // `icon1.dataset.shrink = icon2.dataset.shrink = true` (ui.js:111) → `1em` icons.
-    let (_, buttons) = small_group(ui, rect, ADDON_FONT, 2);
+    let rtl = rw_i18n::is_rtl();
+    let buttons = group_buttons(rect, [TOGGLE_ICON; 2], rtl);
     let mut clicked = false;
     for (index, button) in buttons.into_iter().enumerate() {
-        let enabled = index == 1;
+        let enabled = (index == 1) != rtl;
         let title = if enabled {
             rw_i18n::addon_msg_or("paint-snap/on", "On")
         } else {
             rw_i18n::addon_msg_or("paint-snap/off", "Off")
         };
-        let id = ui.id().with(("addon-onoff", rect.left().to_bits(), index));
+        let id = ui.id().with(("addon-onoff", rect.top().to_bits(), index));
         let response = ui
             .interact(button, id, Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(title);
         let active = on == enabled;
-        if active {
-            ui.painter().rect_filled(button, 0.0, theme.looks_secondary);
-        }
-        button_border(ui, button, theme, index, 2);
+        let fill = if active {
+            theme.looks_secondary
+        } else {
+            Color32::TRANSPARENT
+        };
+        paint_group_button(ui, button, theme, fill, index, 2, rtl);
         paint_addon_icon(
             ui,
-            Rect::from_center_size(button.center(), Vec2::splat(ADDON_FONT)),
+            Rect::from_min_size(
+                pos2(
+                    button_content_left(button, index, rtl),
+                    rect.top() + icon_y - TOGGLE_ICON / 2.0,
+                ),
+                Vec2::splat(TOGGLE_ICON),
+            ),
             if enabled { ICON_ON } else { ICON_OFF },
             IconFilter::PaintGray,
             active,
@@ -909,14 +981,19 @@ fn number_input(
     max: f64,
     theme: &Theme,
 ) -> bool {
-    let (_, buttons) = small_group(ui, rect, ADDON_BUTTON_ICON, 3);
+    let rtl = rw_i18n::is_rtl();
+    let buttons = group_buttons(
+        rect,
+        [ADDON_BUTTON_ICON, NUMBER_BUTTON_CONTENT, ADDON_BUTTON_ICON],
+        rtl,
+    );
     let mut changed = false;
     for (index, button) in buttons.into_iter().enumerate() {
-        button_border(ui, button, theme, index, 3);
         if index == 1 {
+            paint_group_button(ui, button, theme, Color32::TRANSPARENT, index, 3, rtl);
             // The input covers the whole value button (`userstyle.css:62-75`): absolute, full
             // size, centered text, no border and no background.
-            let id = ui.id().with(("addon-number", rect.left().to_bits()));
+            let id = ui.id().with(("addon-number", rect.top().to_bits()));
             let mut draft = ui
                 .ctx()
                 .data(|data| data.get_temp::<String>(id))
@@ -924,14 +1001,9 @@ fn number_input(
                 .unwrap_or_else(|| format_number(*value));
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(button));
             let response = child.add(
-                rw_theme::TextInput::unframed(
-                    &mut draft,
-                    button,
-                    TextStyle::gui(ADDON_FONT).line_height(ADDON_LINE),
-                    theme.text_primary,
-                )
-                .centered(true)
-                .id(id),
+                rw_theme::TextInput::unframed(&mut draft, button, ADDON_STYLE, theme.text_primary)
+                    .centered(true)
+                    .id(id),
             );
             if response.has_focus() {
                 ui.ctx()
@@ -946,18 +1018,27 @@ fn number_input(
             }
             continue;
         }
-        let id = ui.id().with(("addon-step", rect.left().to_bits(), index));
+        let id = ui.id().with(("addon-step", rect.top().to_bits(), index));
         let response = ui
             .interact(button, id, Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
-        if response.hovered() {
-            ui.painter()
-                .rect_filled(button, 0.0, theme.looks_transparent);
-        }
+        let fill = if response.is_pointer_button_down_on() {
+            theme.looks_transparent // scratch-paint components/button/button.css:8-10
+        } else {
+            Color32::TRANSPARENT
+        };
+        paint_group_button(ui, button, theme, fill, index, 3, rtl);
+        let decrement = (index == 0) != rtl;
         paint_addon_icon(
             ui,
-            Rect::from_center_size(button.center(), Vec2::splat(ADDON_BUTTON_ICON)),
-            if index == 0 {
+            Rect::from_min_size(
+                pos2(
+                    button_content_left(button, index, rtl),
+                    button.center().y - ADDON_BUTTON_ICON / 2.0,
+                ),
+                Vec2::splat(ADDON_BUTTON_ICON),
+            ),
+            if decrement {
                 ICON_DECREMENT
             } else {
                 ICON_INCREMENT
@@ -967,7 +1048,7 @@ fn number_input(
             theme,
         );
         if response.clicked() {
-            *value = if index == 0 {
+            *value = if decrement {
                 (*value - 1.0).max(min)
             } else {
                 (*value + 1.0).min(max)
@@ -983,53 +1064,65 @@ fn number_input(
 fn text_pair(
     ui: &mut Ui,
     rect: Rect,
-    first: (&str, bool),
-    second: (&str, bool),
+    mut options: [&str; 2],
+    selected: usize,
+    baseline: f32,
     theme: &Theme,
 ) -> Option<usize> {
-    let style = TextStyle::gui(ADDON_FONT).line_height(ADDON_LINE);
-    let labels = [first.0, second.0];
-    let enabled = [first.1, second.1];
-    // `.35rem` padding + the 16.5px label line box + 1px borders (measured live: 29.6875px).
-    let height = 2.0 * ADDON_BUTTON_PAD + ADDON_LINE + 1.0;
-    let widths = [
-        text::measure(ui.ctx(), labels[0], style).x + 2.0 * ADDON_BUTTON_PAD + 2.0,
-        text::measure(ui.ctx(), labels[1], style).x + 2.0 * ADDON_BUTTON_PAD + 1.0,
-    ];
-    let total = widths[0] + widths[1];
-    let mut x = rect.right() - total;
+    let rtl = rw_i18n::is_rtl();
+    if rtl {
+        options.reverse();
+    }
+    let widths = options.map(|label| text::measure_width(ui.ctx(), label, ADDON_STYLE));
+    let buttons = group_buttons(rect, widths, rtl);
     let mut clicked = None;
-    for index in 0..2 {
-        let button = Rect::from_min_size(
-            pos2(x, rect.center().y - height / 2.0),
-            vec2(widths[index], height),
-        );
-        let id = ui.id().with(("addon-text", rect.left().to_bits(), index));
+    for (index, button) in buttons.into_iter().enumerate() {
+        let choice = if rtl { 1 - index } else { index };
+        let id = ui.id().with(("addon-text", rect.top().to_bits(), index));
         let response = ui
             .interact(button, id, Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
-        if enabled[index] {
-            ui.painter().rect_filled(button, 0.0, theme.looks_secondary);
-        }
-        button_border(ui, button, theme, index, 2);
-        text::paint_aligned(
+        let active = choice == selected;
+        let fill = if active {
+            theme.looks_secondary
+        } else {
+            Color32::TRANSPARENT
+        };
+        paint_group_button(ui, button, theme, fill, index, 2, rtl);
+        text::paint_baseline(
             ui.painter(),
-            button.center(),
-            egui::Align2::CENTER_CENTER,
-            labels[index],
-            style,
-            if enabled[index] {
-                Color32::WHITE
+            pos2(
+                button_content_left(button, index, rtl),
+                rect.top() + baseline,
+            ),
+            options[index],
+            ADDON_STYLE,
+            if active {
+                Color32::WHITE // onion-skinning/style.css:16-18
             } else {
                 theme.text_primary
             },
         );
         if response.clicked() {
-            clicked = Some(index);
+            clicked = Some(choice);
         }
-        x += widths[index];
     }
     clicked
+}
+
+fn text_control_size(ui: &Ui, options: [&str; 2]) -> ControlSize {
+    let [first, second] =
+        options.map(|label| text::layout(ui.ctx(), label, ADDON_STYLE, Overflow::Visible));
+    let inset = ADDON_BUTTON_PAD + BUTTON_BORDER;
+    ControlSize {
+        size: vec2(
+            button_widths([first.size.x, second.size.x], false)
+                .into_iter()
+                .sum(),
+            first.size.y.max(second.size.y) + 2.0 * inset,
+        ),
+        baseline: inset + first.baseline,
+    }
 }
 
 fn format_number(value: f64) -> String {
@@ -1043,239 +1136,185 @@ fn format_number(value: f64) -> String {
 /// `threshold` row, then `snapToSection` and `snapFromSection`
 /// (`scratch-gui/src/addons/addons/paint-snap/ui.js:220-281`).
 fn snap_settings(ui: &mut Ui, snap: &mut PaintSnapState, theme: &Theme) {
-    // The popover is as wide as its widest row: `min-width: 100%` of the 31.2px wrapper
-    // (userstyle.css:43-44), grown by the labels and the 31.2px control groups.
-    let rows = [
-        ("paint-snap/threshold", "Snapping distance"),
-        ("paint-snap/pageCenter", "Center of the page"),
-        ("paint-snap/pageAxes", "Page x and y axes"),
-        ("paint-snap/pageEdges", "Edges of the page"),
-        ("paint-snap/pageCorners", "Corners of the page"),
-        ("paint-snap/objectCenters", "Centers of objects"),
-        ("paint-snap/objectMidlines", "Midlines of objects"),
-        ("paint-snap/objectEdges", "Edges of objects"),
-        ("paint-snap/objectCorners", "Corners of objects"),
-        ("paint-snap/boxCenter", "Center of selection"),
-        ("paint-snap/boxCorners", "Corners of selection"),
-        ("paint-snap/boxEdgeMids", "Selection edge midpoints"),
+    use rw_i18n::addon_msg_or as msg;
+
+    let threshold_label = msg("paint-snap/threshold", "Snapping distance");
+    let to_title = msg("paint-snap/snapTo", "Snap to:");
+    let from_title = msg("paint-snap/snapFrom", "Snap from:");
+    let mut snap_to = [
+        (
+            msg("paint-snap/pageCenter", "Center of the page"),
+            &mut snap.page_center,
+        ),
+        (
+            msg("paint-snap/pageAxes", "Page x and y axes"),
+            &mut snap.page_axes,
+        ),
+        (
+            msg("paint-snap/pageEdges", "Edges of the page"),
+            &mut snap.page_edges,
+        ),
+        (
+            msg("paint-snap/pageCorners", "Corners of the page"),
+            &mut snap.page_corners,
+        ),
+        (
+            msg("paint-snap/objectCenters", "Centers of objects"),
+            &mut snap.object_centers,
+        ),
+        (
+            msg("paint-snap/objectMidlines", "Midlines of objects"),
+            &mut snap.object_midlines,
+        ),
+        (
+            msg("paint-snap/objectEdges", "Edges of objects"),
+            &mut snap.object_edges,
+        ),
+        (
+            msg("paint-snap/objectCorners", "Corners of objects"),
+            &mut snap.object_corners,
+        ),
     ];
-    let style = TextStyle::gui(ADDON_FONT).line_height(ADDON_LINE);
-    let widest = rows
+    let mut snap_from = [
+        (
+            msg("paint-snap/boxCenter", "Center of selection"),
+            &mut snap.box_center,
+        ),
+        (
+            msg("paint-snap/boxCorners", "Corners of selection"),
+            &mut snap.box_corners,
+        ),
+        (
+            msg("paint-snap/boxEdgeMids", "Selection edge midpoints"),
+            &mut snap.box_edge_mids,
+        ),
+    ];
+
+    // Each flex row contributes its own label, group margin, and control width
+    // (paint-snap/userstyle.css:43-60, scratch-paint button-group/button-group.css:3-9).
+    let label_width = |label: &str| text::measure_width(ui.ctx(), label, ADDON_STYLE);
+    let threshold_width = label_width(threshold_label) + ADDON_GROUP_GAP + NUMBER_GROUP_WIDTH;
+    let toggle_widths = snap_to
         .iter()
-        .map(|(id, default)| text::measure(ui.ctx(), rw_i18n::addon_msg_or(id, default), style).x)
-        .fold(0.0_f32, f32::max);
-    // The popover is as wide as its widest row (label + 0.25em gap + control group), with the
-    // 31.2px wrapper as the floor (`min-width: 100%`, userstyle.css:43-44).
-    let width = (widest + POPUP_GAP + ADDON_GROUP_WIDTH)
-        .max(3.0 * ADDON_BUTTON_FIRST - 2.0)
-        .max(1.95 * rw_theme::REM);
-    let mut threshold = snap.threshold;
+        .chain(&snap_from)
+        .map(|(label, _)| label_width(label) + ADDON_GROUP_GAP + TOGGLE_GROUP_WIDTH);
+    let titles = [to_title, from_title]
+        .map(|title| text::measure_width(ui.ctx(), title, POPUP_TITLE_STYLE) + POPUP_TITLE_MARGIN);
+    let width = toggle_widths
+        .chain(titles)
+        .fold(POPUP_WRAPPER.max(threshold_width), f32::max);
+
+    let middle = icon_middle(ui);
+    let number = icon_control_size(ui, NUMBER_GROUP_WIDTH, ADDON_BUTTON_ICON, middle);
+    let toggle = icon_control_size(ui, TOGGLE_GROUP_WIDTH, TOGGLE_ICON, middle);
     settings_line(
         ui,
-        rw_i18n::addon_msg_or("paint-snap/threshold", "Snapping distance"),
+        threshold_label,
         theme,
         width,
+        number,
+        ADDON_GROUP_GAP,
         |ui, rect| {
-            number_input(ui, rect, &mut threshold, 4.0, 100.0, theme);
+            number_input(ui, rect, &mut snap.threshold, 4.0, 100.0, theme);
         },
     );
-    snap.threshold = threshold;
-    settings_separator(ui, theme, width);
-    section_title(
-        ui,
-        rw_i18n::addon_msg_or("paint-snap/snapTo", "Snap to:"),
-        theme,
-        width,
-    );
-    for (flag, id, default) in [
-        (
-            &mut snap.page_center,
-            "paint-snap/pageCenter",
-            "Center of the page",
-        ),
-        (
-            &mut snap.page_axes,
-            "paint-snap/pageAxes",
-            "Page x and y axes",
-        ),
-        (
-            &mut snap.page_edges,
-            "paint-snap/pageEdges",
-            "Edges of the page",
-        ),
-        (
-            &mut snap.page_corners,
-            "paint-snap/pageCorners",
-            "Corners of the page",
-        ),
-        (
-            &mut snap.object_centers,
-            "paint-snap/objectCenters",
-            "Centers of objects",
-        ),
-        (
-            &mut snap.object_midlines,
-            "paint-snap/objectMidlines",
-            "Midlines of objects",
-        ),
-        (
-            &mut snap.object_edges,
-            "paint-snap/objectEdges",
-            "Edges of objects",
-        ),
-        (
-            &mut snap.object_corners,
-            "paint-snap/objectCorners",
-            "Corners of objects",
-        ),
+    for (title, rows) in [
+        (to_title, snap_to.as_mut_slice()),
+        (from_title, snap_from.as_mut_slice()),
     ] {
-        settings_line(
-            ui,
-            rw_i18n::addon_msg_or(id, default),
-            theme,
-            width,
-            |ui, rect| {
-                if on_off_pair(ui, rect, *flag, theme) {
-                    *flag = !*flag;
-                }
-            },
-        );
-    }
-    settings_separator(ui, theme, width);
-    section_title(
-        ui,
-        rw_i18n::addon_msg_or("paint-snap/snapFrom", "Snap from:"),
-        theme,
-        width,
-    );
-    for (flag, id, default) in [
-        (
-            &mut snap.box_center,
-            "paint-snap/boxCenter",
-            "Center of selection",
-        ),
-        (
-            &mut snap.box_corners,
-            "paint-snap/boxCorners",
-            "Corners of selection",
-        ),
-        (
-            &mut snap.box_edge_mids,
-            "paint-snap/boxEdgeMids",
-            "Selection edge midpoints",
-        ),
-    ] {
-        settings_line(
-            ui,
-            rw_i18n::addon_msg_or(id, default),
-            theme,
-            width,
-            |ui, rect| {
-                if on_off_pair(ui, rect, *flag, theme) {
-                    *flag = !*flag;
-                }
-            },
-        );
+        settings_separator(ui, theme, width);
+        section_title(ui, title, theme, width);
+        for (label, flag) in rows {
+            settings_line(
+                ui,
+                label,
+                theme,
+                width,
+                toggle,
+                ADDON_GROUP_GAP,
+                |ui, rect| {
+                    if on_off_pair(ui, rect, toggle.baseline - middle, **flag, theme) {
+                        **flag = !**flag;
+                    }
+                },
+            );
+        }
     }
 }
 
 /// `addons/onion-skinning/userscript.js:617-750`: four number rows, then Mode and Layering.
 fn onion_settings(ui: &mut Ui, onion: &mut OnionSettings, theme: &Theme) {
+    use rw_i18n::addon_msg_or as msg;
+
     let mut values = [
         onion.previous as f64,
         onion.next as f64,
         f64::from(onion.opacity),
         f64::from(onion.step),
     ];
-    let style = TextStyle::gui(ADDON_FONT).line_height(ADDON_LINE);
-    let widest = [
-        rw_i18n::addon_msg_or("onion-skinning/previous", "Previous costumes"),
-        rw_i18n::addon_msg_or("onion-skinning/next", "Next costumes"),
-        rw_i18n::addon_msg_or("onion-skinning/opacity", "Opacity (%)"),
-        rw_i18n::addon_msg_or("onion-skinning/opacityStep", "Opacity step (%)"),
-        rw_i18n::addon_msg_or("onion-skinning/mode", "Mode"),
-        rw_i18n::addon_msg_or("onion-skinning/layering", "Layering"),
+    let numbers = [
+        msg("onion-skinning/previous", "Previous costumes"),
+        msg("onion-skinning/next", "Next costumes"),
+        msg("onion-skinning/opacity", "Opacity (%)"),
+        msg("onion-skinning/opacityStep", "Opacity step (%)"),
+    ];
+    let choices = [
+        (
+            msg("onion-skinning/mode", "Mode"),
+            [
+                msg("onion-skinning/merge", "Merge"),
+                msg("onion-skinning/tint", "Tint"),
+            ],
+            &mut onion.tint,
+        ),
+        (
+            msg("onion-skinning/layering", "Layering"),
+            [
+                msg("onion-skinning/front", "Front"),
+                msg("onion-skinning/behind", "Behind"),
+            ],
+            &mut onion.behind,
+        ),
     ]
-    .iter()
-    .map(|label| text::measure(ui.ctx(), label, style).x)
-    .fold(0.0_f32, f32::max);
-    // `min-width: 100%` of the 31.2px wrapper plus the widest label and its control group
-    // (style.css:43-46). The number input is 3 buttons wide, the text pairs narrower.
-    let width = (widest + POPUP_GAP + ADDON_GROUP_WIDTH)
-        .max(3.0 * ADDON_BUTTON_FIRST - 2.0)
-        .max(1.95 * rw_theme::REM);
-    for (label, index) in [
-        (
-            rw_i18n::addon_msg_or("onion-skinning/previous", "Previous costumes"),
-            0,
-        ),
-        (
-            rw_i18n::addon_msg_or("onion-skinning/next", "Next costumes"),
-            1,
-        ),
-        (
-            rw_i18n::addon_msg_or("onion-skinning/opacity", "Opacity (%)"),
-            2,
-        ),
-        (
-            rw_i18n::addon_msg_or("onion-skinning/opacityStep", "Opacity step (%)"),
-            3,
-        ),
-    ] {
-        settings_line(ui, label, theme, width, |ui, rect| {
-            number_input(ui, rect, &mut values[index], 0.0, 100.0, theme);
+    .map(|(label, options, second)| (label, options, second, text_control_size(ui, options)));
+    let gap = ADDON_GROUP_GAP + POPUP_GAP; // onion-skinning/style.css:62-67
+    let row_width = |label: &str, control_width: f32| {
+        text::measure_width(ui.ctx(), label, ADDON_STYLE) + gap + control_width
+    };
+    let width = numbers
+        .iter()
+        .map(|label| row_width(label, NUMBER_GROUP_WIDTH))
+        .chain(
+            choices
+                .iter()
+                .map(|(label, _, _, control)| row_width(label, control.size.x)),
+        )
+        .fold(POPUP_WRAPPER, f32::max);
+
+    let number = icon_control_size(ui, NUMBER_GROUP_WIDTH, ADDON_BUTTON_ICON, icon_middle(ui));
+    for (label, value) in numbers.into_iter().zip(&mut values) {
+        settings_line(ui, label, theme, width, number, gap, |ui, rect| {
+            number_input(ui, rect, value, 0.0, 100.0, theme);
         });
     }
     onion.previous = values[0].round().max(0.0) as usize;
     onion.next = values[1].round().max(0.0) as usize;
     onion.opacity = values[2].clamp(0.0, 100.0) as f32;
     onion.step = values[3].clamp(0.0, 100.0) as f32;
-    settings_line(
-        ui,
-        rw_i18n::addon_msg_or("onion-skinning/mode", "Mode"),
-        theme,
-        width,
-        |ui, rect| {
+    for (label, options, second, size) in choices {
+        settings_line(ui, label, theme, width, size, gap, |ui, rect| {
             if let Some(choice) = text_pair(
                 ui,
                 rect,
-                (
-                    rw_i18n::addon_msg_or("onion-skinning/merge", "Merge"),
-                    !onion.tint,
-                ),
-                (
-                    rw_i18n::addon_msg_or("onion-skinning/tint", "Tint"),
-                    onion.tint,
-                ),
+                options,
+                usize::from(*second),
+                size.baseline,
                 theme,
             ) {
-                onion.tint = choice == 1;
+                *second = choice == 1;
             }
-        },
-    );
-    settings_line(
-        ui,
-        rw_i18n::addon_msg_or("onion-skinning/layering", "Layering"),
-        theme,
-        width,
-        |ui, rect| {
-            if let Some(choice) = text_pair(
-                ui,
-                rect,
-                (
-                    rw_i18n::addon_msg_or("onion-skinning/front", "Front"),
-                    !onion.behind,
-                ),
-                (
-                    rw_i18n::addon_msg_or("onion-skinning/behind", "Behind"),
-                    onion.behind,
-                ),
-                theme,
-            ) {
-                onion.behind = choice == 1;
-            }
-        },
-    );
+        });
+    }
 }
 
 /// Compute `paint-snap` movement adjustment & visual guides for dragging `moving` (`[x0,y0,x1,y1]`).

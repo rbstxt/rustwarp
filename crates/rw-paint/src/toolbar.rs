@@ -1375,7 +1375,13 @@ fn canvas_controls(
     } else {
         rect.right() - zoom_w
     };
-    let y = rect.top() + (CANVAS_CONTROLS_HEIGHT - SMALL_BUTTON - 1.0) / 2.0;
+    // scratch-gui addons/api.js:378-395 wraps the zoom controls and addon groups in a
+    // row-reverse flex box of height calc(1.95rem + 2px), flush with the canvas controls' top.
+    let y = if addon_reserve_w > 0.0 {
+        rect.top()
+    } else {
+        rect.top() + (CANVAS_CONTROLS_HEIGHT - SMALL_BUTTON - 1.0) / 2.0
+    };
     if let Some(index) = group(ui, pos2(zoom_x, y), &buttons, theme, false) {
         canvas::zoom(editor, index as i8 - 1);
     }
