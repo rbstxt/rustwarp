@@ -167,6 +167,38 @@ node tools/verify/extras/verify_user_regressions.mjs \
 
 In CI: workflow `Verify`, job `Verify Extras (vreg)` (`.github/workflows/verify.yml`).
 
+## hide-flyout animation parity (`hf`)
+
+`tools/verify/extras/verify_hide_flyout.mjs` (workflow job `Verify Extras (hf)`) enables the
+addon in both Reference TurboWarp and RustWarp under the canonical environment
+(1280×720 CSS px, DPR 1, light theme, red accent, en), hovers the category rail, leaves to the
+workspace, and samples `.blocklyFlyout`'s live x offset every animation frame for the whole
+transition. It compares the normalised progress curve (`0` = the closed
+`margin-left: calc(0px - var(--sa-flyout-width) - 10px)` at hide-flyout/style.css:38-41, `1` = the
+open margin) against the reference with linear interpolation at shared times
+(`CURVE_VALUE_TOLERANCE = 0.09`, `END_STATE_TOLERANCE_PX = 2`) and asserts the end states match.
+
+| Check | What it asserts |
+| --- | --- |
+| `hf_speed_none` | Instant (`0s`, userscript.js:19): first frame already at the open/closed margin |
+| `hf_speed_short` | 0.2s `margin` transition, CSS `ease` curve (userscript.js:20, style.css:33-36) |
+| `hf_speed_default` | 0.3s curve (userscript.js:23 — the addon default) |
+| `hf_speed_long` | 0.5s curve (userscript.js:22) |
+| `hf_modes` | "Palette area hover": same curve and the 32×32 lock (style.css:63-68) is present |
+| `hf_lock_load` | "Open by default": both editors start locked and ignore `mouseleave` (userscript.js:49-61, 83) |
+
+RustWarp paints the palette into its own canvas, so `rw-blocks` mirrors the live `.blocklyFlyout`
+rect onto `window.__rwBlocksDebug` when the page defines it
+(`crates/rw-blocks/src/addon_hooks.rs::publish_debug_flyout`). The reference side reads the real
+`.blocklyFlyout` element.
+
+```sh
+node tools/verify/extras/verify_hide_flyout.mjs \
+  --build=web/dist \
+  --ref-build=tools/pixeldiff/out/scratch-gui/build \
+  --out=tools/verify/out/extras/hf.json [--check=hf_speed_default]
+```
+
 ## Past fixes and where they are checked
 
 | Fix commit | Bug | Check |
