@@ -277,6 +277,11 @@ impl Editor {
                 // and its scrollbar. If neither applies the `onmouseleave` above already closed it.
                 self.flyout_category_toggle = lock_load && toggle == FlyoutToggle::Category;
                 self.flyout_lock = Some(lock_load && toggle.hover_mode());
+                // `enabledLate` setup: with "category click" and no "open by default", the addon
+                // deselects the toolbox's current item (userscript.js:141-143).
+                if toggle == FlyoutToggle::Category && !lock_load {
+                    self.flyout_category_selected = false;
+                }
                 self.set_flyout_open(now, lock_load, 0.0);
             } else if toggle == FlyoutToggle::Category {
                 // Switching *to* "category click": keep the palette when it is locked, otherwise

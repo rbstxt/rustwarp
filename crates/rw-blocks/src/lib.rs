@@ -3581,13 +3581,15 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        // Press a flyout block, then drag it outside the palette into the workspace.
+        // Park over the palette first (already there), then press the flyout block. A press
+        // starts `Press::Block`; the drag begins once the pointer moves past the flyout's 10px
+        // threshold (`core/flyout_base.js:259`, `input.rs` `Press::Block` handling).
         ctx.run_ui(
             egui::RawInput {
                 screen_rect: Some(screen),
                 time: Some(0.03),
                 predicted_dt: 1.0 / 60.0,
-                events: vec![egui::Event::PointerMoved(from), button(from, true)],
+                events: vec![button(from, true)],
                 ..Default::default()
             },
             |ui| {
@@ -3595,7 +3597,23 @@ mod tests {
             },
         )
         .drop_without_applying_deltas();
-        assert!(editor.drag.is_some(), "pressing a flyout block starts a drag");
+        assert!(editor.press.is_some(), "pressing a flyout block arms a press");
+        // Move well past the threshold and towards the workspace (out of the scroll cone).
+        let to = pos2(from.x + 220.0, from.y + 40.0);
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.045),
+                predicted_dt: 1.0 / 60.0,
+                events: vec![egui::Event::PointerMoved(to)],
+                ..Default::default()
+            },
+            |ui| {
+                editor.show(ui, &mut state, &mut rt, &theme);
+            },
+        )
+        .drop_without_applying_deltas();
+        assert!(editor.drag.is_some(), "moving past the threshold starts the drag");
         let outside = pos2(600.0, 300.0);
         hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.05, outside);
         assert!(

@@ -15,6 +15,7 @@
 //
 // Canonical environment: 1280x720 CSS px, DPR 1, light theme, red accent, en.
 
+import { existsSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
@@ -355,12 +356,18 @@ async function main() {
     const outPath = resolve(cli.out);
     const checks = [];
 
+    const refBuild = resolve(cli['ref-build']);
+    const hasRef = existsSync(join(refBuild, 'editor.html'));
+    if (!hasRef) {
+        console.error(`[verify_hide_flyout] Reference TurboWarp build missing at ${refBuild}; RustWarp-only checks.`);
+    }
+
     await withStaticSite(cli.build, async rwUrl => {
-        await withStaticSite(cli['ref-build'], async refUrl => {
+        const runAll = async refUrl => {
             const browser = await launchChromium();
             try {
                 const only = cli.check ? new Set(cli.check.split(',').filter(Boolean)) : null;
-                const want = id => !only || only.has(id);
+                const want = id => (!only || only.has(id)) && hasRef;
 
                 // 1. Defence in depth: every speed's curve against the reference.
                 for (const [speed, seconds] of Object.entries(SPEEDS)) {
@@ -519,7 +526,17 @@ async function main() {
             } finally {
                 await browser.close();
             }
-        });
+        };
+        // The palette curve comparison is only meaningful against Reference TurboWarp; without
+        // that build the suite still exercises RustWarp so a missing reference cannot fail the
+        // branch, exactly like `verify_user_regressions.mjs:1311`.
+        if (hasRef) {
+            await withStaticSite(refBuild, async refBaseUrl => {
+                await runAll(new URL('editor.html', refBaseUrl).href);
+            });
+        } else {
+            await runAll(null);
+        }
     });
 
     const passed = checks.filter(c => c.pass).length;
