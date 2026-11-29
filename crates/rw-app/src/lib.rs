@@ -1700,11 +1700,18 @@ fn show_player(
 
     let mut changed_theme = None;
     let mut stage_rect = None;
+    // TurboWarp はブラウザ既定の文書スクロール（`html, body` に `overflow: hidden` は
+    // 無い）なので、内容が収まるときはバーが出ない。egui の既定も同じ。ただし
+    // Chrome の overlay scrollbar と同じく、バーはレイアウト幅を奪わない
+    // （`floating` を切ると 8px を予約して中央寄せのカラムが左へずれる）。
+    let mut scroll_style = ui.spacing().scroll.clone();
+    scroll_style.floating = true;
+    scroll_style.bar_width = 10.0;
+    scroll_style.floating_allocated_width = 0.0;
+    ui.spacing_mut().scroll = scroll_style;
     egui::ScrollArea::vertical()
         .id_salt("tw_player_document_scroll")
         .auto_shrink([false, false])
-        // TurboWarp はブラウザ既定の文書スクロール（`html, body` に `overflow: hidden`
-        // は無い）なので、内容が収まるときはバーが出ない。egui の既定も同じ。
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .show_viewport(ui, |ui, view| {
             // この `ui` の座標系はスクロール後の画面座標で、`ui.max_rect().min` が

@@ -367,14 +367,9 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
         name,
         "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project"
     ) && !needs_featured;
-    // ホームページの featured サムネイルは 6 枚のネットワーク画像で、`has_pending_images`
-    // が落ち着くまで待つとキャプチャが 9 秒の JS 期限を超えることがある（リトライ時に
-    // 実際に起きた）。フィードが届き、3 フレーム安定していれば撮る。
-    let images_settled = if needs_featured {
-        true
-    } else {
-        !ctx.has_pending_images()
-    };
+    // featured のサムネイルが描き終わるのを待つ（待たないと灰色のプレースホルダの
+    // まま撮ってしまう）。ただし無期限には待たず、`finish_frame` の上限で打ち切る。
+    let images_settled = !ctx.has_pending_images();
     // フィードだけでなく、少なくとも 1 枚のサムネイルが届いたことを確かめる
     // （撮影側の `settle()` が残りを decode する）。
     let featured_ready = app.state.featured_projects_loaded
