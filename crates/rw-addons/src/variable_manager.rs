@@ -636,11 +636,11 @@ impl Addons {
             let (name_rect, value_rect) = if rtl {
                 (
                     Rect::from_min_max(pos2(divider, row.top()), row.max),
-                    Rect::from_min_max(row.min, pos2(divider, row.max)),
+                    Rect::from_min_max(row.min, pos2(divider, row.bottom())),
                 )
             } else {
                 (
-                    Rect::from_min_max(row.min, pos2(divider, row.max)),
+                    Rect::from_min_max(row.min, pos2(divider, row.bottom())),
                     Rect::from_min_max(pos2(divider, row.top()), row.max),
                 )
             };
@@ -710,7 +710,7 @@ impl Addons {
             Some(EditingCell::Name { key: k, .. }) if k == key
         );
         if editing {
-            let mut commit: Option<String> = None;
+            let mut commit: Option<(String, String, String)> = None;
             let mut cancel = false;
             if let Some(EditingCell::Name {
                 target_id,
@@ -727,10 +727,10 @@ impl Addons {
                         .frame(egui::Frame::NONE)
                         .font(row_style.egui_id())
                         .text_color(text_color)
-                        .horizontal_align(if rtl {
-                            egui::Align::Max
+                        .align(if rtl {
+                            egui::Align2::RIGHT_CENTER
                         } else {
-                            egui::Align::Min
+                            egui::Align2::LEFT_CENTER
                         }),
                 );
                 if *focus {
@@ -878,10 +878,16 @@ impl Addons {
                         .frame(egui::Frame::NONE)
                         .font(row_style.egui_id())
                         .text_color(text_color)
-                        .horizontal_align(if rtl {
-                            egui::Align::Max
+                        .align(if *is_list {
+                            if rtl {
+                                egui::Align2::RIGHT_TOP
+                            } else {
+                                egui::Align2::LEFT_TOP
+                            }
+                        } else if rtl {
+                            egui::Align2::RIGHT_CENTER
                         } else {
-                            egui::Align::Min
+                            egui::Align2::LEFT_CENTER
                         }),
                 );
                 if *focus {
