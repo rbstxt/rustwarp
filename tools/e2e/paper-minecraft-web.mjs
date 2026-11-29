@@ -50,8 +50,10 @@ const REFERENCE_URL = process.env.PAPER_MINECRAFT_REFERENCE_URL ?? '';
 // button positions match the TurboWarp layout the pixel tests use.
 const VIEWPORT = {width: 1280, height: 720};
 
-// A walk step moves Steve by `_ticks * 0.15` units; a few observed steps is already a real,
-// key-driven displacement, so the bar is deliberately low (terrain can block most of the window).
+// `CheckKeys` turns a held direction key into `_sx = 0.15 * step` and `SteveTick` applies it as
+// `lx += _ticks * _sx`, so one observed step of travel is already real, key-driven displacement.
+// Terrain can still block the sprite (it then snaps `lx` back to the tile edge and stamps
+// `onWall`), which the walk check accepts as the project's own evidence instead.
 const MIN_WALK_SPAN = 0.15;
 
 // Hosted runners have no GPU; scratch-render needs SwiftShader there (same flags as ci.yml).
@@ -520,17 +522,6 @@ function installFrameTools() {
             vars,
         };
     };
-    /** Polls `fn` every `interval` ms for `ms`, returning the series (in-page, no IPC jitter). */
-    pm.watch = async (fn, ms = 2000, interval = 100) => {
-        const series = [];
-        const deadline = performance.now() + ms;
-        while (performance.now() < deadline) {
-            series.push(fn());
-            await new Promise(resolve => setTimeout(resolve, interval));
-        }
-        series.push(fn());
-        return series;
-    };
     /**
      * Presses/releases a key through the VM's own keyboard device — the same path
      * `web/stage.js` uses in its keydown/keyup listeners (`vm.postIOData('keyboard', ...)`),
@@ -557,15 +548,6 @@ function installFrameTools() {
         });
         return true;
     };
-    /** Repeats `pm.key` so scripts that sample `key pressed?` on a tick observe the hold. */
-    pm.keyHold = async (key, ms, interval = 50) => {
-        pm.key(key, true);
-        const deadline = performance.now() + ms;
-        while (performance.now() < deadline) {
-            await new Promise(resolve => setTimeout(resolve, interval));
-        }
-        pm.key(key, false);
-    };
     /** VM keyboard device introspection — proves a synthesized key reached the VM. */
     pm.keys = () => {
         const keyboard = window.vm?.runtime?.ioDevices?.keyboard;
@@ -574,51 +556,73 @@ function installFrameTools() {
             last: keyboard?.lastKeyPressed ?? '',
         };
     };
-    /** Steve's input/physics variables for one sample. */
-    pm.steveProbe = () => {
-        const steve = pm.sprite('Steve');
-        const vars = steve?.vars ?? {};
-        return {
-            lx: vars.lx,
-            ly: vars.ly,
-            sx: vars._sx,
-            knock: vars._KnockBack,
-            keyDelay: vars.KeyDelay,
-            fly: vars.IsFlyMode,
-            jumpHeld: vars.jumpHeld,
-            tile: vars.t_s,
-            stuck: vars.stuck_s,
-            mode: pm.globals(['_Mode'])._Mode,
-            keys: pm.keys(),
-        };
-    };
     /**
-     * Samples `probe` at the end of every runtime step for `ms`.
+     * Samples `probe` at the end of every runtime step until `predicate` holds or `timeout` ms pass.
      *
      * Paper Minecraft keeps its per-tick movement in scratch-local variables that only hold their
      * value *inside* a step (`Processor`'s `gameTick` and `Steve`'s `CheckKeys` rewrite them every
      * tick). Polling them from a timer therefore races the runtime and reads zero. Hooking
-     * `AFTER_EXECUTE` samples exactly once per step, which is deterministic.
+     * `AFTER_EXECUTE` samples exactly once per step, which is deterministic — and stopping on the
+     * observed state instead of after a fixed duration is what makes an input step repeatable.
      */
-    pm.traceSteps = async (probe, ms) => {
+    pm.traceUntil = async (probe, predicate, timeout = 6000, maxSteps = 4000) => {
         const runtime = window.vm?.runtime;
-        if (!runtime) return [];
+        if (!runtime) return {samples: [], ok: false, elapsed: 0};
         const samples = [];
+        let ok = false;
+        const started = performance.now();
         const onStep = () => {
+            if (ok || samples.length >= maxSteps) return;
             try {
                 samples.push(probe());
+                if (predicate(samples[samples.length - 1], samples)) ok = true;
             } catch {
                 // A probe touching a disposed target must not kill the listener.
             }
         };
         runtime.on('AFTER_EXECUTE', onStep);
-        await new Promise(resolve => setTimeout(resolve, ms));
+        const deadline = started + timeout;
+        while (!ok && performance.now() < deadline && samples.length < maxSteps) {
+            await new Promise(resolve => setTimeout(resolve, 20));
+        }
         try {
             (runtime.removeListener ?? runtime.off).call(runtime, 'AFTER_EXECUTE', onStep);
         } catch {
             // EventEmitter variants without removeListener: the listener dies with the page anyway.
         }
-        return samples;
+        return {samples, ok, elapsed: Math.round(performance.now() - started)};
+    };
+    /**
+     * Steve's input/ground state in the project's own terms, one sample per runtime step.
+     *
+     * `CheckKeys` writes `_sx`/`_sy` from `key pressed?` and `SteveTick` writes `lx`/`ly`. The
+     * three stamps are the project's own timers, compared against its own `timer`:
+     *   - `onFloor` is `timer + 0.2` while `isBlock_s > 9` (standing on solid ground) and the jump
+     *     block requires `onFloor > timer`;
+     *   - `onWall` is `timer + 0.2` right after `isBlock_s > 8 and stuck_s < 9` snapped `lx` back
+     *     to the tile edge, i.e. Steve was pushed against a wall sideways;
+     *   - `doJump` is `timer + 0.2` when a jump was requested.
+     */
+    pm.steve = () => {
+        const vars = pm.sprite('Steve')?.vars ?? {};
+        const timer = Number(window.vm?.runtime?.ioDevices?.clock?.projectTimer?.() ?? NaN);
+        const stamp = name => Number(vars[name]);
+        return {
+            lx: Number(vars.lx),
+            ly: Number(vars.ly),
+            sx: Number(vars._sx),
+            sy: Number(vars._sy),
+            timer,
+            onFloor: stamp('onFloor'),
+            onWall: stamp('onWall'),
+            doJump: stamp('doJump'),
+            jumpHeld: vars.jumpHeld,
+            water: String(vars.inWater ?? ''),
+            fly: Number(vars.IsFlyMode),
+            grounded: stamp('onFloor') > timer,
+            wall: stamp('onWall') > timer,
+            keys: pm.keys().pressed.join('+'),
+        };
     };
     /** Majority direction of a per-step numeric trace — robust to a single respawn or wall snap. */
     pm.direction = (values, epsilon = 0.01) => {
@@ -1166,20 +1170,29 @@ async function main() {
         // Clicking "New Game" broadcasts "world options": `Stage Sprite` switches to `Splash-2b` and
         // `Menu1` shows its `World-Options` costume with a `Done` button clone. That transition is the
         // real proof the click reached the project (the backdrop stays `backdrop1` throughout).
-        const worldOptions = await page
-            .waitForFunction(() => {
-                const runtime = window.vm?.runtime;
-                if (!runtime) return false;
-                const menu = runtime.targets.find(t => t.getName?.() === 'Menu1' && t.isOriginal !== false);
-                const costume = menu?.getCostumes?.()[menu.currentCostume]?.name ?? '';
-                const hasDone = runtime.targets.some(t => {
-                    if (!t.visible) return false;
-                    return (t.getCostumes?.() ?? [])[t.currentCostume]?.name === 'Done';
-                });
-                return costume === 'World-Options' || hasDone;
-            }, undefined, {timeout: 60_000})
-            .then(() => true)
-            .catch(() => false);
+        const worldOptionsShown = () => page.evaluate(() => {
+            const runtime = window.vm?.runtime;
+            if (!runtime) return false;
+            const menu = runtime.targets.find(t => t.getName?.() === 'Menu1' && t.isOriginal !== false);
+            const costume = menu?.getCostumes?.()[menu.currentCostume]?.name ?? '';
+            const hasDone = runtime.targets.some(t => {
+                if (!t.visible) return false;
+                return (t.getCostumes?.() ?? [])[t.currentCostume]?.name === 'Done';
+            });
+            return costume === 'World-Options' || hasDone;
+        });
+        let worldOptions = false;
+        for (let attempt = 1; attempt <= 3 && !worldOptions; attempt++) {
+            if (attempt > 1) {
+                notes.push(`"New Game" click attempt ${attempt - 1} did not open the world options screen; retrying`);
+                await clickScratch(page, rect, newGameButton?.x ?? -114, newGameButton?.y ?? 25);
+            }
+            const deadline = Date.now() + 5000;
+            while (Date.now() < deadline && !worldOptions) {
+                worldOptions = await worldOptionsShown();
+                if (!worldOptions) await sleep(250);
+            }
+        }
         const afterNewGame = await page.evaluate(() => ({
             state: window.__pm.vmState(),
             menu: window.__pm.sprite('Menu1'),
@@ -1248,103 +1261,187 @@ async function main() {
         // synthesized keys below then go through `vm.postIOData`, the same device `web/stage.js` uses.
         await page.locator('#rustwarp-canvas').click({position: {x: 5, y: VIEWPORT.height - 5}}).catch(() => {});
 
-        // Movement is measured per runtime step (see `pm.traceSteps`): the game's `CheckKeys`
-        // writes Steve's `_sx` from `key pressed?` and `SteveTick` consumes it in the same tick, so a
-        // timer-based sample races the runtime and reads 0. Direction is decided by which way most
-        // steps moved, which survives wall snapping and a single respawn jump.
-        // Measurement helper: hold a key and trace per step. If the player is respawned or wedged
-        // against terrain on the first attempt, try once more — the assertion itself stays strict.
-        const measureWalk = async (key, expect, ms = 2800, attempts = 3) => {
+        /**
+         * Waits until the project itself says Steve may jump: `SteveTick` stamps
+         * `onFloor = timer + 0.2` while he stands on `isBlock_s > 9`, and the jump block fires only
+         * `if (doJump > timer) and (onFloor > timer)`. A hold that starts while he is still falling
+         * (spawned mid-air, just walked off a ledge) is swallowed, so the wait is part of the input.
+         */
+        const awaitGrounded = async (label, timeout = 15_000) => {
+            const state = await page.evaluate(async ms => {
+                const deadline = performance.now() + ms;
+                let last = window.__pm.steve();
+                while (!last.grounded && performance.now() < deadline) {
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                    last = window.__pm.steve();
+                }
+                return last;
+            }, timeout);
+            if (!state.grounded) notes.push(`${label}: no fresh onFloor stamp, ${JSON.stringify(state)}`);
+            return state;
+        };
+
+        /**
+         * Holds a direction key until the game shows what the key did.
+         *
+         * `CheckKeys` sets `_sx` from `key pressed?` and `SteveTick` applies it as
+         * `lx += _ticks * _sx`; when terrain is in the way it snaps `lx` back to the tile edge
+         * (`x.999`) and stamps `onWall = timer + 0.2`. So a hold has exactly two observable
+         * outcomes — displacement, or a project-stamped side collision — and it stops on either
+         * one instead of after a fixed duration.
+         */
+        const walkOnce = (key, sign, timeout = 5000) => page.evaluate(async ({key, sign, timeout, span}) => {
+            const start = window.__pm.steve();
+            window.__pm.key(key, true);
+            const trace = await window.__pm.traceUntil(
+                () => window.__pm.steve(),
+                (sample, samples) => {
+                    // The first steps of a hold still carry the previous key's momentum
+                    // (`SteveTick` decays `_sx` by 0.6 per step), so travel is measured from
+                    // sample 4 on: net displacement in the held direction, or a fresh wall stamp.
+                    if (samples.length < 4) return false;
+                    const from = samples[3].lx;
+                    const moved = (sample.lx - from) * sign >= span;
+                    const blocked = sample.sx * sign > 0 && sample.wall;
+                    return moved || (blocked && samples.length >= 5);
+                },
+                timeout,
+            );
+            window.__pm.key(key, false);
+            const samples = trace.samples.slice(3);
+            const lx = samples.map(sample => sample.lx).filter(Number.isFinite);
+            const sx = samples.map(sample => sample.sx).filter(Number.isFinite);
+            return {
+                start,
+                samples: trace.samples.length,
+                elapsed: trace.elapsed,
+                lx,
+                sx,
+                keysSeen: [...new Set(trace.samples.map(sample => sample.keys))],
+                direction: window.__pm.direction(lx),
+                // Every measured step pushed the right way and at least one did so with real
+                // speed: the project's own `CheckKeys` took the `key pressed?` branch.
+                sxSign: sx.length > 0 && sx.every(value => value * sign >= 0) && sx.some(value => value * sign > 0),
+                sxMax: sx.length ? Math.max(...sx.map(value => value * sign)) : 0,
+                wall: trace.samples.some(sample => sample.wall),
+            };
+        }, {key, sign, timeout, span: MIN_WALK_SPAN});
+
+        /** Steps away from a wall so the retried direction starts on open ground. */
+        const walkAway = key => page.evaluate(async key => {
+            const start = window.__pm.steve();
+            window.__pm.key(key, true);
+            const trace = await window.__pm.traceUntil(
+                () => window.__pm.steve(),
+                sample => Math.abs(sample.lx - start.lx) >= 0.75,
+                3000,
+            );
+            window.__pm.key(key, false);
+            return {moved: Math.abs((trace.samples.at(-1)?.lx ?? start.lx) - start.lx), elapsed: trace.elapsed};
+        }, key);
+
+        /**
+         * Measures one axis. Displacement in the expected direction with `MIN_WALK_SPAN` of travel
+         * is the primary assertion; when the project's own wall stamp proves terrain blocked the
+         * sprite (`_sx` pushed the right way and `onWall` fresh) the hold still proves the key
+         * reached the game's movement code. Retries first back away from the wall, because
+         * repeating the same hold from the same tile cannot change the outcome.
+         */
+        const measureWalk = async (key, expect) => {
+            const sign = expect === 'up' ? 1 : -1;
+            const opposite = key === 'd' ? 'a' : 'd';
             let best = null;
-            for (let attempt = 1; attempt <= attempts; attempt++) {
-                const result = await page.evaluate(async ({key, ms}) => {
-                    const probe = () => ({
-                        lx: Number(window.__pm.sprite('Steve')?.vars.lx),
-                        sx: Number(window.__pm.sprite('Steve')?.vars._sx),
-                        key: window.__pm.keys().pressed.join('+'),
-                    });
-                    window.__pm.key(key, true);
-                    const samples = await window.__pm.traceSteps(probe, ms);
-                    window.__pm.key(key, false);
-                    const lx = samples.map(sample => sample.lx).filter(Number.isFinite);
-                    const sx = samples.map(sample => sample.sx).filter(Number.isFinite);
-                    return {
-                        lx,
-                        sx,
-                        keysSeen: [...new Set(samples.map(sample => sample.key))],
-                        direction: window.__pm.direction(lx),
-                    };
-                }, {key, ms});
-                const {up, down, span} = result.direction;
-                // `CheckKeys` writes `_sx` from `key pressed?` every tick, so a steady signed
-                // `_sx` proves the key reached the project's own movement code even when a wall
-                // blocks the sprite and `lx` barely moves.
-                const sxMean = result.sx.length
-                    ? result.sx.reduce((total, value) => total + value, 0) / result.sx.length
-                    : 0;
-                const sxSign = expect === 'up' ? 1 : -1;
-                result.sxMean = sxMean;
-                result.sxDriven = sxMean * sxSign >= MIN_WALK_SPAN;
-                // Correct direction dominates; among correct attempts prefer the largest movement.
-                const clear = expect === 'up' ? up > down : down > up;
-                result.clear = clear;
+            for (let attempt = 1; attempt <= 3; attempt++) {
+                const result = await walkOnce(key, sign);
                 result.attempt = attempt;
-                result.score = (clear ? 1000 : 0) + span + Math.abs(sxMean);
+                result.clear = expect === 'up'
+                    ? result.direction.up > result.direction.down
+                    : result.direction.down > result.direction.up;
+                result.displaced = result.clear && result.direction.span >= MIN_WALK_SPAN;
+                result.blocked = result.sxSign && result.wall;
+                result.passed = result.displaced || result.blocked;
+                result.score = (result.displaced ? 1000 : 0) + (result.blocked ? 500 : 0) + result.direction.span;
                 if (!best || result.score > best.score) best = result;
-                if (clear && (span >= MIN_WALK_SPAN || result.sxDriven)) break;
-                await sleep(400);
+                if (result.passed) break;
+                const away = await walkAway(opposite);
+                notes.push(`walk ${key} attempt ${attempt}: no displacement ` +
+                    `(${JSON.stringify(result.direction)}), stepped ${away.moved.toFixed(3)} back from the obstacle`);
             }
             return best;
         };
 
-        // Movement is measured per runtime step (see `pm.traceSteps`): the game's `CheckKeys` writes
-        // Steve's `_sx` from `key pressed?` and `SteveTick` consumes it in the same tick, so a
-        // timer-based sample races the runtime and reads 0. Direction is decided by which way most
-        // steps moved, which survives wall snapping and a single respawn jump.
         const right = await measureWalk('d', 'up');
         const afterD = await player();
         notes.push(`"d" trace: attempt=${right.attempt} keys=${JSON.stringify(right.keysSeen)} sx=${JSON.stringify(right.sx.slice(0, 10))} direction=${JSON.stringify(right.direction)}`);
         record('input: holding "d" reaches the VM keyboard device',
             right.keysSeen.some(entry => entry.split('+').includes('D')),
             `pressed sets: ${JSON.stringify(right.keysSeen.slice(0, 4))}`);
-        record('input: holding "d" walks the player right',
-            (right.clear && right.direction.span >= MIN_WALK_SPAN) || right.sxDriven,
-            JSON.stringify({...right.direction, _sx: right.sxMean, attempt: right.attempt, lxNow: afterD?.vars.lx}));
+        record('input: holding "d" walks the player right', right.passed,
+            JSON.stringify({...right.direction, _sx: right.sxMax, wall: right.wall, blocked: right.blocked,
+                attempt: right.attempt, samples: right.samples, lxStart: right.start.lx, lxNow: afterD?.vars.lx}));
 
         const left = await measureWalk('a', 'down');
         const afterA = await player();
         notes.push(`"a" trace: attempt=${left.attempt} sx=${JSON.stringify(left.sx.slice(0, 10))} direction=${JSON.stringify(left.direction)}`);
-        record('input: holding "a" walks the player left',
-            (left.clear && left.direction.span >= MIN_WALK_SPAN) || left.sxDriven,
-            JSON.stringify({...left.direction, _sx: left.sxMean, attempt: left.attempt, lxNow: afterA?.vars.lx}));
+        record('input: holding "a" walks the player left', left.passed,
+            JSON.stringify({...left.direction, _sx: left.sxMax, wall: left.wall, blocked: left.blocked,
+                attempt: left.attempt, samples: left.samples, lxStart: left.start.lx, lxNow: afterA?.vars.lx}));
 
-        // Jump: `CheckKeys` sets `_sy = 0.15` while `w`/`space`/`up arrow` is held and `doJump` is
-        // fresh, so `ly` rises above the standing height. Sample the arc, not one post-key frame.
-        const beforeJump = await player();
-        const jump = await page.evaluate(async () => {
-            const ly = () => window.__pm.sprite('Steve').vars.ly;
-            window.__pm.key('w', true);
-            const rise = await window.__pm.watch(ly, 2000, 80);
-            window.__pm.key('w', false);
-            const fall = await window.__pm.watch(ly, 2000, 80);
-            return {rise, fall};
-        });
-        const peak = Math.max(...jump.rise);
+        /**
+         * Jumps and waits for the project's own vertical motion.
+         *
+         * `CheckKeys` only jumps `if (doJump > timer) and (onFloor > timer) and not water/ladder/
+         * fly`, so a key held while Steve is airborne is swallowed outright. Each attempt waits for
+         * that gate, holds the key until `ly` actually rises (bounded), and retries after landing.
+         */
+        const measureJump = key => page.evaluate(async key => {
+            const attempts = [];
+            for (let attempt = 1; attempt <= 3; attempt++) {
+                const deadline = performance.now() + 15000;
+                let before = window.__pm.steve();
+                while (!before.grounded && performance.now() < deadline) {
+                    await new Promise(resolve => setTimeout(resolve, 100));
+                    before = window.__pm.steve();
+                }
+                window.__pm.key(key, true);
+                const trace = await window.__pm.traceUntil(
+                    () => window.__pm.steve(),
+                    sample => sample.ly > before.ly + 0.1,
+                    4000,
+                );
+                window.__pm.key(key, false);
+                const ly = trace.samples.map(sample => sample.ly).filter(Number.isFinite);
+                const peak = ly.length ? Math.max(...ly) : before.ly;
+                attempts.push({
+                    attempt,
+                    grounded: before.grounded,
+                    from: before.ly,
+                    peak,
+                    samples: trace.samples.length,
+                    elapsed: trace.elapsed,
+                    jumped: peak > before.ly + 0.1,
+                    doJump: trace.samples.some(sample => sample.doJump > sample.timer),
+                    wall: trace.samples.some(sample => sample.wall),
+                });
+                if (peak > before.ly + 0.1) return {ok: true, from: before.ly, peak, attempts};
+                // Land before retrying: the gate needs a fresh `onFloor` stamp.
+                await new Promise(resolve => setTimeout(resolve, 800));
+            }
+            const last = attempts[attempts.length - 1];
+            return {ok: false, from: last.from, peak: last.peak, attempts};
+        }, key);
+
+        const jump = await measureJump('w');
         const afterJump = await player();
-        record('input: "w" jumps (ly rises above the standing height)', peak > beforeJump.vars.ly + 0.1,
-            `ly ${beforeJump.vars.ly} -> peak ${peak} (now ${afterJump?.vars.ly})`);
+        notes.push(`"w" jump attempts: ${JSON.stringify(jump.attempts)}`);
+        record('input: "w" jumps (ly rises above the standing height)', jump.ok,
+            `ly ${jump.from} -> peak ${jump.peak} (now ${afterJump?.vars.ly})`);
         const moveFrameA = await page.evaluate(() => window.__pm.compare('move-a'));
-        const spaceArc = await page.evaluate(async () => {
-            const ly = () => window.__pm.sprite('Steve').vars.ly;
-            window.__pm.key(' ', true);
-            const rise = await window.__pm.watch(ly, 900, 60);
-            window.__pm.key(' ', false);
-            return rise;
-        });
-        await sleep(600);
+        const spaceJump = await measureJump(' ');
         const afterSpace = await page.evaluate(() => window.__pm.vmState());
-        record('input: Space handled without stalling the VM', afterSpace.threads > 0,
-            `${afterSpace.threads} threads alive, ly series ${JSON.stringify(spaceArc.slice(0, 4))}`);
+        record('input: Space jumps and keeps the VM alive', afterSpace.threads > 0 && spaceJump.ok,
+            JSON.stringify({threads: afterSpace.threads, from: spaceJump.from, peak: spaceJump.peak,
+                attempts: spaceJump.attempts.length, elapsed: spaceJump.attempts.at(-1)?.elapsed}));
 
         // The world is only animated by the project's own tick counter (`Processor` draws only on
         // `_ticks` groups), so a single frame-to-frame diff can legitimately be 0. Assert on the
@@ -1353,20 +1450,43 @@ async function main() {
         const moveFrameB = await page.evaluate(() => window.__pm.compare('move-b'));
         notes.push(`passive frame diff after movement: ${moveFrameB.changedPx} px`);
 
-        // Clicking the world digs/places: the tile table is `_Level` (Generator/Processor), and the
-        // Cursor tracks the target tile in its own variables, so both are compared.
-        const beforeDig = await page.evaluate(() => ({globals: window.__pm.globals(['_Level', '_RefData', '_LevelRef', '_Harvest', '_Cursor', '_UnderCursor']), cursor: window.__pm.sprite('Cursor')}));
+        // Clicking the world digs/places: the tile table is `_Level` (Generator/Processor) and the
+        // `Cursor` sprite tracks the target tile. The click is held until one of those project
+        // values actually changes (bounded, per runtime step) instead of for a fixed number of ms,
+        // and the click is retried if it landed while the world was mid-frame.
+        const digState = () => page.evaluate(() => ({
+            globals: window.__pm.globals(['_Level', '_RefData', '_LevelRef', '_Harvest', '_Cursor', '_UnderCursor']),
+            cursor: window.__pm.sprite('Cursor')?.vars ?? null,
+        }));
         const stageCenter = scratchToClient(rect, 0, 0);
+        // Park the pointer on the world first: `_UnderCursor` follows the pointer, so the baseline
+        // for "did the click change the world" must be taken after the move, not before it.
         await page.mouse.move(stageCenter.x, stageCenter.y);
-        await page.mouse.down();
-        await sleep(900);
-        await page.mouse.up();
-        await sleep(1200);
-        const afterDig = await page.evaluate(() => ({globals: window.__pm.globals(['_Level', '_RefData', '_LevelRef', '_Harvest', '_Cursor', '_UnderCursor']), cursor: window.__pm.sprite('Cursor')}));
-        const levelChanged = JSON.stringify(beforeDig.globals) !== JSON.stringify(afterDig.globals) ||
-            JSON.stringify(beforeDig.cursor?.vars) !== JSON.stringify(afterDig.cursor?.vars);
+        const beforeDig = await digState();
+        let afterDig = beforeDig;
+        let digChanged = false;
+        for (let attempt = 1; attempt <= 3 && !digChanged; attempt++) {
+            await page.mouse.down();
+            const reacted = await page.evaluate(async before => {
+                const sample = () => JSON.stringify({
+                    globals: window.__pm.globals(['_Level', '_RefData', '_LevelRef', '_Harvest', '_Cursor', '_UnderCursor']),
+                    cursor: window.__pm.sprite('Cursor')?.vars ?? null,
+                });
+                const initial = JSON.stringify(before);
+                const trace = await window.__pm.traceUntil(sample, value => value !== initial, 3000);
+                return {ok: trace.ok, elapsed: trace.elapsed, samples: trace.samples.length};
+            }, beforeDig);
+            await page.mouse.up();
+            digChanged = reacted.ok;
+            if (digChanged) {
+                afterDig = await digState();
+            } else {
+                notes.push(`dig attempt ${attempt}: no tile/cursor change within ${reacted.elapsed} ms`);
+                await sleep(300);
+            }
+        }
         const digFrame = await page.evaluate(() => window.__pm.compare('dig'));
-        record('input: world click changes tile/cursor state (dig/place)', levelChanged, JSON.stringify({
+        record('input: world click changes tile/cursor state (dig/place)', digChanged, JSON.stringify({
             before: {level: beforeDig.globals._Level, harvest: beforeDig.globals._Harvest, cursor: beforeDig.globals._Cursor, under: beforeDig.globals._UnderCursor},
             after: {level: afterDig.globals._Level, harvest: afterDig.globals._Harvest, cursor: afterDig.globals._Cursor, under: afterDig.globals._UnderCursor},
         }));
@@ -1374,57 +1494,71 @@ async function main() {
         record('render: stage redraws after a world click', digFrame.changedPx > 200,
             `${digFrame.changedPx} px changed, ${digFrame.colors} colours`);
 
-        // Hotbar slot 2: `gui_invsel`'s `when 2 key pressed` hat sets `_NextSelID = -2`, and the
-        // Tiles `animate` script consumes it (then clears it to 0). Seeing -2 proves the hat fired.
+        // Hotbar slot 2: `gui_invsel`'s `when 2 key pressed` hat sets `_NextSelID = -2`, and `Tiles`
+        // consumes it into the durable slot `_HeldInvID`. The hat is edge-triggered, so the wait is
+        // on `_HeldInvID` itself, and a press that the game did not see is re-sent (bounded).
         const toolSwitch = await page.evaluate(async () => {
-            const before = window.__pm.lastStats?.colors ?? 0;
             const held = () => window.__pm.globals(['_HeldInvID'])._HeldInvID;
             const start = held();
-            window.__pm.key('2', true);
-            // `gui_invsel` writes `_NextSelID = -2` on the key hat; `Tiles`' `Change Selection` then
-            // consumes it and updates the durable hotbar slot `_HeldInvID`. The consumer clears
-            // `_NextSelID` back to 0 within the same frame, so sampling only that value can miss it —
-            // `_HeldInvID` changing is the observable effect that proves the hat ran.
-            const series = await window.__pm.watch(held, 1500, 60);
-            window.__pm.key('2', false);
-            await new Promise(resolve => setTimeout(resolve, 300));
-            return {before, start, series, end: held()};
+            const seen = [String(start)];
+            let elapsed = 0;
+            let fired = String(held()) !== String(start);
+            for (let attempt = 1; attempt <= 3 && !fired; attempt++) {
+                window.__pm.key('2', true);
+                const trace = await window.__pm.traceUntil(held, value => String(value) !== String(start), 3000);
+                window.__pm.key('2', false);
+                elapsed += trace.elapsed;
+                for (const value of trace.samples) seen.push(String(value));
+                fired = trace.ok || String(held()) !== String(start);
+            }
+            return {start, end: held(), seen: [...new Set(seen)], fired, elapsed};
         });
-        await sleep(500);
         const toolFrame = await page.evaluate(() => window.__pm.compare('tool-2'));
-        const selectionMoved = String(toolSwitch.end) !== String(toolSwitch.start);
         record('input: hotbar "2" fires the slot hat and moves the selection',
-            selectionMoved,
-            JSON.stringify({start: toolSwitch.start, end: toolSwitch.end, colours: toolFrame.colors, changedPx: toolFrame.changedPx}));        // Inventory: `when e key pressed` in `gui_invrow` toggles `_Mode` to "i" and back.
-        const inventory = await page.evaluate(async () => {
-            const modes = [];
-            window.__pm.key('e', true);
-            await window.__pm.watch(() => { modes.push(window.__pm.globals(['_Mode'])._Mode); return 0; }, 1200, 80);
-            window.__pm.key('e', false);
-            await window.__pm.watch(() => { modes.push(window.__pm.globals(['_Mode'])._Mode); return 0; }, 600, 80);
-            return {modes, frame: await window.__pm.compare('inventory')};
-        });
+            toolSwitch.fired && toolSwitch.seen.length > 1,
+            JSON.stringify({start: toolSwitch.start, end: toolSwitch.end, seen: toolSwitch.seen,
+                colours: toolFrame.colors, changedPx: toolFrame.changedPx}));
+
+        // Inventory: `when e key pressed` in `gui_invrow` sets `changeMode`, which the row script
+        // consumes to flip `_Mode` between "" and "i". Press and wait for `_Mode` itself.
+        const pressUntilMode = (key, want) => page.evaluate(async ({key, want}) => {
+            const mode = () => String(window.__pm.globals(['_Mode'])._Mode ?? '');
+            const seen = [mode()];
+            let elapsed = 0;
+            let ok = mode() === want;
+            for (let attempt = 1; attempt <= 3 && !ok; attempt++) {
+                window.__pm.key(key, true);
+                const trace = await window.__pm.traceUntil(mode, value => String(value) === want, 3000);
+                window.__pm.key(key, false);
+                elapsed += trace.elapsed;
+                for (const value of trace.samples) seen.push(String(value));
+                ok = trace.ok || mode() === want;
+            }
+            return {ok, start: seen[0], end: mode(), modes: [...new Set(seen)], elapsed};
+        }, {key, want});
+
+        const inventoryOpen = await pressUntilMode('e', 'i');
+        const inventoryFrame = await page.evaluate(() => window.__pm.compare('inventory'));
         record('input: inventory "e" switches mode and renders',
-            inventory.modes.includes('i') && inventory.frame.changedPx > 100,
-            JSON.stringify({modes: Array.from(new Set(inventory.modes)), changedPx: inventory.frame.changedPx, colours: inventory.frame.colors}));
+            inventoryOpen.ok && inventoryFrame.changedPx > 100,
+            JSON.stringify({modes: inventoryOpen.modes, changedPx: inventoryFrame.changedPx, colours: inventoryFrame.colors}));
         // Close it again so the following checks run on the world view.
-        await page.evaluate(async () => {
-            window.__pm.key('e', true);
-            await window.__pm.watch(() => window.__pm.globals(['_Mode'])._Mode, 900, 80);
-            window.__pm.key('e', false);
-            await new Promise(resolve => setTimeout(resolve, 300));
-        });
-        // Pause/unpause goes through `Processor`'s `go` loop and the `paused` broadcast.
+        const inventoryClosed = await pressUntilMode('e', '');
+        notes.push(`inventory close: ${JSON.stringify(inventoryClosed)}`);
+
+        // Pause/unpause goes through `Processor`'s `go` loop and the `paused` broadcast. It has no
+        // durable project variable of its own, so the check is that the runtime keeps stepping and
+        // `_Mode` stays on the world view through the round-trip.
         const pause = await page.evaluate(async () => {
-            const seen = [];
+            const mode = () => String(window.__pm.globals(['_Mode'])._Mode ?? '');
             window.__pm.key('p', true);
-            await window.__pm.watch(() => { seen.push(window.__pm.globals(['_Mode'])._Mode); return 0; }, 900, 80);
+            const trace = await window.__pm.traceUntil(mode, () => false, 700);
             window.__pm.key('p', false);
             const hung = await window.__pm.heartbeat(700);
-            return {seen, hung};
+            return {seen: [...new Set(trace.samples.map(String))], samples: trace.samples.length, hung};
         });
         record('input: "p" pause round-trip keeps the runtime alive', pause.hung.steps > 0,
-            JSON.stringify({stepsAfter: pause.hung.steps, draws: pause.hung.draws}));
+            JSON.stringify({stepsAfter: pause.hung.steps, draws: pause.hung.draws, modes: pause.seen}));
 
         // ---- 4. health -----------------------------------------------------
         await sleep(1500);
