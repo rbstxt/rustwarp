@@ -201,8 +201,8 @@
       "ceilingPct": 0.88
     },
     "homepage": {
-      "measuredPct": 5.771,
-      "ceilingPct": 5.82
+      "measuredPct": 1.698,
+      "ceilingPct": 1.75
     },
     "library-backdrop": {
       "measuredPct": 6.375,
@@ -361,8 +361,8 @@
       "ceilingPct": 0.9
     },
     "stage-player": {
-      "measuredPct": 6.838,
-      "ceilingPct": 6.89
+      "measuredPct": 6.654,
+      "ceilingPct": 6.71
     },
     "stage-running": {
       "measuredPct": 1.167,
