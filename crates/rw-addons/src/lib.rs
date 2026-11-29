@@ -432,6 +432,16 @@ mod tests {
     use super::*;
     use rw_bridge::NullRuntime;
     use serde_json::json;
+    use std::sync::Mutex;
+
+    /// Tests mutate the process-wide locale; serialize the ones that do.
+    static LOCALE_LOCK: Mutex<()> = Mutex::new(());
+
+    fn locale_lock() -> std::sync::MutexGuard<'static, ()> {
+        LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
 
     #[test]
     fn block_count_hidden_in_player_only_and_embedded_modes() {
@@ -463,6 +473,24 @@ mod tests {
         };
         addons.before_frame(&ctx, &mut embed_state, &mut rt);
         assert_eq!(Addons::block_count_for(&ctx), None);
+    }
+
+    #[test]
+    fn block_count_label_uses_the_addon_plural_message() {
+        let _guard = locale_lock();
+        // en: addons-l10n/en.json:112 `{num, plural, one {1 block} other {# blocks}}`
+        assert!(rw_i18n::set_locale_code("en"));
+        assert_eq!(Addons::block_count_label(0), "0 blocks");
+        assert_eq!(Addons::block_count_label(1), "1 block");
+        assert_eq!(Addons::block_count_label(2), "2 blocks");
+        assert_eq!(Addons::block_count_label(1234), "1234 blocks");
+
+        // ja: addons-l10n/ja.json:91 `{num, plural, other {# ブロック}}`
+        assert!(rw_i18n::set_locale_code("ja"));
+        assert_eq!(Addons::block_count_label(1), "1 ブロック");
+        assert_eq!(Addons::block_count_label(42), "42 ブロック");
+
+        rw_i18n::set_locale(rw_i18n::Locale::ENGLISH);
     }
 
     #[test]

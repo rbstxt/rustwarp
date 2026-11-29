@@ -54,6 +54,13 @@ pub(crate) const FIELD_DROPDOWN_ARROW_SIZE: f32 = 12.0; // scratch-blocks/core/f
 pub(crate) const FIELD_DROPDOWN_ARROW_Y: f32 = 11.0; // scratch-blocks/core/field_dropdown.js:129
 pub(crate) const DEFINE_HAT_CORNER_RADIUS: f32 = 5.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:473
 
+/// `SolidVertex.extrude.x` discriminator for the WebGPU analytic edge-coverage roles
+/// (`blocks.wgsl` `vs_main`). Stroke-ring vertices carry the stroke width in world units, with the
+/// sign selecting the ring side, so the fill roles need sentinels that can never collide with a
+/// (sign-flipped) stroke width: the statement/hat renders never exceed a few world units.
+pub(crate) const AA_FILL_INSET: f32 = -100.0;
+pub(crate) const AA_FILL_FRINGE: f32 = -200.0;
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct BlockMetrics {
     pub scale: ShapeScale,
@@ -393,6 +400,82 @@ pub(crate) struct TriangulateScratch {
     pub top: Vec<Pos2>,
     pub bot: Vec<Pos2>,
     pub clean: Vec<Pos2>,
+    pub normals: Vec<Vec2>,
+    pub top_normals: Vec<Vec2>,
+    pub bot_normals: Vec<Vec2>,
+}
+
+/// Outward miter normal for a path joint, clamped like `stroke-linejoin: miter` with
+/// `stroke-miterlimit: 2.5` (SVG default, scratch-blocks never overrides it).
+fn miter_normal(n0: Vec2, n1: Vec2) -> Vec2 {
+    let bisector = n0 + n1;
+    let blen = bisector.length();
+    if blen < 1e-4 {
+        return n1;
+    }
+    let b = bisector / blen;
+    let denom = b.dot(n1).max(0.25);
+    b * (1.0 / denom).min(2.5)
+}
+
+/// Outward miter normal at every point of a closed clockwise polygon (Y-down).
+fn closed_normals(path: &[Pos2], out: &mut Vec<Vec2>) {
+    out.clear();
+    let n = path.len();
+    if n < 2 {
+        out.resize(n, vec2(0.0, -1.0));
+        return;
+    }
+    for i in 0..n {
+        let prev = path[(i + n - 1) % n];
+        let curr = path[i];
+        let next = path[(i + 1) % n];
+        let e0 = (curr - prev).normalized();
+        let e1 = (next - curr).normalized();
+        out.push(miter_normal(vec2(e0.y, -e0.x), vec2(e1.y, -e1.x)));
+    }
+}
+
+/// Outward normal at every point of an x-increasing chain of one block bar.
+///
+/// `triangulate_block_fill` builds the bar boundaries as left-to-right chains, so the top chain's
+/// outward normal is `(t.y, -t.x)` for the chain direction `t` and the bottom chain's is
+/// `(-t.y, t.x)` (scratch-blocks core/block_render_svg_vertical.js:1600-1700 path order).
+fn chain_normals(chain: &[Pos2], top: bool, out: &mut Vec<Vec2>) {
+    out.clear();
+    let n = chain.len();
+    if n < 2 {
+        out.resize(n, if top { vec2(0.0, -1.0) } else { vec2(0.0, 1.0) });
+        return;
+    }
+    // Direction of the segment starting at `i`, skipping degenerate duplicates.
+    let dir_at = |i: usize| -> Vec2 {
+        for k in i..n - 1 {
+            let d = chain[k + 1] - chain[k];
+            if d.length_sq() > 1e-8 {
+                return d.normalized();
+            }
+        }
+        for k in (0..i.min(n - 1)).rev() {
+            let d = chain[k + 1] - chain[k];
+            if d.length_sq() > 1e-8 {
+                return d.normalized();
+            }
+        }
+        vec2(1.0, 0.0)
+    };
+    let normal = |t: Vec2| {
+        if top {
+            vec2(t.y, -t.x)
+        } else {
+            vec2(-t.y, t.x)
+        }
+    };
+    for i in 0..n {
+        let incoming = normal(dir_at(if i == 0 { 0 } else { i - 1 }));
+        let outgoing = normal(dir_at(i.min(n - 2)));
+        out.push(miter_normal(incoming, outgoing));
+    }
 }
 
 /// Directly triangulate a Scratch block outline (fill + optional stroke) into `SolidVertex` / `u32`
@@ -417,7 +500,24 @@ pub(crate) fn triangulate_outline(
         Shape::Round | Shape::Boolean | Shape::Square => {
             outline.write_points(&mut scratch.path);
             if has_fill {
-                triangulate_convex_fan(&scratch.path, offset, fill, vertices, indices);
+                triangulate_convex_fan_inset(
+                    &scratch.path,
+                    offset,
+                    fill,
+                    vertices,
+                    indices,
+                    &mut scratch.clean,
+                    &mut scratch.normals,
+                );
+                triangulate_fill_fringe(
+                    &scratch.path,
+                    offset,
+                    fill,
+                    vertices,
+                    indices,
+                    &mut scratch.clean,
+                    &mut scratch.normals,
+                );
             }
             if has_stroke {
                 triangulate_stroke_ring(
@@ -432,8 +532,23 @@ pub(crate) fn triangulate_outline(
             }
         }
         _ => {
+            // The band decomposition knows the boundary normals, so it gets the analytic fill
+            // fringe. Cat-ear and reshaped (addon) outlines fall back to the hard ear-clipped fill.
+            let analytic_fill = !outline.cat_ears && outline.scale == ShapeScale::DEFAULT;
             if has_fill {
-                if outline.cat_ears || outline.scale != ShapeScale::DEFAULT {
+                if analytic_fill {
+                    triangulate_block_fill(outline, offset, fill, vertices, indices, scratch);
+                    outline.write_points(&mut scratch.path);
+                    triangulate_fill_fringe(
+                        &scratch.path,
+                        offset,
+                        fill,
+                        vertices,
+                        indices,
+                        &mut scratch.clean,
+                        &mut scratch.normals,
+                    );
+                } else {
                     outline.write_points(&mut scratch.path);
                     triangulate_earclip(
                         &scratch.path,
@@ -443,8 +558,6 @@ pub(crate) fn triangulate_outline(
                         indices,
                         &mut scratch.clean,
                     );
-                } else {
-                    triangulate_block_fill(outline, offset, fill, vertices, indices, scratch);
                 }
             }
             if has_stroke {
@@ -493,10 +606,18 @@ pub(crate) fn triangulate_polygon_to_egui(
     mesh.vertices.extend(verts.into_iter().map(|v| {
         let px = v.pos[0] + v.normal[0] * (v.extrude[0] * 0.5 + v.extrude[1] * 0.5);
         let py = v.pos[1] + v.normal[1] * (v.extrude[0] * 0.5 + v.extrude[1] * 0.5);
+        // egui meshes have no analytic edge coverage, so the preview keeps the pre-AA look: the
+        // stroke's 1px fringe and both fill-AA roles stay transparent/substituted here.
+        let fringe = (v.extrude[0] != 0.0 && v.extrude[1].abs() > 0.5) || v.extrude[0] < -50.0;
+        let color = if fringe {
+            Color32::TRANSPARENT
+        } else {
+            Color32::from_rgba_premultiplied(v.color[0], v.color[1], v.color[2], v.color[3])
+        };
         egui::epaint::Vertex {
             pos: pos2(px, py),
             uv: egui::epaint::WHITE_UV,
-            color: Color32::from_rgba_premultiplied(v.color[0], v.color[1], v.color[2], v.color[3]),
+            color,
         }
     }));
     mesh.indices.extend(idxs.into_iter().map(|i| base + i));
@@ -691,6 +812,117 @@ fn triangulate_convex_fan(
     }
 }
 
+/// Filled block silhouette with anti-aliased edges: the interior fan is pulled half a device pixel
+/// inside (`extrude = [-1, 0]`, see `vs_main`) and `triangulate_fill_fringe` owns the boundary.
+fn triangulate_convex_fan_inset(
+    path: &[Pos2],
+    offset: Vec2,
+    color: Color32,
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+    clean: &mut Vec<Pos2>,
+    normals: &mut Vec<Vec2>,
+) {
+    clean.clear();
+    for &p in path {
+        if clean.last().is_none_or(|&q| (p - q).length_sq() > 1e-6) {
+            clean.push(p);
+        }
+    }
+    if clean.len() >= 2 && (clean[0] - *clean.last().unwrap()).length_sq() <= 1e-6 {
+        clean.pop();
+    }
+    let n = clean.len();
+    if n < 3 {
+        return;
+    }
+    closed_normals(clean.as_slice(), normals);
+    let c = color.to_array();
+    let base = vertices.len() as u32;
+    for i in 0..n {
+        let wp = clean[i] + offset;
+        let nv = normals[i];
+        vertices.push(SolidVertex {
+            pos: [wp.x, wp.y],
+            normal: [nv.x, nv.y],
+            extrude: [AA_FILL_INSET, 0.0],
+            color: c,
+        });
+    }
+    indices.reserve((n - 2) * 3);
+    for i in 1..(n - 1) {
+        indices.extend_from_slice(&[base, base + i as u32, base + i as u32 + 1]);
+    }
+}
+
+/// One-device-pixel analytic anti-aliasing ring around a block outline: three vertices per path
+/// point at +1 px, 0 px and -1 px along the outward normal. `blocks.wgsl` turns the interpolated
+/// signed distance into Skia-equivalent area coverage, so a filled edge matches Chromium's SVG
+/// `fill` rasterization instead of snapping to the pixel grid.
+fn triangulate_fill_fringe(
+    path: &[Pos2],
+    offset: Vec2,
+    color: Color32,
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+    clean: &mut Vec<Pos2>,
+    normals: &mut Vec<Vec2>,
+) {
+    clean.clear();
+    for &p in path {
+        if clean.last().is_none_or(|&q| (p - q).length_sq() > 1e-5) {
+            clean.push(p);
+        }
+    }
+    while clean.len() >= 2 && (clean[0] - *clean.last().unwrap()).length_sq() <= 1e-5 {
+        clean.pop();
+    }
+    let n = clean.len();
+    if n < 3 {
+        return;
+    }
+    closed_normals(clean.as_slice(), normals);
+    let c = color.to_array();
+    let base = vertices.len() as u32;
+    vertices.reserve(n * 3);
+    indices.reserve(n * 12);
+    for i in 0..n {
+        let p = clean[i] + offset;
+        let nv = normals[i];
+        // Outer fringe (+1px), the path itself, and an inner fringe reaching 2px inside so it
+        // always overlaps the one-pixel-inset hard interior even where a corner's miter normal
+        // differs from the chain normal. Coverage is clamped to 1 for d <= -0.5px, so the
+        // overlap paints the same opaque fill twice and never shows a seam.
+        vertices.push(SolidVertex {
+            pos: [p.x, p.y],
+            normal: [nv.x, nv.y],
+            extrude: [AA_FILL_FRINGE, 1.0],
+            color: c,
+        });
+        vertices.push(SolidVertex {
+            pos: [p.x, p.y],
+            normal: [nv.x, nv.y],
+            extrude: [AA_FILL_FRINGE, 0.0],
+            color: c,
+        });
+        vertices.push(SolidVertex {
+            pos: [p.x, p.y],
+            normal: [nv.x, nv.y],
+            extrude: [AA_FILL_FRINGE, -2.0],
+            color: c,
+        });
+    }
+    for i in 0..n {
+        let j = (i + 1) % n;
+        let a = base + (i * 3) as u32;
+        let b = base + (j * 3) as u32;
+        for strip in 0..2u32 {
+            let sa = a + strip;
+            let sb = b + strip;
+            indices.extend_from_slice(&[sa, sb, sb + 1, sa, sb + 1, sa + 1]);
+        }
+    }
+}
 /// Exact O(V) X-monotone trapezoid slab decomposition for Stack / Hat / Cap / DefineHat / C / E blocks.
 fn triangulate_block_fill(
     outline: &Outline,
@@ -744,6 +976,7 @@ fn triangulate_block_fill(
         }
         arc(&mut scratch.top, pos2(w - CORNER, CORNER), CORNER, -FRAC_PI_2, 0.0);
     }
+    chain_normals(&scratch.top, true, &mut scratch.top_normals);
 
     let mouth_notch_start = CORNER + STATEMENT_INPUT_INNER_SPACE; // 12wu (block_render_svg_vertical.js:1555)
     for mouth in &outline.mouths {
@@ -763,17 +996,34 @@ fn triangulate_block_fill(
         );
         notch(&mut scratch.bot, pos2(edge + mouth_notch_start, y), 1.0);
         arc(&mut scratch.bot, pos2(w - CORNER, y - CORNER), CORNER, FRAC_PI_2, 0.0);
+        chain_normals(&scratch.bot, false, &mut scratch.bot_normals);
 
-        emit_monotone_band(&scratch.top, &scratch.bot, offset, c, vertices, indices);
+        emit_monotone_band(
+            &scratch.top,
+            &scratch.top_normals,
+            &scratch.bot,
+            &scratch.bot_normals,
+            offset,
+            c,
+            vertices,
+            indices,
+        );
 
-        // Left spine quad connecting top bar and bottom bar
+        // Left spine quad connecting top bar and bottom bar. Its left and right edges are block
+        // outline (the block's left side and the statement mouth's inner wall); the top and bottom
+        // edges are interior seams, so the quad overlaps the neighbouring bars by four world units
+        // (more than the one-device-pixel fill inset, which is 1/0.3 = 3.33wu at the minimum zoom
+        // 0.3, scratch-gui containers/blocks.jsx:790) instead of opening a gap there.
         let spine_top = y + CORNER;
         let spine_bot = end - CORNER;
         if spine_bot > spine_top {
-            push_rect(
+            push_spine_rect(
                 vertices,
                 indices,
-                Rect::from_min_max(pos2(0.0, spine_top) + offset, pos2(edge, spine_bot) + offset),
+                Rect::from_min_max(
+                    pos2(0.0, (spine_top - 4.0).max(0.0)) + offset,
+                    pos2(edge, (spine_bot + 4.0).min(h)) + offset,
+                ),
                 fill,
             );
         }
@@ -792,6 +1042,7 @@ fn triangulate_block_fill(
             notch(&mut scratch.top, pos2(edge + mouth_notch_start, end), 1.0);
         }
         arc(&mut scratch.top, pos2(w - CORNER, end + CORNER), CORNER, -FRAC_PI_2, 0.0);
+        chain_normals(&scratch.top, true, &mut scratch.top_normals);
     }
 
     // Bottom chain of the final bar (x: 0 -> w)
@@ -801,12 +1052,23 @@ fn triangulate_block_fill(
         notch(&mut scratch.bot, pos2(NOTCH_START_PADDING, h), 1.0);
     }
     arc(&mut scratch.bot, pos2(w - CORNER, h - CORNER), CORNER, FRAC_PI_2, 0.0);
+    chain_normals(&scratch.bot, false, &mut scratch.bot_normals);
 
-    emit_monotone_band(&scratch.top, &scratch.bot, offset, c, vertices, indices);
+    emit_monotone_band(
+        &scratch.top,
+        &scratch.top_normals,
+        &scratch.bot,
+        &scratch.bot_normals,
+        offset,
+        c,
+        vertices,
+        indices,
+    );
     if outline.rtl {
         let mirror_x = 2.0 * offset.x + w;
         for v in &mut vertices[v_start..] {
             v.pos[0] = mirror_x - v.pos[0];
+            v.normal[0] = -v.normal[0];
         }
         for tri in indices[i_start..].as_chunks_mut::<3>().0 {
             tri.swap(1, 2);
@@ -814,16 +1076,68 @@ fn triangulate_block_fill(
     }
 }
 
+/// Solid axis-aligned rectangle whose left and right edges lie on the block outline: both pairs
+/// are pulled half a device pixel inside (`extrude = [-1, 0]`, resolved in `vs_main`).
+fn push_spine_rect(
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+    rect: Rect,
+    color: Color32,
+) {
+    if color == Color32::TRANSPARENT || !rect.is_positive() {
+        return;
+    }
+    let c = color.to_array();
+    let base = vertices.len() as u32;
+    let left = [-1.0, 0.0];
+    let right = [1.0, 0.0];
+    let inset = [AA_FILL_INSET, 0.0];
+    vertices.extend_from_slice(&[
+        SolidVertex {
+            pos: [rect.min.x, rect.min.y],
+            normal: left,
+            extrude: inset,
+            color: c,
+        },
+        SolidVertex {
+            pos: [rect.max.x, rect.min.y],
+            normal: right,
+            extrude: inset,
+            color: c,
+        },
+        SolidVertex {
+            pos: [rect.max.x, rect.max.y],
+            normal: right,
+            extrude: inset,
+            color: c,
+        },
+        SolidVertex {
+            pos: [rect.min.x, rect.max.y],
+            normal: left,
+            extrude: inset,
+            color: c,
+        },
+    ]);
+    indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
 /// Emit exact vertical trapezoid slabs between monotonically non-decreasing-X `top` and `bot` chains.
+#[allow(clippy::too_many_arguments)]
 fn emit_monotone_band(
     top: &[Pos2],
+    top_normals: &[Vec2],
     bot: &[Pos2],
+    bot_normals: &[Vec2],
     offset: Vec2,
     color: [u8; 4],
     vertices: &mut Vec<SolidVertex>,
     indices: &mut Vec<u32>,
 ) {
-    if top.len() < 2 || bot.len() < 2 {
+    if top.len() < 2
+        || bot.len() < 2
+        || top_normals.len() != top.len()
+        || bot_normals.len() != bot.len()
+    {
         return;
     }
     let mut ti = 0usize;
@@ -856,8 +1170,18 @@ fn emit_monotone_band(
     let mut yt = sample(top, ti, x);
     let mut yb = sample(bot, bi, x);
     let base = vertices.len() as u32;
-    vertices.push(SolidVertex::solid([x + offset.x, yt + offset.y], color));
-    vertices.push(SolidVertex::solid([x + offset.x, yb + offset.y], color));
+    vertices.push(SolidVertex {
+        pos: [x + offset.x, yt + offset.y],
+        normal: [top_normals[ti].x, top_normals[ti].y],
+        extrude: [AA_FILL_INSET, 0.0],
+        color,
+    });
+    vertices.push(SolidVertex {
+        pos: [x + offset.x, yb + offset.y],
+        normal: [bot_normals[bi].x, bot_normals[bi].y],
+        extrude: [AA_FILL_INSET, 0.0],
+        color,
+    });
     let mut prev_top = base;
     let mut prev_bot = base + 1;
 
@@ -888,8 +1212,18 @@ fn emit_monotone_band(
 
         if next_x > x + 1e-5 {
             let cur_top = vertices.len() as u32;
-            vertices.push(SolidVertex::solid([next_x + offset.x, yt + offset.y], color));
-            vertices.push(SolidVertex::solid([next_x + offset.x, yb + offset.y], color));
+            vertices.push(SolidVertex {
+                pos: [next_x + offset.x, yt + offset.y],
+                normal: [top_normals[ti].x, top_normals[ti].y],
+                extrude: [AA_FILL_INSET, 0.0],
+                color,
+            });
+            vertices.push(SolidVertex {
+                pos: [next_x + offset.x, yb + offset.y],
+                normal: [bot_normals[bi].x, bot_normals[bi].y],
+                extrude: [AA_FILL_INSET, 0.0],
+                color,
+            });
             let cur_bot = cur_top + 1;
             indices.extend_from_slice(&[
                 prev_top, cur_top, cur_bot,
@@ -934,7 +1268,6 @@ fn triangulate_stroke_ring(
     }
 
     let c = color.to_array();
-    let transparent = [0u8; 4];
     let base = vertices.len() as u32;
     vertices.reserve(n * 4);
     indices.reserve(n * 18);
@@ -949,23 +1282,17 @@ fn triangulate_stroke_ring(
         // Left/outward normal in Y-down clockwise polygon: (e.y, -e.x)
         let n0 = vec2(e0.y, -e0.x);
         let n1 = vec2(e1.y, -e1.x);
-        let bisector = n0 + n1;
-        let blen = bisector.length();
-        let (dir, miter) = if blen < 1e-4 {
-            (n1, 1.0_f32)
-        } else {
-            let b = bisector / blen;
-            let denom = b.dot(n1).max(0.25);
-            (b, (1.0 / denom).min(2.5))
-        };
+        let dir = miter_normal(n0, n1);
         let p = curr + offset;
-        let nvec = [dir.x * miter, dir.y * miter];
+        let nvec = [dir.x, dir.y];
         let w = width.max(0.0);
         // 4 vertices per ring point: outer AA fringe, outer core, inner core, inner AA fringe.
-        vertices.push(SolidVertex { pos: [p.x, p.y], normal: nvec, extrude: [w, 1.0], color: transparent });
+        // Coverage now comes from the analytic edge test in blocks.wgsl, so every ring vertex
+        // carries the opaque stroke colour; only `extrude` distinguishes the fringe.
+        vertices.push(SolidVertex { pos: [p.x, p.y], normal: nvec, extrude: [w, 1.0], color: c });
         vertices.push(SolidVertex { pos: [p.x, p.y], normal: nvec, extrude: [w, 0.0], color: c });
         vertices.push(SolidVertex { pos: [p.x, p.y], normal: nvec, extrude: [-w, 0.0], color: c });
-        vertices.push(SolidVertex { pos: [p.x, p.y], normal: nvec, extrude: [-w, -1.0], color: transparent });
+        vertices.push(SolidVertex { pos: [p.x, p.y], normal: nvec, extrude: [-w, -1.0], color: c });
     }
 
     for i in 0..n {
@@ -1209,6 +1536,116 @@ mod tests {
         assert!(outline.hit(pos2(10.0, 62.0)));
         assert!(!outline.hit(pos2(80.0, 62.0)));
         assert!(outline.hit(pos2(80.0, 90.0)));
+    }
+
+    #[test]
+    fn band_fill_insets_outward_and_emits_a_fringe() {
+        let outline = Outline {
+            size: vec2(160.0, 104.0),
+            shape: Shape::Stack,
+            mouths: vec![],
+            define_hat: false,
+            rtl: false,
+            scale: ShapeScale::DEFAULT,
+            cat_ears: false,
+        };
+        let mut scratch = TriangulateScratch::default();
+        let mut verts = Vec::new();
+        let mut idxs = Vec::new();
+        triangulate_outline(
+            &outline,
+            Vec2::ZERO,
+            Color32::from_rgb(76, 151, 255),
+            Stroke::new(1.0, Color32::from_rgb(51, 115, 204)),
+            &mut verts,
+            &mut idxs,
+            &mut scratch,
+        );
+        assert_eq!(idxs.len() % 3, 0);
+        let inset = verts.iter().filter(|v| v.extrude[0] == AA_FILL_INSET).count();
+        let fringe = verts.iter().filter(|v| v.extrude[0] == AA_FILL_FRINGE).count();
+        let stroke = verts
+            .iter()
+            .filter(|v| v.extrude[0].abs() < 50.0 && v.extrude[0] != 0.0)
+            .count();
+        assert!(inset >= 4, "band fill must emit inset vertices: {inset}");
+        assert!(fringe >= 6, "band fill must emit a fill fringe: {fringe}");
+        assert_eq!(stroke % 4, 0, "stroke ring emits four vertices per point");
+
+        // The block's left edge must inset its hard fill to the right and push the fringe out to
+        // the left, i.e. an outward (-x) normal in this Y-down clockwise polygon.
+        for v in verts.iter().filter(|v| v.pos[0].abs() < 1e-3) {
+            assert!(
+                v.normal[0] < -0.9,
+                "left edge normal {:?} at y={} must point left",
+                v.normal,
+                v.pos[1]
+            );
+        }
+        // The right edge mirrors it.
+        for v in verts.iter().filter(|v| (v.pos[0] - 160.0).abs() < 1e-3) {
+            assert!(v.normal[0] > 0.9, "right edge normal {:?}", v.normal);
+        }
+        // Fringe vertices sit on the path and span one pixel outwards and two inwards.
+        assert!(
+            verts
+                .iter()
+                .filter(|v| v.extrude[0] == AA_FILL_FRINGE)
+                .any(|v| v.extrude[1] == 1.0)
+        );
+        assert!(
+            verts
+                .iter()
+                .filter(|v| v.extrude[0] == AA_FILL_FRINGE)
+                .any(|v| v.extrude[1] == -2.0)
+        );
+        // The stroke ring must stay in the stroke role on both sides (`extrude.x` is +-width), so
+        // the fill sentinels must stay clear of any stroke width the shader could see.
+        assert!(verts.iter().any(|v| v.extrude[0] < -0.5 && v.extrude[0] > -50.0));
+        assert!(AA_FILL_INSET < -50.0 && AA_FILL_FRINGE < -150.0);
+    }
+
+    #[test]
+    fn c_block_spine_insets_both_outline_edges() {
+        let outline = Outline {
+            size: vec2(160.0, 104.0),
+            shape: Shape::Stack,
+            mouths: vec![Mouth {
+                top: 48.0,
+                height: 24.0,
+                edge: 16.0,
+                bottom_notch: true,
+            }],
+            define_hat: false,
+            rtl: false,
+            scale: ShapeScale::DEFAULT,
+            cat_ears: false,
+        };
+        let mut scratch = TriangulateScratch::default();
+        let mut verts = Vec::new();
+        let mut idxs = Vec::new();
+        triangulate_outline(
+            &outline,
+            Vec2::ZERO,
+            Color32::from_rgb(255, 191, 0),
+            Stroke::NONE,
+            &mut verts,
+            &mut idxs,
+            &mut scratch,
+        );
+        // The statement spine carries the block's left outline edge and the mouth's inner wall.
+        assert!(
+            verts
+                .iter()
+                .any(|v| v.extrude[0] == AA_FILL_INSET && v.normal == [-1.0, 0.0] && v.pos[0].abs() < 1e-3),
+            "spine left edge must inset inwards"
+        );
+        assert!(
+            verts.iter().any(|v| v.extrude[0] == AA_FILL_INSET
+                && v.normal == [1.0, 0.0]
+                && (v.pos[0] - 16.0).abs() < 1e-3),
+            "spine right edge must inset inwards from the mouth wall"
+        );
     }
 
     #[test]

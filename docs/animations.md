@@ -44,5 +44,5 @@ the exact upstream declaration it mirrors (or drops), and where the code lives.
   `crates/rw-app/src/lib.rs` asserts a 53 px notch is split into sub-8-point pieces that still sum to
   53 px, and that small/`Line`/non-wheel events are untouched.
 - Browser: `tools/verify/extras/verify_user_regressions.mjs` check
-  `vreg_10_no_extra_menu_animation` opens the File drop-down and the sprite context menu and requires
+  `vreg_11_no_extra_menu_animation` opens the File drop-down and the sprite context menu and requires
   the frame after the click to already be final (see `docs/verify-coverage.md`).

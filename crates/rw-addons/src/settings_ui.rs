@@ -6,8 +6,8 @@
 use std::collections::{BTreeSet, HashMap};
 
 use egui::{
-    Align, Align2, Button, Color32, CornerRadius, FontId, Frame, Id, Label, Layout, Margin, Rect,
-    Response, RichText, Sense, Shadow, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, pos2, vec2,
+    Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Rect, Response, Sense,
+    Shadow, Stroke, StrokeKind, TextEdit, Ui, UiBuilder, Vec2, pos2, vec2,
 };
 use rw_theme::{
     Mode, Theme,
@@ -16,10 +16,33 @@ use rw_theme::{
 use serde_json::{Value, json};
 use unicode_normalization::UnicodeNormalization;
 
-use crate::catalog::{CATALOG, Manifest, NoticeKind, Setting, SettingKind, manifest};
+use crate::catalog::{CATALOG, Manifest, Setting, SettingKind, manifest};
 use crate::locales::{Locale, display_value};
 use crate::platform::Platform;
 use crate::settings::SettingsStore;
+
+// scratch-gui addons/settings/settings.css:52-57 (`padding: 8px 20px` around the 38px row)
+const HEADER_HEIGHT: f32 = 54.0;
+// settings.css:47-50 (`.section { max-width: 1280px; margin: auto; }`)
+const SECTION_MAX_WIDTH: f32 = 1280.0;
+// settings.css:155-166 (`.addons { padding: 10px 20px; }`, 5px below 700px)
+const ADDONS_PADDING: f32 = 10.0;
+// settings.css:168-190 (`.addon-group-name`: 24px expand container + UA button 1px padding)
+const GROUP_HEIGHT: f32 = 26.0;
+const GROUP_ICON: f32 = 24.0;
+// settings.css:203-219 (`.addon` border 1px, margin 10px 0; `.addon-header` height 50px)
+const CARD_BORDER: f32 = 1.0;
+const CARD_HEADER: f32 = 50.0;
+const CARD_GAP: f32 = 10.0;
+const CARD_RADIUS: u8 = 5;
+// settings.css:280-291 (`.switch { width: 40px; height: 22px; border: 1px; }`)
+const SWITCH_WIDTH: f32 = 40.0;
+const SWITCH_HEIGHT: f32 = 22.0;
+// settings.css:322-328 (`.tag`: 16px line box + 2px padding * 2 + 2px bottom border)
+const TAG_HEIGHT: f32 = 22.0;
+// settings.css:70-90,460-475 (`.button` padding 8px 12px + 1px border around the 20px icon,
+// with `border-left-width: 0`): 20 + 24 + 1 = 45px
+const RESET_WIDTH: f32 = 45.0;
 
 macro_rules! icon {
     ($name:literal) => {
@@ -68,12 +91,17 @@ pub struct SettingsPage {
     open_danger: bool,
     debug: bool,
     first_frame: bool,
+    /// TurboWarp focuses the search input on mount (`addons/settings/settings.jsx:1057-1063`),
+    /// which shows the 3px `:focus-within` halo. Paint that halo until the first pointer press so
+    /// the page matches the reference without a blinking canvas caret.
+    autofocus_ring: bool,
     escape_consumed: bool,
     drafts: HashMap<Id, String>,
     open_color_popup: Option<Id>,
     dialog: Option<Dialog>,
     error: Option<String>,
     json: String,
+    viewport_width: f32,
 }
 
 enum Dialog {
@@ -88,18 +116,26 @@ struct Colors<'a> {
     page: Color32,
     text: Color32,
     input: Color32,
+    placeholder: Color32,
+    /// `$filter-icon-black` is `none` in light and `invert(100%)` in dark, so monochrome
+    /// icons are pure black / pure white regardless of the text colour.
+    icon: Color32,
     shadow: Shadow,
 }
 
 impl<'a> Colors<'a> {
     fn new(theme: &'a Theme) -> Self {
-        // scratch-gui addons/settings/settings.css:2-21,294 (light/dark palette & 0 2px 5px rgba(0,0,0,0.15) shadow)
+        // scratch-gui lib/themes/gui/light.js:76-77 and dark.js:34-35 (page background / foreground)
         let dark = theme.mode == Mode::Dark;
         Self {
             theme,
-            page: if dark { rgb(0x111111) } else { Color32::WHITE },
-            text: if dark { rgb(0xeeeeee) } else { Color32::BLACK },
-            input: if dark { rgb(0x1e1e1e) } else { Color32::WHITE },
+            page: theme.page_background,
+            text: theme.page_foreground,
+            input: theme.input_background,
+            // Blink's default placeholder foreground is #757575 in light and #b4b4b4 in dark.
+            placeholder: if dark { rgb(0xb4b4b4) } else { rgb(0x757575) },
+            icon: if dark { Color32::WHITE } else { Color32::BLACK },
+            // settings.css:52-57 (`box-shadow: 0 2px 5px $shadow`, $shadow = hsla(0,0%,0%,0.15))
             shadow: Shadow {
                 offset: [0, 2],
                 blur: 5,
@@ -113,8 +149,8 @@ impl<'a> Colors<'a> {
         Stroke::new(1.0, self.theme.ui_black_transparent)
     }
 
-    fn text(&self, text: impl Into<String>, size: f32) -> RichText {
-        RichText::new(text).size(size).color(self.text)
+    fn border_color(&self) -> Color32 {
+        self.theme.ui_black_transparent
     }
 }
 
@@ -156,11 +192,12 @@ impl SettingsPage {
         let colors = Colors::new(theme);
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0, colors.page);
-        // scratch-gui addons/settings/settings.css:35-49,179,185-190 (max-width: 1280px, gutter 20px / 5px <= 700px, header 54px)
+        self.viewport_width = area.width();
+        // settings.css:47-50,155-166 (`.section` max-width 1280px, gutter 20px / 5px <= 700px)
         let gutter = if area.width() <= 700.0 { 5.0 } else { 20.0 };
-        let width = (area.width() - gutter * 2.0).clamp(0.0, 1280.0);
+        let width = (area.width() - gutter * 2.0).clamp(0.0, SECTION_MAX_WIDTH);
         let left = area.center().x - width * 0.5;
-        let header = Rect::from_min_size(area.min, vec2(area.width(), 54.0));
+        let header = Rect::from_min_size(area.min, vec2(area.width(), HEADER_HEIGHT));
         ui.painter().add(colors.shadow.as_shape(header, 0));
         ui.painter().rect_filled(header, 0, theme.ui_secondary);
         let resolve_hash = |query: String, locale: &Locale| {
@@ -174,6 +211,8 @@ impl SettingsPage {
                 .settings_search()
                 .map(|query| resolve_hash(query, &self.locale))
                 .unwrap_or_default();
+            // `addons/settings/settings.jsx:1057-1063` only focuses the search bar when it starts empty.
+            self.autofocus_ring = self.search.is_empty();
         } else if let Some(query) = state.platform.take_hash_search() {
             self.search = if query.is_empty() {
                 String::new()
@@ -209,12 +248,15 @@ impl SettingsPage {
         egui::ScrollArea::vertical()
             .id_salt("addons-list")
             .auto_shrink([false; 2])
+            // The reference page relies on macOS overlay scrollbars, which the capture never
+            // shows; drawing an egui scrollbar would add a visible bar on the right edge.
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut body, |ui| {
                 ui.set_min_width(width);
-                ui.add_space(10.0);
+                ui.add_space(ADDONS_PADDING);
                 self.list(ui, state.store, state.dirty, &colors);
                 self.footer(ui, state.store, &colors, state.platform);
-                ui.add_space(10.0);
+                ui.add_space(ADDONS_PADDING);
             });
         self.dialogs(ui, state.store, &colors);
         ui.advance_cursor_after_rect(area);
@@ -241,24 +283,26 @@ impl SettingsPage {
         colors: &Colors<'_>,
         platform: &Platform,
     ) -> bool {
-        // scratch-gui addons/settings/settings.css:192-235 (search bar 203x38, radius 4px, focus halo 3px)
+        // settings.css:92-129 (search container 203x38 at the section edge, radius 4px, icon 24px)
         let search = Rect::from_min_size(pos2(left, rect.min.y + 8.0), vec2(203.0, 38.0));
         let tip = self.locale.label("search");
         let search_id = ui.make_persistent_id("addon-search");
+        let pressed_outside = ui.input(|i| {
+            i.pointer.any_pressed()
+                && i.pointer
+                    .press_origin()
+                    .is_some_and(|p| !search.contains(p))
+        });
         // Surrender search focus on pointerdown outside the search box so eframe's DOM text_agent
         // blurs before pointerup and never races with 1st-click buttons (e.g. Import filechooser).
-        if ui.memory(|memory| memory.has_focus(search_id))
-            && ui.input(|i| {
-                i.pointer.any_pressed()
-                    && i.pointer
-                        .press_origin()
-                        .is_some_and(|p| !search.contains(p))
-            })
-        {
+        if ui.memory(|memory| memory.has_focus(search_id)) && pressed_outside {
             ui.memory_mut(|memory| memory.surrender_focus(search_id));
         }
-        let holder = ui.interact(search, search_id.with("box"), Sense::hover());
-        if ui.memory(|memory| memory.has_focus(search_id)) {
+        if pressed_outside {
+            self.autofocus_ring = false;
+        }
+        // settings.css:98-100 (`.search-container:focus-within` 3px $looks-transparent halo)
+        if self.autofocus_ring || ui.memory(|memory| memory.has_focus(search_id)) {
             ui.painter()
                 .rect_filled(search.expand(3.0), 7, colors.theme.looks_transparent);
         }
@@ -269,25 +313,42 @@ impl SettingsPage {
             colors.border(),
             StrokeKind::Inside,
         );
-        let field = Rect::from_min_max(search.min + vec2(16.0, 0.0), search.max - vec2(37.0, 0.0));
-        let response = ui
-            .put(
+        // settings.css:101-110 (150px input, `padding: 10px 0 10px 15px`, 1px container border).
+        // `rw_theme::TextInput` paints through Canvas2D with the page's
+        // `"Helvetica Neue", Helvetica, Arial, sans-serif` stack (settings.css:23), so the field
+        // matches the reference glyphs and the ja CJK fallback instead of egui's bundled face.
+        let field = Rect::from_min_size(
+            pos2(search.left() + 16.0, search.top() + 1.0),
+            vec2(150.0, 36.0),
+        );
+        // The HTML placeholder sits under the caret, so paint it before the editable run.
+        if self.search.is_empty() {
+            text::paint_aligned(
+                ui.painter(),
+                pos2(field.left(), search.center().y),
+                Align2::LEFT_CENTER,
+                tip,
+                TextStyle::gui(14.0),
+                colors.placeholder,
+            );
+        }
+        let response = ui.add(
+            rw_theme::TextInput::unframed(
+                &mut self.search,
                 field,
-                TextEdit::singleline(&mut self.search)
-                    .id(search_id)
-                    .frame(Frame::NONE)
-                    .margin(Margin::ZERO)
-                    .font(FontId::proportional(14.0))
-                    .text_color(colors.text)
-                    .align(Align2::LEFT_CENTER)
-                    .hint_text(tip),
+                TextStyle::gui(14.0),
+                colors.text,
             )
-            .on_hover_text(tip);
+            .id(search_id),
+        );
         if response.changed() {
             platform.clear_search();
         }
-        if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-            self.escape_consumed = true;
+        if response.lost_focus() {
+            self.autofocus_ring = false;
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.escape_consumed = true;
+            }
         }
         if !response.has_focus()
             && ui.input_mut(|input| {
@@ -350,44 +411,55 @@ impl SettingsPage {
                 TextEdit::store_state(ui.ctx(), search_id, state);
             }
         }
-        let button = Rect::from_min_size(search.right_top() - vec2(37.0, -1.0), vec2(36.0, 36.0));
+        // settings.css:115-126 (36x36 button at the right edge, 24x24 search icon)
+        let button = Rect::from_min_size(
+            pos2(search.left() + 166.0, search.top() + 1.0),
+            vec2(36.0, 36.0),
+        );
         let clear = ui
-            .interact(button, holder.id.with("clear"), Sense::click())
+            .interact(button, search_id.with("button"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let mark = if self.search.is_empty() {
-            icon_tinted!("search", colors.text)
+        let (icon, size) = if self.search.is_empty() {
+            (icon_tinted!("search", colors.icon), 24.0) // icons/search.svg is 24x24
         } else {
-            icon_tinted!("clear", colors.text)
+            (icon_tinted!("clear", colors.icon), 18.0) // icons/clear.svg is 18x18
         };
-        mark.paint_at(
+        icon.paint_at(
             ui,
-            Rect::from_center_size(button.center(), vec2(16.0, 16.0)),
+            Rect::from_center_size(button.center(), vec2(size, size)),
         );
         if clear.clicked() {
             self.search.clear();
             platform.clear_search();
             response.request_focus();
         }
+        // settings.css:131-153 (12px bold label, 12px horizontal padding, 1px border, height 36)
         let title = self.locale.label("addonFeedback");
         let feedback_style = TextStyle::gui(12.0).bold();
         let text_width = text::measure_width(ui.ctx(), title, feedback_style);
         let feedback = Rect::from_min_size(
-            search.right_top() + vec2(10.0, 1.0),
-            vec2(text_width + 38.0, 36.0),
+            pos2(search.right() + 10.0, search.top() + 1.0),
+            vec2(text_width + 26.0, 36.0),
         );
-        if ui
-            .put(
-                feedback,
-                Button::new(RichText::new(title).size(12.0).strong().color(colors.text))
-                    .wrap_mode(egui::TextWrapMode::Extend)
-                    .fill(colors.theme.ui_secondary)
-                    .stroke(colors.border())
-                    .corner_radius(4)
-                    .min_size(feedback.size()),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
+        let feedback_resp = ui
+            .interact(feedback, search_id.with("feedback"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.painter().rect(
+            feedback,
+            4,
+            colors.theme.ui_secondary,
+            colors.border(),
+            StrokeKind::Inside,
+        );
+        text::paint_aligned(
+            ui.painter(),
+            feedback.center(),
+            Align2::CENTER_CENTER,
+            title,
+            feedback_style,
+            colors.text,
+        );
+        if feedback_resp.clicked() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(
                 "https://scratch.mit.edu/users/GarboMuffin/#comments",
             ));
@@ -396,16 +468,18 @@ impl SettingsPage {
             let close_label = rw_i18n::t("gui.modal.close", "Close");
             let close_w = width_of(ui, &close_label, 14.0) + 26.0;
             let close_rect = Rect::from_min_size(
-                pos2(left + width - close_w, rect.min.y + 9.0),
-                vec2(close_w, 36.0),
+                pos2(left + width - close_w, rect.min.y + 11.0),
+                vec2(close_w, 32.0),
             );
             if close_rect.left() > feedback.right() + 8.0 {
-                return ui
-                    .put(
-                        close_rect,
-                        button_text(&close_label, colors).min_size(close_rect.size()),
-                    )
-                    .clicked();
+                return css_button(
+                    ui,
+                    close_rect,
+                    search_id.with("close"),
+                    &close_label,
+                    colors,
+                )
+                .clicked();
             }
         }
         false
@@ -428,12 +502,23 @@ impl SettingsPage {
                 .collect();
             matches.sort_by(|a, b| b.1.total_cmp(&a.1));
             if matches.is_empty() {
+                // settings.css:551-554 (`.no-results { text-align: center; font-style: italic; }`).
+                // `rw_theme::text` has no italic face for this stack, so only the centring and the
+                // page font apply; the reference's synthetic oblique is the only difference.
                 ui.with_layout(Layout::top_down(Align::Center), |ui| {
-                    ui.label(colors.text(self.locale.label("noResults"), 16.0).italics());
+                    ui.add(
+                        text::Label::new(self.locale.label("noResults"))
+                            .style(TextStyle::gui(16.0))
+                            .color(colors.text),
+                    );
                 });
-            }
-            for (addon, _) in matches.into_iter().take(20) {
-                self.card(ui, addon, store, dirty, colors);
+            } else {
+                // `.addon { margin: 10px 0 }`; the first card's margin collapses to the section top.
+                ui.add_space(CARD_GAP);
+                for (addon, _) in matches.into_iter().take(20) {
+                    self.card(ui, addon, store, dirty, colors);
+                    ui.add_space(CARD_GAP);
+                }
             }
             return;
         }
@@ -452,19 +537,7 @@ impl SettingsPage {
             } else {
                 !self.closed_groups.contains(category)
             };
-            let key = match category {
-                "new" => "groupNew",
-                "danger" => "groupDanger",
-                _ => "groupOthers",
-            };
-            let label = self
-                .locale
-                .label(key)
-                .replace("{number}", &group.len().to_string());
-            // scratch-gui addons/settings/settings.css:145-177 (group header height 24px, icon 24px, font 13.33px, gap 10px)
-            let (rect, response) =
-                ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-            if response.clicked() {
+            if self.group_header(ui, category, group.len(), open, colors) {
                 if category == "danger" {
                     self.open_danger = !open;
                 } else if open {
@@ -473,39 +546,67 @@ impl SettingsPage {
                     self.closed_groups.remove(category);
                 }
             }
-            let image_rect = Rect::from_min_size(rect.min + vec2(6.0, 0.0), vec2(24.0, 24.0));
-            if response.hovered() {
-                ui.painter()
-                    .rect_filled(image_rect, 5, colors.theme.ui_black_transparent);
-            }
-            paint_expand(ui, image_rect, colors.text, open, 24.0);
-            let x = rect.min.x + 38.0;
-            let label_style = TextStyle::gui(13.33);
-            let label_right = x + text::measure_width(ui.ctx(), &label, label_style);
-            text::paint_aligned(
-                ui.painter(),
-                pos2(x, rect.center().y),
-                Align2::LEFT_CENTER,
-                &label,
-                label_style,
-                colors.text,
-            );
-            if label_right + 16.0 < rect.right() - 6.0 {
-                ui.painter().hline(
-                    label_right + 16.0..=rect.right() - 6.0,
-                    rect.center().y,
-                    colors.border(),
-                );
-            }
+            ui.add_space(CARD_GAP);
             if open {
-                ui.add_space(10.0);
                 for addon in group {
                     self.card(ui, addon, store, dirty, colors);
+                    ui.add_space(CARD_GAP);
                 }
-            } else {
-                ui.add_space(10.0);
             }
         }
+    }
+
+    /// Draw one `.addon-group-name` row. Returns whether it was clicked.
+    fn group_header(
+        &mut self,
+        ui: &mut Ui,
+        category: &'static str,
+        count: usize,
+        open: bool,
+        colors: &Colors<'_>,
+    ) -> bool {
+        // settings.css:171-201 (UA button padding 1px 6px; 24x24 icon box radius 5px; 16px label;
+        // rule starts 16px after the label and ends at the button content edge)
+        let width = ui.available_width();
+        let (rect, response) = ui.allocate_exact_size(vec2(width, GROUP_HEIGHT), Sense::click());
+        let icon = Rect::from_min_size(rect.min + vec2(6.0, 1.0), vec2(GROUP_ICON, GROUP_ICON));
+        if response.hovered() {
+            ui.painter()
+                .rect_filled(icon, 5, colors.theme.ui_black_transparent);
+        }
+        paint_expand(ui, icon, colors.icon, open, GROUP_ICON);
+        let key = match category {
+            "new" => "groupNew",
+            "danger" => "groupDanger",
+            _ => "groupOthers",
+        };
+        let label = self
+            .locale
+            .label(key)
+            .replace("{number}", &count.to_string());
+        let x = rect.left() + 38.0;
+        let cy = rect.center().y;
+        let style = TextStyle::gui(16.0);
+        let label_right = x + text::measure_width(ui.ctx(), &label, style);
+        text::paint_aligned(
+            ui.painter(),
+            pos2(x, cy),
+            Align2::LEFT_CENTER,
+            &label,
+            style,
+            colors.text,
+        );
+        let rule_end = rect.right() - 6.0;
+        let rule_start = label_right + 16.0;
+        if rule_start < rule_end {
+            // `border-top: 1px` occupies exactly one CSS pixel row.
+            ui.painter().rect_filled(
+                Rect::from_min_max(pos2(rule_start, cy), pos2(rule_end, cy + 1.0)),
+                0,
+                colors.border_color(),
+            );
+        }
+        response.clicked()
     }
 
     fn card(
@@ -517,120 +618,169 @@ impl SettingsPage {
         colors: &Colors<'_>,
     ) {
         ui.push_id(&addon.id, |ui| {
-            // scratch-gui addons/settings/settings.css:288-356 (card radius 5px, header 50px, switch 40x22, icon 16px, title 14px)
-            Frame::new()
-                .fill(if dirty.contains(&addon.id) {
-                    colors.theme.ui_tertiary
-                } else {
-                    colors.page
-                })
-                .stroke(colors.border())
-                .corner_radius(5)
-                .shadow(colors.shadow)
-                .show(ui, |ui| {
-                    ui.set_min_width(ui.available_width());
-                    let (header, _) =
-                        ui.allocate_exact_size(vec2(ui.available_width(), 50.0), Sense::hover());
-                    let enabled = store.enabled(&addon.id);
-                    let x = header.left() + 10.0;
-                    let switch =
-                        Rect::from_center_size(pos2(x + 20.0, header.center().y), vec2(40.0, 22.0));
-                    paint_switch(ui, switch, enabled, colors);
-                    let glyph = if addon.tags.iter().any(|tag| tag == "theme") {
-                        icon_tinted!("brush", colors.text)
-                    } else {
-                        icon_tinted!("extension", colors.text)
-                    };
-                    let glyph_rect = Rect::from_center_size(
-                        pos2(switch.right() + 16.0, header.center().y),
-                        vec2(16.0, 16.0),
-                    );
-                    glyph.paint_at(ui, glyph_rect);
-                    let name = self.locale.addon(&addon.id, "name", &addon.name);
-                    let title_text = if self.debug {
-                        format!("{name}  ({})", addon.id)
-                    } else {
-                        name.to_owned()
-                    };
-                    let title_left = glyph_rect.right() + 8.0;
-                    let title_style = TextStyle::gui(14.0);
-                    let title_right =
-                        title_left + text::measure_width(ui.ctx(), &title_text, title_style);
-                    text::paint_aligned(
-                        ui.painter(),
-                        pos2(title_left, header.center().y),
-                        Align2::LEFT_CENTER,
-                        &title_text,
-                        title_style,
-                        colors.text,
-                    );
-                    let toggle = Rect::from_min_max(
-                        switch.min,
-                        pos2(title_right.min(header.right()), switch.max.y),
-                    );
-                    let toggle = ui.interact(toggle, ui.scope_id().with("enabled"), Sense::click());
-                    if toggle.clicked() {
-                        if !enabled && addon.tags.iter().any(|tag| tag == "danger") {
-                            self.dialog = Some(Dialog::Danger(addon.id.clone()));
-                        } else {
-                            let _ = store.set_enabled(&addon.id, Some(!enabled));
-                        }
-                    }
-                    let end = header.right() - 10.0;
-                    if enabled && !addon.settings.is_empty() {
-                        let reset = Rect::from_center_size(
-                            pos2(end - 14.0, header.center().y),
-                            vec2(28.0, 20.0),
-                        );
-                        let reset_button = ui
-                            .interact(reset, ui.scope_id().with("reset"), Sense::click())
-                            .on_hover_text(self.locale.label("reset"));
-                        if reset_button.hovered() {
-                            ui.painter()
-                                .rect_filled(reset, 4, colors.theme.ui_black_transparent);
-                        }
-                        icon_tinted!("undo", colors.text)
-                            .paint_at(ui, Rect::from_center_size(reset.center(), vec2(16.0, 16.0)));
-                        if reset_button.clicked() {
-                            let _ = store.reset_addon(&addon.id, false);
-                            self.drafts.clear();
-                        }
-                    }
+            ui.spacing_mut().item_spacing = Vec2::ZERO;
+            let width = ui.available_width();
+            let origin = ui.cursor().min;
+            let content_left = origin.x + CARD_BORDER;
+            let content_width = (width - CARD_BORDER * 2.0).max(0.0);
+            // Paint the card behind its contents once the final height is known.
+            let shadow_idx = ui.painter().add(egui::Shape::Noop);
+            let frame_idx = ui.painter().add(egui::Shape::Noop);
 
-                    let tag_end = if enabled && !addon.settings.is_empty() {
-                        end - 32.0
-                    } else {
-                        end
-                    };
-                    let text_left = self.tags(ui, addon, title_right, header, tag_end);
-                    if !enabled && text_left + 10.0 < end {
-                        let desc = self
-                            .locale
-                            .addon(&addon.id, "description", &addon.description);
-                        let avail = (end - (text_left + 10.0)).max(0.0);
-                        let layout = text::layout(
-                            ui.ctx(),
-                            desc,
-                            TextStyle::gui(14.0),
-                            Overflow::Ellipsis(avail),
-                        );
-                        layout.paint(
-                            ui.painter(),
-                            pos2(text_left + 10.0, header.center().y - layout.size.y * 0.5),
-                            colors.text.gamma_multiply(0.7),
-                        );
-                    }
-                    if enabled {
-                        self.details(ui, addon, store, colors);
-                    }
-                });
-            ui.add_space(10.0);
+            let header = Rect::from_min_size(
+                pos2(content_left, origin.y + CARD_BORDER),
+                vec2(content_width, CARD_HEADER),
+            );
+            let cy = header.center().y;
+            let enabled = store.enabled(&addon.id);
+
+            // settings.css:280-316 (switch 40x22, border 1px, radius 12, knob 12px)
+            let switch = Rect::from_min_size(
+                pos2(header.left() + 10.0, cy - SWITCH_HEIGHT * 0.5),
+                vec2(SWITCH_WIDTH, SWITCH_HEIGHT),
+            );
+            paint_switch(ui, switch, enabled, colors);
+
+            // settings.css:221-233 (16px icon with 8px margins, 14px title)
+            let glyph_rect =
+                Rect::from_min_size(pos2(switch.right() + 8.0, cy - 8.0), vec2(16.0, 16.0));
+            let glyph = if addon.tags.iter().any(|tag| tag == "theme") {
+                icon_tinted!("brush", colors.icon)
+            } else {
+                icon_tinted!("extension", colors.icon)
+            };
+            glyph.paint_at(ui, glyph_rect);
+
+            let name = self.locale.addon(&addon.id, "name", &addon.name).to_owned();
+            let title_style = TextStyle::gui(14.0);
+            let title_left = glyph_rect.right() + 8.0;
+            text::paint_aligned(
+                ui.painter(),
+                pos2(title_left, cy),
+                Align2::LEFT_CENTER,
+                &name,
+                title_style,
+                colors.text,
+            );
+            let mut title_right = title_left + text::measure_width(ui.ctx(), &name, title_style);
+            if self.debug {
+                // settings.css:240-242 (`.addon-id { margin-left: 10px; }`)
+                let id_text = format!("({})", addon.id);
+                let id_left = title_right + 10.0;
+                text::paint_aligned(
+                    ui.painter(),
+                    pos2(id_left, cy),
+                    Align2::LEFT_CENTER,
+                    &id_text,
+                    title_style,
+                    colors.text,
+                );
+                title_right = id_left + text::measure_width(ui.ctx(), &id_text, title_style);
+            }
+
+            // settings.css:252-278 (`.addon-operations` right-aligned; reset icon 16x18, radius 4)
+            let ops_left = if enabled && !addon.settings.is_empty() {
+                let reset = Rect::from_min_size(
+                    pos2(header.right() - 10.0 - 16.0, cy - 9.0),
+                    vec2(16.0, 18.0),
+                );
+                let reset_response =
+                    ui.interact(reset, ui.scope_id().with("reset"), Sense::click());
+                css_tooltip(ui, &reset_response, self.locale.label("reset"), colors);
+                if reset_response.hovered() {
+                    ui.painter()
+                        .rect_filled(reset, 4, colors.theme.ui_black_transparent);
+                }
+                icon_tinted!("undo", colors.icon)
+                    .paint_at(ui, Rect::from_center_size(reset.center(), vec2(16.0, 16.0)));
+                if reset_response.clicked() {
+                    let _ = store.reset_addon(&addon.id, false);
+                    self.drafts.clear();
+                }
+                reset.left() - 4.0
+            } else {
+                header.right() - 10.0 - 4.0
+            };
+
+            // settings.css:318-363 (tags), 244-250 (inline description)
+            let tag_end = self.tags(ui, addon, title_right, cy, ops_left);
+            if !enabled {
+                let desc_left = tag_end + 10.0;
+                if desc_left < ops_left {
+                    let description = self
+                        .locale
+                        .addon(&addon.id, "description", &addon.description)
+                        .to_owned();
+                    let layout = text::layout(
+                        ui.ctx(),
+                        &description,
+                        TextStyle::gui(14.0),
+                        Overflow::Ellipsis(ops_left - desc_left),
+                    );
+                    layout.paint(
+                        ui.painter(),
+                        pos2(desc_left, cy - layout.size.y * 0.5),
+                        colors.text.gamma_multiply(0.7),
+                    );
+                }
+            }
+
+            // Clicking the label (switch, icon or title) toggles the addon.
+            let label = Rect::from_min_max(
+                pos2(header.left() + 10.0, cy - SWITCH_HEIGHT * 0.5),
+                pos2(title_right, cy + SWITCH_HEIGHT * 0.5),
+            );
+            let toggle = ui
+                .interact(label, ui.scope_id().with("enabled"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if toggle.clicked() {
+                if !enabled && addon.tags.iter().any(|tag| tag == "danger") {
+                    self.dialog = Some(Dialog::Danger(addon.id.clone()));
+                } else {
+                    let _ = store.set_enabled(&addon.id, Some(!enabled));
+                }
+            }
+
+            let mut height = CARD_HEADER;
+            if enabled {
+                height += self.details(
+                    ui,
+                    addon,
+                    store,
+                    colors,
+                    content_left,
+                    content_width,
+                    header.bottom(),
+                );
+            }
+
+            // settings.css:203-212 (`.addon` radius 5px, border 1px, shadow; `.addon-dirty` fill)
+            let card = Rect::from_min_size(origin, vec2(width, height + CARD_BORDER * 2.0));
+            let fill = if dirty.contains(&addon.id) {
+                colors.theme.ui_tertiary
+            } else {
+                colors.page
+            };
+            ui.painter()
+                .set(shadow_idx, colors.shadow.as_shape(card, CARD_RADIUS));
+            ui.painter().set(
+                frame_idx,
+                egui::Shape::Rect(egui::epaint::RectShape::new(
+                    card,
+                    CARD_RADIUS,
+                    fill,
+                    colors.border(),
+                    StrokeKind::Inside,
+                )),
+            );
+            ui.advance_cursor_after_rect(card);
         });
     }
 
-    fn tags(&self, ui: &Ui, addon: &Manifest, mut x: f32, header: Rect, right: f32) -> f32 {
-        // scratch-gui addons/settings/settings.css:358-401 (tag palette, height 22px, radius 4px, hidden <= 550px)
-        for (tag, key, fill, border, text) in [
+    fn tags(&self, ui: &Ui, addon: &Manifest, mut x: f32, cy: f32, right: f32) -> f32 {
+        // settings.css:322-363 (tag palette, padding 2px 5px, radius 4px, 2px darker bottom border,
+        // all tags except Beta hidden at max-width 550px)
+        for (tag, key, fill, border, text_color) in [
             (
                 "recommended",
                 "tagRecommended",
@@ -643,479 +793,690 @@ impl SettingsPage {
             ("new", "tagNew", 0xb117f8, 0x6f0073, Color32::WHITE),
             ("danger", "tagDanger", 0xfd2b2b, 0xd81212, Color32::WHITE),
         ] {
-            if (header.width() <= 550.0 && tag != "beta")
-                || !addon.tags.iter().any(|item| item == tag)
-            {
+            if !addon.tags.iter().any(|item| item == tag) {
+                continue;
+            }
+            if self.viewport_width <= 550.0 && tag != "beta" {
                 continue;
             }
             let message = self.locale.label(key);
+            let width = text::measure_width(ui.ctx(), message, TextStyle::gui(14.0)) + 10.0;
             let rect = Rect::from_min_size(
-                pos2(x + 10.0, header.center().y - 11.0),
-                vec2(width_of(ui, message, 14.0) + 10.0, 22.0),
+                pos2(x + 10.0, cy - TAG_HEIGHT * 0.5),
+                vec2(width, TAG_HEIGHT),
             );
-            if rect.right() >= right {
-                return right;
+            if rect.right() > right {
+                break;
             }
             ui.painter().rect_filled(rect, 4, rgb(border));
             ui.painter().rect_filled(
-                Rect::from_min_max(rect.min, rect.max - vec2(0.0, 2.0)),
-                4,
+                Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 2.0)),
+                CornerRadius {
+                    nw: 4,
+                    ne: 4,
+                    sw: 2,
+                    se: 2,
+                },
                 rgb(fill),
             );
             text::paint_aligned(
                 ui.painter(),
-                rect.center() - vec2(0.0, 1.0),
+                pos2(rect.center().x, rect.center().y - 1.0),
                 Align2::CENTER_CENTER,
                 message,
                 TextStyle::gui(14.0),
-                text,
+                text_color,
             );
             x = rect.right();
         }
         x
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn details(
         &mut self,
         ui: &mut Ui,
         addon: &Manifest,
         store: &mut SettingsStore,
         colors: &Colors<'_>,
-    ) {
-        // scratch-gui addons/settings/settings.css:403-432 (details margin 0 20px 10px, description 14px)
-        Frame::new()
-            .inner_margin(Margin {
-                left: 20,
-                right: 20,
-                top: 0,
-                bottom: 10,
-            })
-            .show(ui, |ui| {
-                let description = self
-                    .locale
-                    .addon(&addon.id, "description", &addon.description);
-                ui.add(
-                    text::Label::new(description)
-                        .style(TextStyle::gui(14.0))
-                        .color(colors.text)
-                        .wrap(),
-                );
-                if !addon.credits.is_empty() {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        ui.label(colors.text(self.locale.label("credits"), 14.0));
-                        for (i, credit) in addon.credits.iter().enumerate() {
-                            if let Some(link) = &credit.link {
-                                let label = RichText::new(&credit.name)
-                                    .size(14.0)
-                                    .color(colors.theme.link_color)
-                                    .underline();
-                                ui.hyperlink_to(label, link);
-                            } else {
-                                ui.label(colors.text(&credit.name, 14.0));
-                            }
-                            if i + 1 < addon.credits.len() {
-                                ui.label(colors.text(",", 14.0));
-                            }
-                        }
-                    });
-                }
-                for info in &addon.info {
-                    let message =
-                        self.locale
-                            .addon(&addon.id, &format!("info-{}", info.id), &info.text);
-                    notice(ui, message, info.kind);
-                }
-                if addon.no_compiler {
-                    notice(ui, self.locale.label("noCompiler"), NoticeKind::Warning);
-                }
-                if !addon.settings.is_empty() {
-                    ui.add_space(10.0);
-                    let visible: Vec<&Setting> = addon
-                        .settings
-                        .iter()
-                        .filter(|setting| store.condition(&addon.id, setting.condition.as_ref()))
-                        .collect();
-                    let avail = ui.available_width().max(180.0);
-                    let gap = 20.0;
-                    let mut rows: Vec<Vec<&Setting>> = Vec::new();
-                    let mut row_w = 0.0;
-                    for setting in visible {
-                        let w = self.estimate_setting_width(ui, addon, setting);
-                        if !rows.is_empty() && row_w + gap + w > avail {
-                            rows.push(vec![setting]);
-                            row_w = w;
-                        } else if let Some(last) = rows.last_mut() {
-                            last.push(setting);
-                            row_w += gap + w;
-                        } else {
-                            rows.push(vec![setting]);
-                            row_w = w;
-                        }
+        left: f32,
+        width: f32,
+        top: f32,
+    ) -> f32 {
+        // settings.css:365-368 (`.addon-details { padding: 0 20px; margin-bottom: 10px; }`)
+        let content_left = left + 20.0;
+        let content_width = (width - 40.0).max(0.0);
+        let mut y = top;
+        let description = self
+            .locale
+            .addon(&addon.id, "description", &addon.description)
+            .to_owned();
+        let layout = text::layout(
+            ui.ctx(),
+            &description,
+            TextStyle::gui(14.0),
+            Overflow::Wrap(content_width),
+        );
+        layout.paint(ui.painter(), pos2(content_left, y), colors.text);
+        y += layout.size.y;
+
+        if !addon.credits.is_empty() {
+            // settings.css:370-378 (credits row: 14px, 5px gap after the title)
+            let style = TextStyle::gui(14.0);
+            let title = self.locale.label("credits");
+            let line_height = text::layout(ui.ctx(), title, style, Overflow::Visible)
+                .size
+                .y;
+            let mut x = content_left;
+            text::paint(ui.painter(), pos2(x, y), title, style, colors.text);
+            x += text::measure_width(ui.ctx(), title, style) + 5.0;
+            let count = addon.credits.len();
+            for (index, credit) in addon.credits.iter().enumerate() {
+                let name_width = text::measure_width(ui.ctx(), &credit.name, style);
+                let name_rect = Rect::from_min_size(pos2(x, y), vec2(name_width, line_height));
+                if let Some(link) = &credit.link {
+                    text::paint(
+                        ui.painter(),
+                        pos2(x, y),
+                        &credit.name,
+                        style,
+                        colors.theme.link_color,
+                    );
+                    ui.painter().hline(
+                        x..=(x + name_width),
+                        y + line_height - 2.0,
+                        Stroke::new(1.0, colors.theme.link_color),
+                    );
+                    let response = ui
+                        .interact(
+                            name_rect,
+                            ui.id().with(("credit", addon.id.as_str(), index)),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if response.clicked() {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(link.as_str()));
                     }
-                    for row in rows {
-                        ui.with_layout(Layout::left_to_right(Align::TOP), |ui| {
-                            ui.spacing_mut().item_spacing = vec2(gap, 0.0);
-                            for setting in row {
-                                ui.push_id(&setting.id, |ui| {
-                                    self.setting(ui, addon, setting, store, colors)
-                                });
-                            }
-                        });
-                    }
+                } else {
+                    text::paint(ui.painter(), pos2(x, y), &credit.name, style, colors.text);
                 }
-                if !addon.presets.is_empty() {
-                    ui.add_space(10.0);
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing = vec2(10.0, 4.0);
-                        ui.label(
-                            colors
-                                .text(self.locale.label("presets").to_uppercase(), 12.0)
-                                .strong(),
-                        );
-                        for preset in &addon.presets {
-                            let label = self.locale.addon(
-                                &addon.id,
-                                &format!("preset-name-{}", preset.id),
-                                &preset.name,
-                            );
-                            let tip = self.locale.addon(
-                                &addon.id,
-                                &format!("preset-description-{}", preset.id),
-                                &preset.description,
-                            );
-                            if ui
-                                .add(button_text(label, colors))
-                                .on_hover_text(tip)
-                                .clicked()
-                            {
-                                let _ = store.apply_preset(&addon.id, &preset.id);
-                                self.drafts.clear();
-                            }
-                        }
-                    });
+                x += name_width;
+                if index + 1 < count {
+                    let comma = ", ";
+                    text::paint(ui.painter(), pos2(x, y), comma, style, colors.text);
+                    x += text::measure_width(ui.ctx(), comma, style);
                 }
-            });
+            }
+            y += line_height;
+        }
+
+        for info in &addon.info {
+            let message = self
+                .locale
+                .addon(&addon.id, &format!("info-{}", info.id), &info.text)
+                .to_owned();
+            // settings.css:384-399 (`.notice { padding: 10px; border-radius: 5px; margin: 10px 0 }`)
+            y += 10.0;
+            y += notice(ui, content_left, y, content_width, &message);
+            y += 10.0;
+        }
+        if addon.no_compiler {
+            y += 10.0;
+            y += notice(
+                ui,
+                content_left,
+                y,
+                content_width,
+                self.locale.label("noCompiler"),
+            );
+            y += 10.0;
+        }
+
+        if !addon.settings.is_empty() || !addon.presets.is_empty() {
+            // settings.css:401-406 (`.setting-container { margin-top: 10px; }` plus flex wrap)
+            y += 10.0;
+            y += self.settings(ui, addon, store, colors, content_left, content_width, y);
+        }
+
+        // `.addon-details { margin-bottom: 10px; }` (no margin collapsing through the card border)
+        y += 10.0;
+        y - top
     }
 
-    fn estimate_setting_width(&self, ui: &Ui, addon: &Manifest, setting: &Setting) -> f32 {
-        let name = self.locale.addon(
-            &addon.id,
-            &format!("settings-name-{}", setting.id),
-            &setting.name,
-        );
-        let label_w =
-            text::measure_width(ui.ctx(), &name.to_uppercase(), TextStyle::gui(12.0).bold());
-        let control_w = match setting.kind {
-            SettingKind::Boolean => 22.0,
-            SettingKind::Color => 100.0 + 44.0,
-            SettingKind::Integer
-            | SettingKind::PositiveInteger
-            | SettingKind::Untranslated
-            | SettingKind::String
-            | SettingKind::Key => 75.0 + 44.0,
-            SettingKind::Select => setting
-                .potential_values
+    /// Lay out `.setting` items with CSS flex-wrap semantics; returns the used height.
+    #[allow(clippy::too_many_arguments)]
+    fn settings(
+        &mut self,
+        ui: &mut Ui,
+        addon: &Manifest,
+        store: &mut SettingsStore,
+        colors: &Colors<'_>,
+        left: f32,
+        width: f32,
+        top: f32,
+    ) -> f32 {
+        let label_style = TextStyle::gui(12.0).bold();
+        struct Cell<'a> {
+            setting: &'a Setting,
+            label: String,
+            label_width: f32,
+            control_width: f32,
+            control_height: f32,
+        }
+        let mut cells: Vec<Cell<'_>> = Vec::new();
+        for setting in addon
+            .settings
+            .iter()
+            .filter(|setting| store.condition(&addon.id, setting.condition.as_ref()))
+        {
+            let label = self
+                .locale
+                .addon(
+                    &addon.id,
+                    &format!("settings-name-{}", setting.id),
+                    &setting.name,
+                )
+                .to_uppercase();
+            let label_width = text::measure_width(ui.ctx(), &label, label_style);
+            let (control_width, control_height) = match setting.kind {
+                // settings.css:436-440 (20x20 checkbox via `.setting input[type="checkbox"]`)
+                SettingKind::Boolean => (20.0, 20.0),
+                // settings.css:441-475 (75x35 input + 44x35 reset button)
+                SettingKind::Integer
+                | SettingKind::PositiveInteger
+                | SettingKind::Untranslated
+                | SettingKind::String
+                | SettingKind::Key => (75.0 + RESET_WIDTH, 35.0),
+                // settings.css:449-475 (100x30 swatch + 45x30 reset button)
+                SettingKind::Color => (100.0 + RESET_WIDTH, 30.0),
+                // settings.css:477-509 (10px padding + 1px borders, 14px line box)
+                SettingKind::Select => {
+                    let mut total = 0.0;
+                    for (index, choice) in setting.potential_values.iter().enumerate() {
+                        let key = format!(
+                            "settings-select-{}-{}",
+                            setting.id,
+                            display_value(&choice.id)
+                        );
+                        let name = self.locale.addon(&addon.id, &key, &choice.name);
+                        total += text::measure_width(ui.ctx(), name, TextStyle::gui(14.0)) + 21.0;
+                        if index + 1 == setting.potential_values.len() {
+                            total += 1.0;
+                        }
+                    }
+                    (total, 38.0)
+                }
+            };
+            cells.push(Cell {
+                setting,
+                label,
+                label_width,
+                control_width,
+                control_height,
+            });
+        }
+
+        // `.setting { margin: 10px; margin-right: 30px; }`
+        const CELL_MARGIN: f32 = 40.0;
+        const LABEL_GAP: f32 = 10.0;
+        let mut lines: Vec<Vec<&Cell<'_>>> = Vec::new();
+        let mut line: Vec<&Cell<'_>> = Vec::new();
+        let mut line_width = 0.0;
+        for cell in &cells {
+            let outer = CELL_MARGIN + cell.label_width + LABEL_GAP + cell.control_width;
+            if !line.is_empty() && line_width + outer > width {
+                lines.push(std::mem::take(&mut line));
+                line_width = 0.0;
+            }
+            line.push(cell);
+            line_width += outer;
+        }
+        if !line.is_empty() {
+            lines.push(line);
+        }
+
+        let mut height = 0.0;
+        let mut y = top + 10.0;
+        for line in lines {
+            let line_height = line
                 .iter()
-                .map(|choice| {
+                .map(|cell| cell.control_height.max(35.0))
+                .fold(35.0, f32::max);
+            let cy = y + line_height * 0.5;
+            let mut x = left;
+            for cell in line {
+                let content_x = x + 10.0;
+                text::paint_aligned(
+                    ui.painter(),
+                    pos2(content_x, cy),
+                    Align2::LEFT_CENTER,
+                    &cell.label,
+                    label_style,
+                    colors.text.gamma_multiply(0.8),
+                );
+                let control_x = content_x + cell.label_width + LABEL_GAP;
+                let value = store
+                    .setting(&addon.id, &cell.setting.id)
+                    .unwrap_or(&cell.setting.default)
+                    .clone();
+                self.control(
+                    ui,
+                    addon,
+                    cell.setting,
+                    &value,
+                    control_x,
+                    cy,
+                    colors,
+                    store,
+                );
+                x += CELL_MARGIN + cell.label_width + LABEL_GAP + cell.control_width;
+            }
+            y += line_height + 20.0;
+            height += line_height + 20.0;
+        }
+
+        if !addon.presets.is_empty() {
+            // settings.css:511-516 (`.presets { width: 100% }`, buttons 10px apart)
+            let line_height = 32.0;
+            let cy = y + 10.0 + line_height * 0.5;
+            let mut x = left + 10.0;
+            text::paint_aligned(
+                ui.painter(),
+                pos2(x, cy),
+                Align2::LEFT_CENTER,
+                self.locale.label("presets").to_uppercase(),
+                label_style,
+                colors.text.gamma_multiply(0.8),
+            );
+            x += text::measure_width(
+                ui.ctx(),
+                &self.locale.label("presets").to_uppercase(),
+                label_style,
+            ) + LABEL_GAP;
+            for preset in &addon.presets {
+                let label = self
+                    .locale
+                    .addon(
+                        &addon.id,
+                        &format!("preset-name-{}", preset.id),
+                        &preset.name,
+                    )
+                    .to_owned();
+                let tip = self
+                    .locale
+                    .addon(
+                        &addon.id,
+                        &format!("preset-description-{}", preset.id),
+                        &preset.description,
+                    )
+                    .to_owned();
+                let button_width =
+                    text::measure_width(ui.ctx(), &label, TextStyle::gui(14.0)) + 26.0;
+                let button = Rect::from_min_size(pos2(x, cy - 16.0), vec2(button_width, 32.0));
+                let id = ui
+                    .id()
+                    .with(("preset", addon.id.as_str(), preset.id.as_str()));
+                let response = css_button(ui, button, id, &label, colors);
+                css_tooltip(ui, &response, &tip, colors);
+                let pressed = response.clicked();
+                if pressed {
+                    let _ = store.apply_preset(&addon.id, &preset.id);
+                    self.drafts.clear();
+                }
+                x += button_width + 10.0;
+            }
+            height += line_height + 20.0;
+        }
+        height
+    }
+
+    /// Draw one setting control centred vertically on `cy` starting at `x`.
+    #[allow(clippy::too_many_arguments)]
+    fn control(
+        &mut self,
+        ui: &mut Ui,
+        addon: &Manifest,
+        setting: &Setting,
+        value: &Value,
+        x: f32,
+        cy: f32,
+        colors: &Colors<'_>,
+        store: &mut SettingsStore,
+    ) {
+        let mut update: Option<Value> = None;
+        let key_id = setting.id.as_str();
+        match setting.kind {
+            SettingKind::Boolean => {
+                let mut checked = value.as_bool().unwrap_or(false);
+                let rect = Rect::from_min_size(pos2(x, cy - 10.0), vec2(20.0, 20.0));
+                let id = ui.scope_id().with((key_id, "checkbox"));
+                if fancy_checkbox(ui, rect, id, &mut checked, colors) {
+                    update = Some(json!(checked));
+                }
+            }
+            SettingKind::Select => {
+                // settings.css:477-509 (10px padding, 1px borders, radius 4px on the ends)
+                let count = setting.potential_values.len();
+                let mut option_x = x;
+                for (index, choice) in setting.potential_values.iter().enumerate() {
                     let key = format!(
                         "settings-select-{}-{}",
                         setting.id,
                         display_value(&choice.id)
                     );
-                    let label = self.locale.addon(&addon.id, &key, &choice.name);
-                    width_of(ui, label, 14.0) + 24.0
-                })
-                .sum(),
-        };
-        // 10px left + 10px right margin + 10px label-to-control gap + safety padding
-        label_w + control_w + 36.0
-    }
-
-    fn setting(
-        &mut self,
-        ui: &mut Ui,
-        addon: &Manifest,
-        setting: &Setting,
-        store: &mut SettingsStore,
-        colors: &Colors<'_>,
-    ) {
-        let name = self.locale.addon(
-            &addon.id,
-            &format!("settings-name-{}", setting.id),
-            &setting.name,
-        );
-        let value = store
-            .setting(&addon.id, &setting.id)
-            .unwrap_or(&setting.default)
-            .clone();
-        let mut update = None;
-        // scratch-gui addons/settings/settings.css:420-470 (setting margin 10px, min-height 35px, label 12px uppercase bold, select 35px radius 4px)
-        Frame::new()
-            .inner_margin(Margin {
-                left: 10,
-                right: 10,
-                top: 10,
-                bottom: 10,
-            })
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                    ui.set_min_height(35.0);
-                    ui.label(colors.text(name.to_uppercase(), 12.0).strong());
-                    ui.add_space(10.0);
-                    match setting.kind {
-                        SettingKind::Boolean => {
-                            let mut checked = value.as_bool().unwrap_or(false);
-                            if fancy_checkbox(ui, &mut checked, colors) {
-                                update = Some(json!(checked));
-                            }
-                        }
-                        SettingKind::Select => {
-                            let count = setting.potential_values.len();
-                            for (idx, choice) in setting.potential_values.iter().enumerate() {
-                                let key = format!(
-                                    "settings-select-{}-{}",
-                                    setting.id,
-                                    display_value(&choice.id)
-                                );
-                                let label = self.locale.addon(&addon.id, &key, &choice.name);
-                                let radius = CornerRadius {
-                                    nw: if idx == 0 { 4 } else { 0 },
-                                    sw: if idx == 0 { 4 } else { 0 },
-                                    ne: if idx + 1 == count { 4 } else { 0 },
-                                    se: if idx + 1 == count { 4 } else { 0 },
-                                };
-                                let button = if choice.id == value {
-                                    Button::new(
-                                        RichText::new(label).size(13.33).color(Color32::WHITE),
-                                    )
-                                    .wrap_mode(egui::TextWrapMode::Extend)
-                                    .fill(colors.theme.looks_secondary)
-                                    .stroke(Stroke::new(1.0, colors.theme.looks_secondary))
-                                    .corner_radius(radius)
-                                    .min_size(vec2(0.0, 35.0))
-                                } else {
-                                    Button::new(colors.text(label, 13.33))
-                                        .wrap_mode(egui::TextWrapMode::Extend)
-                                        .fill(colors.theme.ui_secondary)
-                                        .stroke(colors.border())
-                                        .corner_radius(radius)
-                                        .min_size(vec2(0.0, 35.0))
-                                };
-                                if ui
-                                    .add(button)
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                    .clicked()
-                                {
-                                    update = Some(choice.id.clone());
-                                }
-                            }
-                        }
-                        SettingKind::Color => {
-                            let popup_id = ui.scope_id().with("color-popup");
-                            let hex_id = ui.scope_id().with("color-hex");
-                            let mut c32 = color_from_json(&value).unwrap_or(Color32::BLACK);
-                            let [r, g, b, _] = c32.to_srgba_unmultiplied();
-                            // scratch-gui addons/settings/settings.css:450-454 (width: 100px; height: 30px; border-radius: 4px 0 0 4px)
-                            let swatch_corners = CornerRadius {
-                                nw: 4,
-                                sw: 4,
-                                ne: 0,
-                                se: 0,
-                            };
-                            let (swatch_rect, swatch_resp) =
-                                ui.allocate_exact_size(vec2(100.0, 30.0), Sense::click());
-                            let swatch_resp =
-                                swatch_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                            ui.painter().rect(
-                                swatch_rect,
-                                swatch_corners,
-                                Color32::from_rgb(r, g, b),
-                                colors.border(),
-                                StrokeKind::Inside,
-                            );
-                            let was_open = self.open_color_popup == Some(popup_id);
-                            if swatch_resp.clicked() {
-                                self.open_color_popup = if was_open { None } else { Some(popup_id) };
-                                if !was_open {
-                                    self.drafts.remove(&hex_id);
-                                }
-                            }
-                            if self.open_color_popup == Some(popup_id) {
-                                let area_resp = egui::Area::new(popup_id)
-                                    .order(egui::Order::Foreground)
-                                    .fixed_pos(swatch_rect.left_bottom() + vec2(0.0, 4.0))
-                                    .constrain(true)
-                                    .show(ui.ctx(), |ui| {
-                                        Frame::popup(ui.style())
-                                            .fill(colors.page)
-                                            .stroke(colors.border())
-                                            .corner_radius(6)
-                                            .inner_margin(Margin::same(10))
-                                            .shadow(colors.shadow)
-                                            .show(ui, |ui| {
-                                                if egui::color_picker::color_picker_color32(
-                                                    ui,
-                                                    &mut c32,
-                                                    egui::color_picker::Alpha::Opaque,
-                                                ) {
-                                                    let [nr, ng, nb, _] =
-                                                        c32.to_srgba_unmultiplied();
-                                                    let hex = format!("#{nr:02x}{ng:02x}{nb:02x}");
-                                                    self.drafts.insert(hex_id, hex.clone());
-                                                    update = Some(json!(hex));
-                                                }
-                                                ui.add_space(6.0);
-                                                let current_hex = format!("#{r:02x}{g:02x}{b:02x}");
-                                                let draft = self
-                                                    .drafts
-                                                    .entry(hex_id)
-                                                    .or_insert_with(|| current_hex.clone());
-                                                ui.horizontal(|ui| {
-                                                    // Use Canvas2D `rw_theme::text` so "Hex" renders with the GUI font stack.
-                                                    ui.add(
-                                                        text::Label::new("Hex")
-                                                            .style(TextStyle::gui(12.0))
-                                                            .color(colors.text),
-                                                    );
-                                                    ui.add_space(6.0);
-                                                    let hex_resp = ui.add_sized(
-                                                        vec2(100.0, 28.0),
-                                                        TextEdit::singleline(draft)
-                                                            .id(hex_id)
-                                                            .font(FontId::monospace(13.0))
-                                                            .text_color(colors.text),
-                                                    );
-                                                    let commit = hex_resp.lost_focus()
-                                                        || (hex_resp.has_focus()
-                                                            && ui.input(|i| {
-                                                                i.key_pressed(egui::Key::Enter)
-                                                            }));
-                                                    if commit || hex_resp.changed() {
-                                                        let candidate = draft.trim();
-                                                        let normalized = if candidate.starts_with('#')
-                                                        {
-                                                            candidate.to_owned()
-                                                        } else {
-                                                            format!("#{candidate}")
-                                                        };
-                                                        if let Some(parsed) =
-                                                            color_from_json(&json!(normalized))
-                                                        {
-                                                            let [pr, pg, pb, _] =
-                                                                parsed.to_srgba_unmultiplied();
-                                                            let hex = format!(
-                                                                "#{pr:02x}{pg:02x}{pb:02x}"
-                                                            );
-                                                            if commit {
-                                                                *draft = hex.clone();
-                                                            }
-                                                            update = Some(json!(hex));
-                                                        } else if commit {
-                                                            // Revert invalid hex input so the saved valid color is never corrupted.
-                                                            *draft = current_hex;
-                                                        }
-                                                    }
-                                                });
-                                            });
-                                    });
-                                let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                                let clicked_elsewhere = !swatch_resp.clicked()
-                                    && ui.input(|i| {
-                                        i.pointer.any_click()
-                                            && i.pointer.interact_pos().is_some_and(|p| {
-                                                !area_resp.response.rect.contains(p)
-                                                    && !swatch_rect.contains(p)
-                                            })
-                                    });
-                                if escaped {
-                                    self.escape_consumed = true;
-                                    self.open_color_popup = None;
-                                } else if clicked_elsewhere {
-                                    self.open_color_popup = None;
-                                }
-                            }
-                            if reset_button(ui, colors, self.locale.label("reset"), false) {
-                                self.drafts.remove(&hex_id);
-                                update = Some(Value::Null);
-                            }
-                        }
-                        SettingKind::Integer
-                        | SettingKind::PositiveInteger
-                        | SettingKind::Untranslated
-                        | SettingKind::String
-                        | SettingKind::Key => {
-                            let id = ui.scope_id().with("value");
-                            let draft = self
-                                .drafts
-                                .entry(id)
-                                .or_insert_with(|| display_value(&value).into_owned());
-                            // scratch-gui addons/settings/settings.css:458-471 (number/text input 75x35, left radius 20px, padding 8px 8px 8px 12px)
-                            let frame = Frame::new()
-                                .fill(colors.input)
-                                .stroke(colors.border())
-                                .inner_margin(Margin {
-                                    left: 12,
-                                    right: 8,
-                                    top: 8,
-                                    bottom: 8,
-                                })
-                                .corner_radius(CornerRadius {
-                                    nw: 20,
-                                    sw: 20,
-                                    ..CornerRadius::ZERO
-                                });
-                            let response = ui.add_sized(
-                                vec2(75.0, 35.0),
-                                TextEdit::singleline(draft)
-                                    .id(id)
-                                    .font(FontId::proportional(14.0))
-                                    .frame(frame)
-                                    .align(Align2::LEFT_CENTER),
-                            );
-                            let escape_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                            if response.lost_focus() {
-                                if escape_pressed {
-                                    self.escape_consumed = true;
-                                    self.drafts.remove(&id);
-                                } else if matches!(
-                                    setting.kind,
-                                    SettingKind::Integer | SettingKind::PositiveInteger
-                                ) {
-                                    let min = if setting.kind == SettingKind::PositiveInteger {
-                                        0.0
-                                    } else {
-                                        setting.min.unwrap_or(f64::MIN)
-                                    };
-                                    let draft = draft.trim();
-                                    if let Ok(number) =
-                                        (if draft.is_empty() { "0" } else { draft }).parse::<f64>()
-                                        && number.is_finite()
-                                    {
-                                        let max = setting.max.unwrap_or(f64::MAX);
-                                        update = Some(json!(
-                                            (number.clamp(min, max) + 0.5).floor() as i64
-                                        ));
-                                    }
-                                } else {
-                                    update = Some(json!(draft));
-                                }
-                            }
-                            if !response.has_focus() {
-                                self.drafts.remove(&id);
-                            }
-                            if reset_button(ui, colors, self.locale.label("reset"), true) {
-                                self.drafts.remove(&id);
-                                update = Some(Value::Null);
-                            }
-                        }
+                    let label = self.locale.addon(&addon.id, &key, &choice.name).to_owned();
+                    let width = text::measure_width(ui.ctx(), &label, TextStyle::gui(14.0))
+                        + 21.0
+                        + if index + 1 == count { 1.0 } else { 0.0 };
+                    let radius = CornerRadius {
+                        nw: if index == 0 { 4 } else { 0 },
+                        sw: if index == 0 { 4 } else { 0 },
+                        ne: if index + 1 == count { 4 } else { 0 },
+                        se: if index + 1 == count { 4 } else { 0 },
+                    };
+                    let rect = Rect::from_min_size(pos2(option_x, cy - 19.0), vec2(width, 38.0));
+                    let selected = &choice.id == value;
+                    let response = ui
+                        .interact(
+                            rect,
+                            ui.scope_id().with((key_id, "select", index)),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let fill = if selected {
+                        colors.theme.looks_secondary
+                    } else {
+                        colors.theme.ui_secondary
+                    };
+                    ui.painter().rect_filled(rect, radius, fill);
+                    // `border-right-width: 0` on non-last options: the next option's left border
+                    // forms the single 1px seam.
+                    let border_rect = if index + 1 == count {
+                        rect
+                    } else {
+                        Rect::from_min_max(rect.min, pos2(rect.right() - 1.0, rect.bottom()))
+                    };
+                    ui.painter().rect_stroke(
+                        border_rect,
+                        radius,
+                        colors.border(),
+                        StrokeKind::Inside,
+                    );
+                    let text_color = if selected {
+                        Color32::WHITE
+                    } else {
+                        colors.text
+                    };
+                    text::paint_aligned(
+                        ui.painter(),
+                        rect.center(),
+                        Align2::CENTER_CENTER,
+                        &label,
+                        TextStyle::gui(14.0),
+                        text_color,
+                    );
+                    if response.clicked() {
+                        update = Some(choice.id.clone());
                     }
-                });
-            });
+                    option_x += width;
+                }
+            }
+            SettingKind::Color => {
+                // settings.css:449-458 (100x30 colour field, left radius 4px)
+                let popup_id = ui.scope_id().with((key_id, "color-popup"));
+                let hex_id = ui.scope_id().with((key_id, "color-hex"));
+                let mut color = color_from_json(value).unwrap_or(Color32::BLACK);
+                let [r, g, b, _] = color.to_srgba_unmultiplied();
+                let swatch = Rect::from_min_size(pos2(x, cy - 15.0), vec2(100.0, 30.0));
+                let swatch_response = ui
+                    .interact(
+                        swatch,
+                        ui.scope_id().with((key_id, "swatch")),
+                        Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                ui.painter().rect(
+                    swatch,
+                    CornerRadius {
+                        nw: 4,
+                        sw: 4,
+                        ne: 0,
+                        se: 0,
+                    },
+                    Color32::from_rgb(r, g, b),
+                    Stroke::NONE,
+                    StrokeKind::Inside,
+                );
+                let was_open = self.open_color_popup == Some(popup_id);
+                if swatch_response.clicked() {
+                    self.open_color_popup = if was_open { None } else { Some(popup_id) };
+                    if !was_open {
+                        self.drafts.remove(&hex_id);
+                    }
+                }
+                if self.open_color_popup == Some(popup_id) {
+                    let area_response = egui::Area::new(popup_id)
+                        .order(egui::Order::Foreground)
+                        .fixed_pos(swatch.left_bottom() + vec2(0.0, 4.0))
+                        .constrain(true)
+                        .show(ui.ctx(), |ui| {
+                            Frame::popup(ui.style())
+                                .fill(colors.page)
+                                .stroke(colors.border())
+                                .corner_radius(6)
+                                .inner_margin(Margin::same(10))
+                                .shadow(colors.shadow)
+                                .show(ui, |ui| {
+                                    if egui::color_picker::color_picker_color32(
+                                        ui,
+                                        &mut color,
+                                        egui::color_picker::Alpha::Opaque,
+                                    ) {
+                                        let [nr, ng, nb, _] = color.to_srgba_unmultiplied();
+                                        let hex = format!("#{nr:02x}{ng:02x}{nb:02x}");
+                                        self.drafts.insert(hex_id, hex.clone());
+                                        update = Some(json!(hex));
+                                    }
+                                    ui.add_space(6.0);
+                                    let current_hex = format!("#{r:02x}{g:02x}{b:02x}");
+                                    let draft = self
+                                        .drafts
+                                        .entry(hex_id)
+                                        .or_insert_with(|| current_hex.clone());
+                                    ui.horizontal(|ui| {
+                                        // Use Canvas2D `rw_theme::text` so "Hex" renders with the GUI font stack.
+                                        ui.add(
+                                            text::Label::new("Hex")
+                                                .style(TextStyle::gui(12.0))
+                                                .color(colors.text),
+                                        );
+                                        ui.add_space(6.0);
+                                        let hex_response = ui.add_sized(
+                                            vec2(100.0, 28.0),
+                                            TextEdit::singleline(draft)
+                                                .id(hex_id)
+                                                .font(FontId::monospace(13.0))
+                                                .text_color(colors.text),
+                                        );
+                                        let commit = hex_response.lost_focus()
+                                            || (hex_response.has_focus()
+                                                && ui.input(|i| i.key_pressed(egui::Key::Enter)));
+                                        if commit || hex_response.changed() {
+                                            let candidate = draft.trim();
+                                            let normalized = if candidate.starts_with('#') {
+                                                candidate.to_owned()
+                                            } else {
+                                                format!("#{candidate}")
+                                            };
+                                            if let Some(parsed) =
+                                                color_from_json(&json!(normalized))
+                                            {
+                                                let [pr, pg, pb, _] =
+                                                    parsed.to_srgba_unmultiplied();
+                                                let hex = format!("#{pr:02x}{pg:02x}{pb:02x}");
+                                                if commit {
+                                                    *draft = hex.clone();
+                                                }
+                                                update = Some(json!(hex));
+                                            } else if commit {
+                                                // Revert invalid hex input so the saved valid color is never corrupted.
+                                                *draft = current_hex;
+                                            }
+                                        }
+                                    });
+                                });
+                        });
+                    let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                    let clicked_elsewhere = !swatch_response.clicked()
+                        && ui.input(|i| {
+                            i.pointer.any_click()
+                                && i.pointer.interact_pos().is_some_and(|p| {
+                                    !area_response.response.rect.contains(p) && !swatch.contains(p)
+                                })
+                        });
+                    if escaped {
+                        self.escape_consumed = true;
+                        self.open_color_popup = None;
+                    } else if clicked_elsewhere {
+                        self.open_color_popup = None;
+                    }
+                }
+                // settings.css:460-475 (`border-left-width: 0`, right radius 4px, 30px high)
+                let reset_id = ui.scope_id().with((key_id, "reset"));
+                if self.reset_control(
+                    ui,
+                    Rect::from_min_size(pos2(x + 100.0, cy - 15.0), vec2(RESET_WIDTH, 30.0)),
+                    reset_id,
+                    colors,
+                    4,
+                ) {
+                    self.drafts.remove(&hex_id);
+                    update = Some(Value::Null);
+                }
+            }
+            SettingKind::Integer
+            | SettingKind::PositiveInteger
+            | SettingKind::Untranslated
+            | SettingKind::String
+            | SettingKind::Key => {
+                // settings.css:441-448,460-475 (75x35 input, left radius 20px; 44x35 reset)
+                let id = ui.scope_id().with((key_id, "value"));
+                let draft = self
+                    .drafts
+                    .entry(id)
+                    .or_insert_with(|| display_value(value).into_owned());
+                let input = Rect::from_min_size(pos2(x, cy - 17.5), vec2(75.0, 35.0));
+                ui.painter().rect(
+                    input,
+                    CornerRadius {
+                        nw: 20,
+                        sw: 20,
+                        ..CornerRadius::ZERO
+                    },
+                    colors.input,
+                    colors.border(),
+                    StrokeKind::Inside,
+                );
+                // `padding: 8px 12px` inside the 1px border; text via Canvas2D so it uses the
+                // page font stack (settings.css:23).
+                let text_rect = Rect::from_min_max(
+                    pos2(input.left() + 12.0, input.top() + 1.0),
+                    pos2(input.right() - 1.0, input.bottom() - 1.0),
+                );
+                let response = ui.add(
+                    rw_theme::TextInput::unframed(
+                        &mut *draft,
+                        text_rect,
+                        TextStyle::gui(14.0),
+                        colors.text,
+                    )
+                    .id(id),
+                );
+                let escape_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                if response.lost_focus() {
+                    if escape_pressed {
+                        self.escape_consumed = true;
+                        self.drafts.remove(&id);
+                    } else if matches!(
+                        setting.kind,
+                        SettingKind::Integer | SettingKind::PositiveInteger
+                    ) {
+                        let min = if setting.kind == SettingKind::PositiveInteger {
+                            0.0
+                        } else {
+                            setting.min.unwrap_or(f64::MIN)
+                        };
+                        let draft = draft.trim();
+                        if let Ok(number) =
+                            (if draft.is_empty() { "0" } else { draft }).parse::<f64>()
+                            && number.is_finite()
+                        {
+                            let max = setting.max.unwrap_or(f64::MAX);
+                            update = Some(json!((number.clamp(min, max) + 0.5).floor() as i64));
+                        }
+                    } else {
+                        update = Some(json!(draft));
+                    }
+                }
+                if !response.has_focus() {
+                    self.drafts.remove(&id);
+                }
+                let reset_id = ui.scope_id().with((key_id, "reset"));
+                if self.reset_control(
+                    ui,
+                    Rect::from_min_size(pos2(x + 75.0, cy - 17.5), vec2(RESET_WIDTH, 35.0)),
+                    reset_id,
+                    colors,
+                    20,
+                ) {
+                    self.drafts.remove(&id);
+                    update = Some(Value::Null);
+                }
+            }
+        }
         if let Some(value) = update {
             let _ = store.set_setting(&addon.id, &setting.id, value);
         }
+    }
+
+    /// `.reset-setting-button`: input-coloured button with no left border and rounded right side.
+    fn reset_control(
+        &self,
+        ui: &mut Ui,
+        rect: Rect,
+        id: Id,
+        colors: &Colors<'_>,
+        right_radius: u8,
+    ) -> bool {
+        let response = ui.interact(rect, id, Sense::click());
+        css_tooltip(ui, &response, self.locale.label("reset"), colors);
+        ui.painter().rect(
+            rect,
+            CornerRadius {
+                nw: 0,
+                sw: 0,
+                ne: right_radius,
+                se: right_radius,
+            },
+            colors.input,
+            colors.border(),
+            StrokeKind::Inside,
+        );
+        // `border-left-width: 0` — clear the seam against the input's own right border.
+        ui.painter().rect_filled(
+            Rect::from_min_max(rect.left_top(), pos2(rect.left() + 1.0, rect.bottom())),
+            0,
+            colors.input,
+        );
+        // `.button` padding-left 12px puts the 20x20 icon at the content box origin.
+        icon_tinted!("undo", colors.icon).paint_at(
+            ui,
+            Rect::from_min_size(
+                pos2(rect.left() + 12.0, rect.center().y - 10.0),
+                vec2(20.0, 20.0),
+            ),
+        );
+        response.clicked()
     }
 
     fn footer(
@@ -1125,53 +1486,71 @@ impl SettingsPage {
         colors: &Colors<'_>,
         platform: &Platform,
     ) {
-        // scratch-gui addons/settings/settings.css:500-515 (footer button row, 10px spacing)
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(10.0, 4.0);
-            if ui
-                .add(button_text(self.locale.label("resetAll"), colors))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                self.dialog = Some(Dialog::ResetAll);
-            }
-            if ui
-                .add(button_text(self.locale.label("export"), colors))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-            {
-                let data = store.export(colors.theme.mode != Mode::Dark).to_string();
-                if !platform.export_file(&data) {
-                    self.json = data;
-                    self.dialog = Some(Dialog::Export);
-                }
-            }
-            if ui
-                .add(button_text(self.locale.label("import"), colors))
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .clicked()
-                && !platform.import_file()
-            {
-                self.json.clear();
-                self.dialog = Some(Dialog::Import);
-            }
-        });
+        // settings.css:534-540 (`.footer-buttons` row, 10px gaps) and 70-90 (`.button`: 32px)
+        let left = ui.cursor().min.x;
+        let top = ui.cursor().min.y;
+        let mut x = left;
+        let mut clicked = [false; 3];
+        for (index, label) in [
+            self.locale.label("resetAll"),
+            self.locale.label("export"),
+            self.locale.label("import"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let width = width_of(ui, label, 14.0) + 26.0;
+            let rect = Rect::from_min_size(pos2(x, top), vec2(width, 32.0));
+            let id = ui.id().with(("footer", index, label));
+            clicked[index] = css_button(ui, rect, id, label, colors).clicked();
+            x += width + 10.0;
+        }
+        ui.advance_cursor_after_rect(Rect::from_min_size(
+            pos2(left, top),
+            vec2((x - left - 10.0).max(0.0), 32.0),
+        ));
         ui.add_space(10.0);
+
+        if clicked[0] {
+            self.dialog = Some(Dialog::ResetAll);
+        }
+        if clicked[1] {
+            let data = store.export(colors.theme.mode != Mode::Dark).to_string();
+            if !platform.export_file(&data) {
+                self.json = data;
+                self.dialog = Some(Dialog::Export);
+            }
+        }
+        if clicked[2] && !platform.import_file() {
+            self.json.clear();
+            self.dialog = Some(Dialog::Import);
+        }
+
+        // settings.css:518-532 (`.footer { opacity: 0.8 }`, version has 10px bottom margin)
         let unsupported: Vec<_> = CATALOG
             .addons
             .iter()
             .filter(|addon| !store.supported(addon))
-            .map(|addon| self.locale.addon(&addon.id, "name", &addon.name))
+            .map(|addon| self.locale.addon(&addon.id, "name", &addon.name).to_owned())
             .collect();
         if !unsupported.is_empty() {
-            ui.label(colors.text(
-                format!(
-                    "{} {}",
-                    self.locale.label("unsupported"),
-                    unsupported.join(", ")
-                ),
-                16.0,
-            ));
+            let text = format!(
+                "{} {}",
+                self.locale.label("unsupported"),
+                unsupported.join(", ")
+            );
+            let layout = text::layout(
+                ui.ctx(),
+                &text,
+                TextStyle::gui(16.0),
+                Overflow::Wrap(ui.available_width()),
+            );
+            layout.paint(
+                ui.painter(),
+                pos2(left, ui.cursor().min.y),
+                colors.text.gamma_multiply(0.8),
+            );
+            ui.allocate_exact_size(vec2(ui.available_width(), layout.size.y), Sense::hover());
             ui.add_space(10.0);
         }
         let version = if self.debug {
@@ -1182,12 +1561,19 @@ impl SettingsPage {
         } else {
             format!("Addons version {}", CATALOG.revision)
         };
-        if ui
-            .add(Label::new(colors.text(version, 16.0)).sense(Sense::click()))
-            .clicked()
-        {
+        let style = TextStyle::gui(16.0);
+        let layout = text::layout(ui.ctx(), &version, style, Overflow::Visible);
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), layout.size.y), Sense::click());
+        layout.paint(
+            ui.painter(),
+            pos2(rect.left(), rect.top()),
+            colors.text.gamma_multiply(0.8),
+        );
+        if response.clicked() {
             self.debug = !self.debug;
         }
+        ui.add_space(10.0);
     }
 
     fn dirty_notice(
@@ -1197,14 +1583,17 @@ impl SettingsPage {
         colors: &Colors<'_>,
         modal_open: bool,
     ) -> bool {
-        // scratch-gui addons/settings/settings.css:580-605 (floating dirty notice, radius 4px, padding 8px, 16px text)
+        // settings.css:556-581 (floats over the header bottom edge, inner padding 8px, radius 4px)
         let message = self.locale.label("dirty");
         let button = self.locale.label("dirtyButton");
-        let width = (width_of(ui, message, 16.0) + width_of(ui, button, 14.0) + 48.0)
+        let width = (width_of(ui, message, 16.0) + width_of(ui, button, 14.0) + 22.0)
             .min((header.width() - 20.0).max(200.0));
-        let top = header.bottom() + 2.0;
+        let top = header.bottom() - 8.0;
         let area = Rect::from_min_size(
-            pos2((header.center().x - width * 0.5).max(header.left() + 10.0), top),
+            pos2(
+                (header.center().x - width * 0.5).max(header.left() + 10.0),
+                top,
+            ),
             vec2(width, 48.0),
         );
         ui.scope_builder(
@@ -1230,7 +1619,19 @@ impl SettingsPage {
                                     .style(TextStyle::gui(16.0))
                                     .color(colors.text),
                             );
-                            ui.add(button_text(button, colors)).clicked() && !modal_open
+                            let button_rect = Rect::from_min_size(
+                                ui.cursor().min,
+                                vec2(width_of(ui, button, 14.0) + 26.0, 32.0),
+                            );
+                            ui.advance_cursor_after_rect(button_rect);
+                            let response = css_button(
+                                ui,
+                                button_rect,
+                                ui.id().with("reload-now"),
+                                button,
+                                colors,
+                            );
+                            response.clicked() && !modal_open
                         })
                         .inner
                     })
@@ -1258,10 +1659,20 @@ impl SettingsPage {
                 .frame(modal_frame)
                 .show(ui.ctx(), |ui| {
                     ui.set_min_width(300.0);
-                    ui.label(colors.text(error, 14.0));
+                    ui.add(
+                        text::Label::new(error)
+                            .style(TextStyle::gui(14.0))
+                            .wrap()
+                            .color(colors.text),
+                    );
                     ui.add_space(12.0);
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.add(button_text(&ok_label, colors)).clicked()
+                        let rect = Rect::from_min_size(
+                            ui.cursor().min,
+                            vec2(width_of(ui, &ok_label, 14.0) + 26.0, 32.0),
+                        );
+                        ui.advance_cursor_after_rect(rect);
+                        css_button(ui, rect, ui.id().with("error-ok"), &ok_label, colors).clicked()
                     })
                     .inner
                 });
@@ -1278,23 +1689,39 @@ impl SettingsPage {
                 ui.set_max_width(460.0);
                 match dialog {
                     Dialog::ResetAll => {
-                        ui.label(colors.text(self.locale.label("confirmResetAll"), 14.0));
+                        ui.add(
+                            text::Label::new(self.locale.label("confirmResetAll"))
+                                .style(TextStyle::gui(14.0))
+                                .wrap()
+                                .color(colors.text),
+                        );
                     }
                     Dialog::Danger(_) => {
-                        ui.label(colors.text(self.locale.label("enableDangerous"), 14.0));
+                        ui.add(
+                            text::Label::new(self.locale.label("enableDangerous"))
+                                .style(TextStyle::gui(14.0))
+                                .wrap()
+                                .color(colors.text),
+                        );
                     }
                     Dialog::Import | Dialog::Export => {
                         let export = matches!(dialog, Dialog::Export);
-                        ui.label(
-                            colors
-                                .text(self.locale.label(if export { "export" } else { "import" }), 16.0)
-                                .strong(),
+                        ui.add(
+                            text::Label::new(self.locale.label(if export {
+                                "export"
+                            } else {
+                                "import"
+                            }))
+                            .style(TextStyle::gui(16.0).bold())
+                            .color(colors.text),
                         );
                         ui.add_space(8.0);
+                        // The JSON body is monospace in both TurboWarp and the browser's textarea.
                         ui.add(
                             TextEdit::multiline(&mut self.json)
                                 .desired_rows(10)
                                 .desired_width(420.0)
+                                .font(FontId::monospace(13.0))
                                 .text_color(colors.text),
                         );
                     }
@@ -1309,20 +1736,50 @@ impl SettingsPage {
                         Dialog::Export => rw_i18n::t("tw.addons.copy", "Copy"),
                     };
                     let cancel_label = rw_i18n::t("gui.prompt.cancel", "Cancel");
-                    let accept = ui
-                        .add(
-                            Button::new(RichText::new(accept_label).size(14.0).color(Color32::WHITE))
-                                .fill(colors.theme.looks_secondary)
-                                .stroke(Stroke::NONE)
-                                .corner_radius(4)
-                                .min_size(vec2(0.0, 32.0)),
+                    // `Layout::right_to_left` paints the first widget at the right edge, so the
+                    // accept button goes first to match TurboWarp's Cancel | OK order.
+                    let accept = {
+                        let rect = Rect::from_min_size(
+                            ui.cursor().min,
+                            vec2(width_of(ui, &accept_label, 14.0) + 26.0, 32.0),
+                        );
+                        ui.advance_cursor_after_rect(rect);
+                        let response =
+                            ui.interact(rect, ui.id().with("dialog-accept"), Sense::click());
+                        ui.painter().rect_filled(
+                            rect,
+                            4,
+                            if response.hovered() {
+                                colors.theme.looks_secondary_dark
+                            } else {
+                                colors.theme.looks_secondary
+                            },
+                        );
+                        text::paint_aligned(
+                            ui.painter(),
+                            rect.center(),
+                            Align2::CENTER_CENTER,
+                            &accept_label,
+                            TextStyle::gui(14.0),
+                            Color32::WHITE,
+                        );
+                        response.clicked()
+                    };
+                    let cancel = {
+                        let rect = Rect::from_min_size(
+                            ui.cursor().min,
+                            vec2(width_of(ui, &cancel_label, 14.0) + 26.0, 32.0),
+                        );
+                        ui.advance_cursor_after_rect(rect);
+                        css_button(
+                            ui,
+                            rect,
+                            ui.id().with("dialog-cancel"),
+                            &cancel_label,
+                            colors,
                         )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked();
-                    let cancel = ui
-                        .add(button_text(&cancel_label, colors))
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .clicked();
+                        .clicked()
+                    };
                     (cancel, accept)
                 })
                 .inner
@@ -1375,74 +1832,77 @@ pub(crate) fn color_from_json(value: &Value) -> Option<Color32> {
     }
 }
 
-fn button_text<'a>(label: &str, colors: &Colors<'_>) -> Button<'a> {
-    // scratch-gui addons/settings/settings.css:72-86 (border-radius: 4px; font-size: 14px; min-height: 32px)
-    Button::new(colors.text(label, 14.0))
-        .fill(colors.theme.ui_secondary)
-        .stroke(colors.border())
-        .corner_radius(4)
-        .min_size(vec2(0.0, 32.0))
+/// Draw a `.button` and return its hover tooltip response.
+fn css_button(ui: &mut Ui, rect: Rect, id: Id, label: &str, colors: &Colors<'_>) -> Response {
+    let response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    let fill = if response.hovered() {
+        colors.theme.ui_tertiary
+    } else {
+        colors.theme.ui_secondary
+    };
+    ui.painter()
+        .rect(rect, 4, fill, colors.border(), StrokeKind::Inside);
+    text::paint_aligned(
+        ui.painter(),
+        rect.center(),
+        Align2::CENTER_CENTER,
+        label,
+        TextStyle::gui(14.0),
+        colors.text,
+    );
+    response
 }
 
-fn fancy_checkbox(ui: &mut Ui, checked: &mut bool, colors: &Colors<'_>) -> bool {
-    // scratch-gui addons/settings/settings.css:435-445 (20x20 checkbox, radius 4px)
-    let (rect, response) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
-    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+fn fancy_checkbox(
+    ui: &mut Ui,
+    rect: Rect,
+    id: Id,
+    checked: &mut bool,
+    colors: &Colors<'_>,
+) -> bool {
+    // settings.css:436-440 (20x20) + components/tw-fancy-checkbox/checkbox.css:4-20
+    let response = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
     if response.clicked() {
         *checked = !*checked;
     }
-    let dark = colors.theme.mode == Mode::Dark;
     if *checked {
         ui.painter()
             .rect_filled(rect, 4, colors.theme.looks_secondary);
+        // checkbox.svg: viewBox 24 scaled to 20px, 2px white stroke with round caps.
+        let scale = rect.width() / 24.0;
         let pts = [
-            pos2(rect.left() + 4.5, rect.center().y + 0.5),
-            pos2(rect.left() + 8.5, rect.bottom() - 5.0),
-            pos2(rect.right() - 4.0, rect.top() + 5.0),
+            pos2(rect.left() + 4.0 * scale, rect.top() + 12.0 * scale),
+            pos2(rect.left() + 10.0 * scale, rect.top() + 18.0 * scale),
+            pos2(rect.left() + 20.0 * scale, rect.top() + 6.0 * scale),
         ];
         ui.painter().add(egui::Shape::line(
             pts.to_vec(),
-            Stroke::new(2.2, Color32::WHITE),
+            Stroke::new(2.0 * scale, Color32::WHITE),
         ));
     } else {
-        let border_color = if response.hovered() {
+        let border = if response.hovered() {
             colors.theme.looks_secondary
-        } else if dark {
-            rgb(0x888888)
         } else {
-            rgb(0x999999)
+            colors.border_color()
         };
+        // `components/tw-fancy-checkbox/checkbox.css:9` (`background-color: $ui-white`)
         ui.painter().rect(
             rect,
             4,
-            colors.input,
-            Stroke::new(1.5, border_color),
+            colors.page,
+            Stroke::new(1.0, border),
             StrokeKind::Inside,
         );
     }
     response.clicked()
 }
 
-fn reset_button(ui: &mut Ui, colors: &Colors<'_>, label: &str, text_field: bool) -> bool {
-    // scratch-gui addons/settings/settings.css:472-488 (width: 44px; height: 35px text / 30px color; radius 20px / 4px)
-    let height = if text_field { 35.0 } else { 30.0 };
-    let radius = if text_field { 20 } else { 4 };
-    let response: Response = ui.add_sized(
-        vec2(44.0, height),
-        Button::image(icon_tinted!("undo", colors.text).fit_to_exact_size(vec2(20.0, 20.0)))
-            .fill(colors.input)
-            .stroke(colors.border())
-            .corner_radius(CornerRadius {
-                ne: radius,
-                se: radius,
-                ..CornerRadius::ZERO
-            }),
-    );
-    response.on_hover_text(label).clicked()
-}
-
 fn paint_switch(ui: &Ui, rect: Rect, enabled: bool, colors: &Colors<'_>) {
-    // scratch-gui addons/settings/settings.css:288-314 (40x22 switch, radius 12px, off #333333, 12px white knob)
+    // settings.css:280-316 (40x22 switch, radius 12px, off #333333, 12px white knob)
     let fill = if enabled {
         colors.theme.looks_secondary
     } else {
@@ -1469,38 +1929,85 @@ fn paint_expand(ui: &Ui, rect: Rect, color: Color32, expanded: bool, size: f32) 
     icon.paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
 }
 
-fn notice(ui: &mut Ui, message: &str, kind: NoticeKind) {
-    // scratch-gui addons/settings/settings.css:540-575 (notice rgba(154,212,207,0.7), warning rgba(255,171,25,0.55), radius 5px, padding 10px)
-    ui.add_space(10.0);
-    let fill = match kind {
-        NoticeKind::Notice => Color32::from_rgba_unmultiplied(154, 212, 207, 179),
-        NoticeKind::Warning => Color32::from_rgba_unmultiplied(255, 171, 25, 140),
-    };
-    Frame::new()
-        .fill(fill)
-        .corner_radius(5)
-        .inner_margin(10)
-        .show(ui, |ui| {
-            let full_width = ui.available_width().max(60.0);
-            let text_width = (full_width - 26.0).max(40.0);
-            let layout = text::layout(
-                ui.ctx(),
-                message,
-                TextStyle::gui(14.0).bold(),
-                Overflow::Wrap(text_width),
+/// Draw a `.notice` box and return its height.
+fn notice(ui: &Ui, x: f32, y: f32, width: f32, message: &str) -> f32 {
+    // settings.css:384-399 (rgba(154,212,207,0.7), radius 5px, padding 10px, 16px icon + 10px gap)
+    let text_width = (width - 46.0).max(0.0);
+    let layout = text::layout(
+        ui.ctx(),
+        message,
+        TextStyle::gui(14.0).bold(),
+        Overflow::Wrap(text_width),
+    );
+    let height = layout.size.y.max(16.0) + 20.0;
+    let rect = Rect::from_min_size(pos2(x, y), vec2(width, height));
+    ui.painter()
+        .rect_filled(rect, 5, Color32::from_rgba_unmultiplied(154, 212, 207, 179));
+    icon!("info").paint_at(
+        ui,
+        Rect::from_min_size(
+            pos2(rect.left() + 10.0, rect.center().y - 8.0),
+            vec2(16.0, 16.0),
+        ),
+    );
+    layout.paint(
+        ui.painter(),
+        pos2(rect.left() + 36.0, rect.center().y - layout.size.y * 0.5),
+        Color32::BLACK,
+    );
+    height
+}
+
+/// Browser native title tooltips use the document font stack, so paint them with
+/// `rw_theme::text` (Canvas2D) instead of egui's bundled face.
+fn css_tooltip(ui: &Ui, response: &Response, label: &str, colors: &Colors<'_>) {
+    // Browser title tooltips wait ~400ms before appearing (Chromium's `TooltipDelayMs`), the same
+    // delay `rw_theme` installs on `style.interaction.tooltip_delay`.
+    let hover_key = response.id.with("hover-start");
+    let now = ui.input(|input| input.time);
+    let delay = ui.style().interaction.tooltip_delay as f64;
+    if label.is_empty() || !response.hovered() {
+        ui.data_mut(|data| data.remove_temp::<f64>(hover_key));
+        return;
+    }
+    let since = ui
+        .data(|data| data.get_temp::<f64>(hover_key))
+        .unwrap_or_else(|| {
+            ui.data_mut(|data| data.insert_temp(hover_key, now));
+            now
+        });
+    if now - since < delay {
+        return;
+    }
+    let style = TextStyle::gui(12.0);
+    let layout = text::layout(ui.ctx(), label, style, Overflow::Visible);
+    let padding = vec2(8.0, 4.0);
+    let anchor = response.rect.left_bottom() + vec2(0.0, 6.0);
+    let screen = ui.ctx().content_rect();
+    let size = layout.size + padding * 2.0;
+    let mut min = anchor;
+    if min.x + size.x > screen.right() - 4.0 {
+        min.x = (screen.right() - 4.0 - size.x).max(screen.left() + 4.0);
+    }
+    if min.y + size.y > screen.bottom() - 4.0 {
+        min.y = (response.rect.top() - 6.0 - size.y).max(screen.top() + 4.0);
+    }
+    let rect = Rect::from_min_size(min, size);
+    // An `Area` gives the tooltip its own `Order::Tooltip` layer and clip rect.
+    egui::Area::new(ui.scope_id().with("css-tooltip"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(rect.min)
+        .interactable(false)
+        .show(ui.ctx(), |ui| {
+            let rect = Rect::from_min_size(rect.min, size);
+            ui.painter().rect(
+                rect,
+                4,
+                colors.theme.popover_background,
+                colors.border(),
+                StrokeKind::Inside,
             );
-            let height = layout.size.y.max(16.0);
-            let (rect, _) = ui.allocate_exact_size(vec2(full_width, height), Sense::hover());
-            let icon_rect = Rect::from_center_size(
-                pos2(rect.left() + 8.0, rect.center().y),
-                vec2(16.0, 16.0),
-            );
-            icon!("info").paint_at(ui, icon_rect);
-            layout.paint(
-                ui.painter(),
-                pos2(rect.left() + 26.0, rect.center().y - layout.size.y * 0.5),
-                Color32::BLACK,
-            );
+            layout.paint(ui.painter(), rect.min + padding, colors.text);
         });
 }
 
@@ -1632,7 +2139,10 @@ mod tests {
         let mut page = SettingsPage::default();
         let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
 
-        let run_frame = |ctx: &egui::Context, page: &mut SettingsPage, store: &mut SettingsStore, events: Vec<egui::Event>| {
+        let run_frame = |ctx: &egui::Context,
+                         page: &mut SettingsPage,
+                         store: &mut SettingsStore,
+                         events: Vec<egui::Event>| {
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
@@ -1695,7 +2205,10 @@ mod tests {
         );
         run_frame(&ctx, &mut page, &mut store, vec![]);
         assert_eq!(page.search, "zzzznoresult");
-        assert!(ctx.text_edit_focused(), "search should be focused before clicking Import");
+        assert!(
+            ctx.text_edit_focused(),
+            "search should be focused before clicking Import"
+        );
 
         // Inspect actual button rects (ui_secondary fill, height >= 30) in the footer row
         let mut out = ctx.run_ui(
@@ -1724,14 +2237,20 @@ mod tests {
             .iter()
             .filter_map(|cs| match &cs.shape {
                 egui::Shape::Rect(r)
-                    if r.fill == theme.ui_secondary && r.rect.top() > 54.0 && r.rect.height() >= 30.0 =>
+                    if r.fill == theme.ui_secondary
+                        && r.rect.top() > 54.0
+                        && r.rect.height() >= 30.0 =>
                 {
                     Some(r.rect)
                 }
                 _ => None,
             })
             .collect();
-        assert_eq!(footer_rects.len(), 3, "expected 3 footer buttons, got {footer_rects:?}");
+        assert_eq!(
+            footer_rects.len(),
+            3,
+            "expected 3 footer buttons, got {footer_rects:?}"
+        );
         let import_pos = footer_rects[2].center();
         run_frame(
             &ctx,
@@ -1807,7 +2326,9 @@ mod tests {
         out.textures_delta.clear();
 
         // Find the first color swatch rect (100x30) rendered on the card
-        let motion_color = store.color_setting("editor-theme3", "motion-color").unwrap();
+        let motion_color = store
+            .color_setting("editor-theme3", "motion-color")
+            .unwrap();
         let swatch_rect = out
             .shapes
             .iter()
@@ -1856,7 +2377,10 @@ mod tests {
             );
             out.textures_delta.clear();
         }
-        assert!(page.open_color_popup.is_some(), "color popup should open on swatch click");
+        assert!(
+            page.open_color_popup.is_some(),
+            "color popup should open on swatch click"
+        );
 
         // Render one frame with popup open so hex_id draft is initialized
         let mut out = ctx.run_ui(

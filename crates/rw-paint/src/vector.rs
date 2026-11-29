@@ -1,7 +1,7 @@
 use std::{collections::HashSet, fmt::Write, sync::Arc};
 
 use egui::Color32;
-use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
+use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Vec2};
 use resvg::{tiny_skia, usvg};
 
 use crate::{ARTBOARD, fonts, geometry, text_raster};
@@ -763,7 +763,41 @@ impl Element {
         let even_odd = eff_fill_rule
             .as_deref()
             .is_some_and(|r| r.eq_ignore_ascii_case("evenodd"));
-        let allow_fill = closed || eff_fill.as_deref() != Some("none");
+        // scratch-paint helper/tools/fill-tool.js:51-53,84: an open path is still fillable when it has
+        // more than two segments and its last point is within 8 project units of the first.
+        let almost_closed = if closed {
+            false
+        } else {
+            let mut endpoints = 0usize;
+            let mut first = None;
+            let mut last = None;
+            for element in path.elements() {
+                match element {
+                    PathEl::MoveTo(point) => {
+                        if first.is_none() {
+                            first = Some(*point);
+                        }
+                    }
+                    PathEl::LineTo(point) => {
+                        endpoints += 1;
+                        last = Some(*point);
+                    }
+                    PathEl::QuadTo(_, point) => {
+                        endpoints += 1;
+                        last = Some(*point);
+                    }
+                    PathEl::CurveTo(_, _, point) => {
+                        endpoints += 1;
+                        last = Some(*point);
+                    }
+                    PathEl::ClosePath => {}
+                }
+            }
+            let scale = self.affine().determinant().abs().sqrt().max(1e-6);
+            endpoints + 1 > 2
+                && matches!((first, last), (Some(a), Some(b)) if a.distance(b) < 8.0 / scale)
+        };
+        let allow_fill = closed || almost_closed || eff_fill.as_deref() != Some("none");
 
         if allow_fill && geometry::contains_with_rule(&path, local_pt, even_odd) {
             self.set_paint_attr("fill", color, opacity);
@@ -2763,6 +2797,34 @@ pub(crate) fn render(
     let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(x, y);
     resvg::render(tree, transform, &mut pixmap.as_mut());
     Some(pixmap)
+}
+
+/// Rasterise a small standalone SVG document (guide icons such as the bounding box rotation
+/// arrow) into `width`x`height` RGBA pixels. The caller caches the resulting texture.
+pub(crate) fn rasterize_svg(svg: &str, width: u32, height: u32) -> Option<egui::ColorImage> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let options = fonts::svg_options_with_crisp(&fonts::ProjectFonts::default(), true);
+    let tree = usvg::Tree::from_str(svg, &options).ok()?;
+    let mut pixmap = tiny_skia::Pixmap::new(width, height)?;
+    let size = tree.size();
+    let sx = width as f32 / size.width().max(f32::EPSILON);
+    let sy = height as f32 / size.height().max(f32::EPSILON);
+    resvg::render(
+        &tree,
+        tiny_skia::Transform::from_scale(sx, sy),
+        &mut pixmap.as_mut(),
+    );
+    let pixels = pixmap
+        .pixels()
+        .iter()
+        .map(|pixel| {
+            let color = pixel.demultiply();
+            Color32::from_rgba_unmultiplied(color.red(), color.green(), color.blue(), color.alpha())
+        })
+        .collect();
+    Some(egui::ColorImage::new([width as usize, height as usize], pixels))
 }
 
 pub(crate) type Scene = Arc<usvg::Tree>;
