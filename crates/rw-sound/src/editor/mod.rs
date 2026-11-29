@@ -4,6 +4,8 @@
 //! 右側のサウンド一覧（asset panel）は rw-gui の担当。このクレートは詳細ペインだけを描く。
 
 mod icons;
+#[cfg(target_arch = "wasm32")]
+mod web;
 
 use std::collections::VecDeque;
 
@@ -55,13 +57,21 @@ const ALERT_TOO_LARGE_BORDER: Color32 = Color32::from_rgb(0xFF, 0x77, 0x00); // 
 const ALERT_STEREO_BG_RGBA: [u8; 4] = [0x91, 0x91, 0xFF, 77]; // scratch-gui components/sound-editor/sound-editor.css:275 (rgba(145, 145, 255, 0.3))
 const ALERT_STEREO_BORDER: Color32 = Color32::from_rgb(0x91, 0x91, 0xFF); // scratch-gui components/sound-editor/sound-editor.css:276 (rgb(145, 145, 255))
 
-const ROW_HEIGHT: f32 = 46.0; // scratch-gui components/sound-editor/sound-editor.css:190-203 (4 + 24 + 2 + 12 + 4)
+// Icon buttons are `padding: 0.25rem 0` + `img` + `.title { margin-top: 0.5rem }` and the image takes
+// `margin-bottom: -0.375rem`, so the content box is `4 + img + (8 - 6) + labelLineBox + 4`
+// (scratch-gui components/sound-editor/sound-editor.css:169-203,
+// components/icon-button/icon-button.css:18-21). The label's line box comes from the font: 12px for
+// 10px text on macOS, 11px on the Linux pixeldiff runner, which is the 1px row-height difference that
+// used to push the waveform, effects and info rows down. `measure_icon_button` adds it, so the total
+// matches whichever browser paints it.
+const ROW_HEIGHT_MIN: f32 = 2.0 * ICON_BUTTON_PAD_Y + TOOL_ICON_SIZE + ICON_BUTTON_LABEL_GAP; // 34px
+const EFFECT_HEIGHT_MIN: f32 = 2.0 * ICON_BUTTON_PAD_Y + EFFECT_ICON_SIZE + ICON_BUTTON_LABEL_GAP; // 30px
+/// Fallback for native builds; on wasm the browser's own intrinsic width is measured instead.
 const NAME_INPUT_WIDTH: f32 = 139.0; // scratch-gui components/sound-editor/sound-editor.css:56, components/forms/input.css:5-17 (default size=20 text input)
 const UNDO_FIRST_WIDTH: f32 = 32.1875; // scratch-gui components/sound-editor/sound-editor.css:79,110,226 (1px border + 0.35rem*2 + 1.25rem)
 const UNDO_SECOND_WIDTH: f32 = 33.1875; // scratch-gui components/sound-editor/sound-editor.css:79,83,110 (2px borders + 0.35rem*2 + 1.25rem)
 const TOOL_BUTTON_WIDTH: f32 = 64.0; // scratch-gui components/sound-editor/sound-editor.css:200 (.tool-button img width: 4rem)
 const EFFECT_WIDTH: f32 = 60.0; // scratch-gui components/sound-editor/sound-editor.css:170 (flex-basis: 60px)
-const EFFECT_HEIGHT: f32 = 42.0; // scratch-gui components/sound-editor/sound-editor.css:172-185 (4 + 20 + 2 + 12 + 4)
 const PLAY_OUTER_WIDTH: f32 = PLAY_BUTTON_SIZE + 2.0 * SPACE + 1.0; // scratch-gui components/sound-editor/sound-editor.css:39-40,121 (48px + 16px + 1px = 65px)
 
 const FONT_TINY: TextStyle = TextStyle::gui(10.0); // scratch-gui components/sound-editor/sound-editor.css:172,190, components/forms/label.css:21 (0.625rem)
@@ -214,12 +224,13 @@ impl Layout {
         tool_sizes: [(f32, f32); 4],
         effect_sizes: [(f32, f32); 10],
         rtl: bool,
+        name_input_width: f32,
     ) -> Self {
         let content = editor.shrink(EDITOR_PADDING);
         let row1_height = tool_sizes
             .iter()
             .map(|&(_, h)| h)
-            .fold(ROW_HEIGHT, f32::max);
+            .fold(ROW_HEIGHT_MIN, f32::max);
         let row1 = Rect::from_min_size(content.min, Vec2::new(content.width(), row1_height));
         // The label and undo/redo retain their intrinsic widths. The input can
         // shrink when the panel is narrower than the toolbar.
@@ -231,7 +242,7 @@ impl Layout {
         // scratch-gui components/sound-editor/sound-editor.css:30-45,209-215
         let reserved =
             name_offset + undo_width + BUTTON_GROUP_MARGIN * 4.0 + 2.0 + tool_group_width + delete_width;
-        let input_width = NAME_INPUT_WIDTH.min((content.width() - reserved).max(26.0));
+        let input_width = name_input_width.min((content.width() - reserved).max(26.0));
         let input_top = row1.top() + ((row1_height - INPUT_HEIGHT) / 2.0).round();
         let name_input = Rect::from_min_size(
             Pos2::new(content.left() + name_offset, input_top),
@@ -306,7 +317,7 @@ impl Layout {
             let row_h = items
                 .iter()
                 .map(|&(_, _, h)| h)
-                .fold(EFFECT_HEIGHT, f32::max);
+                .fold(EFFECT_HEIGHT_MIN, f32::max);
             let mut x = 0.0f32;
             for &(idx, w, _) in items.iter() {
                 let left = if rtl {
@@ -333,7 +344,7 @@ impl Layout {
         }
         flush_row(&mut row_items, &mut cursor_y, &mut effect_rects);
 
-        let effects_height = cursor_y.max(EFFECT_HEIGHT);
+        let effects_height = cursor_y.max(EFFECT_HEIGHT_MIN);
         let row3_height = effects_height.max(PLAY_BUTTON_SIZE);
         let row3 = Rect::from_min_size(
             Pos2::new(content.left(), wave_outer.bottom() + WAVEFORM_MARGIN_Y + ROW_GAP),
@@ -393,6 +404,22 @@ fn is_cjk_breakable(ch: char) -> bool {
             | 0xF900..=0xFAFF // CJK Compatibility Ideographs
             | 0xFF00..=0xFFEF // Halfwidth and Fullwidth Forms
     )
+}
+
+/// The name input is `<input type="text">` with no `size` attribute, so Chromium sizes it from the
+/// intrinsic width of `size=20` (HTMLInputElement's `kDefaultSize`): 20 average character widths plus
+/// the input's own padding and border (`components/forms/input.css:5-17`). The average character width
+/// comes from the primary font's OS/2 `xAvgCharWidth`, which differs per platform — Helvetica Neue on
+/// macOS, Liberation Sans on the Linux CI runner — so measuring it with the browser keeps the input,
+/// and everything after it, in the reference's column on both. scratch-gui
+/// `components/sound-editor/sound-editor.css:55-57` (`.name-input { width: 100% }` of the intrinsic
+/// size). `NAME_INPUT_WIDTH` is the macOS value used by native builds.
+fn name_input_width() -> f32 {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(width) = web::intrinsic_text_input_width() {
+        return width;
+    }
+    NAME_INPUT_WIDTH
 }
 
 fn measure_icon_button(
@@ -881,13 +908,14 @@ impl Editor {
 
         let label = rw_i18n::t("gui.soundEditor.sound", "Sound");
         let label_width = text::measure(ui.ctx(), &label, FONT_TINY.bold()).x;
+        let name_input_width = name_input_width();
         let tool_labels = [
             rw_i18n::t("gui.soundEditor.copy", "Copy"),
             rw_i18n::t("gui.soundEditor.paste", "Paste"),
             rw_i18n::t("gui.soundEditor.copyToNew", "Copy to New"),
             rw_i18n::t("gui.soundEditor.delete", "Delete"),
         ];
-        let mut tool_sizes = [(TOOL_BUTTON_WIDTH, ROW_HEIGHT); 4];
+        let mut tool_sizes = [(TOOL_BUTTON_WIDTH, ROW_HEIGHT_MIN); 4];
         let mut tool_layouts = Vec::with_capacity(4);
         for (i, title) in tool_labels.iter().enumerate() {
             let (w, h, text_layout) = if self.hide_labels {
@@ -897,12 +925,18 @@ impl Editor {
                     text::layout(ui.ctx(), "", FONT_TINY, text::Overflow::Wrap(1.0)),
                 )
             } else {
-                measure_icon_button(ui.ctx(), title, TOOL_BUTTON_WIDTH, TOOL_ICON_SIZE, ROW_HEIGHT)
+                measure_icon_button(
+                    ui.ctx(),
+                    title,
+                    TOOL_BUTTON_WIDTH,
+                    TOOL_ICON_SIZE,
+                    ROW_HEIGHT_MIN,
+                )
             };
             tool_sizes[i] = (w, h);
             tool_layouts.push(text_layout);
         }
-        let mut effect_sizes = [(EFFECT_WIDTH, EFFECT_HEIGHT); 10];
+        let mut effect_sizes = [(EFFECT_WIDTH, EFFECT_HEIGHT_MIN); 10];
         let mut effect_layouts = Vec::with_capacity(10);
         let mut effect_titles = Vec::with_capacity(10);
         for (i, (_, _, id, default)) in EFFECTS.iter().enumerate() {
@@ -919,7 +953,7 @@ impl Editor {
                     &title,
                     EFFECT_WIDTH,
                     EFFECT_ICON_SIZE,
-                    EFFECT_HEIGHT,
+                    EFFECT_HEIGHT_MIN,
                 )
             };
             effect_sizes[i] = (w, h);
@@ -932,6 +966,7 @@ impl Editor {
             tool_sizes,
             effect_sizes,
             rw_i18n::is_rtl(),
+            name_input_width,
         );
         if layout.content.width() < 100.0 || layout.content.height() < 100.0 {
             return;
@@ -2555,12 +2590,58 @@ mod tests {
     }
 
     #[test]
+    fn icon_button_height_includes_the_measured_label_line_box() {
+        // Total = padding(2×4) + img + (title margin 8 − img margin-bottom 6) + label line box.
+        // The reference macOS capture renders a 12px line box for 10px text (`layout.json`:
+        // tool-button 46px = 34 + 12, effect-button 42px = 30 + 12); the Linux runner's is 11px,
+        // which is why the row height is measured instead of hard-coded.
+        let ctx = egui::Context::default();
+        Theme::default().install(&ctx);
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let (_, tool_h, tool_label) = measure_icon_button(
+                ui.ctx(),
+                "Copy",
+                TOOL_BUTTON_WIDTH,
+                TOOL_ICON_SIZE,
+                ROW_HEIGHT_MIN,
+            );
+            let (_, effect_h, effect_label) = measure_icon_button(
+                ui.ctx(),
+                "Faster",
+                EFFECT_WIDTH,
+                EFFECT_ICON_SIZE,
+                EFFECT_HEIGHT_MIN,
+            );
+            // `measure_icon_button` ceils the content box, so compare against the unrounded sum.
+            for (actual, minimum, label) in [
+                (tool_h, ROW_HEIGHT_MIN, &tool_label),
+                (effect_h, EFFECT_HEIGHT_MIN, &effect_label),
+            ] {
+                let expected = minimum + label.size.y;
+                assert!(
+                    actual >= expected && actual < expected + 1.0,
+                    "button height {actual} must be its minimum {minimum} plus the {}px label line box",
+                    label.size.y
+                );
+            }
+        });
+        output.textures_delta.clear();
+    }
+
+    #[test]
+    fn name_input_width_uses_the_macos_intrinsic_size_on_native() {
+        // The browser probe only exists on wasm; native keeps the macOS Helvetica Neue value that the
+        // committed reference capture was taken with (139px = 20 × 5.65 + 0.75rem×2 padding + 1px×2).
+        assert_eq!(name_input_width(), NAME_INPUT_WIDTH);
+    }
+
+    #[test]
     fn rtl_reverses_the_toolbar_and_effects_but_keeps_play_at_left() {
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(629.0, 592.0));
-        let tools = [(TOOL_BUTTON_WIDTH, ROW_HEIGHT); 4];
-        let effects = [(EFFECT_WIDTH, EFFECT_HEIGHT); 10];
-        let ltr = Layout::new(rect, 30.578125, tools, effects, false);
-        let rtl = Layout::new(rect, 30.578125, tools, effects, true);
+        let tools = [(TOOL_BUTTON_WIDTH, ROW_HEIGHT_MIN); 4];
+        let effects = [(EFFECT_WIDTH, EFFECT_HEIGHT_MIN); 10];
+        let ltr = Layout::new(rect, 30.578125, tools, effects, false, NAME_INPUT_WIDTH);
+        let rtl = Layout::new(rect, 30.578125, tools, effects, true, NAME_INPUT_WIDTH);
         assert!((ltr.name_input.left() - (rect.right() - rtl.name_input.right())).abs() < 0.001);
         assert_eq!(ltr.play, rtl.play);
         assert_eq!(ltr.effect_rect(0).left(), ltr.effects.left());
@@ -2577,11 +2658,11 @@ mod tests {
             "Schneller", "Langsamer", "Lauter", "Leiser", "Stummschalten",
             "Einblenden", "Ausblenden", "Umkehren", "Roboter", "Echo",
         ];
-        let mut sizes = [(EFFECT_WIDTH, EFFECT_HEIGHT); 10];
+        let mut sizes = [(EFFECT_WIDTH, EFFECT_HEIGHT_MIN); 10];
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
             for (i, label) in de_effects.iter().enumerate() {
                 let (w, h, _) =
-                    measure_icon_button(ui.ctx(), label, EFFECT_WIDTH, 20.0, EFFECT_HEIGHT);
+                    measure_icon_button(ui.ctx(), label, EFFECT_WIDTH, 20.0, EFFECT_HEIGHT_MIN);
                 sizes[i] = (w, h);
             }
         });
@@ -2591,7 +2672,14 @@ mod tests {
             "Stummschalten should expand past 60px, got {}",
             sizes[4].0
         );
-        let layout = Layout::new(rect, 32.0, [(TOOL_BUTTON_WIDTH, ROW_HEIGHT); 4], sizes, false);
+        let layout = Layout::new(
+            rect,
+            32.0,
+            [(TOOL_BUTTON_WIDTH, ROW_HEIGHT_MIN); 4],
+            sizes,
+            false,
+            NAME_INPUT_WIDTH,
+        );
         for i in 0..10 {
             for j in (i + 1)..10 {
                 let overlap = layout.effect_rect(i).intersect(layout.effect_rect(j));

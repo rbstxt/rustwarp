@@ -26,7 +26,13 @@ web-sys = { workspace = true, features = [
     "AudioScheduledSourceNode",
     "AudioDestinationNode",
     "BaseAudioContext",
+    "CssStyleDeclaration",
+    "Document",
+    "DomRect",
+    "Element",
     "Event",
+    "HtmlElement",
+    "Node",
 ] }
 
 [dev-dependencies]
