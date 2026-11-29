@@ -86,7 +86,10 @@ const ADDON_BAND_RECT = { x: 460, y: 630, w: 200, h: 44 };
 
 // Theme tokens that make the structural fallback meaningful without reference pixels.
 const ACCENT_RED = [255, 76, 76]; // reference/scratch-gui/src/lib/themes/accent/red.js:6
-const LIGHT_BORDER = [217, 217, 217]; // 1px 15% black over white (lib/themes/gui/light.js:19)
+// `1px solid $ui-pane-border` / `$ui-black-transparent` over the pane fill:
+// Light: 15% black over `$ui-white` #FFFFFF -> #D9D9D9 (lib/themes/gui/light.js:16,19).
+// Dark: 15% white (#ffffff26) over `$ui-white` #111111 -> #353535 (lib/themes/gui/dark.js:14,16).
+const BORDER_BY_THEME = { light: [217, 217, 217], dark: [53, 53, 53] };
 
 const checks = [];
 
@@ -102,13 +105,30 @@ async function launchBrowser() {
     return chromium.launch(getChromiumLaunchOptions());
 }
 
+/**
+ * The `tw:addons` / `tw:theme` / `tw:language` init script both editors are booted with.
+ *
+ * `tw:addons` is the settings map (`addons/settings-store.js:21,131`: `{addonId: {enabled…}}`),
+ * `tw:theme` must be TurboWarp's object form — `{gui, accent, blocks}` — because
+ * `lib/themes/themePersistance.js:84-92` only migrates the *raw* strings `'light'`/`'dark'` and
+ * otherwise hands `parsed.accent`/`parsed.gui` to `Theme` (a JSON-quoted `"dark"` parses to a
+ * string, so `parsed.gui` is undefined and the theme silently stays at the system default), and
+ * `tw:language` is the plain locale string (`lib/detect-locale.js:9`).
+ *
+ * It closes over the config: `addInitScript(fn)` is called without an argument, so a destructured
+ * *parameter* here would throw `Cannot destructure property 'addons' of 'undefined'` on every page
+ * and leave both editors on defaults (addons off, light theme, browser locale).
+ */
 function contextScript({ addons, theme, locale }) {
-    return ({ addons: addonsInit, theme: themeInit, locale: localeInit }) => {
+    return () => {
         try {
             if (typeof localStorage === 'undefined') return;
-            localStorage.setItem('tw:addons', JSON.stringify(addonsInit));
-            localStorage.setItem('tw:theme', JSON.stringify(themeInit));
-            localStorage.setItem('tw:language', localeInit);
+            localStorage.setItem('tw:addons', JSON.stringify(addons));
+            localStorage.setItem(
+                'tw:theme',
+                JSON.stringify({ gui: theme, accent: 'red', blocks: 'three' })
+            );
+            localStorage.setItem('tw:language', locale);
         } catch {
             // ignore storage errors
         }
@@ -260,11 +280,12 @@ function scanAccent(png, rect) {
     ).matches;
 }
 
-function hasLightBorder(png, rect) {
+function borderPixels(png, rect, theme) {
+    const border = BORDER_BY_THEME[theme] ?? BORDER_BY_THEME.light;
     return scanRegion(png, rect, (r, g, b) =>
-        Math.abs(r - LIGHT_BORDER[0]) <= 3 &&
-        Math.abs(g - LIGHT_BORDER[1]) <= 3 &&
-        Math.abs(b - LIGHT_BORDER[2]) <= 3
+        Math.abs(r - border[0]) <= 3 &&
+        Math.abs(g - border[1]) <= 3 &&
+        Math.abs(b - border[2]) <= 3
     ).matches;
 }
 
@@ -328,7 +349,7 @@ async function checkRowParity(baseUrl, refUrl, browser, { theme, locale }) {
             // fill with `$looks-secondary` (accent red), and every button keeps a 1px
             // `$ui-pane-border` outline.
             rwAccentPx: scanAccent(rwPng, ADDON_BAND_RECT),
-            rwBorderPx: hasLightBorder(rwPng, ADDON_BAND_RECT),
+            rwBorderPx: borderPixels(rwPng, ADDON_BAND_RECT, theme),
         };
         const structuralPass = details.rwAccentPx >= 300 && details.rwBorderPx >= 40;
 
@@ -458,6 +479,10 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
         }
 
         await clickRustWarp(page, chrome?.costumesTab ? center(chrome.costumesTab) : RW_COSTUMES_TAB);
+        // Region before the settings click: the popover must visibly appear in it, otherwise the
+        // pixel diff below can pass on two bare paint canvases (which is what run 46313233730
+        // caught: a 1.2% "match" with no popover on either side).
+        const rwBefore = await capturePngSafe(page, { clip: rect });
         const rwSettings = (chrome?.addonGroups?.[addon] ?? [])[1];
         await clickRustWarp(
             page,
@@ -487,14 +512,21 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
                 }
                 : null,
             // Every popover row is one button group tall and the popover keeps its 1px
-            // `$ui-black-transparent` border plus `$ui-modal-background` fill.
-            rwBorderPx: hasLightBorder(rwPng, { x: 0, y: 0, w: rect.w, h: rect.h }),
+            // `$ui-black-transparent` border plus `$ui-modal-background` fill
+            // (`addons/paint-snap/userstyle.css:34,41`, `addons/onion-skinning/style.css:41,48`).
+            rwBorderPx: borderPixels(rwPng, { x: 0, y: 0, w: rect.w, h: rect.h }, theme),
+            // Clicking the settings half has to paint the popover: at least 5% of the 420x460
+            // region changes (`closed` -> `open`).
+            rwPopoverDiff: diffRegion(rwBefore, rwPng, { x: 0, y: 0, w: rect.w, h: rect.h }, 18),
         };
         const modal = theme === 'dark' ? [17, 17, 17] : [255, 255, 255];
         details.rwBackgroundPx = scanRegion(rwPng, { x: 0, y: 0, w: rect.w, h: rect.h }, (r, g, b) =>
             Math.abs(r - modal[0]) <= 2 && Math.abs(g - modal[1]) <= 2 && Math.abs(b - modal[2]) <= 2
         ).matches;
-        const structuralPass = details.rwBorderPx >= 60 && details.rwBackgroundPx >= 4000;
+        const structuralPass =
+            details.rwBorderPx >= 60 &&
+            details.rwBackgroundPx >= 4000 &&
+            details.rwPopoverDiff.ratio >= 0.05;
 
         if (!refUrl) {
             return checkResult(
@@ -502,7 +534,8 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
                 `${addon} settings popover (${label}) matches Reference TurboWarp`,
                 structuralPass,
                 details,
-                `structural fallback failed: borderPx=${details.rwBorderPx} bgPx=${details.rwBackgroundPx}`
+                `structural fallback failed: borderPx=${details.rwBorderPx} bgPx=${details.rwBackgroundPx} ` +
+                    `popoverDiff=${(details.rwPopoverDiff.ratio * 100).toFixed(2)}%`
             );
         }
         let refPng;
@@ -523,7 +556,8 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
         const reasons = [];
         if (!structuralPass) {
             reasons.push(
-                `structural fallback failed: borderPx=${details.rwBorderPx} bgPx=${details.rwBackgroundPx}`
+                `structural fallback failed: borderPx=${details.rwBorderPx} bgPx=${details.rwBackgroundPx} ` +
+                    `popoverDiff=${(details.rwPopoverDiff.ratio * 100).toFixed(2)}%`
             );
         }
         if (diff.ratio > 0.28) {
@@ -553,30 +587,44 @@ async function checkPopoverOpensFromSettingsButton(baseUrl, browser) {
         await page.goto(new URL('editor.html', baseUrl).href, { waitUntil: 'domcontentloaded', timeout: 30000 });
         await waitForEditorReady(page);
         await clickRustWarp(page, RW_COSTUMES_TAB);
-        // Click the settings half of each addon group and confirm a popover paints above the row.
-        // RustWarp draws both the row and the popover in the egui canvas, so the button is hit by
-        // coordinate (`ADDON_GROUP_ORIGIN`, `crates/rw-addons/src/paint.rs:33-40`).
+        // Click the settings half of each addon group and require the region above the row to
+        // change: RustWarp draws both the row and the popover in the egui canvas, so the button is
+        // hit by coordinate (`ADDON_GROUP_ORIGIN`, `crates/rw-addons/src/paint.rs:33-40`). Counting
+        // near-white pixels alone passed on the bare paint canvas (run 46313233730), so the
+        // assertion is the closed -> open change instead.
+        const clip = { x: ROW_RECT.x, y: 200, w: 470, h: 420 };
         const results = {};
         for (const name of ['sa-paint-snap', 'sa-onion']) {
             const at = addonSettingsButton(ADDON_GROUP_ORIGIN[name]);
+            const closed = await capturePngSafe(page, { clip });
             await page.mouse.click(at.x, at.y);
             await waitForFrames(page, 8);
             await page.waitForTimeout(700);
-            const before = await capturePngSafe(page, { clip: { x: ROW_RECT.x, y: 200, w: 470, h: 420 } });
-            const lightPx = scanRegion(before, { x: 0, y: 0, w: 470, h: 420 }, (r, g, b) =>
+            const open = await capturePngSafe(page, {
+                savePath: OPTS.shots ? join(SHOTS_DIR, `settings-open-${name}.png`) : null,
+                clip,
+            });
+            const openDiff = diffRegion(closed, open, { x: 0, y: 0, w: clip.w, h: clip.h }, 18);
+            const lightPx = scanRegion(open, { x: 0, y: 0, w: clip.w, h: clip.h }, (r, g, b) =>
                 r >= 250 && g >= 250 && b >= 250
             ).matches;
-            results[name] = { found: true, at, lightPx };
+            results[name] = { at, openDiff, lightPx };
         }
-        const pass =
-            (results['sa-paint-snap']?.lightPx ?? 0) > 8000 &&
-            (results['sa-onion']?.lightPx ?? 0) > 4000;
+        const pass = ['sa-paint-snap', 'sa-onion'].every(
+            name => (results[name]?.openDiff?.ratio ?? 0) >= 0.05
+        );
         return checkResult(
             id,
             'Paint addon settings buttons open their popovers above the row',
             pass,
             results,
-            pass ? null : `popover white area too small: ${JSON.stringify(results)}`
+            pass
+                ? null
+                : `settings click did not paint a popover: ${JSON.stringify(
+                    Object.fromEntries(
+                        Object.entries(results).map(([name, r]) => [name, r.openDiff])
+                    )
+                )}`
         );
     } finally {
         await context.close();

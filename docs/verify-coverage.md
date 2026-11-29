@@ -302,7 +302,7 @@ Locally:
 ```sh
 node tools/verify/extras/verify_paint_addon_row.mjs \
   --build=web/dist --ref=tools/pixeldiff/out/scratch-gui/build \
-  --out=tools/verify/out/extras/paint-addon-row.json [--no-shots]
+  --out=tools/verify/out/extras/paint-addons/report.json [--no-shots]
 node tools/verify/extras/verify_sprite_list_behaviour.mjs \
   --build=web/dist --ref-build=tools/pixeldiff/out/scratch-gui/build \
   --out=tools/verify/out/extras/spl/report.json [--shots]

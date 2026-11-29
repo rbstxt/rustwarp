@@ -273,7 +273,7 @@ jobs:
             { id: 'b11', needs_ref: false, cmd: 'node tools/verify/extras/verify_b11_extras.mjs --out tools/verify/out/extras/b11.json' },
             { id: 'b12', needs_ref: false, cmd: 'node tools/verify/extras/verify_b12_extras.mjs --out tools/verify/out/extras/b12.json --no-shots' },
             { id: 'w4', needs_ref: false, cmd: 'node tools/verify/extras/verify_w4_extras.mjs --out tools/verify/out/extras/w4.json --no-shots' },
-            { id: 'paint-addons', needs_ref: true, cmd: 'node tools/verify/extras/verify_paint_addon_row.mjs --out tools/verify/out/extras/paint-addon-row.json --no-shots' },
+            { id: 'paint-addons', needs_ref: true, cmd: 'node tools/verify/extras/verify_paint_addon_row.mjs --out tools/verify/out/extras/paint-addons/report.json' },
             { id: 'vreg', needs_ref: true, cmd: 'node tools/verify/extras/verify_user_regressions.mjs --out=tools/verify/out/extras/vreg.json --shots' },
             { id: 'paint-text', needs_ref: true, cmd: 'node tools/verify/extras/verify_paint_text.mjs --out=tools/verify/out/extras/paint-text.json --shots-dir=tools/verify/out/extras/paint-text-shots' },
             { id: 'crash', needs_ref: true, cmd: 'node tools/verify/extras/verify_crash_screens.mjs --out=tools/verify/out/extras/crash.json' },
@@ -361,8 +361,6 @@ jobs:
           name: verify-extras-${{ matrix.extra.id }}
           path: |
             tools/verify/out/extras/${{ matrix.extra.id }}.json
-            # `paint-addons` writes `paint-addon-row.json`, not `<id>.json`.
-            tools/verify/out/extras/paint-addon-row.json
             tools/verify/out/extras/user-regressions-shots
             tools/verify/out/extras/${{ matrix.extra.id }}/**
             tools/verify/out/extras/${{ matrix.extra.id }}-shots
