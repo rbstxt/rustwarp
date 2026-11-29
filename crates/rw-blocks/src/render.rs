@@ -1151,7 +1151,6 @@ struct PaintWorkspace {
     visible_ranges: Vec<Range<u32>>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     visible_script_ids: Vec<usize>,
-    /// Scripts inside the widened packing margin, used for text-atlas packing.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pack_script_ids: Vec<usize>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -2092,8 +2091,6 @@ fn build_text_batch(
         }
     } else {
         // Pack on-screen runs first so visible labels are always prioritized over off-screen margin.
-        // Only chunks inside the margin contribute runs, so an off-screen block (even one in the
-        // middle of a 2,000-block stack) never reaches `measure_ink` / Canvas2D rasterization.
         for &script_idx in pack_script_ids {
             let Some(run_range) = scene.script_run_ranges.get(script_idx) else {
                 continue;
