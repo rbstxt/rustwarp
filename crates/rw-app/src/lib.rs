@@ -2557,9 +2557,10 @@ fn install_project_page_probe() {
 /// Expose `window.rustwarpCaptureCrash(message, strings)` for the JS host.
 ///
 /// `web/main.js` forwards uncaught errors here (`containers/error-boundary.jsx:78-84` catches
-/// everything inside the React tree). Returns `true` when the screen was raised, `false` when an
-/// error was already showing, so the caller keeps the first one like the boundary does. `strings`
-/// is the JSON the DOM copy uses when a panic traps the instance before the next frame.
+/// everything inside the React tree). Returns `true` meaning "handled, do not paint the DOM copy":
+/// `rw_core::capture_crash` keeps the first error, so a later one leaves the screen the user is
+/// reading alone instead of re-rendering over it. `web/main.js` only falls back to the DOM screen
+/// when this is missing (before `start()` returns) or throws.
 #[cfg(target_arch = "wasm32")]
 fn install_crash_capture() {
     use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
@@ -2574,7 +2575,8 @@ fn install_crash_capture() {
                     .and_then(|s| s.as_string())
                     .unwrap_or_else(|| "Unknown error".to_owned())
             });
-            rw_core::capture_crash(message)
+            rw_core::capture_crash(message);
+            true
         });
     let _ = js_sys::Reflect::set(
         window.as_ref(),

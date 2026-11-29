@@ -506,9 +506,9 @@ async function main() {
     window.rustwarpShowCrash = showCrashMessage;
     window.rustwarpShowWebGlModal = showWebGlModal;
     // `containers/error-boundary.jsx:78-84` catches anything thrown inside the app tree. The Rust
-    // side cannot see JS exceptions, so forward them: `rustwarpCaptureCrash` stores the first error
-    // and repaints the Rust crash screen. Falls back to this DOM copy when the page is still
-    // starting (the wasm module has no hook yet) or when the capture traps.
+    // side cannot see JS exceptions, so forward them to the Rust crash screen. Only fall back to
+    // this DOM copy when the Rust hook is missing (before `start()` returns) or throws; once the
+    // Rust screen is up it must not be painted over.
     const captureCrash = (message, strings) => {
         const rustwarpCapture = window.rustwarpCaptureCrash;
         if (typeof rustwarpCapture === 'function') {

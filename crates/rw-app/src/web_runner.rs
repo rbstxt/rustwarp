@@ -106,12 +106,10 @@ pub(crate) fn install_wasm_panic_hook() {
         // `containers/error-boundary.jsx:78-84` replaces the app with the crash screen. A wasm
         // panic usually traps the instance right after this hook, so the frames that follow cannot
         // present the Rust screen: `rustwarpShowCrash` paints the DOM copy with the strings
-        // resolved here. `capture_crash` keeps Rust state ready for a panic that does not trap;
-        // it keeps the first error only (`error-boundary.jsx:24-31`), so a later panic leaves the
-        // screen the user is reading alone and must not repaint the DOM copy over it either.
-        if !rw_core::capture_crash(message.clone()) {
-            return;
-        }
+        // resolved here. `capture_crash` keeps Rust state ready for a panic that does not trap.
+        // This is the one path that paints the DOM copy unconditionally: the trap stops any further
+        // egui frame, so reporting "an error is already showing" would leave the page blank.
+        rw_core::capture_crash(message.clone());
         if let Some(window) = web_sys::window()
             && let Ok(func) = js_sys::Reflect::get(&window, &JsValue::from_str("rustwarpShowCrash"))
             && let Some(func) = func.dyn_ref::<js_sys::Function>()

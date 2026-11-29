@@ -23,7 +23,7 @@ thread_local! {
 ///
 /// Returns `false` without changing anything when a crash is already stored: the boundary keeps only
 /// the first error (`containers/error-boundary.jsx:24-31`), and a later one must not swap out the
-/// screen the user is reading. Callers paint the DOM copy only on `true`.
+/// screen the user is reading.
 pub fn capture_crash(message: impl Into<String>) -> bool {
     let message = message.into();
     CRASH.with_borrow_mut(|slot| {
