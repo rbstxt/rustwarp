@@ -241,14 +241,6 @@ Two other checks in the same job had real product bugs behind them: `vreg_8_loca
 (`vreg_6_find_bar_flag_green_min_height`; `9df613d` → 138px list, 160 green pixels). `vreg_10` had
 none — the label was already where TurboWarp puts it.
 
-#### Live locale switch (fixed)
-
-`vreg_8_locale_live_switch` used to be kept as a failing check: after Settings → Language → 日本語 the
-menu bar (`ファイル`, `編集`), tabs (`コード`, `コスチューム`, `音`) and sprite info switched, and
-`vm.getLocale()` was `ja`, but the injected `move 10 steps` block still read `move 10 steps`, the
-category rail and flyout stayed English, and no `歩動かす` text was ever rasterized (block-region diff
-exactly 0 px).
-
 ## Running
 
 ```sh
