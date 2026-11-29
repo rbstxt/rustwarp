@@ -1665,20 +1665,28 @@ mod tests {
     }
 
     #[test]
-    fn shared_child_is_unlinked_to_keep_the_graph_a_forest() {
-        // `a` and `c` both claim `b` as their next statement.
-        let xml = r#"<xml>
-            <block id="a" type="event_whenflagclicked"><next>
-                <block id="b" type="motion_movesteps"/>
-            </next></block>
-            <block id="c" type="event_whenkeypressed"><next>
-                <block id="b" type="motion_movesteps"/>
-            </next></block>
-        </xml>"#;
-        let (workspace, report) = Workspace::parse_reported(xml).expect("shared xml parses");
+    fn a_shared_child_is_unlinked_to_keep_the_graph_a_forest() {
+        // XML cannot express sharing (a repeated `id` is renamed, see the duplicate-id test above),
+        // so the invariant is exercised on a hand-built graph: `a` and `c` both claim `b`.
+        let mut workspace = Workspace::default();
+        for (id, next) in [("a", "b"), ("b", ""), ("c", "b")] {
+            workspace.blocks.insert(
+                id.to_owned(),
+                Block {
+                    opcode: "motion_movesteps".into(),
+                    next: (!next.is_empty()).then(|| next.to_owned()),
+                    ..Block::default()
+                },
+            );
+        }
+        workspace.roots.push("a".into());
+        workspace.roots.push("c".into());
+
+        let mut report = IngestReport::default();
+        workspace.finish_ingest(&mut report);
         assert_eq!(workspace.blocks.len(), 3);
         assert!(report.shared >= 1, "shared child must be reported: {report:?}");
-        // Exactly one parent may own `b`.
+        // Exactly one parent may own `b`, so every later traversal is a forest walk.
         let owners = workspace
             .blocks
             .values()
@@ -1688,16 +1696,31 @@ mod tests {
     }
 
     #[test]
-    fn duplicate_ids_are_deduped_rather_than_overwritten() {
+    fn duplicate_ids_are_renamed_so_each_block_keeps_one_parent() {
+        // A repeated `id` must not alias two blocks into one: the second copy is renamed, so both
+        // stacks survive with their own child.
         let xml = r#"<xml>
-            <block id="dup" type="event_whenflagclicked"><next>
-                <block id="dup" type="motion_movesteps"/>
+            <block id="a" type="event_whenflagclicked"><next>
+                <block id="b" type="motion_movesteps"/>
+            </next></block>
+            <block id="c" type="event_whenkeypressed"><next>
+                <block id="b" type="motion_movesteps"/>
             </next></block>
         </xml>"#;
-        let (workspace, _) = Workspace::parse_reported(xml).expect("duplicate xml parses");
-        // The nested duplicate is renamed, so both blocks survive.
-        assert_eq!(workspace.blocks.len(), 2);
-        assert_eq!(workspace.roots.iter().filter(|id| *id == "dup").count(), 1);
+        let (workspace, report) = Workspace::parse_reported(xml).expect("shared xml parses");
+        assert_eq!(workspace.blocks.len(), 4, "both copies of `b` are kept");
+        assert!(report.cycles == 0 && report.shared == 0);
+        let b_owners = workspace
+            .blocks
+            .values()
+            .filter(|block| {
+                block
+                    .next
+                    .as_deref()
+                    .is_some_and(|next| next.starts_with('b'))
+            })
+            .count();
+        assert_eq!(b_owners, 2, "each stack keeps its own renamed child");
     }
 
     #[test]
