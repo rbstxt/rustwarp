@@ -355,11 +355,13 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
         "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project"
     );
     let ready = !ctx.has_pending_images()
-        // The wasm thumbnail loader is frame-budgeted and reports its queue separately: without
-        // this a library grid is ready while its cards are still empty (canonical
-        // `library-backdrop` measured 18-21 % >16 against a 6.43 % ceiling).
-        && rw_gui::pending_thumbnail_count(ctx) == 0
-        && (!needs_costume || app.paint.test_ready())
+        // A library dialog covers the editor, so `rw-app` skips rendering it (including the paint
+        // editor) while it is open: `crates/rw-app/src/lib.rs` `library_covers_editor`. Requiring
+        // the paint editor for a costume library capture then waits for something the app
+        // deliberately never draws, and `library-costume` timed out for 9 s on every run.
+        && (!needs_costume
+            || app.state.modals.library_kind.is_some()
+            || app.paint.test_ready())
         && app.sound.test_ready()
         && (!needs_thumbnails || thumbnails_ready(&app.state, needs_costume));
     driver.ready_frames = if ready {
