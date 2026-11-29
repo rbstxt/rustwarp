@@ -5,10 +5,14 @@
 // Audits a live RustWarp deployment (default: https://rustwarp.1zworks.com/) across:
 //   Part 1A — HTTP headers, HTML titles, slim .wasm.gz streaming, Japanese i18n zero-flash,
 //             Service Worker registration & warm cache, and live WASM About/branding checks.
-//   Part 1B — URL parameter modes (#104, ?project_url=, ?token=, /embed#104, /?player=1#104)
-//             and local real .sb3 load + Green Flag execution.
+//   Part 1B — URL parameter modes (#104 on the editor, ?project_url=, ?token=,
+//             /embed#104, /?player=1#104) and local real .sb3 load + Green Flag execution.
 //   Part 2  — Sequential 3-run median Cold & Warm load benchmark vs https://turbowarp.org/
-//             on /editor, #104 (editor), and #104 (player).
+//             on /editor, editor.html#104, and ?player=1#104.
+//
+// Since PR #102 (`web/routing.js`) `/` is the player-only homepage and `/editor`
+// (`editor.html` on a static server) is the editor document, so every editor check
+// names `editor.html` explicitly.
 //
 // Strictly sequential (1 browser page / context at a time, closed after each check)
 // to stay within low-RAM (8 GB) host limits.
@@ -657,8 +661,17 @@ function summarizeResponse(r) {
 // Part 1A — HTTP / Headers / Assets / Slim WASM / i18n / SW / About Audit
 // ============================================================================
 
+// `web/webpack.config.cjs` `PAGE_TITLES` (`<%= title %>` in `web/index.html`).
+const EXPECTED_TITLES = {
+    '/': 'RustWarp - Run Scratch projects faster',
+    '/addons': 'Addon Settings - RustWarp',
+    '/embed': 'Embedded Project - RustWarp',
+    '/editor': 'RustWarp - Run Scratch projects faster',
+    '/fullscreen': 'RustWarp - Run Scratch projects faster',
+};
+
 async function auditEntrypointTitles(baseUrl) {
-    const routes = ['/', '/addons', '/embed', '/editor', '/fullscreen'];
+    const routes = Object.keys(EXPECTED_TITLES);
     const results = [];
     for (const route of routes) {
         const res = await fetch(`${baseUrl}${route}`, {redirect: 'follow'});
@@ -674,7 +687,12 @@ async function auditEntrypointTitles(baseUrl) {
             dip: res.headers.get('document-isolation-policy'),
             xContentTypeOptions: res.headers.get('x-content-type-options'),
             referrerPolicy: res.headers.get('referrer-policy'),
-            pass: res.status === 200 && title === 'RustWarp',
+            // PR #102 replaced the bare `RustWarp` title with scratch-gui's per-document
+            // titles (`web/webpack.config.cjs` `PAGE_TITLES`; upstream
+            // webpack.config.js:188-222): `${APP_NAME} - ${default title}` for the
+            // player, editor and fullscreen documents, `Embedded Project - RustWarp`
+            // for the embed and `Addon Settings - RustWarp` for the addons document.
+            pass: res.status === 200 && title === EXPECTED_TITLES[route],
         });
     }
     return results;
@@ -872,7 +890,10 @@ async function auditMainLoadWasmSwAndAbout(browser, baseUrl, timeoutMs) {
             pageErrors: coldPageErrors,
             panics: coldPanics,
             pass:
-                initialTitle === 'RustWarp' &&
+                // `/` is the homepage (default project) since PR #102: `sync_document_title`
+                // writes `RustWarp - Run Scratch projects faster` for the default title
+                // (`project_page::document_title`, webpack.config.cjs `PAGE_TITLES`).
+                initialTitle === 'RustWarp - Run Scratch projects faster' &&
                 wasmAudit.decompressionStreamingSucceeded &&
                 wasmAudit.under25MiBLimit &&
                 aboutWasmAudit?.verifiedInLiveWasm &&
@@ -987,13 +1008,16 @@ async function verifyUrlModesAndSb3(browser, baseUrl, publicSb3Url, timeoutMs, P
     }
 
     // 1. #104 (Editor + trampoline metadata + dynamic document.title + green flag)
+    //    `web/index.html` (`/`) is the player-only homepage since PR #102
+    //    (`web/routing.js`: `/#104` is the project page), so the editor form is
+    //    `editor.html#104`.
     {
         const context = await browser.newContext({viewport: VIEWPORT, deviceScaleFactor: 1, locale: 'en-US'});
         const page = await context.newPage();
         await installUiAndVmObservers(page);
         const net = await attachCdpNetworkAndDiagnostics(context, page);
         try {
-            await page.goto(`${baseUrl}/#104`, {waitUntil: 'domcontentloaded', timeout: timeoutMs});
+            await page.goto(`${baseUrl}/editor.html#104`, {waitUntil: 'domcontentloaded', timeout: timeoutMs});
             await waitForRustWarpReady(page, timeoutMs, {requireStage: true});
             await waitForProject104Loaded(page, timeoutMs);
             // Wait for title update from trampoline metadata.
@@ -1008,7 +1032,7 @@ async function verifyUrlModesAndSb3(browser, baseUrl, publicSb3Url, timeoutMs, P
 
             matrix.push({
                 mode: '#104',
-                url: `${baseUrl}/#104`,
+                url: `${baseUrl}/editor.html#104`,
                 observedTitle,
                 targetCount,
                 trampolineStatus: trampolineResp?.status ?? null,
@@ -1037,7 +1061,9 @@ async function verifyUrlModesAndSb3(browser, baseUrl, publicSb3Url, timeoutMs, P
 
     // 2. ?project_url=<real public .sb3 URL>
     {
-        const targetUrl = `${baseUrl}/?project_url=${encodeURIComponent(publicSb3Url)}`;
+        // Same editor document as the `#104` check above (`?project_url=` is an editor
+        // load path, not a player-page parameter).
+        const targetUrl = `${baseUrl}/editor.html?project_url=${encodeURIComponent(publicSb3Url)}`;
         const context = await browser.newContext({viewport: VIEWPORT, deviceScaleFactor: 1, locale: 'en-US'});
         const page = await context.newPage();
         await installUiAndVmObservers(page);
@@ -1084,7 +1110,7 @@ async function verifyUrlModesAndSb3(browser, baseUrl, publicSb3Url, timeoutMs, P
     {
         const token = project104Meta?.project_token || 'test-token';
         const hasRealToken = Boolean(project104Meta?.project_token);
-        const targetUrl = `${baseUrl}/?token=${encodeURIComponent(token)}#104`;
+        const targetUrl = `${baseUrl}/editor.html?token=${encodeURIComponent(token)}#104`;
         const context = await browser.newContext({viewport: VIEWPORT, deviceScaleFactor: 1, locale: 'en-US'});
         const page = await context.newPage();
         await installUiAndVmObservers(page);
@@ -1105,7 +1131,7 @@ async function verifyUrlModesAndSb3(browser, baseUrl, publicSb3Url, timeoutMs, P
 
             matrix.push({
                 mode: '?token=',
-                url: `${baseUrl}/?token=<redacted>#104`,
+                url: `${baseUrl}/editor.html?token=<redacted>#104`,
                 usedRealToken: hasRealToken,
                 observedTitle,
                 tokenForwardedExact: forwardedToken === token,
@@ -1237,7 +1263,9 @@ async function verifyUrlModesAndSb3(browser, baseUrl, publicSb3Url, timeoutMs, P
         await installUiAndVmObservers(page);
         const net = await attachCdpNetworkAndDiagnostics(context, page);
         try {
-            await page.goto(`${baseUrl}/`, {waitUntil: 'domcontentloaded', timeout: timeoutMs});
+            // `#project-file` exists in every shell, but the load path under test is the
+            // editor's, and `/` is the player homepage since PR #102 (`web/routing.js`).
+            await page.goto(`${baseUrl}/editor.html`, {waitUntil: 'domcontentloaded', timeout: timeoutMs});
             await waitForRustWarpReady(page, timeoutMs, {requireStage: true});
 
             await page.evaluate(() => {
@@ -1290,7 +1318,7 @@ async function verifyUrlModesAndSb3(browser, baseUrl, publicSb3Url, timeoutMs, P
 
             matrix.push({
                 mode: 'Local .sb3 upload + Green Flag',
-                url: `${baseUrl}/ (via #project-file)`,
+                url: `${baseUrl}/editor.html (via #project-file)`,
                 observedTitle,
                 sb3Bytes: sb3Buf.byteLength,
                 beforeExec,
@@ -1537,9 +1565,11 @@ async function main() {
                     expectProject104: false,
                 },
                 {
+                    // `/#104` is the project page since PR #102 (`web/routing.js`); the
+                    // editor form is `/editor.html#104` (Pages canonicalises the path).
                     label: 'RustWarp #104 (editor)',
                     kind: 'rustwarp',
-                    url: `${opts.baseUrl}/#104`,
+                    url: `${opts.baseUrl}/editor.html#104`,
                     expectProject104: true,
                 },
                 {
