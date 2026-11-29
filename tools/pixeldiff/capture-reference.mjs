@@ -10,6 +10,9 @@ import {stubFeaturedProjects} from './featured-fixture.mjs';
 const {names, states} = selection('all');
 const stage = '[class*="stage_stage_"] canvas';
 const loader = '[class*="loader_background_"]';
+const spriteImage = '[class*="sprite-selector_sprite-selector_"] img[class*="sprite-selector-item_sprite-image_"]';
+// Use the same Skia CPU paths on runners with different SIMD capabilities.
+const launchReferenceBrowser = () => launchBrowser(['--disable-skia-runtime-opts']);
 // The pinned manifests enable these addons on a fresh profile.
 const enabledByDefault = [
     'bitmap-copy', 'block-cherry-picking', 'block-switching', 'block-duplicate', 'color-picker',
@@ -19,6 +22,43 @@ const enabledByDefault = [
     'reorder-custom-inputs'
 ];
 const disabledAddons = Object.fromEntries(enabledByDefault.map(id => [id, {enabled: false}]));
+
+async function loadWatermark(page) {
+    await page.locator(`${spriteImage}[src]`).first().waitFor();
+    // containers/watermark.jsx throttles asset updates. If the target loads within 500 ms of
+    // mount, throttled-property-hoc.jsx skips the render and never schedules a trailing update.
+    await page.locator('img[class*="watermark_sprite-image_"]').evaluate(async image => {
+        if (!image.getAttribute('src')) {
+            const key = Object.keys(image).find(key => key.startsWith('__reactInternalInstance$'));
+            for (let fiber = image[key]; fiber; fiber = fiber.return) {
+                const owner = fiber.stateNode;
+                if (owner?.props?.asset && Object.hasOwn(owner, '_lastRenderedValue')) {
+                    await new Promise(resolve => owner.forceUpdate(resolve));
+                    break;
+                }
+            }
+        }
+        image.loading = 'eager';
+        await image.decode();
+    });
+}
+
+async function setSensingSwatches(page) {
+    await page.locator('[class*="blocks_blocks_"]').evaluate(element => {
+        const key = Object.keys(element).find(key => key.startsWith('__reactInternalInstance$'));
+        for (let fiber = element[key]; fiber; fiber = fiber.return) {
+            const flyout = fiber.stateNode?.workspace?.getFlyout();
+            if (!flyout) continue;
+            const shadows = flyout.getWorkspace().getAllBlocks(true).filter(block => block.type === 'colour_picker');
+            if (shadows.length !== 3) throw new Error(`Expected three Sensing swatches, found ${shadows.length}`);
+            // scratch-blocks blocks_common/colour.js picks a random RGB. Use the fixed default
+            // from rw-blocks/data/definitions.json as the color input on both sides.
+            for (const block of shadows) block.getField('COLOUR').setValue('#800000');
+            return;
+        }
+        throw new Error('Could not locate the pinned TurboWarp Blocks component.');
+    });
+}
 
 // scratch-gui switches categories by scrolling the flyout/workspace through requestAnimationFrame, which
 // `animation-play-state: paused` cannot freeze. A screenshot taken mid-scroll moves the flyout blocks by a
@@ -140,6 +180,8 @@ async function capture(page, dir, editor, state, profile, provenance) {
     // `stage-player` has no stage mask and no `steps`, so everything the diff measures
     // below the stage is the home column. Freeze the two network round trips that column
     // owns before the document loads (see featured-stub.mjs for the measurements).
+    // `tw-studioview/studioview.js` creates the nine placeholder wells synchronously before
+    // sending the XHR, so holding the request keeps them on screen (the wait below pins it).
     if (state.name === 'stage-player') await stubFeaturedStudio(page);
     if (state.page === 'crash') {
         // `containers/error-boundary.jsx:78-84`: a project document that cannot be parsed throws out
@@ -169,9 +211,12 @@ async function capture(page, dir, editor, state, profile, provenance) {
     } else {
         await page.locator(stage).waitFor();
         await page.locator(loader).first().waitFor({state: 'hidden'});
-        if (state.page !== 'player') {
+        if (state.page === 'player') {
+            await page.locator('[class*="studioview_studioview-placeholder_"]').first().waitFor();
+        } else {
             await page.locator('.scratchCategoryMenuItem').first().waitFor();
             await page.locator('[class*="sprite-selector-item_sprite-name_"]').first().waitFor();
+            await loadWatermark(page);
         }
     }
     if (state.page === 'loading') {
@@ -192,6 +237,16 @@ async function capture(page, dir, editor, state, profile, provenance) {
     }
     for (const step of state.steps) await applyStep(page, step);
     if (state.pointer !== 'keep') await page.mouse.move(1279, 719);
+    if (state.name === 'code-sensing') await setSensingSwatches(page);
+    if (state.name.startsWith('costumes-bitmap')) {
+        // The bitmap toolbar changes before scratch-vm virtual-machine.js _updateBitmap finishes
+        // encoding the PNG and emits its targets update. Wait for the sprite pane to use the PNG.
+        const bitmapThumbnail = page.locator(`${spriteImage}[src^="data:image/png;"]`).first();
+        await bitmapThumbnail.evaluate(async image => {
+            image.loading = 'eager';
+            await image.decode();
+        });
+    }
     if (state.name.startsWith('library-')) {
         await page.evaluate(async () => {
             const images = [...document.querySelectorAll('[class*="library-item_"] img')].filter(image => {
@@ -231,7 +286,7 @@ async function capture(page, dir, editor, state, profile, provenance) {
 
 await withReference(async (editor, provenance) => {
     let failures = 0;
-    let browser = await launchBrowser();
+    let browser = await launchReferenceBrowser();
     try {
         for (const profile of names) {
             const profileDir = referenceDir(profile, provenance.source);
@@ -251,7 +306,7 @@ await withReference(async (editor, provenance) => {
                     } catch (error) {
                         if (browser.isConnected()) throw error;
                         console.warn(`${profile}/${state.name}: Chromium disconnected. Restarting once.`);
-                        browser = await launchBrowser();
+                        browser = await launchReferenceBrowser();
                         await run();
                     }
                     console.log(`Captured ${profile}/${state.name}`);
