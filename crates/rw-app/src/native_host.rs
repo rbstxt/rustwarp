@@ -1780,7 +1780,10 @@ impl DesktopRuntimeState {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 self.in_editor = next;
-                self.vm.send_raw("tw.setInEditor", json!([next]));
+                // The V8 raw handler is `setInEditor`; `tw.` is only the UI-facing method name
+                // (`web/host.js` `tw.setInEditor`). Forwarding `tw.setInEditor` here would hit an
+                // unknown-handler error inside the isolate.
+                self.vm.send_raw("setInEditor", json!([next]));
             }
             // Benign web-shell UI sync methods that have no side effects in pure native mode.
             "tw.syncRoute"
@@ -3284,6 +3287,23 @@ mod tests {
         build_svg_sprite_sb3,
     };
 
+    /// A one-target Scratch 3 `project.json` with a valid costume, so a fixture that passes the
+    /// guard still satisfies scratch-parser's SB3 schema (`costumes` needs at least one item).
+    fn stage_project_json(blocks: Value, lists: Value) -> Value {
+        json!({
+            "targets": [{
+                "isStage": true, "name": "Stage", "currentCostume": 0,
+                "costumes": [{
+                    "name": "backdrop", "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+                    "assetId": "cd21514d0531fdffb22204e0ec5ed84a", "dataFormat": "svg",
+                    "rotationCenterX": 0, "rotationCenterY": 0,
+                }],
+                "sounds": [], "blocks": blocks, "variables": {}, "lists": lists,
+            }],
+            "monitors": [], "meta": {"semver": "3.0.0"},
+        })
+    }
+
     /// The `#700594743` topology: a `next` chain whose tail many roots share.
     fn shared_suffix_project_json(chain: usize, branches: usize) -> Value {
         let mut blocks = serde_json::Map::new();
@@ -3365,17 +3385,13 @@ mod tests {
 
     #[test]
     fn editor_load_rejects_a_cyclic_next_chain() {
-        let project_json = json!({
-            "targets": [{
-                "isStage": true, "name": "Stage", "currentCostume": 0, "costumes": [], "sounds": [],
-                "blocks": {
-                    "a": {"opcode": "event_whenflagclicked", "next": "b", "inputs": {}, "fields": {}, "topLevel": true},
-                    "b": {"opcode": "motion_movesteps", "next": "a", "inputs": {}, "fields": {}, "topLevel": false},
-                },
-                "variables": {}, "lists": {},
-            }],
-            "monitors": [], "meta": {"semver": "3.0.0"},
-        });
+        let project_json = stage_project_json(
+            json!({
+                "a": {"opcode": "event_whenflagclicked", "next": "b", "inputs": {}, "fields": {}, "topLevel": true},
+                "b": {"opcode": "motion_movesteps", "next": "a", "inputs": {}, "fields": {}, "topLevel": false},
+            }),
+            json!({}),
+        );
         let sb3 = sb3_with_project_json(project_json);
         let err = DesktopNativeRuntime::new_headless()
             .expect("runtime")
@@ -3398,14 +3414,7 @@ mod tests {
                 }),
             );
         }
-        let project_json = json!({
-            "targets": [{
-                "isStage": true, "name": "Stage", "currentCostume": 0, "costumes": [], "sounds": [],
-                "blocks": blocks, "variables": {}, "lists": {},
-            }],
-            "monitors": [], "meta": {"semver": "3.0.0"},
-        });
-        let sb3 = sb3_with_project_json(project_json);
+        let sb3 = sb3_with_project_json(stage_project_json(blocks, json!({})));
         DesktopNativeRuntime::new_headless()
             .expect("runtime")
             .load_sb3_bytes(&sb3)
@@ -3431,14 +3440,7 @@ mod tests {
                 json!({"next": null, "topLevel": false, "inputs": {"SUBSTACK": [2, child]}, "fields": {}}),
             );
         }
-        let project_json = json!({
-            "targets": [{
-                "isStage": true, "name": "Stage", "currentCostume": 0, "costumes": [], "sounds": [],
-                "blocks": blocks, "variables": {}, "lists": {},
-            }],
-            "monitors": [], "meta": {"semver": "3.0.0"},
-        });
-        let sb3 = sb3_with_project_json(project_json);
+        let sb3 = sb3_with_project_json(stage_project_json(blocks, json!({})));
         let err = DesktopNativeRuntime::new_headless()
             .expect("runtime")
             .load_sb3_bytes(&sb3)
@@ -3449,14 +3451,10 @@ mod tests {
     #[test]
     fn editor_load_rejects_a_huge_list_and_a_huge_svg() {
         let limits = rw_host_core::ProjectLimits::default();
-        let project_json = json!({
-            "targets": [{
-                "isStage": true, "name": "Stage", "currentCostume": 0, "costumes": [], "sounds": [],
-                "blocks": {}, "variables": {},
-                "lists": {"big": ["big", vec!["x"; limits.max_list_items + 1]]},
-            }],
-            "monitors": [], "meta": {"semver": "3.0.0"},
-        });
+        let project_json = stage_project_json(
+            json!({}),
+            json!({"big": ["big", vec!["x"; limits.max_list_items + 1]]}),
+        );
         let err = DesktopNativeRuntime::new_headless()
             .expect("runtime")
             .load_sb3_bytes(&sb3_with_project_json(project_json))

@@ -139,6 +139,7 @@
 
     let inEditorMode = false;
     let workspaceRejected = false;
+    let workspaceListenerAttached = false;
 
     function isBlockRecord(value) {
         return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
@@ -260,7 +261,10 @@
     /** Attach the workspace listener on first entry into the editor, then refresh once. */
     function enterEditorWorkspace() {
         if (!inEditorMode) return;
-        vm.on('workspaceUpdate', forwardWorkspaceUpdate);
+        if (!workspaceListenerAttached) {
+            workspaceListenerAttached = true;
+            vm.on('workspaceUpdate', forwardWorkspaceUpdate);
+        }
         vm.emitWorkspaceUpdate();
     }
 
@@ -319,6 +323,8 @@
     function loadProjectBytes(uint8Array) {
         loadPending = true;
         lastLoadError = null;
+        // A new project resets any previous workspace rejection: the graph is different now.
+        workspaceRejected = false;
         emit('projectLoadStart', {creating: false});
         return vm.loadProject(uint8Array).then(() => {
             loadPending = false;
