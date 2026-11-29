@@ -221,16 +221,32 @@ fn text_width(ctx: &egui::Context, text: &str) -> f32 {
     text::measure(ctx, text, bar_font()).x
 }
 
-/// The flat colour a menu bar run sits on, when the bar fill is a solid colour.
+/// The surface under a run on the bar itself: the flat fill or the accent gradient.
 ///
 /// The reference always paints the flat `$menu-bar-background`
-/// (scratch-gui components/menu-bar/menu-bar.css:31-33); only the rainbow accent adds a
-/// gradient, and then the surface under a glyph is not a single colour.
-fn bar_surface(theme: &Theme) -> Option<Color32> {
-    theme
-        .menu_bar_background_image
-        .is_none()
-        .then_some(theme.menu_bar_background)
+/// (scratch-gui components/menu-bar/menu-bar.css:31-33); the rainbow accent adds an
+/// `$menu-bar-background-image` gradient over it (lib/themes/accent/rainbow.js:19), which
+/// the opaque tile reproduces in `label_text`.
+fn bar_run_surface(theme: &Theme, foreground: Color32, clip: Rect, bar: Rect) -> label_text::Surface
+{
+    label_text::Surface::on_bar(theme, foreground, clip, bar)
+}
+
+/// The surface under a run on a hovered/active bar item.
+///
+/// `.menu-bar-item.active, .menu-bar-item.hoverable:hover { background-color:
+/// $ui-black-transparent }` (scratch-gui components/menu-bar/menu-bar.css:70-76). The
+/// translucent fill is composited over a flat fill; the rainbow gradient cannot be
+/// pre-composited, so hovered runs keep the grayscale painter there.
+fn hover_surface(theme: &Theme, foreground: Color32, clip: Rect) -> Option<label_text::Surface> {
+    if theme.menu_bar_background_image.is_some() {
+        return None;
+    }
+    Some(label_text::Surface::new(
+        foreground,
+        label_text::over(theme.menu_bar_background, theme.ui_black_transparent),
+        clip,
+    ))
 }
 
 /// Paint a menu bar run on its opaque CSS surface.
@@ -525,7 +541,7 @@ fn show_mode(
         .find(|a| a.alert_type == AlertType::Inline)
     {
         let label = crate::modals::localized_alert_message(inline);
-        let w = text::measure(&ctx, &label, TextStyle::gui(13.0)).x
+        let w = text::measure(&ctx, &label, TextStyle::gui(13.0).bold()).x
             + 2.0 * INLINE_MESSAGE_PAD_X
             + if inline.icon == Some(AlertIcon::Spinner) {
                 28.0
@@ -647,16 +663,11 @@ fn show_mode(
         let item_end = if rtl { rect.left() } else { rect.right() };
         let y = rect.center().y;
         let highlighted = response.hovered() || open;
-        let label_surface = bar_surface(theme).map(|background| {
-            let background = if highlighted {
-                // `.menu-bar-item.hoverable:hover { background-color: $ui-black-transparent }`
-                // (scratch-gui components/menu-bar/menu-bar.css:70-76).
-                label_text::over(background, theme.ui_black_transparent)
-            } else {
-                background
-            };
-            label_text::Surface::new(fg, background, *rect)
-        });
+        let label_surface = if highlighted {
+            hover_surface(theme, fg, *rect)
+        } else {
+            Some(bar_run_surface(theme, fg, *rect, bar_rect))
+        };
         if let Some(icon) = icon {
             icon.paint(
                 ui,
@@ -728,7 +739,7 @@ fn show_mode(
     crate::perf::span("first-pass-menu-bar-items", items_start);
 
     if !player {
-        draw_title(ui, title_rect, state, rt, theme, pointer);
+        draw_title(ui, title_rect, bar_rect, state, rt, theme, pointer);
     } else if let (Some(ar), Some(author), Some(by_line)) =
         (author_rect, author_name, author_by_text.as_deref())
     {
@@ -736,12 +747,14 @@ fn show_mode(
     }
     let right_start = crate::perf::start();
     let community_y = bar_rect.top() + (bar_rect.height() - metrics::MENU_BAR_BUTTON_SIZE) * 0.5;
+    let community_rect = Rect::from_min_size(
+        Pos2::new(community_x, community_y),
+        Vec2::new(community_width, metrics::MENU_BAR_BUTTON_SIZE),
+    );
+    let community_surface = bar_run_surface(theme, theme.menu_bar_foreground, community_rect, bar_rect);
     draw_community(
         ui,
-        Rect::from_min_size(
-            Pos2::new(community_x, community_y),
-            Vec2::new(community_width, metrics::MENU_BAR_BUTTON_SIZE),
-        ),
+        community_rect,
         &community_label,
         player,
         rtl,
@@ -749,6 +762,7 @@ fn show_mode(
         state,
         rt,
         &mut ms,
+        community_surface,
     );
     if show_feedback {
         let feedback_y = bar_rect.top() + (bar_rect.height() - FEEDBACK_BUTTON_HEIGHT) * 0.5;
@@ -800,7 +814,7 @@ fn show_mode(
             label,
             font,
             fg,
-            bar_surface(theme).map(|bar| label_text::Surface::new(fg, bar, count_rect)),
+            Some(bar_run_surface(theme, fg, count_rect, bar_rect)),
         );
     }
 
@@ -813,7 +827,9 @@ fn show_mode(
         .find(|a| a.alert_type == AlertType::Inline)
     {
         let label = crate::modals::localized_alert_message(inline);
-        let style = TextStyle::gui(13.0);
+        // `.inline-message { font-size: .8125rem }` (scratch-gui components/alerts/inline-message.css:10)
+        // inherits `font-weight: bold` from `.menu-bar` (components/menu-bar/menu-bar.css:28-30).
+        let style = TextStyle::gui(13.0).bold();
         let color = match inline.level {
             AlertLevel::Success => theme.ui_white_dim,
             AlertLevel::Info => theme.menu_bar_foreground,
@@ -831,7 +847,7 @@ fn show_mode(
                 &label,
                 style,
                 color,
-                bar_surface(theme).map(|bar| label_text::Surface::new(color, bar, bar_rect)),
+                Some(bar_run_surface(theme, color, bar_rect, bar_rect)),
             );
             if has_spinner {
                 let x = text_left + text::measure(&ctx, &label, style).x + 15.0;
@@ -852,7 +868,7 @@ fn show_mode(
                 &label,
                 style,
                 color,
-                bar_surface(theme).map(|bar| label_text::Surface::new(color, bar, bar_rect)),
+                Some(bar_run_surface(theme, color, bar_rect, bar_rect)),
             );
             if has_spinner {
                 let x = text_right - text::measure(&ctx, &label, style).x - 15.0;
@@ -895,14 +911,11 @@ fn show_mode(
                 .rect_filled(save_rect, 0.0, theme.ui_black_transparent);
         }
         // `.save-now:hover { background-color: $ui-black-transparent }` (save-status.css:9-11).
-        let save_surface = bar_surface(theme).map(|background| {
-            let background = if save_resp.hovered() {
-                label_text::over(background, theme.ui_black_transparent)
-            } else {
-                background
-            };
-            label_text::Surface::new(fg, background, save_rect)
-        });
+        let save_surface = if save_resp.hovered() {
+            hover_surface(theme, fg, save_rect)
+        } else {
+            Some(bar_run_surface(theme, fg, save_rect, bar_rect))
+        };
         paint_run(
             ui.painter(),
             save_rect.center(),
@@ -1368,6 +1381,7 @@ fn truncate_utf16(s: &mut String, max_units: usize) {
 fn draw_title(
     ui: &mut egui::Ui,
     item_rect: Rect,
+    bar: Rect,
     state: &mut AppState,
     rt: &mut dyn Runtime,
     theme: &Theme,
@@ -1556,17 +1570,21 @@ fn draw_title(
         // `$project-title-inactive`) over `$menu-bar-background` before the glyphs land.
         let ink = ui.painter().with_clip_rect(padding_box);
         let field_background = background;
-        let painted = bar_surface(theme)
-            .map(|bar| {
-                let background = label_text::over(bar, field_background);
-                let surface = label_text::Surface::new(text_color, background, padding_box);
-                label_text::paint_opaque_at(ui.painter(), position, &layout, title_style, surface)
-                    .is_some()
-            })
-            .unwrap_or(false);
+        let flat_background = label_text::over(theme.menu_bar_background, field_background);
+        let surface = label_text::Surface::new(text_color, flat_background, padding_box)
+            .with_bar_gradient(theme, bar)
+            .with_veil(field_background);
+        let painted = label_text::paint_opaque_at(
+            ui.painter(),
+            position,
+            &layout,
+            title_style,
+            surface,
+        )
+        .is_some();
         if !painted {
-            // Native builds and gradient accents have no opaque LCD tile; the unfocused
-            // `TextEdit` used to paint this run itself, so paint it here.
+            // Native builds have no opaque LCD tile; the unfocused `TextEdit` used to paint
+            // this run itself, so paint it here.
             layout.paint(&ink, position, text_color);
         }
     }
@@ -1809,6 +1827,7 @@ fn draw_community(
     state: &mut AppState,
     rt: &mut dyn Runtime,
     ms: &mut MenuBarState,
+    surface: label_text::Surface,
 ) {
     // Playwright (`web/tests/project-page.mjs`) clicks this rect to toggle
     // player <-> editor; the button is inside the canvas so it cannot be selected.
@@ -1830,10 +1849,7 @@ fn draw_community(
     // `light_en_z2.0` / `dark_ja_z2.0` で、このボタンのグリフ端は G==B になり、他の
     // メニューバーラベルは色フリンジが残る。インク量は 407→343 に落ちる）。
     // `rw_theme::text::lcd_text_enabled` がその閾値（ズーム < 2.0）を持つ。
-    let label_surface = rw_theme::text::lcd_text_enabled(ui.ctx())
-        .then_some(bar_surface(theme))
-        .flatten()
-        .map(|bar| label_text::Surface::new(theme.menu_bar_foreground, bar, rect));
+    let label_surface = rw_theme::text::lcd_text_enabled(ui.ctx()).then_some(surface);
     if rtl {
         Icon::Community.paint(
             ui,
