@@ -367,14 +367,15 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
         name,
         "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project"
     ) && !needs_featured;
-    // featured のサムネイルが描き終わるのを待つ（待たないと灰色のプレースホルダの
-    // まま撮ってしまう）。ただし無期限には待たず、`finish_frame` の上限で打ち切る。
-    let images_settled = !ctx.has_pending_images();
-    // フィードだけでなく、少なくとも 1 枚のサムネイルが届いたことを確かめる
-    // （撮影側の `settle()` が残りを decode する）。
+    // ホームページの featured サムネイルは egui のテクスチャローダーが読み込む
+    // ネットワーク画像で、`has_pending_images` が 9 秒の JS 期限まで落ち着かないこと
+    // があった（キャプチャ欠落の原因）。撮影側の `settle()` は
+    // `window.rustwarpTest.thumbnailsPending()` でローダーの queue を待つので、ここでは
+    // フィードの到着だけを見て、あとは `ready_frames` で安定を判断する。
     let featured_ready = app.state.featured_projects_loaded
         && (!app.state.featured_projects.is_empty() || app.state.featured_projects_done);
-    let ready = images_settled && (!needs_featured || featured_ready)
+    let images_settled = !needs_featured && !ctx.has_pending_images();
+    let ready = (!needs_featured || featured_ready) && images_settled
         // A library dialog covers the editor, so `rw-app` skips rendering it (including the paint
         // editor) while it is open: `crates/rw-app/src/lib.rs` `library_covers_editor`. Requiring
         // the paint editor for a costume library capture then waits for something the app

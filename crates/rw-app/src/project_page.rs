@@ -1482,7 +1482,10 @@ fn featured_projects(
                 .ctx()
                 .data(|d| d.get_temp::<f64>(retry_key))
                 .unwrap_or(now);
-            if now - sent_at > 1.0 {
+            // 応答がまったく来ないときだけ投げ直す。1 枚でも届いたら止める
+            // （届いているのに投げ続けると `featuredProjectsLoaded` で
+            // `ready_frames` がリセットされ、キャプチャが安定しない）。
+            if state.featured_projects.is_empty() && now - sent_at > 1.0 {
                 ui.ctx().data_mut(|d| d.insert_temp(retry_key, now));
                 rt.send(Command::Raw {
                     method: "tw.fetchFeaturedProjects".into(),
