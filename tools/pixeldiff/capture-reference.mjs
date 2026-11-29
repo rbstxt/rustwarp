@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import {platform, release, arch} from 'node:os';
 import {launchBrowser, profiles, referenceDir, root, screenshot, selection, settle, viewport, withPage, writeJson} from './common.mjs';
 import {layoutJson, platformFonts, readLayout} from './layout.mjs';
+import {stubFeaturedStudio, waitForFeaturedStudio} from './featured-stub.mjs';
 import {withReference} from './reference-source.mjs';
 
 const {names, states} = selection('all');
@@ -133,6 +134,10 @@ async function capture(page, dir, editor, state, profile, provenance) {
     if (state.page === 'loading') await page.addInitScript(() => {
         window.showOpenFilePicker = undefined;
     });
+    // `stage-player` has no stage mask and no `steps`, so everything the diff measures
+    // below the stage is the home column. Freeze the two network round trips that column
+    // owns before the document loads (see featured-stub.mjs for the measurements).
+    if (state.name === 'stage-player') await stubFeaturedStudio(page);
     await page.goto(stateUrl(editor, state, locale), {waitUntil: 'domcontentloaded', timeout: 20000});
     if (state.page === 'addons') {
         await page.locator('[class*="settings_addon-header_"]').first().waitFor();
@@ -180,6 +185,7 @@ async function capture(page, dir, editor, state, profile, provenance) {
     }
     await settle(page);
     await waitForStableGeometry(page);
+    if (state.name === 'stage-player') await waitForFeaturedStudio(page);
     if (state.page === 'loading') {
         await page.locator(loader).evaluate(element => {
             for (const animation of element.getAnimations({subtree: true})) animation.currentTime = 1499;
