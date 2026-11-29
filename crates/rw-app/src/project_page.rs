@@ -470,13 +470,15 @@ pub fn project_input(
         // clip で描く（切ると上辺が欠ける。旧キャプチャはその 2px を失っていた）。
         // `Middle` は 2px を境界の内外 1px ずつに置く（`rect` は border-box、
         // 実測の左端 398-399 に一致する）。
+        // `color-scheme` が dark のときの Chrome の focus ring は `#eeeeee`
+        // （dark テーマの `$page-foreground`、lib/themes/gui/dark.js:35）。
+        let ring = if theme.color_scheme == rw_theme::Mode::Dark {
+            theme.page_foreground
+        } else {
+            Color32::from_rgb(16, 16, 16)
+        };
         let painter = ui.ctx().layer_painter(ui.layer_id());
-        painter.rect_stroke(
-            rect,
-            4,
-            Stroke::new(2.0, Color32::from_rgb(16, 16, 16)),
-            StrokeKind::Middle,
-        );
+        painter.rect_stroke(rect, 4, Stroke::new(2.0, ring), StrokeKind::Middle);
     } else {
         let bg_resp = ui
             .interact(
