@@ -717,7 +717,15 @@ export function createHost(editorCanvas) {
             reportProjectRejected(error.message);
             return;
         }
-        const preJson = creating ? null : await extractProjectJson(data);
+        const preJson = creating ? null : await extractProjectJson(data).catch(error => {
+            if (error instanceof ProjectRejected) {
+                reportProjectRejected(error.message);
+                return undefined;
+            }
+            throw error;
+        });
+        // `undefined` means the streaming inflate guard refused the archive; the dialog is open.
+        if (preJson === undefined) return;
         // Editor mode only: the block-graph walk rejects a shared-suffix DAG such as #700594743
         // before the workspace is built. The player never builds a workspace, so it keeps loading
         // every project TurboWarp's player loads.

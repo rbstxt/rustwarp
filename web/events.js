@@ -314,8 +314,9 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
             updateToolbox();
         }
         // External `workspaceUpdate` listeners get scratch-vm's recursive `toXML`, which is the
-        // pathological path this guard exists to avoid; only the editor attaches them.
-        if (inEditor && vm.listenerCount('workspaceUpdate') > 0) {
+        // pathological path this guard exists to avoid: only the editor attaches them, and never
+        // once the graph was rejected.
+        if (inEditor && !workspaceRejected && vm.listenerCount('workspaceUpdate') > 0) {
             origEmitWorkspaceUpdate();
         }
     };

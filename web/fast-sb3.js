@@ -280,7 +280,10 @@ export async function extractProjectJson(data) {
         const fastZip = createFastZip(bytes, entries);
         const text = await fastZip.file(projectEntry.name).async('string');
         return JSON.parse(stripBackspaceControlChars(text));
-    } catch {
+    } catch (error) {
+        // A ceiling refusal (streaming inflate guard) must reach the caller's error dialog, not be
+        // swallowed into a "no project.json" fallback that would hand the bytes to JSZip next.
+        if (error instanceof ProjectRejected) throw error;
         return null;
     }
 }
