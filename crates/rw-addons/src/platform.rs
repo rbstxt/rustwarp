@@ -597,6 +597,7 @@ mod web {
 ///
 /// Cloudflare Pages serves `addons.html` at the pretty URL `/addons` (it answers
 /// `/addons.html` with a 308 redirect to `/addons`), so both forms must match.
+#[cfg(any(target_arch = "wasm32", test))]
 pub fn is_addons_settings_path(pathname: &str) -> bool {
     let path = pathname.trim_end_matches('/').to_ascii_lowercase();
     path.ends_with("/addons") || path.ends_with("/addons.html")

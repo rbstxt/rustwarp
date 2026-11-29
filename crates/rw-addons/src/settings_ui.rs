@@ -980,7 +980,7 @@ impl SettingsPage {
                     let response = ui
                         .interact(
                             name_rect,
-                            ui.id().with(("credit", addon.id.as_str(), index)),
+                            ui.scope_id().with(("credit", addon.id.as_str(), index)),
                             Sense::click(),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1204,7 +1204,7 @@ impl SettingsPage {
                     text::measure_width(ui.ctx(), &label, TextStyle::gui(14.0)) + 26.0;
                 let button = Rect::from_min_size(pos2(x, cy - 16.0), vec2(button_width, 32.0));
                 let id = ui
-                    .id()
+                    .scope_id()
                     .with(("preset", addon.id.as_str(), preset.id.as_str()));
                 let response = css_button(ui, button, id, &label, colors);
                 css_tooltip(ui, &response, &tip, colors);
@@ -1592,7 +1592,7 @@ impl SettingsPage {
         {
             let width = width_of(ui, label, 14.0) + 26.0;
             let rect = Rect::from_min_size(pos2(x, top), vec2(width, 32.0));
-            let id = ui.id().with(("footer", index, label));
+            let id = ui.scope_id().with(("footer", index, label));
             clicked[index] = css_button(ui, rect, id, label, colors).clicked();
             x += width + 10.0;
         }
@@ -1718,7 +1718,7 @@ impl SettingsPage {
                             let response = css_button(
                                 ui,
                                 button_rect,
-                                ui.id().with("reload-now"),
+                                ui.scope_id().with("reload-now"),
                                 button,
                                 colors,
                             );
@@ -1763,7 +1763,8 @@ impl SettingsPage {
                             vec2(width_of(ui, &ok_label, 14.0) + 26.0, 32.0),
                         );
                         ui.advance_cursor_after_rect(rect);
-                        css_button(ui, rect, ui.id().with("error-ok"), &ok_label, colors).clicked()
+                        css_button(ui, rect, ui.scope_id().with("error-ok"), &ok_label, colors)
+                            .clicked()
                     })
                     .inner
                 });
@@ -1836,7 +1837,7 @@ impl SettingsPage {
                         );
                         ui.advance_cursor_after_rect(rect);
                         let response =
-                            ui.interact(rect, ui.id().with("dialog-accept"), Sense::click());
+                            ui.interact(rect, ui.scope_id().with("dialog-accept"), Sense::click());
                         ui.painter().rect_filled(
                             rect,
                             4,
@@ -1865,7 +1866,7 @@ impl SettingsPage {
                         css_button(
                             ui,
                             rect,
-                            ui.id().with("dialog-cancel"),
+                            ui.scope_id().with("dialog-cancel"),
                             &cancel_label,
                             colors,
                         )
