@@ -133,7 +133,7 @@ Final run: [46243649317](https://github.com/rbstxt/rustwarp/actions/runs/4624364
 | `vreg_1_block_field_commit` | pass | Enter/blur/Tab committed `42`/`7`/`9`; field pixels changed 72px |
 | `vreg_2_ask_prompt_focus_enter` | pass | `#answer` focused, typed `RustWarp`, `ANSWER='RustWarp'`, prompt hidden |
 | `vreg_3_block_dropdown_plain` | pass | popup 180×315 anchored at the pill, second row selected `up arrow` |
-| `vreg_4_cards_reference_colors` | pass | light selected fill 4582/ref 4520, accent 3153/3166, unselected background 61126/ref 61158; costume and sound tiles within the reference counts (dark likewise) |
+| `vreg_4_cards_reference_colors` | pass | selected sprite tile fill/accent 4582/3153 vs ref 4520/3166 (light) and 6872/3131 vs 6786/3147 (dark); unselected background 61126 vs 61158 (light), 59187 vs 59222 (dark); costume and sound tiles within the reference counts |
 | `vreg_5_define_args_reference` | pass | pink define bbox identical (338,106,311×63) in both; labels `textArg`, `numArg`, `boolArg` |
 | `vreg_6_find_bar_flag_green_min_height` | pass | one-match list 138px (≥128), 160 `#4cbf56` pixels |
 | `vreg_7_ja_chrome_layout` | pass | all ja labels present; tabs 0.53%, sprite_info 1.12%, sprite_list 1.72% vs reference |
