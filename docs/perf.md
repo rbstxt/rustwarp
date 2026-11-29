@@ -581,3 +581,38 @@ The remaining cold cost is the Wasm body, its compilation and the one-time GPU
 work in the first present; the remaining warm cost is the two animation frames
 the editor and the harness each wait for on a software GPU. Production timings
 are re-measured by the scheduled benchmark after merge.
+
+## 10. Addon Settings startup and scrolling
+
+The deployed settings page used to download the editor's JavaScript and Wasm,
+then build every card's layout on its first pass. The new `/addons` entry point
+ships only the Wasm and JavaScript needed for settings. Web and desktop use the
+same Rust settings view. Cargo generates the catalog index and sorted locale
+tables from the existing JSON sources. The store reads manifest details on
+demand. The view lays out only visible cards, retains expanded heights once
+measured, and reuses title, description and search layouts across frames.
+
+The [Addon Settings Benchmark](../.github/workflows/perf-addons.yml) builds the
+current PR and its integration base on the same GitHub Actions runner. A manual
+run accepts an optional baseline revision. It rotates the two loopback builds and
+live `turbowarp.org/addons` through five cold Chromium contexts each at 1280×720,
+DPR 1, light theme and en-US. The job summary contains the before/after table
+and the `addon-settings-benchmark` artifact contains the raw samples.
+
+- **First paint** is the browser's `first-paint` entry. **Settings first frame**
+  records when the first card reaches a frame. **First toggle** records when
+  enabling the first card persists to local storage. The check separately
+  types a search query and verifies that the rendered list changes.
+- **Scroll p50 and p95** use frame intervals during 25 wheel events of 120 px,
+  spaced at least 32 ms apart. The benchmark verifies that the list moved.
+  The RustWarp sample also counts GPU submissions during a separate 400 ms
+  idle window.
+- **Startup phases** use `?perf=1`. The Wasm fetch and compile/instantiate spans
+  overlap. `addons-catalog` covers catalog initialization and
+  `addons-manifest` covers the details parsed before first paint.
+  `addons-locale-pack` covers the wait for the external locale pack and
+  `addons-locale` covers selecting the Addon Settings translations.
+  `addons-first-layout` includes the visible card layout and
+  `addons-icons` measures the SVG loading and paint calls within it.
+
+Same-run before/after results are pending the first CI benchmark.
