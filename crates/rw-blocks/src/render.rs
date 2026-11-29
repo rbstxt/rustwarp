@@ -3105,15 +3105,15 @@ mod tests {
 
     #[test]
     fn analytic_edge_coverage_matches_skia_box_coverage() {
-        // Mirror of `edge_coverage` in blocks.wgsl: (distance px, half width px, extent px, mode).
-        fn coverage([d, half, extent, mode]: [f32; 4]) -> f32 {
+        // Mirror of `edge_coverage` in blocks.wgsl: (distance px, unused, extent px, mode).
+        // `extent` is `fwidth(aa.x)`, i.e. how many device pixels the pixel footprint spans along
+        // the edge normal; it is 1 for an axis-aligned edge in both the x and y direction.
+        // Outlines are not evaluated here: they are stroked with the vertex-alpha band pinned by
+        // `sub_pixel_outlines_keep_chromiums_triangle_profile`.
+        fn coverage([d, _half, extent, mode]: [f32; 4]) -> f32 {
             let extent = extent.max(0.001);
             if mode > 1.5 {
                 return (0.5 - d / extent).clamp(0.0, 1.0);
-            }
-            if mode > 0.5 {
-                return ((half + 0.5 * extent - d.abs()) / extent)
-                    .clamp(0.0, (2.0 * half).min(extent) / extent);
             }
             1.0
         }
@@ -3126,38 +3126,85 @@ mod tests {
             assert!((got - want).abs() < 1e-5, "phase={edge}: {got} != {want}");
         }
 
-        // Stroke band: exact overlap of `[edge - h, edge + h]` with the unit pixel, which is what
-        // Skia's scan converter produces for a stroked `<path>`; total ink == stroke width.
-        for &stroke_px in &[0.3_f32, 0.675, 1.0, 2.0, 3.0] {
-            let half = stroke_px * 0.5;
-            for phase in 0..=8 {
-                let edge = phase as f32 / 8.0;
-                let got = coverage([edge - 0.5, half, 1.0, 1.0]);
-                let want = ((edge + half).min(1.0) - (edge - half).max(0.0)).max(0.0);
-                assert!(
-                    (got - want).abs() < 1e-5,
-                    "stroke={stroke_px} phase={edge}: {got} != {want}"
-                );
-            }
-            let mut total = 0.0;
-            for pixel in -8..=8 {
-                total += coverage([pixel as f32 + 0.5, half, 1.0, 1.0]);
-            }
-            assert!(
-                (total - stroke_px).abs() < 1e-4,
-                "stroke={stroke_px}: integrated ink {total}"
-            );
+        // Every half-plane phase integrates to exactly one pixel of fill.
+        let mut total = 0.0;
+        for pixel in -8..=8 {
+            total += coverage([pixel as f32 + 0.5, 0.0, 1.0, 2.0]);
         }
+        assert!((total - 1.0).abs() < 1e-4, "fill ink {total}");
 
-        // A 45 degree edge spans sqrt(2) px along its normal, so a 1px stroke covers 1/sqrt(2) of
-        // the pixel it crosses and the fill edge ramps over sqrt(2) px instead of 1.
+        // A 45 degree edge spans sqrt(2) px along its normal, so its fill edge ramps over sqrt(2)
+        // px instead of 1.
         let diagonal = 2.0_f32.sqrt();
-        let stroke = coverage([0.0, 0.5, diagonal, 1.0]);
-        assert!((stroke - 1.0 / diagonal).abs() < 1e-5, "diagonal stroke {stroke}");
         let fill_inside = coverage([-diagonal * 0.5, 0.0, diagonal, 2.0]);
         assert!((fill_inside - 1.0).abs() < 1e-5, "diagonal fill {fill_inside}");
         let fill_edge = coverage([0.0, 0.0, diagonal, 2.0]);
         assert!((fill_edge - 0.5).abs() < 1e-5, "diagonal fill edge {fill_edge}");
+    }
+
+    #[test]
+    fn sub_pixel_outlines_keep_chromiums_triangle_profile() {
+        use super::stroke_params;
+
+        // `blocks.wgsl` strokes an outline as a hard band that carries its sub-pixel width in the
+        // vertex alpha (`clamp(stroke_px, 0, 1)`, geometry.rs `triangulate_stroke_ring`) with a
+        // one-device-pixel alpha ramp on each side. The rendered profile is therefore
+        //   alpha = clamp(stroke_px, 0, 1)   for |d| <= h - 0.5 px   (`h = stroke_px / 2`)
+        //           ... linear to 0           at  |d| = h + 0.5 px
+        // For `stroke_px < 1` the core collapses to the path and the outline is a triangle peaking
+        // on the path. That is what Chromium paints: on the reference captures at zoom 0.675
+        // (`.blocklyPath { stroke-width: 1px }`, scratch-blocks core/css.js:385, scaled by 0.675)
+        // the two rows of a block's top outline ramp 0.13 then 0.53 of the stroke colour.
+        //
+        // The alternative - the exact box-filter band coverage `clamp(h + 0.5 - |d|, 0, 2h)`,
+        // a trapezoid with a `0.5 - h` plateau - integrates to the same ink but puts more of it
+        // one pixel outside the path, and measured as a regression in the dark theme at zoom
+        // 0.3/0.675 (`dark_en_zdefault` flyout 2.45% -> 3.13%), so this test pins the triangle.
+        for &px_per_wu in &[0.3_f32, 0.675, 1.0, 2.0, 3.0] {
+            let (world_half, world_aa, coverage) = stroke_params(1.0, px_per_wu);
+            let half = 0.5 * px_per_wu;
+            let core_half_px = world_half * px_per_wu;
+            let ramp_px = world_aa * px_per_wu;
+            assert!((ramp_px - 1.0).abs() < 1e-5, "zoom={px_per_wu}: ramp {ramp_px} px");
+
+            // The alpha midpoint lands on the band edge, so the painted band is `stroke_px` wide.
+            assert!(
+                (core_half_px + 0.5 * ramp_px - half).abs() < 1e-5,
+                "zoom={px_per_wu}: midpoint {} != half {half}",
+                core_half_px + 0.5 * ramp_px
+            );
+            // Sub-pixel outlines have no plateau at all; from one device pixel up the core is real.
+            if half < 0.5 {
+                assert_eq!(core_half_px, 0.0, "zoom={px_per_wu}: sub-pixel core must not inflate");
+                assert!((coverage - 2.0 * half).abs() < 1e-5);
+            } else {
+                assert!((coverage - 1.0).abs() < 1e-5, "zoom={px_per_wu}: coverage {coverage}");
+                assert!(
+                    (core_half_px - (half - 0.5)).abs() < 1e-5,
+                    "zoom={px_per_wu}: core half {core_half_px}"
+                );
+            }
+
+            // Triangle vs trapezoid: at the box filter's plateau edge the triangle has already
+            // tapered, which is exactly the ink the dark-theme captures reject.
+            let d = if half < 0.5 { 0.5 - half } else { 0.5_f32.min(half) };
+            let triangle = if d <= core_half_px {
+                coverage
+            } else if d < core_half_px + ramp_px {
+                coverage * (1.0 - (d - core_half_px) / ramp_px)
+            } else {
+                0.0
+            };
+            let box_filter = (half + 0.5 - d).clamp(0.0, (2.0 * half).min(1.0));
+            if half < 0.5 {
+                assert!(
+                    box_filter > triangle + 0.05,
+                    "zoom={px_per_wu}: box filter {box_filter} should over-reach the triangle {triangle}"
+                );
+            } else {
+                assert!((box_filter - triangle).abs() < 1e-5, "zoom={px_per_wu}");
+            }
+        }
     }
 
     #[test]

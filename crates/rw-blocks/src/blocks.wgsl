@@ -35,11 +35,12 @@ fn to_target_color(c: vec4<f32>) -> vec4<f32> {
 struct VertexOutput {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec4<f32>,
-    // Block-body edge coverage terms, all in device pixels:
-    //   x: signed distance from the block path (positive outwards)
-    //   y: stroke half-width (0 for a filled edge)
-    //   z: device-pixel extent of the fragment footprint measured along the edge normal
-    //   w: 0 = plain solid, 1 = stroked edge, 2 = filled edge
+    // Block-body edge coverage terms:
+    //   x: signed perpendicular distance from the block path in device pixels (positive outwards)
+    //   y: unused (0)
+    //   z: unused (0)
+    //   w: 0 = plain solid (includes the stroke ring, whose sub-pixel width rides in `color.a`),
+    //      2 = filled edge
     @location(1) aa: vec4<f32>,
 }
 
@@ -54,34 +55,40 @@ struct VertexOutput {
     // core/workspace_svg.js:878-880): every stroke scales linearly with `zoom * ppp`, so the
     // stroke's device-pixel width is `extrude.x * px_per_wu`.
     //
-    // Skia rasterizes that stroked path with analytic area coverage: a device pixel centre
-    // `d` px from the path is covered by a band of half-width `h` px for
-    // `clamp(h + L/2 - |d|, 0, min(2h, L)) / L` of its area, where `L` is the pixel's extent
-    // along the edge normal (1 for an axis-aligned edge, sqrt(2) at 45 degrees). fs_main below
-    // evaluates exactly that, so the geometry only has to carry `d`.
+    // Skia rasterizes the filled block path with analytic area coverage: a device pixel centre
+    // `d` px from the path is covered by `clamp(0.5 - d / L, 0, 1)` of its area, where `L` is the
+    // pixel's extent along the edge normal (1 for an axis-aligned edge, sqrt(2) at 45 degrees).
+    // fs_main evaluates exactly that for fills, so their geometry only has to carry `d`. Outlines
+    // are stroked separately with a vertex-alpha band (see the stroke branch below).
     let px_per_wu = max(view.zoom * view.ppp, 0.001);
     var world_pos = position;
-    var aa = vec4<f32>(0.0, 0.0, 1.0, 0.0);
+    var out_color = color;
+    var aa = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     let n_len = length(normal);
     if n_len > 0.0001 {
-        // A device pixel spans `|nx| + |ny|` device pixels measured along the (unit) edge normal:
-        // 1 for an axis-aligned edge, sqrt(2) at 45 degrees.
-        let extent_px = (abs(normal.x) + abs(normal.y)) / n_len;
         if extrude.x > -50.0 {
-            // Stroke ring vertex (geometry.rs `AA_FILL_*` sentinels are <= -100): `extrude.x` is
-            // the stroke width with its sign selecting the ring side, and `extrude.y` is the signed
-            // device-pixel distance from that side's band edge.
-            let side = sign(extrude.x);
-            let half_wu = abs(extrude.x) * 0.5;
-            let half_px = half_wu * px_per_wu;
-            let offset_px = side * half_px + extrude.y;
+            // Stroke ring (geometry.rs `triangulate_stroke_ring`): `extrude.x` is the stroke width
+            // with its sign selecting the ring side, `extrude.y` is 0 on the ring's core and ±1 on
+            // the one-device-pixel vertex-alpha ramp just outside it.
+            //
+            // The band is drawn as a hard quad that carries its sub-pixel width in the *alpha*
+            // (`clamp(stroke_px, 0, 1)`) with its core pulled in by 0.5 device px, so the alpha
+            // ramp lands on the true band edge and the stroke integrates to exactly `stroke_px`
+            // at every zoom (render.rs `stroke_params`). Chromium draws an outline thinner than
+            // one device pixel as that triangle - peak `2h` on the path, zero one pixel out -
+            // rather than as the wider box-filter trapezoid with a `0.5 - h` plateau, so an
+            // analytic band clamp in the fragment measured worse for sub-pixel outlines
+            // (dark theme at zoom 0.3 and 0.675) while being identical to this for `2h >= 1`.
+            let stroke_px = abs(extrude.x) * px_per_wu;
+            let core_half_px = max(0.0, 0.5 - 0.5 / max(stroke_px, 0.0001));
+            let offset_px = sign(extrude.x) * core_half_px + extrude.y;
             world_pos = position + normal * (offset_px / px_per_wu);
-            aa = vec4<f32>(offset_px * n_len, half_px, extent_px, 1.0);
+            out_color = color * clamp(stroke_px, 0.0, 1.0);
         } else if extrude.x < -150.0 {
             // Fill fringe vertex (geometry.rs `AA_FILL_FRINGE`) `extrude.y` device pixels from the
             // block path.
             world_pos = position + normal * (extrude.y / px_per_wu);
-            aa = vec4<f32>(extrude.y * n_len, 0.0, extent_px, 2.0);
+            aa = vec4<f32>(extrude.y, 0.0, 0.0, 2.0);
         } else {
             // Filled block boundary (geometry.rs `AA_FILL_INSET`): pull the hard interior edge one
             // device pixel inside so it meets the analytic fill fringe without overlapping it,
@@ -90,22 +97,20 @@ struct VertexOutput {
         }
     }
     let xy = (world_pos * view.zoom + view.pan) / view.size;
-    return VertexOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), color, aa);
+    return VertexOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), out_color, aa);
 }
 
 fn edge_coverage(aa: vec4<f32>) -> f32 {
-    let extent = max(aa.z, 0.001);
+    // `aa.x` is the perpendicular distance to the block path in device pixels and the fill fringe
+    // advances it by exactly one device pixel per device pixel crossed, so its screen-space
+    // derivative *is* the pixel footprint's extent along the edge normal: 1 for an axis-aligned
+    // edge, sqrt(2) at 45 degrees. `fwidth` keeps it correct whatever the miter length at the
+    // edge's endpoints; taking it from the vertex normal made the ramp sqrt(2) px wide on the
+    // 90-degree corners that bound every straight block edge.
+    let extent = max(fwidth(aa.x), 0.001);
     if aa.w > 1.5 {
         // Filled half-plane, `aa.x` px from the pixel centre (Skia's non-hairline area coverage).
         return clamp(0.5 - aa.x / extent, 0.0, 1.0);
-    }
-    if aa.w > 0.5 {
-        // Stroke band of half-width `aa.y` centred on the path.
-        return clamp(
-            (aa.y + 0.5 * extent - abs(aa.x)) / extent,
-            0.0,
-            min(2.0 * aa.y, extent) / extent,
-        );
     }
     return 1.0;
 }

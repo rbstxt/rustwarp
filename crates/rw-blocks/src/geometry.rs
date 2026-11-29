@@ -1286,13 +1286,35 @@ fn triangulate_stroke_ring(
         let p = curr + offset;
         let nvec = [dir.x, dir.y];
         let w = width.max(0.0);
-        // 4 vertices per ring point: outer AA fringe, outer core, inner core, inner AA fringe.
-        // Coverage now comes from the analytic edge test in blocks.wgsl, so every ring vertex
-        // carries the opaque stroke colour; only `extrude` distinguishes the fringe.
-        vertices.push(SolidVertex { pos: [p.x, p.y], normal: nvec, extrude: [w, 1.0], color: c });
-        vertices.push(SolidVertex { pos: [p.x, p.y], normal: nvec, extrude: [w, 0.0], color: c });
-        vertices.push(SolidVertex { pos: [p.x, p.y], normal: nvec, extrude: [-w, 0.0], color: c });
-        vertices.push(SolidVertex { pos: [p.x, p.y], normal: nvec, extrude: [-w, -1.0], color: c });
+        // 4 vertices per ring point: outer alpha ramp, outer core, inner core, inner alpha ramp.
+        // `vs_main` (blocks.wgsl) keeps the core's sub-pixel width in the alpha
+        // (`clamp(stroke_px, 0, 1)`) and pulls it in by 0.5 device px, so the ramp vertices must be
+        // transparent: they interpolate that alpha to zero exactly one device pixel outside the
+        // band edge, which is how Chromium renders an outline thinner than one device pixel.
+        vertices.push(SolidVertex {
+            pos: [p.x, p.y],
+            normal: nvec,
+            extrude: [w, 1.0],
+            color: [0u8; 4],
+        });
+        vertices.push(SolidVertex {
+            pos: [p.x, p.y],
+            normal: nvec,
+            extrude: [w, 0.0],
+            color: c,
+        });
+        vertices.push(SolidVertex {
+            pos: [p.x, p.y],
+            normal: nvec,
+            extrude: [-w, 0.0],
+            color: c,
+        });
+        vertices.push(SolidVertex {
+            pos: [p.x, p.y],
+            normal: nvec,
+            extrude: [-w, -1.0],
+            color: [0u8; 4],
+        });
     }
 
     for i in 0..n {
@@ -1603,6 +1625,53 @@ mod tests {
         // the fill sentinels must stay clear of any stroke width the shader could see.
         assert!(verts.iter().any(|v| v.extrude[0] < -0.5 && v.extrude[0] > -50.0));
         assert!(AA_FILL_INSET < -50.0 && AA_FILL_FRINGE < -150.0);
+    }
+
+    #[test]
+    fn stroke_ring_keeps_its_sub_pixel_width_in_the_vertex_alpha() {
+        let outline = Outline {
+            size: vec2(160.0, 104.0),
+            shape: Shape::Round,
+            mouths: vec![],
+            define_hat: false,
+            rtl: false,
+            scale: ShapeScale::DEFAULT,
+            cat_ears: false,
+        };
+        let mut scratch = TriangulateScratch::default();
+        let mut verts = Vec::new();
+        let mut idxs = Vec::new();
+        let stroke = Color32::from_rgb(51, 115, 204);
+        triangulate_outline(
+            &outline,
+            Vec2::ZERO,
+            Color32::from_rgb(76, 151, 255),
+            Stroke::new(1.0, stroke),
+            &mut verts,
+            &mut idxs,
+            &mut scratch,
+        );
+
+        // Four ring vertices per path point: outer alpha ramp, outer core, inner core, inner ramp.
+        let ring: Vec<_> = verts
+            .iter()
+            .filter(|v| v.extrude[0] != 0.0 && v.extrude[0].abs() < 50.0)
+            .collect();
+        assert!(!ring.is_empty() && ring.len() % 4 == 0, "ring verts {}", ring.len());
+        let stroke_rgba = stroke.to_array();
+        for quad in ring.chunks(4) {
+            assert_eq!(quad[0].extrude, [1.0, 1.0]);
+            assert_eq!(quad[1].extrude, [1.0, 0.0]);
+            assert_eq!(quad[2].extrude, [-1.0, 0.0]);
+            assert_eq!(quad[3].extrude, [-1.0, -1.0]);
+            // `vs_main` multiplies the core by `clamp(stroke_px, 0, 1)`, so the rasterized band
+            // edge sits on the true outline and the ramps fade one device pixel outside it.
+            // Both ramps must stay transparent or the outline would smear over two pixels.
+            assert_eq!(quad[0].color, [0u8; 4], "outer ramp must be transparent");
+            assert_eq!(quad[3].color, [0u8; 4], "inner ramp must be transparent");
+            assert_eq!(quad[1].color, stroke_rgba);
+            assert_eq!(quad[2].color, stroke_rgba);
+        }
     }
 
     #[test]
