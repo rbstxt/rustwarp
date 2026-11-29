@@ -108,10 +108,6 @@
       "measuredPct": 0.938,
       "ceilingPct": 0.99
     },
-    "crash-message": {
-      "measuredPct": 3.17,
-      "ceilingPct": 3.22
-    },
     "costumes-bitmap": {
       "measuredPct": 1.365,
       "ceilingPct": 1.42
@@ -200,13 +196,21 @@
       "measuredPct": 1.121,
       "ceilingPct": 1.18
     },
+    "crash-message": {
+      "measuredPct": 3.17,
+      "ceilingPct": 3.22
+    },
     "editor-code": {
       "measuredPct": 0.832,
       "ceilingPct": 0.88
     },
     "homepage": {
-      "measuredPct": 1.698,
-      "ceilingPct": 1.75
+      "measuredPct": 1.197,
+      "ceilingPct": 1.25
+    },
+    "homepage-dark": {
+      "measuredPct": 1.206,
+      "ceilingPct": 1.26
     },
     "library-backdrop": {
       "measuredPct": 3.092,
@@ -217,8 +221,8 @@
       "ceilingPct": 4.69
     },
     "library-extension": {
-      "measuredPct": 4.616,
-      "ceilingPct": 4.67
+      "measuredPct": 1.48,
+      "ceilingPct": 1.54
     },
     "library-sound": {
       "measuredPct": 3.124,
@@ -365,8 +369,8 @@
       "ceilingPct": 0.9
     },
     "stage-player": {
-      "measuredPct": 1.678,
-      "ceilingPct": 1.73
+      "measuredPct": 1.244,
+      "ceilingPct": 1.3
     },
     "stage-running": {
       "measuredPct": 1.167,

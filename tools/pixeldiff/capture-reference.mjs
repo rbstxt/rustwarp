@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import {platform, release, arch} from 'node:os';
 import {launchBrowser, profiles, referenceDir, root, screenshot, selection, settle, viewport, withPage, writeJson} from './common.mjs';
 import {layoutJson, platformFonts, readLayout} from './layout.mjs';
+import {stubFeaturedStudio, waitForFeaturedStudio} from './featured-stub.mjs';
 import {withReference} from './reference-source.mjs';
 import {stubFeaturedProjects} from './featured-fixture.mjs';
 
@@ -136,6 +137,10 @@ async function capture(page, dir, editor, state, profile, provenance) {
     });
     // The homepage shows the live studio feed; pin it so both captures match.
     if (state.name.startsWith('homepage')) await stubFeaturedProjects(page);
+    // `stage-player` has no stage mask and no `steps`, so everything the diff measures
+    // below the stage is the home column. Freeze the two network round trips that column
+    // owns before the document loads (see featured-stub.mjs for the measurements).
+    if (state.name === 'stage-player') await stubFeaturedStudio(page);
     if (state.page === 'crash') {
         // `containers/error-boundary.jsx:78-84`: a project document that cannot be parsed throws out
         // of `containers/gui.jsx:79-91` and the whole tree becomes the crash screen. Serve the
@@ -205,6 +210,7 @@ async function capture(page, dir, editor, state, profile, provenance) {
     }
     await settle(page);
     await waitForStableGeometry(page);
+    if (state.name === 'stage-player') await waitForFeaturedStudio(page);
     if (state.page === 'loading') {
         await page.locator(loader).evaluate(element => {
             for (const animation of element.getAnimations({subtree: true})) animation.currentTime = 1499;

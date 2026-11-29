@@ -176,6 +176,10 @@ pub struct TextInput<'a> {
     hint_style: Option<TextStyle>,
     /// Extra horizontal inset applied to the placeholder only (`::placeholder` padding).
     hint_inset: f32,
+    /// Alpha multiplier for the placeholder run. Defaults to `0.65`; CSS
+    /// `::placeholder { opacity: .5 }` (scratch-gui components/filter/filter.css:125-131)
+    /// overrides it for the library search field.
+    hint_alpha: f32,
     width: Option<f32>,
     rows: usize,
     char_limit: usize,
@@ -217,6 +221,7 @@ impl<'a> TextInput<'a> {
             hint: String::new(),
             hint_style: None,
             hint_inset: 0.0,
+            hint_alpha: 0.65,
             width: Some(rect.width()),
             rows: 1,
             char_limit: usize::MAX,
@@ -290,6 +295,13 @@ impl<'a> TextInput<'a> {
     /// such as `components/filter/filter.css:132-134` (`padding: 0 0 0 0.25rem`).
     pub fn hint_inset(mut self, px: f32) -> Self {
         self.hint_inset = px;
+        self
+    }
+
+    /// Override the placeholder alpha, e.g. `.filter-input::placeholder { opacity: .5 }`
+    /// (scratch-gui components/filter/filter.css:125-131).
+    pub fn hint_alpha(mut self, alpha: f32) -> Self {
+        self.hint_alpha = alpha;
         self
     }
 
@@ -862,7 +874,7 @@ impl Widget for TextInput<'_> {
                 },
                 &self.hint,
                 self.hint_style.unwrap_or(style).weight(text::Weight::Regular),
-                self.color.gamma_multiply(0.65),
+                self.color.gamma_multiply(self.hint_alpha),
             );
         } else if overlay && !self.multiline && !focused {
             let layout = text::layout(
