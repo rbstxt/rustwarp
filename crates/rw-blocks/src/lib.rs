@@ -3487,7 +3487,7 @@ mod tests {
         hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.14, pos2(30.0, 160.0));
         let eased = editor.flyout_progress();
         assert!(
-            (eased - crate::addon_hooks::css_ease_pub(0.3)).abs() < 0.02,
+            (f64::from(eased) - crate::addon_hooks::css_ease_pub(0.3)).abs() < 0.02,
             "open at t=90ms/300ms must follow CSS ease, got {eased}"
         );
 
