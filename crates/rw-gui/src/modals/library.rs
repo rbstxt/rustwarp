@@ -770,6 +770,19 @@ fn grid(
     }
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
+        // `.library-scroll-grid` is a plain `overflow-y: auto` box
+        // (`components/library/library.css:4-16`); TurboWarp paints no fade over its edges.
+        // egui 0.37 does: `ScrollFadeStyle` defaults to `strength 0.5, size 20.0`
+        // (`egui-0.37 src/style.rs:804-812`) and `paint_fade_areas_impl`
+        // (`src/containers/scroll_area.rs:1706-1750`) lays a 20px gradient of the scroll area's
+        // background (`$ui-secondary` here) over the bottom edge whenever content overflows.
+        // In the canonical `library-backdrop` capture that washed the last 20px of row 4 toward
+        // `$ui-secondary` (measured alpha 0.502 on the final row) — 11063 of the scenario's
+        // 39561 mismatched pixels.
+        ui.spacing_mut().scroll.fade = egui::style::ScrollFadeStyle {
+            strength: 0.0,
+            size: 0.0,
+        };
         let output = scroll.show(ui, |ui| {
             let _perf = crate::scroll_span("library-grid-paint");
             ui.set_min_width(width);
