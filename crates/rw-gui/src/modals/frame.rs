@@ -242,14 +242,39 @@ pub fn modal<R>(
             let center = pos2(header.center().x, header.center().y);
 
             // タイトル（左右 320px を無視して画面中央に置く）
-            text::paint_aligned(
-                ui.painter(),
-                center,
-                Align2::CENTER_CENTER,
+            //
+            // `.modal-content.full-screen .header { background-color: $ui-modal-header-background }`
+            // (scratch-gui components/modal/modal.css:67-71) and `.header-item-title`
+            // (modal.css:99-104) are an opaque flex row, so the reference paints the title with LCD
+            // coverage: the extension capture's title crop carries `|G-B|` up to 58 while the
+            // grayscale painter leaves `G == B`. Route it through the opaque tile like the menu bar
+            // labels do.
+            let title_layout = text::cached_gui_layout(
+                ui.ctx(),
                 &spec.title,
                 TextStyle::gui(16.0),
-                pal.header_foreground,
+                text::Overflow::Visible,
             );
+            let title_pos = pos2(
+                center.x - title_layout.size.x / 2.0,
+                (center.y - title_layout.size.y / 2.0).round(),
+            );
+            let title_rect = Rect::from_min_size(title_pos, title_layout.size);
+            #[cfg(target_arch = "wasm32")]
+            let painted = rw_theme::text::paint_opaque(
+                ui.ctx(),
+                ui.painter(),
+                title_rect,
+                &title_layout,
+                pal.header_foreground,
+                pal.header_background,
+            )
+            .is_some();
+            #[cfg(not(target_arch = "wasm32"))]
+            let painted = false;
+            if !painted {
+                title_layout.paint(ui.painter(), title_pos, pal.header_foreground);
+            }
 
             let rtl = rw_i18n::is_rtl();
             if fullscreen {
