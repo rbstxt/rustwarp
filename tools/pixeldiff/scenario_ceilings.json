@@ -93,20 +93,24 @@
       "ceilingPct": 0.9
     },
     "context-costume": {
-      "measuredPct": 1.905,
-      "ceilingPct": 1.96
+      "measuredPct": 1.846,
+      "ceilingPct": 1.9
     },
     "context-sound": {
-      "measuredPct": 2.296,
-      "ceilingPct": 2.35
+      "measuredPct": 2.247,
+      "ceilingPct": 2.3
     },
     "context-sprite": {
-      "measuredPct": 0.826,
-      "ceilingPct": 0.88
+      "measuredPct": 0.636,
+      "ceilingPct": 0.69
     },
     "context-workspace": {
       "measuredPct": 0.938,
       "ceilingPct": 0.99
+    },
+    "crash-message": {
+      "measuredPct": 3.17,
+      "ceilingPct": 3.22
     },
     "costumes-bitmap": {
       "measuredPct": 1.434,
@@ -201,8 +205,8 @@
       "ceilingPct": 0.88
     },
     "library-backdrop": {
-      "measuredPct": 6.375,
-      "ceilingPct": 6.43
+      "measuredPct": 3.092,
+      "ceilingPct": 3.15
     },
     "library-costume": {
       "measuredPct": 4.638,
@@ -213,8 +217,8 @@
       "ceilingPct": 4.67
     },
     "library-sound": {
-      "measuredPct": 4.716,
-      "ceilingPct": 4.77
+      "measuredPct": 3.124,
+      "ceilingPct": 3.18
     },
     "library-sprite": {
       "measuredPct": 4.219,
