@@ -65,6 +65,10 @@ source location written next to the assertion.
 - **`vreg_9_selected_shape_screenshot`** — reproduces the b4 check-3a stall (Costumes tab, selected
   shape, select all): the rAF loop must stay ≥5fps with max gap ≤1s, and a clipped 540×540 capture
   must complete in 8s. Full-surface timing and frame/canvas diagnostics are reported in `details`.
+- **`vreg_10_block_count_label`** — enables the `block-count` addon and requires RustWarp to paint
+  `N blocks` / `N ブロック` (`/^(\d+) (blocks?|ブロック)$/`) in the menu-bar band right after the
+  Feedback button, for en/ja × light/dark, plus a menu-bar scrim band diff ≤12%. Currently failing
+  (pre-existing): no label is painted in any of the four combinations.
 - **`vreg_11_no_extra_menu_animation`** — opens the menu-bar `File` drop-down and the Sprite1 context
   menu and captures the frame right after the opening click plus a settled frame 12 frames later.
   Both menus must have painted (`changed ≥ 200` px versus the closed state) and the settled frame
@@ -121,8 +125,9 @@ Final run: [46172204529](https://github.com/rbstxt/rustwarp/actions/runs/4617220
 | `vreg_5_define_args_reference` | pass | pink define bbox identical (338,106,311×63) in both; labels `textArg`, `numArg`, `boolArg` |
 | `vreg_6_find_bar_flag_green_min_height` | pass | one-match list 138px (≥128), 160 `#4cbf56` pixels |
 | `vreg_7_ja_chrome_layout` | pass | all ja labels present; tabs 1.44%, sprite_info 1.47%, sprite_list 1.72% vs reference |
-| `vreg_8_locale_live_switch` | **fail** | menu/tabs/sprite-info become Japanese and `vm.getLocale()==='ja'`, but the workspace block stays `move 10 steps` (block-region pixel delta 0) and the category rail/flyout stay English |
+| `vreg_8_locale_live_switch` | pass | Settings → Language → 日本語: `vm.getLocale()==='ja'`, `tw:language=ja`, block region changed 1237px (bbox 344,119 109×34), `歩動かす` / `ファイル` / `コード` all painted without a reload |
 | `vreg_9_selected_shape_screenshot` | pass | 60fps, max gap 17ms; clipped 60ms, full 96ms, Settings modal 63ms |
+| `vreg_10_block_count_label` | fail (pre-existing) | RustWarp paints no block-count label in any of en/light, en/dark, ja/light, ja/dark; the ja scrim band is also 16.3%/16.8% over its 12% ceiling. Fails the same way on the integration push run |
 
 ### Branch vs integration (`14400ae2`, run 46171527327)
 
@@ -138,19 +143,37 @@ Final run: [46172204529](https://github.com/rbstxt/rustwarp/actions/runs/4617220
 | `Verify Batches (b1-b3)` | success | success |
 | `Verify Multi-Zoom Pixeldiff` | success | success |
 
-### Real bug kept as a failing check
+### Live locale switch (fixed)
 
-**Live locale switch does not relocalize the block workspace** (`vreg_8_locale_live_switch`).
-After Settings → Language → 日本語 the menu bar (`ファイル`, `編集`), tabs (`コード`,
-`コスチューム`, `音`) and sprite info switch, and `vm.getLocale()` is `ja`, but:
+**`vreg_8_locale_live_switch`** used to be kept as a failing check: after Settings → Language →
+日本語 the menu bar (`ファイル`, `編集`), tabs (`コード`, `コスチューム`, `音`) and sprite info
+switched, and `vm.getLocale()` was `ja`, but the injected `move 10 steps` block still read
+`move 10 steps`, the category rail and flyout stayed English, and no `歩動かす` text was ever
+rasterized (block-region diff exactly 0 px).
 
-- the injected `move 10 steps` block still reads `move 10 steps` (English) — the block-region
-  screenshot diff before/after is exactly 0 pixels;
-- the category rail (`Motion`, `Looks`, `Sound`, …) and the flyout remain English;
-- no `歩動かす` text is ever rasterized after the switch.
+`0ab5776` and `e42b994` fixed it the way TurboWarp does
+(`reference/scratch-gui/src/containers/blocks.jsx:273-280,304-318`: on a locale change
+`ScratchMsgs.setLocale` → re-render → `updateToolbox` → refresh the placed blocks):
 
-Evidence screenshot: `tools/verify/out/ci-v5/user-regressions-shots/vreg8_after_switch.png`
-(local artifact from a run; the CI artifact `verify-extras-vreg` carries the same images).
+- `rw-i18n` exposes a monotonic `revision()` that is bumped by `init_locale`, `set_locale` and
+  `install_locale_pack`, so a lazily fetched wasm pack also invalidates caches when the locale
+  code did not change;
+- the `rw-blocks` palette signature `(mode, accent, dark, high_contrast, locale, revision)`
+  drives `layout_dirty` / `flyout_dirty`, so block text, category names, flyout labels, cached
+  dropdown options and the LRU target cache are rebuilt in the new locale.
+
+All the localized block-editor strings are now resolved at draw time. That includes the variable
+/ list / message prompt title and name label (`Blockly.Msg.VARIABLE_MODAL_TITLE` and friends, with
+scratch-blocks' `Rename all "%1" ...` text for renames), and a new custom block's default name
+(`Blockly.Msg.PROCEDURE_DEFAULT_NAME`), which used to be hardcoded English.
+
+Measured on `f0bfc41` (integration push run `46231262783`, job `Verify Extras (vreg)`): the block
+region changes 1237 px (bbox 344,119 109×34) and `歩動かす` / `ファイル` / `コード` are all
+painted without a reload.
+
+The one remaining failure in that job, `vreg_10_block_count_label`, is unrelated and pre-existing:
+RustWarp paints no block-count label in any theme/locale and the ja scrim band is over its 12%
+ceiling. It fails identically on the integration push run.
 
 The find-bar bug (`green flag` colour / 128px minimum) was real on `dde28c3` (39px panel, 0 green
 pixels) and is fixed by the `9df613d` change that landed in integration during this task; the check
@@ -180,7 +203,8 @@ In CI: workflow `Verify`, job `Verify Extras (vreg)` (`.github/workflows/verify.
 | `1f72bf2` | Selector item delete/card layout, pixel-snapped block text | `vreg_4_cards_reference_colors` + `verify_zoom_pixeldiff` |
 | `d193b2e` | Sprite-info buffered input blur/Escape, dynamic columns | `b10_buffered_input_and_small_stage_info` |
 | `2af2379` | Grapheme-cluster cursor / IME cancel | `b12_extra_4_textinput_grapheme_cursor_and_ime_escape` |
-| `0ab5776` | Live locale refresh of procedure blocks / toolbox | `vreg_8_locale_live_switch` |
+| `0ab5776` / `e42b994` | Live locale refresh of the block workspace, toolbox and dropdowns | `vreg_8_locale_live_switch` |
+| (this branch) | Variable/list/message prompt and new-block default name follow the live locale | `crates/rw-blocks/src/widgets.rs` unit tests + `vreg_8_locale_live_switch` |
 | `698151b` / `4d72184` | Find-bar UI and Escape routing | `b3_find_bar` (two-step Escape) |
 | `5a3c833` | Find-bar dynamic sizing / empty collapse | `b11x_find_bar_scroll_height` |
 | `eaaa557` | Find-bar fixtures match indexed items | `b11x_find_bar_scroll_height` |
