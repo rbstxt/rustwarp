@@ -203,18 +203,37 @@ pub(crate) fn paint_spinner(
     track: egui::Color32,
     highlight: egui::Color32,
 ) {
-    let radius = (diameter - 3.0) / 2.0;
-    painter.circle_stroke(center, radius, egui::Stroke::new(3.0, track));
+    // `.spinner` is a content box plus a `border-width: .1875rem` (3px) ring
+    // (scratch-gui components/spinner/spinner.css:4-14,33-37 for `.small`), so `diameter`
+    // is the outer edge of the track and the ring covers the outer 3px. `.spinner::after`
+    // (spinner.css:24-31) is the same 3px border, offset by -3px, so the highlight band
+    // is the same ring.
+    let ring_width = 3.0;
+    let outer_radius = diameter / 2.0;
+    let ring_radius = (outer_radius - ring_width / 2.0).max(0.0);
+    // epaint strokes a circle *outside* its path (`PathStroke::from(stroke).outside()`,
+    // epaint-0.37.0/src/tessellator.rs `CircleShape`), so the track path is the ring's
+    // inner edge; a centred path would grow the ring by one stroke width (the menu-bar
+    // spinner measured 18px instead of 14px).
+    let track_radius = (ring_radius - ring_width / 2.0).max(0.0);
+    painter.circle_stroke(
+        center,
+        track_radius,
+        egui::Stroke::new(ring_width, track),
+    );
     let time = painter.ctx().input(|i| i.time);
     let start = -3.0 * std::f32::consts::FRAC_PI_4
         + spinner_rotation(time) * std::f32::consts::TAU;
     let arc: Vec<_> = (0..=16)
         .map(|step| {
             let angle = start + std::f32::consts::FRAC_PI_2 * (step as f32 / 16.0);
-            center + egui::Vec2::angled(angle) * radius
+            center + egui::Vec2::angled(angle) * ring_radius
         })
         .collect();
-    painter.add(egui::Shape::line(arc, egui::Stroke::new(3.0, highlight)));
+    painter.add(egui::Shape::line(
+        arc,
+        egui::Stroke::new(ring_width, highlight),
+    ));
     painter.ctx().request_repaint();
 }
 
