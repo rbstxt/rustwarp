@@ -172,6 +172,7 @@ pub struct TextInput<'a> {
     style: TextStyle,
     color: Color32,
     hint: String,
+    hint_style: Option<(TextStyle, f32)>,
     width: Option<f32>,
     rows: usize,
     char_limit: usize,
@@ -211,6 +212,7 @@ impl<'a> TextInput<'a> {
             style,
             color,
             hint: String::new(),
+            hint_style: None,
             width: Some(rect.width()),
             rows: 1,
             char_limit: usize::MAX,
@@ -269,6 +271,17 @@ impl<'a> TextInput<'a> {
 
     pub fn hint_text(mut self, hint: impl Into<String>) -> Self {
         self.hint = hint.into();
+        self
+    }
+
+    /// Override the painted style and alpha of the placeholder run.
+    ///
+    /// The default is the field's own style at 65% alpha. `.filter-input::placeholder`
+    /// (scratch-gui components/filter/filter.css:94-97) asks for `font-size: 0.875rem` and
+    /// `opacity: .5` on a `.filter-input` that is itself `font-size: 0.75rem`
+    /// (filter.css:84-92), so the library search field needs both overridden.
+    pub fn hint_style(mut self, style: TextStyle, alpha: f32) -> Self {
+        self.hint_style = Some((style, alpha));
         self
     }
 
@@ -824,6 +837,8 @@ impl Widget for TextInput<'_> {
         };
         let ink = ui.painter_at(clip_rect);
         if output.galley.text().is_empty() && !self.hint.is_empty() && !focused {
+            let (hint_style, hint_alpha) =
+                self.hint_style.unwrap_or((style.weight(text::Weight::Regular), 0.65));
             text::paint_aligned(
                 &ink,
                 pos2(
@@ -840,8 +855,8 @@ impl Widget for TextInput<'_> {
                     Align2::LEFT_CENTER
                 },
                 &self.hint,
-                style.weight(text::Weight::Regular),
-                self.color.gamma_multiply(0.65),
+                hint_style,
+                self.color.gamma_multiply(hint_alpha),
             );
         } else if overlay && !self.multiline && !focused {
             let layout = text::layout(

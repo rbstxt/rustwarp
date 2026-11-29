@@ -350,8 +350,16 @@ fn extension_cards(ctx: &egui::Context, status: Option<GalleryStatus>, version: 
 }
 
 /// `icon--filter.svg` の形（円 + 斜めの持ち手）を任意の色で描く。
+///
+/// `.filter-icon { height: 1rem; width: 1rem }` (scratch-gui components/filter/filter.css:17-21)
+/// gives a 16px box, and the asset itself is `width="14.5" height="14.6"`
+/// (`components/filter/icon--filter.svg:1`). `TWRenderRecoloredImage` blits the SVG at its natural
+/// size inside that box instead of stretching it, so the ink is 15px wide, not the 17px that a
+/// `rect.width() / 14.5` scale produced.
 fn draw_filter_icon(ui: &Ui, rect: Rect, color: Color32, rtl: bool) {
-    let scale = rect.width() / 14.5;
+    // `1rem` box, `14.5 × 14.6` viewBox: one viewBox unit is one CSS px.
+    // scratch-gui components/filter/filter.css:19, components/filter/icon--filter.svg:1
+    let scale = rect.width() / 16.0;
     let cx = if rtl {
         rect.right() - 5.5 * scale
     } else {
@@ -367,15 +375,18 @@ fn draw_filter_icon(ui: &Ui, rect: Rect, color: Color32, rtl: bool) {
         points.push(pos2(cx + radius * angle.cos(), cy + radius * angle.sin()));
     }
     ui.painter().add(egui::Shape::line(points, stroke));
+    // Handle ends at the SVG's own `14.5 × 14.6` viewBox corner, not at the 16px
+    // `.filter-icon` box (components/filter/icon--filter.svg:1, filter.css:19). Using
+    // `rect.right()`/`rect.bottom()` overshot by 1.5px on both axes.
     let handle = if rtl {
         [
             pos2(rect.right() - 9.2 * scale, rect.top() + 9.2 * scale),
-            pos2(rect.left(), rect.bottom()),
+            pos2(rect.right() - 14.5 * scale, rect.top() + 14.6 * scale),
         ]
     } else {
         [
             pos2(rect.left() + 9.2 * scale, rect.top() + 9.2 * scale),
-            pos2(rect.right(), rect.bottom()),
+            pos2(rect.left() + 14.5 * scale, rect.top() + 14.6 * scale),
         ]
     };
     ui.painter().line_segment(handle, stroke);
@@ -630,6 +641,10 @@ fn filter_bar(
         )
         .id(egui::Id::unique("library-search"))
         .right_aligned(rtl)
+        // `.filter-input { font-size: 0.75rem }` (scratch-gui components/filter/filter.css:84-92)
+        // but `.filter-input::placeholder { opacity: .5; font-size: 0.875rem }`
+        // (filter.css:94-97): the placeholder is the larger, fainter run, not the field style.
+        .hint_style(TextStyle::gui(14.0), 0.5)
         .hint_text(rw_i18n::t("gui.library.filterPlaceholder", "Search")),
     );
     if response.changed() {
