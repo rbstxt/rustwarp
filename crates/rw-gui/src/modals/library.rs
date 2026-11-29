@@ -40,6 +40,17 @@ const TAG_GAP_X: f32 = 12.0;
 const TAG_GAP_Y: f32 = 8.0;
 // scratch-gui css/colors.css:42 ($sound-primary: hsla(300, 53%, 60%, 1) = #CF63CF)
 const SOUND_PRIMARY: Color32 = Color32::from_rgb(0xCF, 0x63, 0xCF);
+// scratch-gui components/library-item/library-item.css:18-20 (border-width: 2px)
+const ITEM_BORDER_WIDTH: f32 = 2.0;
+// scratch-gui components/play-button/play-button.css:11-12 (width/height: 2.5rem = 40px)
+const PLAY_BUTTON_SIZE: f32 = 40.0;
+// scratch-gui components/play-button/play-button.css:24,36-37 (top / right: .5rem = 8px)
+const PLAY_BUTTON_INSET: f32 = 8.0;
+// scratch-gui components/play-button/play-button.css:32-34 (`.play-icon { width: 50% }` = 20px)
+// with the icon's own 49×52 viewBox (components/play-button/icon--play.svg:2), so the
+// flex-centred image box is 20 × 21.224px.
+const PLAY_ICON_WIDTH: f32 = PLAY_BUTTON_SIZE * 0.5;
+const PLAY_ICON_HEIGHT: f32 = PLAY_ICON_WIDTH * 52.0 / 49.0;
 
 thread_local! {
     static LOADED_LIBRARY_URIS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -1159,7 +1170,16 @@ fn ordinary_item(
     let name = text::cached_gui_layout(
         ui.ctx(), &item.name, TextStyle::gui(16.0), Overflow::Ellipsis(name_rect.width()),
     );
-    name.paint(ui.painter(), name_rect.center() - name.size / 2.0, pal.text_primary);
+    // `.library-item-name` is HTML text inside a `$ui-white` card (library-item.css:17,91-104), so
+    // Chromium paints it with LCD (subpixel) coverage. The reference capture shows the coloured
+    // glyph fringes (`max chroma 110`); the grayscale painter only reaches 30.
+    paint_text_on_card(
+        ui,
+        name_rect.center() - name.size / 2.0,
+        &name,
+        pal.text_primary,
+        pal.ui_white,
+    );
 
     // サウンドの再生ボタン (`play-button.css:11-13,24,33,37`: 2.5rem = 40px circle, top/right .5rem = 8px, icon 50% = 20px)
     if kind == LibraryKind::Sound {
@@ -1171,14 +1191,7 @@ fn ordinary_item(
             )
             .on_hover_cursor(CursorIcon::PointingHand);
         let playing = lib.playing == Some(data_index);
-        let button = if rtl {
-            Rect::from_min_size(pos2(inner.left() + 8.0, inner.top() + 8.0), vec2(40.0, 40.0))
-        } else {
-            Rect::from_min_size(
-                pos2(inner.right() - 8.0 - 40.0, inner.top() + 8.0),
-                vec2(40.0, 40.0),
-            )
-        };
+        let button = sound_play_button_rect(inner, rtl);
         let play_resp = ui
             .interact(
                 button,
@@ -1187,7 +1200,7 @@ fn ordinary_item(
             )
             .on_hover_cursor(CursorIcon::PointingHand);
         ui.painter()
-            .circle_filled(button.center(), 20.0, SOUND_PRIMARY);
+            .circle_filled(button.center(), PLAY_BUTTON_SIZE / 2.0, SOUND_PRIMARY);
         if playing
             && let Some(started_at) = lib.playing_started_at
             && let Some(sound) = item.sound.as_ref()
@@ -1197,7 +1210,13 @@ fn ordinary_item(
             let duration = sound.sample_count as f64 / sound.rate as f64;
             if duration > 0.0 {
                 let progress = ((time - started_at) / duration).clamp(0.0, 1.0) as f32;
-                paint_progress_ring(ui.painter(), button.center(), 40.0, 2.0, progress);
+                paint_progress_ring(
+                    ui.painter(),
+                    button.center(),
+                    PLAY_BUTTON_SIZE,
+                    2.0,
+                    progress,
+                );
                 if progress < 1.0 {
                     ui.ctx().request_repaint();
                 }
@@ -1210,7 +1229,10 @@ fn ordinary_item(
         };
         frame::image_fit(
             ui,
-            Rect::from_center_size(button.center(), vec2(20.0, 20.0)),
+            Rect::from_center_size(
+                button.center(),
+                vec2(PLAY_ICON_WIDTH, PLAY_ICON_HEIGHT),
+            ),
             icon,
         );
         if image_resp.hovered() {
@@ -1273,6 +1295,64 @@ fn ordinary_item(
         *action = Some(Action::Select(data_index));
     }
     hovered
+}
+
+/// Paint a label that sits on an opaque `$ui-white` library card through Blink's LCD rasterizer.
+///
+/// `.library-item` fills `$ui-white` (scratch-gui components/library-item/library-item.css:17) and
+/// `.library-item-name` (library-item.css:91-104) is HTML text on top of it, so Chromium paints it
+/// with subpixel coverage: the reference capture of `library-sound` reaches `max chroma 110` on the
+/// tile name, while the grayscale painter (`text::TextLayout::paint`) only reaches 30.
+///
+/// The library modal is `.modal-content.full-screen` (`components/modal/modal.css:30-46`), i.e.
+/// outside the blocks workspace, so the workspace zoom never drops Chromium to grayscale here —
+/// unlike the target-pane labels, this deliberately skips [`text::lcd_text_enabled`].
+fn paint_text_on_card(
+    ui: &Ui,
+    position: egui::Pos2,
+    layout: &text::TextLayout,
+    color: Color32,
+    background: Color32,
+) {
+    #[cfg(target_arch = "wasm32")]
+    if text::paint_opaque_raw(
+        ui.painter(),
+        Rect::from_min_size(position, layout.size),
+        layout,
+        color,
+        background,
+    )
+    .is_some()
+    {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = background;
+    layout.paint(ui.painter(), position, color);
+}
+
+/// The `PlayButton` circle inside a sound-library card.
+///
+/// `components/library-item/library-item.jsx:238-245` renders `<PlayButton>` as the card's last
+/// child, and `components/play-button/play-button.css:22-26,32-38` positions it absolutely at
+/// `top: .5rem` / `right: .5rem` (LTR). `.library-item` is `box-sizing: border-box` (inherited from
+/// `.modal-content *`, `components/modal/modal.css:17`) with a 2px border
+/// (`library-item.css:11-12`), so those offsets are measured from the *padding* box: for a card
+/// spanning x=16..176 the reference circle spans x=126..165, not x=128..167.
+fn sound_play_button_rect(card: Rect, rtl: bool) -> Rect {
+    let padding_box = card.shrink(ITEM_BORDER_WIDTH);
+    let min = if rtl {
+        pos2(
+            padding_box.left() + PLAY_BUTTON_INSET,
+            padding_box.top() + PLAY_BUTTON_INSET,
+        )
+    } else {
+        pos2(
+            padding_box.right() - PLAY_BUTTON_INSET - PLAY_BUTTON_SIZE,
+            padding_box.top() + PLAY_BUTTON_INSET,
+        )
+    };
+    Rect::from_min_size(min, vec2(PLAY_BUTTON_SIZE, PLAY_BUTTON_SIZE))
 }
 
 fn paint_sized_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture) {
@@ -2066,6 +2146,26 @@ mod tests {
         assert_eq!(placed[1].outer.height(), 380.0);
         assert_eq!(placed[0].row_bottom, 388.0);
         assert_eq!(placed[1].row_bottom, 388.0);
+    }
+
+    #[test]
+    fn sound_play_button_measures_from_the_card_padding_box() {
+        // Canonical 1280x720 layout: the first sound card spans x=16..176, y=138..298
+        // (components/library/library.css:13 grid padding 8px + library-item.css:9 margin 8px).
+        let card = Rect::from_min_size(pos2(16.0, 138.0), vec2(ITEM_SIZE, ITEM_SIZE));
+        let ltr = sound_play_button_rect(card, false);
+        assert_eq!(ltr.width(), PLAY_BUTTON_SIZE);
+        assert_eq!(ltr.height(), PLAY_BUTTON_SIZE);
+        // `right: .5rem` from the 2px-border padding box: 174 - 8 - 40 = 126.
+        assert_eq!(ltr.left(), 126.0);
+        // `top: .5rem` from the border-box top: 138 + 2 + 8 = 148.
+        assert_eq!(ltr.top(), 148.0);
+        assert_eq!(ltr.right(), 166.0);
+        assert_eq!(ltr.bottom(), 188.0);
+
+        let rtl = sound_play_button_rect(card, true);
+        assert_eq!(rtl.left(), 26.0);
+        assert_eq!(rtl.top(), 148.0);
     }
 
     #[test]
