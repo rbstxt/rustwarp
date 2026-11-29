@@ -15,6 +15,15 @@ use super::RustWarpApp;
 
 const SCENARIOS: &str = include_str!("../../../tools/pixeldiff/scenarios.json");
 
+/// Error text the `crash-message` capture shows.
+///
+/// The Reference build is driven through the same failure (`?project_url=` pointing at a project
+/// response that is not a project), so its screen shows
+/// `SyntaxError: Unexpected token 'o', "not-a-project" is not valid JSON` followed by the component
+/// stack. Both captures use this string so the pixel diff measures layout, not text content.
+const CRASH_CAPTURE_MESSAGE: &str =
+    "SyntaxError: Unexpected token 'o', \"not-a-project\" is not valid JSON";
+
 struct Request {
     name: String,
     locale: String,
@@ -138,13 +147,18 @@ impl Driver {
         let pending = Closure::<dyn FnMut() -> f64>::new(move || {
             rw_gui::pending_thumbnail_count(&pending_ctx) as f64
         });
-        Reflect::set(
-            &hook,
-            &JsString::from("thumbnailsPending"),
-            pending.as_ref(),
-        )
-        .ok()?;
+        Reflect::set(&hook, &JsString::from("thumbnailsPending"), pending.as_ref()).ok()?;
+        // `verify_crash_screens.mjs` reads the crash screen's painted layout from here, because the
+        // egui canvas has no DOM boxes to measure (`rw_gui::modals::crash_message::Geometry`).
+        let crash_geometry = Closure::<dyn Fn() -> JsValue>::new(|| {
+            rw_gui::modals::crash_message::last_geometry()
+                .map(|geometry| JsValue::from_str(&geometry.to_json()))
+                .unwrap_or(JsValue::NULL)
+        });
+        Reflect::set(&hook, &JsString::from("crashGeometry"), crash_geometry.as_ref()).ok()?;
         Reflect::set(window.as_ref(), &JsString::from("rustwarpTest"), &hook).ok()?;
+        // Leak the closure: it lives for the page, exactly like `goto` (which `_goto` keeps alive).
+        crash_geometry.forget();
         Some(Self {
             queue,
             _goto: goto,
@@ -233,6 +247,9 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     let runtime_settings = state.modals.settings.clone();
     state.modals = Default::default();
     state.modals.settings = runtime_settings;
+    // Every scenario starts from a clean page state; a crash screen from an earlier capture must
+    // not leak into the next one.
+    rw_core::clear_crash();
     state.stage_size = StageSizeMode::Full;
     let previous_size = state.custom_stage_size;
     state.custom_stage_size = StageSize::default();
@@ -284,6 +301,12 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     }
     match name {
         "modal-advanced-settings" => state.modals.open(ModalKind::Settings),
+        // TurboWarp's crash screen (`components/crash-message`). The message mirrors what a real
+        // project-document failure renders (`formatErrorMessage`), so the monospace paragraph has
+        // the same three-line shape as the Reference capture; the scenario fixture fixes the text.
+        "crash-message" => {
+            rw_core::capture_crash(CRASH_CAPTURE_MESSAGE);
+        }
         "stage-running" => {
             app.rt.send(Command::GreenFlag);
             // The default empty project halts immediately; retain the pressed capture state.
@@ -363,7 +386,7 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
     let needs_costume = app.state.tab == EditorTab::Costumes;
     let needs_thumbnails = !matches!(
         name,
-        "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project"
+        "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project" | "crash-message"
     );
     let ready = !ctx.has_pending_images()
         // A library dialog covers the editor, so `rw-app` skips rendering it (including the paint

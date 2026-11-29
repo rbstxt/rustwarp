@@ -133,9 +133,31 @@ async function capture(page, dir, editor, state, profile, provenance) {
     if (state.page === 'loading') await page.addInitScript(() => {
         window.showOpenFilePicker = undefined;
     });
+    if (state.page === 'crash') {
+        // `containers/error-boundary.jsx:78-84`: a project document that cannot be parsed throws out
+        // of `containers/gui.jsx:79-91` and the whole tree becomes the crash screen. Serve the
+        // project URL as non-JSON so the failure and its message are the same in both builds.
+        // `lib/project-fetcher-hoc.jsx:108-122` fetches it cross-origin, so the fulfilled response
+        // needs the same CORS header the network would send; without it the fetch fails as
+        // "TypeError: Failed to fetch" instead of the JSON `SyntaxError` both builds show.
+        await page.route(state.query.project_url, route => route.fulfill({
+            status: 200,
+            contentType: 'text/plain',
+            headers: {'Access-Control-Allow-Origin': '*'},
+            body: 'not-a-project'
+        }));
+    }
     await page.goto(stateUrl(editor, state, locale), {waitUntil: 'domcontentloaded', timeout: 20000});
     if (state.page === 'addons') {
         await page.locator('[class*="settings_addon-header_"]').first().waitFor();
+    } else if (state.page === 'crash') {
+        // The reference build's CSS modules name DOM classes `[name]_[local]_[hash]`
+        // (`webpack.config.js:98-104`; `camelCase: true` only adds camelCase *exports*, the class in
+        // the document keeps the `.css` local, here `.crash-wrapper`). Wait for the wrapper and its
+        // error paragraph: `.error-message` only renders for a truthy `props.errorMessage`
+        // (`components/crash-message/crash-message.jsx:38-42`).
+        await page.locator('[class*="crash-message_crash-wrapper_"]').waitFor();
+        await page.locator('[class*="crash-message_error-message_"]').waitFor();
     } else {
         await page.locator(stage).waitFor();
         await page.locator(loader).first().waitFor({state: 'hidden'});
