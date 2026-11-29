@@ -1,0 +1,31 @@
+{
+  "title": "File menu open",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    90,
+    0,
+    330,
+    620
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "type": "click",
+      "x": 45,
+      "y": 72
+    },
+    {
+      "type": "click",
+      "x": 140,
+      "y": 24
+    }
+  ],
+  "ceiling": 19.34
+}

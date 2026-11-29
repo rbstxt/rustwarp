@@ -735,6 +735,9 @@ export function createHost(editorCanvas) {
                 }, 50);
             }
             emit('projectLoaded');
+            // Extension events may arrive while loading, before Rust resets its
+            // project state. Re-send the complete definitions after that reset.
+            updateToolbox();
             holdingBinary = false;
             if (deferredBinary.length > 0) {
                 const pending = deferredBinary;

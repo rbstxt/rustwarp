@@ -59,7 +59,7 @@ impl Arg {
         }
         for value in [&self.value, &self.text, &self.colour] {
             if !value.is_null() {
-                return value_text(value);
+                return message(&value_text(value)).into_owned();
             }
         }
         self.choices()
@@ -120,6 +120,8 @@ pub(crate) struct Definition {
     pub output: Value,
     pub extension: bool,
     pub checkbox: bool,
+    runtime_extension: bool,
+    default_extension_colors: bool,
 }
 
 impl Definition {
@@ -197,6 +199,8 @@ impl Definition {
             },
             extension: extensions.contains(&"scratch_extension"),
             checkbox: value["checkboxInFlyout"] == true,
+            runtime_extension: false,
+            default_extension_colors: extensions.contains(&"default_extension_colors"),
         }
     }
 }
@@ -228,7 +232,9 @@ pub(crate) fn load_extensions(json: &str) -> Option<Definitions> {
                     value
                 };
                 let id = value["type"].as_str()?.to_owned();
-                Some((id, Definition::from_json(&value)))
+                let mut def = Definition::from_json(&value);
+                def.runtime_extension = true;
+                Some((id, def))
             })
             .collect(),
     )
@@ -238,7 +244,9 @@ pub(crate) fn category_definitions(json: &str) -> Option<Definitions> {
     let value: Value = serde_json::from_str(json).ok()?;
     let mut definitions = Definitions::new();
     let cat_colors = [
-        value["color1"].as_str().or_else(|| value["colour"].as_str()),
+        value["color1"]
+            .as_str()
+            .or_else(|| value["colour"].as_str()),
         value["color2"]
             .as_str()
             .or_else(|| value["secondaryColour"].as_str()),
@@ -264,6 +272,7 @@ pub(crate) fn category_definitions(json: &str) -> Option<Definitions> {
     for definition in menus_and_blocks.chain(fields) {
         if let Some(id) = definition["type"].as_str() {
             let mut def = Definition::from_json(definition);
+            def.runtime_extension = true;
             if parse_color(&def.colors[0]).is_none()
                 && !def.colors[0].starts_with('$')
                 && let Some(c1) = cat_colors[0].filter(|s| parse_color(s).is_some())
@@ -363,7 +372,7 @@ static PALETTES: LazyLock<Value> = LazyLock::new(|| {
 });
 
 #[derive(Clone, Copy)]
-pub(crate) struct Palette(&'static Value);
+pub(crate) struct Palette(&'static Value, bool);
 
 impl Palette {
     pub fn new(theme: &Theme, dark_blocks: bool, high_contrast: bool) -> Self {
@@ -385,7 +394,10 @@ impl Palette {
         } else {
             "three"
         };
-        Self(&PALETTES[format!("{mode}-{accent}-{blocks}")])
+        Self(
+            &PALETTES[format!("{mode}-{accent}-{blocks}")],
+            blocks == "dark",
+        )
     }
 
     pub fn get(self, key: &str) -> Color32 {
@@ -412,7 +424,29 @@ impl Palette {
         })
     }
 
+    pub fn extension_category(self, primary: Option<Color32>) -> Option<[Color32; 2]> {
+        let primary = primary.filter(|_| self.1)?;
+        // scratch-gui/src/lib/themes/blockHelpers.js:21,44-51
+        if primary == Color32::from_rgb(0x0f, 0xbd, 0x8c) {
+            let [primary, _, tertiary] = self.category("pen");
+            Some([primary, tertiary])
+        } else {
+            Some([dark_extension_primary(primary), primary])
+        }
+    }
+
     pub fn block(self, definition: &Definition) -> [Color32; 3] {
+        // scratch-gui/src/lib/themes/blockHelpers.js:96-120 applies the theme
+        // to extension definitions, including the menus and custom fields.
+        if self.1 && definition.runtime_extension {
+            let pen = self.category("pen");
+            if definition.default_extension_colors {
+                return pen;
+            }
+            if let Some(primary) = parse_color(&definition.colors[0]) {
+                return [dark_extension_primary(primary), pen[1], primary];
+            }
+        }
         let mut colors = self.category(&definition.category);
         let mut resolved = [None; 3];
         let mut explicit_literal_primary = false;
@@ -448,6 +482,21 @@ impl Palette {
         }
         colors
     }
+}
+
+fn dark_extension_primary(primary: Color32) -> Color32 {
+    // scratch-gui/src/lib/themes/blocks/dark.js:84-94 reduces the HSV value
+    // by 70 percentage points with a minimum of 20%. Scaling each RGB
+    // channel by the same factor preserves hue and saturation.
+    let [r, g, b, _] = primary.to_srgba_unmultiplied();
+    let max = f64::from(r.max(g).max(b));
+    if max == 0.0 {
+        return Color32::from_gray(51);
+    }
+    let factor = (max - 0.7 * 255.0).max(0.2 * 255.0) / max;
+    // tw-color-utils.js:45-47 truncates channels when packing RGB into hex.
+    let channel = |c| (f64::from(c) * factor) as u8;
+    Color32::from_rgb(channel(r), channel(g), channel(b))
 }
 
 /// Match `goog.color.darken(rgb, factor)` used by `scratch-blocks/core/block.js:876,882`.
@@ -509,6 +558,34 @@ mod tests {
     use super::*;
 
     #[test]
+    fn extension_snapshot_preserves_menu_shape_value_and_localized_label() {
+        // scratch-vm runtime.js:_buildMenuForScratchBlocks emits these definitions.
+        let definitions = load_extensions(
+            r##"[
+                {"type":"pen_menu_colorParam","message0":"%1","output":"String","outputShape":2,
+                 "colour":"#0FBD8C","colourSecondary":"#0DA57A","colourTertiary":"#0B8E69",
+                 "args0":[{"type":"field_dropdown","name":"colorParam","options":[["色","color"]]}]},
+                {"type":"example_menu_fixed","message0":"%1","output":"String","outputShape":3,
+                 "args0":[{"type":"field_dropdown","name":"fixed","options":[["one",1]]}]}
+            ]"##,
+        ).unwrap();
+        let menu = &definitions["pen_menu_colorParam"];
+        assert_eq!(menu.shape, Shape::Round);
+        let field = &menu.rows[0].1[0];
+        assert_eq!(field.kind, "field_dropdown");
+        assert_eq!(field.default_value(), "color");
+        assert_eq!(field.choices(), vec![("色".into(), "color".into())]);
+        assert_eq!(definitions["example_menu_fixed"].shape, Shape::Square);
+        assert_eq!(
+            definitions["example_menu_fixed"].rows[0].1[0].default_value(),
+            "1"
+        );
+        let palette = Palette::new(&Theme::default(), true, false);
+        let [_, fill, _] = palette.block(menu);
+        assert_eq!(fill, palette.category("pen")[1]);
+    }
+
+    #[test]
     fn color1_only_extension_auto_darkens_secondary_and_tertiary() {
         let palette = Palette::new(&Theme::default(), false, false);
         let category_json = serde_json::json!({
@@ -543,8 +620,14 @@ mod tests {
         let expected_secondary = darken(primary, 0.1);
         let expected_tertiary = darken(primary, 0.2);
 
-        assert_eq!(block_colors, [primary, expected_secondary, expected_tertiary]);
-        assert_eq!(menu_colors, [primary, expected_secondary, expected_tertiary]);
+        assert_eq!(
+            block_colors,
+            [primary, expected_secondary, expected_tertiary]
+        );
+        assert_eq!(
+            menu_colors,
+            [primary, expected_secondary, expected_tertiary]
+        );
         // Must NOT leak Pen teal (#0B8E69) or My Blocks hot-pink (#FF4D6A).
         assert_ne!(block_colors[2], Color32::from_rgb(0x0B, 0x8E, 0x69));
         assert_ne!(menu_colors[1], Color32::from_rgb(0xFF, 0x4D, 0x6A));

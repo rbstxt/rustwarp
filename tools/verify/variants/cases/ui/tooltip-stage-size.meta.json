@@ -1,0 +1,31 @@
+{
+  "title": "Hover the small-stage size button shows its tooltip after the reference delay",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    1000,
+    48,
+    280,
+    140
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "type": "click",
+      "x": 45,
+      "y": 72
+    },
+    {
+      "type": "hover",
+      "x": 1150,
+      "y": 70
+    }
+  ],
+  "ceiling": 0.43
+}

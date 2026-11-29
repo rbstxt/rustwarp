@@ -6,6 +6,9 @@
 use std::cell::RefCell;
 use std::collections::HashSet;
 use std::time::Duration;
+use std::sync::Arc;
+
+use crate::target_pane::thumbnails;
 
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
@@ -86,6 +89,7 @@ enum Action {
 struct Cell {
     kind: CellKind,
     outer: Rect,
+    row_bottom: f32,
 }
 
 enum CellKind {
@@ -104,6 +108,13 @@ pub fn show(
     theme: &Theme,
     kind: LibraryKind,
 ) {
+    let _perf = crate::scroll_span(match kind {
+        LibraryKind::Sprite => "library:sprite",
+        LibraryKind::Costume => "library:costume",
+        LibraryKind::Backdrop => "library:backdrop",
+        LibraryKind::Sound => "library:sound",
+        LibraryKind::Extension => "library:extension",
+    });
     // 初回フレームで localStorage からお気に入りを読み込む（pixeltest 時は空のまま）。
     if state.modals.library.frames_waited == 0
         && !crate::is_pixel_state(ctx, "library-sprite")
@@ -122,45 +133,34 @@ pub fn show(
     }
 
     // 拡張機能ライブラリはギャラリーメタデータをフェッチしつつ組み立てる。
-    let mut extension_items: Vec<Item> = Vec::new();
-    let mut gallery_waiting = false;
-    let items: &[Item] = if kind == LibraryKind::Extension {
-        if crate::is_pixel_state(ctx, "library-extension") {
-            extension_items = data::extensions();
-        } else {
-            match extension_gallery::poll_gallery(ctx) {
-                GalleryStatus::Waiting => {
-                    gallery_waiting = true;
-                }
-                GalleryStatus::TimedOutLoading => {
-                    extension_items = data::builtin_extensions();
-                    extension_items.push(Item::separator_item());
-                    extension_items.push(data::gallery_loading_item());
-                }
-                GalleryStatus::Loaded(gallery) => {
-                    let locale = rw_i18n::locale_code();
-                    extension_items = data::builtin_extensions();
-                    extension_items.push(Item::separator_item());
-                    extension_items.push(data::gallery_more_item());
-                    extension_items.extend(gallery.iter().map(|ext| ext.to_item(locale)));
-                }
-                GalleryStatus::Error => {
-                    extension_items = data::builtin_extensions();
-                    extension_items.push(Item::separator_item());
-                    extension_items.push(data::gallery_error_item());
-                }
+    let data_perf = crate::scroll_span("library-data");
+    let mut items_version = 0;
+    let extension_items;
+    let items: &[Item] = match kind {
+        LibraryKind::Sprite => data::sprites(),
+        LibraryKind::Costume => data::costumes(),
+        LibraryKind::Backdrop => data::backdrops(),
+        LibraryKind::Sound => data::sounds(),
+        LibraryKind::Extension => {
+            let pixels = crate::is_pixel_state(ctx, "library-extension");
+            let status = (!pixels).then(|| extension_gallery::poll_gallery(ctx));
+            items_version = match status {
+                None => 1,
+                Some(GalleryStatus::Waiting) => 0,
+                Some(GalleryStatus::TimedOutLoading) => 2,
+                Some(GalleryStatus::Loaded(_)) => 3,
+                Some(GalleryStatus::Error) => 4,
+            };
+            if items_version == 3 {
+                let _ready = crate::scroll_span("library-gallery-ready");
             }
-        }
-        extension_items.as_slice()
-    } else {
-        match kind {
-            LibraryKind::Sprite => data::sprites(),
-            LibraryKind::Costume => data::costumes(),
-            LibraryKind::Backdrop => data::backdrops(),
-            LibraryKind::Sound => data::sounds(),
-            LibraryKind::Extension => &[],
+            extension_items = extension_cards(ctx, status, items_version);
+            &extension_items
         }
     };
+    let gallery_waiting = kind == LibraryKind::Extension && items_version == 0;
+
+    drop(data_perf);
 
     // 互換性の確認ダイアログの結果を先に処理する。
     if let Some(outcome) = state.modals.take_confirm_result() {
@@ -198,13 +198,17 @@ pub fn show(
         }
 
         frame::modal(ctx, theme, "library-modal", &spec, |ui, body| {
-            let (filter_changed, bar_height) = filter_bar(ui, body, tags, lib, &pal, &mut action);
+            let (filter_changed, bar_height) = {
+                let _perf = crate::scroll_span("library-filter-bar");
+                filter_bar(ui, body, tags, lib, &pal, &mut action)
+            };
             if lib.can_display && !gallery_waiting {
                 grid(
                     ui,
                     body,
                     bar_height,
                     items,
+                    items_version,
                     kind,
                     lib,
                     &pal,
@@ -303,6 +307,46 @@ pub fn show(
         }
         None => {}
     }
+}
+
+struct ExtensionCards {
+    locale_revision: usize,
+    version: u8,
+    items: Arc<[Item]>,
+}
+
+fn extension_cards(ctx: &egui::Context, status: Option<GalleryStatus>, version: u8) -> Arc<[Item]> {
+    let id = egui::Id::new("library-extension-cards");
+    let locale_revision = rw_i18n::revision();
+    if let Some(cached) = ctx.data(|data| data.get_temp::<Arc<ExtensionCards>>(id))
+        && cached.locale_revision == locale_revision && cached.version == version
+    {
+        return cached.items.clone();
+    }
+    let items = match status {
+        None => data::extensions(),
+        Some(GalleryStatus::Waiting) => Vec::new(),
+        Some(status) => {
+            let mut items = data::builtin_extensions();
+            items.push(Item::separator_item());
+            match status {
+                GalleryStatus::TimedOutLoading => items.push(data::gallery_loading_item()),
+                GalleryStatus::Loaded(gallery) => {
+                    items.push(data::gallery_more_item());
+                    let locale = rw_i18n::locale_code();
+                    items.extend(gallery.iter().map(|extension| extension.to_item(locale)));
+                }
+                GalleryStatus::Error => items.push(data::gallery_error_item()),
+                GalleryStatus::Waiting => {}
+            }
+            items
+        }
+    };
+    let items: Arc<[Item]> = items.into();
+    ctx.data_mut(|data| data.insert_temp(id, Arc::new(ExtensionCards {
+        locale_revision, version, items: items.clone(),
+    })));
+    items
 }
 
 /// `icon--filter.svg` の形（円 + 斜めの持ち手）を任意の色で描く。
@@ -501,7 +545,7 @@ fn filter_bar(
     };
 
     let font = TextStyle::gui(14.0);
-    let measured_tags: Vec<(&'static data::Tag, text::TextLayout, f32)> =
+    let measured_tags: Vec<(&'static data::Tag, Arc<text::TextLayout>, f32)> =
         std::iter::once(&data::ALL_TAG)
             .chain(tags.iter())
             .map(|tag| {
@@ -510,10 +554,10 @@ fn filter_bar(
                 } else {
                     rw_i18n::t(tag.id, tag.default)
                 };
-                let natural = text::layout(ui.ctx(), &label, font, Overflow::Visible);
+                let natural = text::cached_gui_layout(ui.ctx(), &label, font, Overflow::Visible);
                 let natural_w = natural.size.x + 32.0;
                 if tag_area_width >= 48.0 && natural_w > tag_area_width {
-                    let elided = text::layout(
+                    let elided = text::cached_gui_layout(
                         ui.ctx(),
                         &label,
                         font,
@@ -697,11 +741,13 @@ fn filter_bar(
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments)]
 fn grid(
     ui: &mut Ui,
     body: Rect,
     filter_bar_height: f32,
     items: &[Item],
+    items_version: u8,
     kind: LibraryKind,
     lib: &mut LibraryUiState,
     pal: &Palette,
@@ -712,9 +758,9 @@ fn grid(
         Rect::from_min_max(pos2(body.left(), body.top() + filter_bar_height), body.max);
     let width = grid_rect.width();
 
-    let cells = cells(items, lib);
-    // まず高さを測ってから ScrollArea に流し込む。
-    let placed = place_cells(ui, &cells, items, width);
+    let layout_perf = crate::scroll_span("library-grid-layout");
+    let placed = cached_grid(ui, items, items_version, kind, lib, width);
+    drop(layout_perf);
 
     let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
     if lib.scroll_to_top {
@@ -723,11 +769,12 @@ fn grid(
     }
 
     ui.scope_builder(egui::UiBuilder::new().max_rect(grid_rect), |ui| {
-        scroll.show(ui, |ui| {
+        let output = scroll.show(ui, |ui| {
+            let _perf = crate::scroll_span("library-grid-paint");
             ui.set_min_width(width);
             let rtl = rw_i18n::is_rtl();
             let has_note = matches!(kind, LibraryKind::Sprite | LibraryKind::Costume);
-            let note_sep_height = if has_note && !cells.is_empty() { 20.0 } else { 0.0 };
+            let note_sep_height = if has_note && !placed.cells.is_empty() { 20.0 } else { 0.0 };
             let note_height = if has_note { note_sep_height + 44.0 } else { 0.0 };
             let (_, _) =
                 ui.allocate_exact_size(vec2(width, placed.height + note_height), Sense::hover());
@@ -737,7 +784,15 @@ fn grid(
             let mut any_hovered = false;
             let mut hovered_sound_now: Option<usize> = None;
 
-            for cell in &placed.cells {
+            // Cells are in row order. A regular card can be shorter than a featured
+            // card in the same row, so use the row bound to find the first visible row.
+            let top = clip.top() - origin.y;
+            let bottom = clip.bottom() - origin.y;
+            let from = placed.cells.partition_point(|cell| cell.row_bottom < top);
+            for cell in &placed.cells[from..] {
+                if cell.outer.top() > bottom {
+                    break;
+                }
                 let rect = cell.outer.translate(origin.to_vec2());
                 if !clip.intersects(rect) {
                     continue;
@@ -807,9 +862,9 @@ fn grid(
             }
 
             // 商標の注意書き（スプライト / コスチューム。検索結果が空でも表示する）
-            if has_note {
+            if has_note && clip.bottom() >= origin.y + placed.height {
                 let mut note_top = origin.y + placed.height;
-                if !cells.is_empty() {
+                if !placed.cells.is_empty() {
                     let sep_y = note_top + 10.0;
                     ui.painter().line_segment(
                         [pos2(origin.x + 8.0, sep_y), pos2(origin.x + width - 24.0, sep_y)],
@@ -819,7 +874,7 @@ fn grid(
                 }
                 let note_text = data::removed_trademarks();
                 let note_style = TextStyle::gui(16.0);
-                let note_layout = text::layout(
+                let note_layout = text::cached_gui_layout(
                     ui.ctx(),
                     &note_text,
                     note_style,
@@ -838,6 +893,7 @@ fn grid(
                 );
             }
         });
+        crate::perf::scroll_offset("library", output.state.clamped_offset().y);
     });
 }
 
@@ -861,16 +917,49 @@ fn paint_layout_aligned(
     }
 }
 
+struct CachedGrid {
+    layout_key: egui::Id,
+    placed: Arc<Placed>,
+}
+
+fn cached_grid(
+    ui: &Ui,
+    items: &[Item],
+    version: u8,
+    kind: LibraryKind,
+    lib: &LibraryUiState,
+    width: f32,
+) -> Arc<Placed> {
+    let id = egui::Id::new("library-grid-cache");
+    let layout_key = egui::Id::new((
+        kind, version, rw_i18n::revision(), rw_i18n::is_rtl(),
+        ui.pixels_per_point().to_bits(), width.to_bits(),
+        &lib.selected_tag, &lib.filter_query, &lib.initial_favorites,
+    ));
+    if let Some(cached) = ui.data(|data| data.get_temp::<Arc<CachedGrid>>(id))
+        && cached.layout_key == layout_key
+    {
+        return cached.placed.clone();
+    }
+    let cells = cells(items, lib);
+    let placed = Arc::new(place_cells(ui, &cells, items, width));
+    ui.data_mut(|data| data.insert_temp(id, Arc::new(CachedGrid {
+        layout_key, placed: placed.clone(),
+    })));
+    placed
+}
+
 struct Placed {
     cells: Vec<Cell>,
     height: f32,
 }
 
-fn stretch_featured_row(placed: &mut [Cell], items: &[Item], row_start: usize, row_height: f32) {
+fn finish_row(placed: &mut [Cell], items: &[Item], row_start: usize, row_height: f32) {
     if row_height <= 0.0 {
         return;
     }
     for cell in &mut placed[row_start..] {
+        cell.row_bottom = cell.outer.top() + row_height;
         if let CellKind::Item { data_index, .. } = cell.kind
             && items[data_index].featured
         {
@@ -892,7 +981,7 @@ fn place_cells(ui: &Ui, cells: &[Option<(usize, bool)>], items: &[Item], width: 
         match cell {
             None => {
                 if x > 8.0 {
-                    stretch_featured_row(&mut placed, items, row_start, row_height);
+                    finish_row(&mut placed, items, row_start, row_height);
                     x = 8.0;
                     y += row_height;
                     row_height = 0.0;
@@ -900,6 +989,7 @@ fn place_cells(ui: &Ui, cells: &[Option<(usize, bool)>], items: &[Item], width: 
                 let height = 20.0;
                 placed.push(Cell {
                     kind: CellKind::Separator,
+                    row_bottom: y + 12.0,
                     outer: Rect::from_min_size(pos2(8.0, y + 8.0), vec2(width - 32.0, 4.0)),
                 });
                 y += height;
@@ -915,7 +1005,7 @@ fn place_cells(ui: &Ui, cells: &[Option<(usize, bool)>], items: &[Item], width: 
                 let cell_width = item_width + SPACE * 2.0;
                 let cell_height = item_height + SPACE * 2.0;
                 if x + cell_width > right && x > 8.0 {
-                    stretch_featured_row(&mut placed, items, row_start, row_height);
+                    finish_row(&mut placed, items, row_start, row_height);
                     x = 8.0;
                     y += row_height;
                     row_height = 0.0;
@@ -927,6 +1017,7 @@ fn place_cells(ui: &Ui, cells: &[Option<(usize, bool)>], items: &[Item], width: 
                         data_index: *data_index,
                         favorite_copy: *favorite_copy,
                     },
+                    row_bottom: 0.0,
                     outer: Rect::from_min_size(pos2(cell_x, y), vec2(cell_width, cell_height)),
                 });
                 x += cell_width;
@@ -934,7 +1025,7 @@ fn place_cells(ui: &Ui, cells: &[Option<(usize, bool)>], items: &[Item], width: 
             }
         }
     }
-    stretch_featured_row(&mut placed, items, row_start, row_height);
+    finish_row(&mut placed, items, row_start, row_height);
     Placed {
         cells: placed,
         height: y + row_height + 8.0,
@@ -1011,7 +1102,7 @@ fn ordinary_item(
             icon
         };
         track_library_uri(asset.uri);
-        paint_library_thumbnail(ui, image_container, egui::Image::new(asset.source()), None);
+        paint_library_thumbnail(ui, image_container, asset.source(), None);
     } else {
         let base_url = item
             .md5ext
@@ -1037,7 +1128,7 @@ fn ordinary_item(
             let ready = paint_library_thumbnail(
                 ui,
                 image_container,
-                egui::Image::new(primary_url.clone()),
+                egui::ImageSource::Uri(primary_url.as_str().into()),
                 fallback_url,
             );
             if ready && is_hovered_card {
@@ -1051,7 +1142,10 @@ fn ordinary_item(
         pos2(content.center().x, image_container.bottom() + 4.0 + 9.0),
         vec2(content.width() * 0.8, 18.0),
     );
-    frame::text_center(ui, name_rect, &item.name, 16.0, pal.text_primary);
+    let name = text::cached_gui_layout(
+        ui.ctx(), &item.name, TextStyle::gui(16.0), Overflow::Ellipsis(name_rect.width()),
+    );
+    name.paint(ui.painter(), name_rect.center() - name.size / 2.0, pal.text_primary);
 
     // サウンドの再生ボタン (`play-button.css:11-13,24,33,37`: 2.5rem = 40px circle, top/right .5rem = 8px, icon 50% = 20px)
     if kind == LibraryKind::Sound {
@@ -1186,34 +1280,22 @@ fn paint_sized_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture) {
 fn paint_library_thumbnail(
     ui: &Ui,
     rect: Rect,
-    image: egui::Image<'_>,
+    source: egui::ImageSource<'_>,
     fallback_url: Option<&str>,
 ) -> bool {
-    match image.load_for_size(ui.ctx(), rect.size()) {
-        Ok(egui::load::TexturePoll::Ready { texture }) => {
-            paint_sized_texture(ui, rect, texture);
-            true
-        }
-        Ok(egui::load::TexturePoll::Pending { .. }) => {
-            ui.ctx().request_repaint();
-            if let Some(fallback) = fallback_url
-                && let Ok(egui::load::TexturePoll::Ready { texture }) =
-                    egui::Image::new(fallback).load_for_size(ui.ctx(), rect.size())
-            {
-                paint_sized_texture(ui, rect, texture);
-            }
-            false
-        }
-        Err(_) => {
-            if let Some(fallback) = fallback_url
-                && let Ok(egui::load::TexturePoll::Ready { texture }) =
-                    egui::Image::new(fallback).load_for_size(ui.ctx(), rect.size())
-            {
-                paint_sized_texture(ui, rect, texture);
-            }
-            false
-        }
+    if let Ok(egui::load::TexturePoll::Ready { texture }) =
+        thumbnails::load(ui.ctx(), source, rect.size())
+    {
+        paint_sized_texture(ui, rect, texture);
+        return true;
     }
+    if let Some(fallback) = fallback_url
+        && let Ok(egui::load::TexturePoll::Ready { texture }) =
+            thumbnails::load(ui.ctx(), egui::ImageSource::Uri(fallback.into()), rect.size())
+    {
+        paint_sized_texture(ui, rect, texture);
+    }
+    false
 }
 
 // scratch-gui components/library-item/library-item.css:126,133 (.featured-text padding: 10px; padding-left: 1.25rem = 20px)
@@ -1306,7 +1388,7 @@ fn layout_credits(ctx: &egui::Context, credits: &[Credit], max_width: f32) -> Cr
 }
 
 fn featured_height(ui: &Ui, item: &Item) -> f32 {
-    let description = text::layout(
+    let description = text::cached_gui_layout(
         ui.ctx(),
         &item.description,
         FEATURED_DESCRIPTION_STYLE,
@@ -1363,27 +1445,16 @@ fn featured_item(
 
     let content = inner.shrink(2.0);
     let image_rect = Rect::from_min_size(content.min, vec2(content.width(), content.width() / 2.0));
+    let md5_url = item.icon_url.is_none().then(|| item.thumbnail_url()).flatten();
+    let source = item.raw_icon.map(|icon| icon.source())
+        .or_else(|| item.icon_url.as_deref().or(md5_url.as_deref())
+            .map(|uri| egui::ImageSource::Uri(uri.into())));
     let mut painted_image = false;
-    if let Some(icon) = item.raw_icon {
-        track_library_uri(icon.uri);
-        match egui::Image::new(icon.source()).load_for_size(ui.ctx(), image_rect.size()) {
-            Ok(egui::load::TexturePoll::Ready { texture }) => {
-                ui.painter().image(
-                    texture.id,
-                    image_rect,
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-                painted_image = true;
-            }
-            Ok(egui::load::TexturePoll::Pending { .. }) => {
-                ui.ctx().request_repaint();
-            }
-            Err(_) => {}
+    if let Some(source) = source {
+        if let Some(uri) = source.uri() {
+            track_library_uri(uri);
         }
-    } else if let Some(url) = item.thumbnail_url() {
-        track_library_uri(&url);
-        match egui::Image::new(url).load_for_size(ui.ctx(), image_rect.size()) {
+        match thumbnails::load(ui.ctx(), source, image_rect.size()) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
                 ui.painter().image(
                     texture.id,
@@ -1393,19 +1464,12 @@ fn featured_item(
                 );
                 painted_image = true;
             }
-            Ok(egui::load::TexturePoll::Pending { .. }) => {
-                ui.ctx().request_repaint();
-            }
-            Err(_) => {
+            Err(_) if item.raw_icon.is_none() => {
                 let fallback = data::sprite_icon();
                 track_library_uri(fallback.uri);
-                if let Ok(egui::load::TexturePoll::Ready { texture }) =
-                    egui::Image::new(fallback.source()).load_for_size(ui.ctx(), image_rect.size())
-                {
-                    paint_sized_texture(ui, image_rect, texture);
-                    painted_image = true;
-                }
+                painted_image = paint_library_thumbnail(ui, image_rect, fallback.source(), None);
             }
+            _ => {}
         }
     }
     if !painted_image {
@@ -1457,7 +1521,7 @@ fn featured_item(
         TextStyle::gui(16.0).bold(),
         pal.text_primary,
     );
-    let description = text::layout(
+    let description = text::cached_gui_layout(
         ui.ctx(),
         &item.description,
         FEATURED_DESCRIPTION_STYLE,
@@ -1972,6 +2036,7 @@ mod tests {
                     favorite_copy: false,
                 },
                 outer: Rect::from_min_size(pos2(8.0, 8.0), vec2(316.0, 260.0)),
+                row_bottom: 0.0,
             },
             Cell {
                 kind: CellKind::Item {
@@ -1979,11 +2044,14 @@ mod tests {
                     favorite_copy: false,
                 },
                 outer: Rect::from_min_size(pos2(324.0, 8.0), vec2(316.0, 380.0)),
+                row_bottom: 0.0,
             },
         ];
-        stretch_featured_row(&mut placed, &items, 0, 380.0);
+        finish_row(&mut placed, &items, 0, 380.0);
         assert_eq!(placed[0].outer.height(), 380.0);
         assert_eq!(placed[1].outer.height(), 380.0);
+        assert_eq!(placed[0].row_bottom, 388.0);
+        assert_eq!(placed[1].row_bottom, 388.0);
     }
 
     #[test]

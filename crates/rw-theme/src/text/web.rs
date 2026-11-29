@@ -26,7 +26,7 @@
 use std::{cell::RefCell, collections::HashMap};
 
 use egui::{
-    Color32, ColorImage, Painter, Pos2, Rect, TextureHandle, TextureOptions, cache::FramePublisher,
+    Color32, ColorImage, Painter, Pos2, Rect, TextureHandle, TextureOptions,
     pos2, vec2,
 };
 use wasm_bindgen::JsCast as _;
@@ -79,7 +79,7 @@ struct RunTexture {
     offset: [i32; 2],
 }
 
-type TextureCache = FramePublisher<TextureKey, RunTexture>;
+type TextureCache = super::TextTiles<TextureKey, RunTexture>;
 
 #[derive(Clone, Copy)]
 struct Measurements {
@@ -455,7 +455,9 @@ pub(super) fn paint(
                 return false;
             };
             let handle = ctx.load_texture("Scratch GUI text", image, TextureOptions::NEAREST);
-            RunTexture { handle, offset }
+            let texture = RunTexture { handle, offset };
+            ctx.memory_mut(|memory| memory.caches.cache::<TextureCache>().set(key, texture.clone()));
+            texture
         }
     };
 
@@ -471,7 +473,6 @@ pub(super) fn paint(
         Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
         Color32::WHITE,
     );
-    ctx.memory_mut(|memory| memory.caches.cache::<TextureCache>().set(key, texture));
     true
 }
 

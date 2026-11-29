@@ -916,34 +916,53 @@ impl Editor {
                     ));
                 }
             }
-            let editor_rect = category_rect.union(workspace);
+            let editor_rect = category_rect
+                .union(workspace)
+                .union(flyout)
+                .union(outer);
             if editor_rect.is_positive() {
                 let origin = view.point(drag.at);
                 let shadow_painter =
                     painter.with_clip_rect(painter.clip_rect().intersect(editor_rect));
-                // Soft unified 3-tap filled drop shadow beneath the composite dragged stack;
-                // opaque blocks rendered on top hide internal seams between stacked blocks.
+                // Soft unified filled drop shadow beneath the composite dragged stack; opaque
+                // blocks rendered on top hide internal seams between stacked blocks.
                 let mut shadow_fill = layout::SolidBatch::default();
                 let mut scratch = geometry::TriangulateScratch::default();
-                let tap_color = Color32::from_black_alpha(18);
                 for block in drag.layout.scripts.iter().flat_map(|s| &s.blocks) {
                     geometry::triangulate_outline(
                         &block.measure.outline,
                         block.at.to_vec2(),
-                        tap_color,
+                        Color32::BLACK,
                         Stroke::NONE,
                         &mut shadow_fill.vertices,
                         &mut shadow_fill.indices,
                         &mut scratch,
                     );
                 }
+                // Scratch draws the dragged stack on a drag surface with a Gaussian drop shadow:
+                // `feGaussianBlur stdDeviation = 6` (workspace units) and `feFuncA slope = 0.3`
+                // over the block group alpha (`scratch-blocks/core/block_drag_surface.js:106,
+                // 137-172`, `core/colours.js:110`). egui has no SVG filters, so approximate the
+                // blur with nine alpha taps; `1 - (1 - a)^9 = 0.3` gives `a = 10/255`.
+                let tap_color = Color32::from_black_alpha(10);
+                const TAPS: [Vec2; 9] = [
+                    vec2(0.0, 0.0),
+                    vec2(-6.0, 0.0),
+                    vec2(6.0, 0.0),
+                    vec2(0.0, -6.0),
+                    vec2(0.0, 6.0),
+                    vec2(-4.0, -4.0),
+                    vec2(4.0, -4.0),
+                    vec2(-4.0, 4.0),
+                    vec2(4.0, 4.0),
+                ];
                 if !shadow_fill.indices.is_empty() {
-                    for tap in [vec2(0.0, 2.5), vec2(4.0, 2.5), vec2(2.0, 6.0)] {
+                    for tap in TAPS {
                         let mut mesh = egui::Mesh::default();
                         mesh.vertices.reserve(shadow_fill.vertices.len());
                         for v in &shadow_fill.vertices {
                             mesh.vertices.push(egui::epaint::Vertex {
-                                pos: origin + vec2(v.pos[0], v.pos[1]) * self.zoom + tap,
+                                pos: origin + (vec2(v.pos[0], v.pos[1]) + tap) * self.zoom,
                                 uv: egui::epaint::WHITE_UV,
                                 color: tap_color,
                             });

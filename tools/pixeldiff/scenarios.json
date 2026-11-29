@@ -1,6 +1,15 @@
 [
   {
     "name": "editor-code",
+    "regions": [
+      {"id": "menu_bar", "bounds": [0, 0, 1280, 48]},
+      {"id": "tabs", "bounds": [0, 48, 782, 92]},
+      {"id": "category_rail", "bounds": [0, 92, 60, 686]},
+      {"id": "flyout", "bounds": [60, 92, 310, 686]},
+      {"id": "workspace", "bounds": [310, 92, 782, 686]},
+      {"id": "stage", "bounds": [782, 92, 1280, 464]},
+      {"id": "sprite_pane", "bounds": [782, 464, 1280, 720]}
+    ],
     "steps": []
   },
   {
@@ -68,6 +77,12 @@
   },
   {
     "name": "costumes-vector",
+    "regions": [
+      {"id": "toolbar", "bounds": [152, 93, 781, 216]},
+      {"id": "tool_column", "bounds": [164, 236, 284, 673]},
+      {"id": "canvas", "bounds": [292, 236, 761, 633]},
+      {"id": "canvas_controls", "bounds": [292, 637, 761, 673]}
+    ],
     "steps": [
       {"action": "click", "selector": "[role=\"tab\"]", "index": 1},
       {"action": "visible", "selector": "[class*=\"tool-select-base_mod-tool-select_\"]", "index": 8}
@@ -75,6 +90,12 @@
   },
   {
     "name": "costumes-bitmap",
+    "regions": [
+      {"id": "toolbar", "bounds": [152, 93, 781, 203]},
+      {"id": "tool_column", "bounds": [164, 223, 284, 673]},
+      {"id": "canvas", "bounds": [292, 223, 761, 633]},
+      {"id": "canvas_controls", "bounds": [292, 637, 761, 673]}
+    ],
     "steps": [
       {"action": "click", "selector": "[role=\"tab\"]", "index": 1},
       {"action": "click", "selector": "[class*=\"paint-editor_bitmap-button_\"]"},
@@ -268,6 +289,12 @@
   },
   {
     "name": "sounds",
+    "regions": [
+      {"id": "asset_list", "bounds": [1, 93, 151, 685]},
+      {"id": "toolbar", "bounds": [152, 93, 781, 171]},
+      {"id": "waveform", "bounds": [168, 171, 765, 388]},
+      {"id": "effects", "bounds": [168, 388, 765, 503]}
+    ],
     "steps": [
       {"action": "click", "selector": "[role=\"tab\"]", "index": 2},
       {"action": "uploadSound", "selector": "[class*=\"selector_wrapper_\"] input[type=file]"},
@@ -430,11 +457,22 @@
   {
     "name": "addon-settings",
     "page": "addons",
+    "regions": [
+      {"id": "header", "bounds": [0, 0, 1280, 54]},
+      {"id": "addon_list", "bounds": [0, 54, 1280, 720]},
+      {"id": "first_group", "bounds": [20, 64, 1260, 152]},
+      {"id": "first_addons", "bounds": [20, 100, 1260, 214]}
+    ],
     "steps": []
   },
   {
     "name": "library-sprite",
     "pointer": "park",
+    "regions": [
+      {"id": "header", "bounds": [0, 0, 1280, 50]},
+      {"id": "filter_bar", "bounds": [0, 50, 1280, 122]},
+      {"id": "grid", "bounds": [0, 122, 1280, 720]}
+    ],
     "steps": [
       {"action": "click", "selector": "[class*=\"sprite-selector_add-button_\"] [class*=\"action-menu_main-button_\"]"},
       {"action": "visible", "selector": "[class*=\"library_library-scroll-grid_\"] [class*=\"library-item_library-item_\"]", "index": 0}
@@ -548,6 +586,10 @@
   {
     "name": "stage-player",
     "page": "player",
+    "regions": [
+      {"id": "stage", "bounds": [399, 100, 881, 462]},
+      {"id": "green_flag_overlay", "bounds": [600, 241, 680, 321]}
+    ],
     "steps": []
   },
   {
@@ -598,6 +640,10 @@
   },
   {
     "name": "modal-variable",
+    "regions": [
+      {"id": "dialog", "bounds": [456, 100, 824, 446]},
+      {"id": "dialog_header", "bounds": [460, 104, 820, 154]}
+    ],
     "steps": [
       {"action": "click", "selector": ".scratchCategoryId-variables"},
       {"action": "click", "selector": ".blocklyFlyoutButton", "index": 0},
@@ -606,6 +652,10 @@
   },
   {
     "name": "modal-list",
+    "regions": [
+      {"id": "dialog", "bounds": [456, 100, 824, 394]},
+      {"id": "dialog_header", "bounds": [460, 104, 820, 154]}
+    ],
     "steps": [
       {"action": "click", "selector": ".scratchCategoryId-variables"},
       {"action": "click", "selector": ".blocklyFlyoutButton", "index": 1},
@@ -614,6 +664,10 @@
   },
   {
     "name": "modal-make-a-block",
+    "regions": [
+      {"id": "dialog", "bounds": [286, 50, 994, 581]},
+      {"id": "dialog_header", "bounds": [290, 54, 990, 104]}
+    ],
     "steps": [
       {"action": "click", "selector": ".scratchCategoryId-myBlocks"},
       {"action": "click", "selector": ".blocklyFlyoutButton", "index": 2},

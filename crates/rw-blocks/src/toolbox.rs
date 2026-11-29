@@ -513,7 +513,11 @@ impl Flyout {
             .or_else(|| node.attribute("showstatusbutton"))
             .is_some_and(|v| v.eq_ignore_ascii_case("true"));
         // A trailing category separator already provides room for this category's next heading.
-        let color = if extension {
+        let color = if extension && let Some(colors) =
+            palette.extension_category(node.attribute("colour").and_then(parse_color))
+        {
+            colors
+        } else if extension {
             let primary = node.attribute("colour").and_then(parse_color);
             let secondary = node.attribute("secondaryColour").and_then(parse_color);
             match (primary, secondary) {
@@ -912,7 +916,9 @@ pub(crate) fn initialize_fields(
             {
                 continue;
             }
-            let first_choice = if is_menu(arg) {
+            // FieldNumberDropdown inherits the editable text default from
+            // scratch-blocks/core/field_textdropdown.js, independently of its options.
+            let first_choice = if is_menu(arg) && arg.kind != "field_numberdropdown" {
                 first_menu_option(project, state, block, arg)
             } else {
                 None

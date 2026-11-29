@@ -1,0 +1,11 @@
+{
+  "title": "Translate",
+  "target": "Sprite1",
+  "palette": "translate",
+  "ceilings": {
+    "en-light": 23.26,
+    "en-dark": 24.9,
+    "ja-light": 22.19,
+    "ja-dark": 23.73
+  }
+}

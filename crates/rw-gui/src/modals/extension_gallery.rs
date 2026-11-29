@@ -2,7 +2,7 @@
 //!
 //! Mirrors `containers/extension-library.jsx` and `components/library/library.jsx`.
 
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use rw_core::LibraryKind;
 use serde::Deserialize;
@@ -194,14 +194,14 @@ pub enum GalleryStatus {
     /// Still loading past 750ms (`containers/extension-library.jsx:105`); show built-in extensions + "Loading extension gallery..." card.
     TimedOutLoading,
     /// Loaded and cached; show built-in extensions + galleryMore + gallery items.
-    Loaded(Vec<GalleryExtension>),
+    Loaded(Arc<[GalleryExtension]>),
     /// Offline or HTTP/parse error; show built-in extensions + galleryError card.
     Error,
 }
 
 #[cfg(target_arch = "wasm32")]
 mod fetch_impl {
-    use std::cell::RefCell;
+    use std::{cell::RefCell, sync::Arc};
 
     use wasm_bindgen::JsCast;
     use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -210,7 +210,7 @@ mod fetch_impl {
 
     #[derive(Default)]
     struct State {
-        cached: Option<Vec<GalleryExtension>>,
+        cached: Option<Arc<[GalleryExtension]>>,
         in_flight: bool,
         failed: bool,
         started_at: f64,
@@ -252,7 +252,7 @@ mod fetch_impl {
                     st.in_flight = false;
                     match result {
                         Ok(items) => {
-                            st.cached = Some(items);
+                            st.cached = Some(items.into());
                             st.failed = false;
                         }
                         Err(err) => {

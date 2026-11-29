@@ -1,0 +1,11 @@
+{
+  "title": "Control",
+  "target": "Sprite1",
+  "palette": "control",
+  "ceilings": {
+    "en-light": 4.99,
+    "en-dark": 5.06,
+    "ja-light": 4.11,
+    "ja-dark": 4.7
+  }
+}

@@ -13,6 +13,100 @@ pub(crate) const SNAP_RADIUS: f32 = 48.0;
 const CONNECTING_RADIUS: f32 = 68.0;
 const CONNECTION_PREFERENCE: f32 = 20.0;
 
+/// `Blockly.InsertionMarkerManager.getCandidate_` starts at `SNAP_RADIUS`, then shrinks the
+/// search radius to the best distance found so far (`core/insertion_marker_manager.js:365-403`,
+/// `core/connection_db.js:235-286`). `CONNECTING_SNAP_RADIUS` applies while a preview is shown so
+/// the moving insertion marker cannot drop the connection it currently owns
+/// (`core/insertion_marker_manager.js:392-403`).
+fn start_radius(previous: Option<&Snap>) -> f32 {
+    if previous.is_some() {
+        CONNECTING_RADIUS
+    } else {
+        SNAP_RADIUS
+    }
+}
+
+fn notch_x(outline: &crate::geometry::Outline) -> f32 {
+    if outline.rtl {
+        outline.size.x - NOTCH
+    } else {
+        NOTCH
+    }
+}
+
+fn reporter_x(outline: &crate::geometry::Outline) -> f32 {
+    if outline.rtl { outline.size.x } else { 0.0 }
+}
+
+/// The workspace position of a connection on a laid-out block (`RenderedConnection.x_/y_`).
+/// Next connections sit below the block's notch column, previous connections in it, and value
+/// inputs on the input outline (`core/block_render_svg_vertical.js` connection placement).
+fn connection_point(layout: &Layout, socket: &Socket) -> Option<Pos2> {
+    match socket {
+        Socket::Next(parent) => {
+            let block = layout.block(parent)?;
+            Some(
+                block.at
+                    + vec2(
+                        notch_x(&block.measure.outline),
+                        block.measure.outline.size.y,
+                    ),
+            )
+        }
+        Socket::Input(parent, name) => {
+            let block = layout.block(parent)?;
+            let port = block
+                .measure
+                .ports
+                .iter()
+                .find(|port| matches!(&port.socket, Socket::Input(_, n) if n == name))?;
+            Some(block.at + port.at.to_vec2())
+        }
+    }
+}
+
+/// The offset from a block's top-left to the connection that `bumpAwayFrom_` measures
+/// (`core/rendered_connection.js:71-108`).
+fn connection_offset(layout: &Layout, id: &str) -> Option<Vec2> {
+    let block = layout.block(id)?;
+    let shape = block.measure.outline.shape;
+    if shape.previous() {
+        Some(vec2(notch_x(&block.measure.outline), 0.0))
+    } else if shape.reporter() {
+        Some(vec2(
+            reporter_x(&block.measure.outline),
+            block.measure.outline.size.y / 2.0,
+        ))
+    } else {
+        None
+    }
+}
+
+/// `Blockly.Connection.prototype.isConnectionAllowed` rules for a statement insertion into an
+/// occupied `next` connection (`core/connection.js:435-501`, `case NEXT_STATEMENT`).
+fn statement_insert_allowed(
+    root_shape: Shape,
+    definitions: &Definitions,
+    first_statement_empty: bool,
+    occupant: Option<&crate::model::Block>,
+) -> bool {
+    let Some(occupant) = occupant else {
+        return true;
+    };
+    // Scratch-specific: a c-block with an empty first substack may not be dropped over an
+    // occupied next connection (`core/connection.js:468-478`).
+    if first_statement_empty {
+        return false;
+    }
+    // Don't let a terminal block bump a real block with a next connection out of the middle of
+    // a stack, but replacing a shadow or another terminal block is fine
+    // (`core/connection.js:479-488`).
+    if !root_shape.next() && !occupant.shadow && occupant.shape(definitions).next() {
+        return false;
+    }
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Dock {
     At(Socket, bool),
@@ -59,149 +153,184 @@ pub(crate) fn find(
     let root_block = floating.blocks.get(source)?;
     let shape = root.measure.outline.shape;
     let tail = drag.block(floating.stack_tail(source))?;
-    let tail_has_next = tail.measure.outline.shape.next();
-    let notch_x = |outline: &crate::geometry::Outline| {
-        if outline.rtl {
-            outline.size.x - NOTCH
-        } else {
-            NOTCH
-        }
-    };
-    let reporter_x = |outline: &crate::geometry::Outline| {
-        if outline.rtl { outline.size.x } else { 0.0 }
-    };
+    let tail_shape = tail.measure.outline.shape;
     let tail_offset =
-        (tail.at - root.at) + vec2(notch_x(&tail.measure.outline), tail.measure.outline.size.y);
-    let leading = if shape.reporter() {
-        vec2(
+        tail.at - root.at + vec2(notch_x(&tail.measure.outline), tail.measure.outline.size.y);
+    let previous_point = shape
+        .previous()
+        .then(|| at + vec2(notch_x(&root.measure.outline), 0.0));
+    let output_point = shape.reporter().then(|| {
+        at + vec2(
             reporter_x(&root.measure.outline),
             root.measure.outline.size.y / 2.0,
         )
-    } else {
-        vec2(notch_x(&root.measure.outline), 0.0)
-    };
-    let first_mouth = root
-        .measure
-        .ports
-        .iter()
-        .find_map(|port| {
-            if let Socket::Input(_, name) = &port.socket
-                && port.statement
-            {
-                return Some((name, port.at));
-            }
-            None
-        })
-        .filter(|(name, _)| {
-            root_block
-                .inputs
-                .get(*name)
-                .and_then(crate::model::Input::visible)
-                .is_none()
-        });
-    let output = definition(definitions, &root_block.opcode)
-        .map_or(&Value::Null, |def| &def.output);
-    let mut best = None;
-    let limit = if previous.is_some() {
-        CONNECTING_RADIUS
-    } else {
-        SNAP_RADIUS
-    };
-    let mut score = limit;
-    let mut consider_probe = |dock, destination: Pos2, offset: Vec2, probe: Vec2| {
-        let distance = (at + probe).distance(destination);
+    });
+    // Only the first statement input is an available insertion point: `canConnectToPrevious_`
+    // rejects the second branch of an if/else (`core/connection.js:387-407`). An occupied input
+    // has no free connection, so it cannot act as the local connection
+    // (`core/connection.js:375-380`).
+    let first_statement = root.measure.ports.iter().find_map(|port| {
+        if let Socket::Input(_, name) = &port.socket
+            && port.statement
+        {
+            return Some((name, port.at));
+        }
+        None
+    });
+    let first_statement_empty = first_statement.is_some_and(|(name, _)| {
+        root_block
+            .inputs
+            .get(name)
+            .and_then(crate::model::Input::visible)
+            .is_none()
+    });
+    let statement_point = first_statement
+        .filter(|_| first_statement_empty)
+        .map(|(_, port)| at + port.to_vec2());
+    // `lastConnectionInStack` (`core/block.js:401-413`); its connection is a local next
+    // connection that can attach a standalone target stack after this one.
+    let tail_next = tail_shape.next().then(|| at + tail_offset);
+    let output =
+        definition(definitions, &root_block.opcode).map_or(&Value::Null, |def| &def.output);
+    let limit = start_radius(previous);
+    let is_dragged = |id: &str| floating.blocks.contains_key(id);
+
+    let mut best: Option<(f32, Snap)> = None;
+    let mut consider = |dock: Dock, destination: Pos2, local: Pos2| {
+        let distance = local.distance(destination);
+        if distance > limit {
+            return;
+        }
+        // `shouldUpdatePreviews_` keeps the current preview unless a new connection is at least
+        // `CURRENT_CONNECTION_PREFERENCE` closer (`core/insertion_marker_manager.js:317-355`).
+        // Output connections always switch (`:324-328`).
         let retained = !shape.reporter() && previous.is_some_and(|previous| previous.dock == dock);
         let rank = distance - if retained { CONNECTION_PREFERENCE } else { 0.0 };
-        if distance <= limit && rank <= score {
-            score = rank;
-            best = Some(Snap {
-                dock,
-                at: destination - offset,
-            });
+        if best.as_ref().is_none_or(|(score, _)| rank < *score) {
+            best = Some((
+                rank,
+                Snap {
+                    dock,
+                    at: destination - (local - at),
+                },
+            ));
         }
     };
-    let mut bounds = Rect::from_two_pos(at + leading, at + tail_offset);
-    if let Some((_, mouth)) = first_mouth {
-        bounds = bounds.union(Rect::from_pos(at + mouth.to_vec2()));
+
+    let mut bounds = Rect::from_pos(
+        previous_point
+            .or(output_point)
+            .or(statement_point)
+            .or(tail_next)
+            .unwrap_or(at),
+    );
+    for point in [previous_point, output_point, statement_point, tail_next]
+        .into_iter()
+        .flatten()
+    {
+        bounds = bounds.union(Rect::from_pos(point));
     }
-    let bounds = bounds.expand(CONNECTING_RADIUS);
-    let nearby = layout.query_rect(bounds);
+    let nearby = layout.query_rect(bounds.expand(limit));
     for (root_id, target) in nearby {
+        if target.id.as_str() == source || is_dragged(&target.id) {
+            continue;
+        }
         let Some(target_block) = workspace.blocks.get(&target.id) else {
             continue;
         };
+        // Insertion markers and the immutable custom-block prototype never take part in snapping
+        // (`core/insertion_marker_manager.js:487-491`, `core/connection.js:320-330`).
         if target_block.shadow || target_block.opcode == "procedures_prototype" {
             continue;
         }
+        let target_shape = target.measure.outline.shape;
         let target_notch = vec2(notch_x(&target.measure.outline), 0.0);
-        for port in &target.measure.ports {
-            // Never allow normal statement/reporter blocks to snap into `procedures_definition`'s
-            // `custom_block` slot, which holds the immutable `procedures_prototype` shadow.
-            if matches!(&port.socket, Socket::Input(_, name) if name == "custom_block") {
-                continue;
+        let target_next = target.at
+            + vec2(
+                notch_x(&target.measure.outline),
+                target.measure.outline.size.y,
+            );
+
+        // Local previous connection -> target next connection. This covers appending below a
+        // block and splicing a stack into the middle of an existing stack.
+        if let Some(local) = previous_point {
+            if target_shape.next() {
+                let socket = Socket::Next(target.id.clone());
+                let occupant = target_block
+                    .next
+                    .as_deref()
+                    .and_then(|id| workspace.blocks.get(id));
+                if statement_insert_allowed(
+                    shape,
+                    definitions,
+                    first_statement_empty,
+                    occupant,
+                ) {
+                    consider(Dock::At(socket, true), target_next, local);
+                }
             }
-            let connected = occupant(workspace, &port.socket)
-                .and_then(|id| workspace.blocks.get(id))
-                .filter(|block| !block.shadow);
-            if port.statement {
-                if !shape.previous()
-                    || connected.is_some_and(|block| {
-                        first_mouth.is_some() || !tail_has_next && block.shape(definitions).next()
-                    })
+        }
+        // Local output connection -> value input.
+        if let Some(local) = output_point {
+            for port in &target.measure.ports {
+                let Socket::Input(_, name) = &port.socket else {
+                    continue;
+                };
+                if port.statement
+                    || name.as_str() == "custom_block"
+                    || !types_match(&port.check, output, shape)
                 {
                     continue;
                 }
-            } else if !shape.reporter()
-                || !types_match(&port.check, output, shape)
-                || connected.is_some_and(|block| {
-                    block
+                let active = target_block
+                    .inputs
+                    .get(name)
+                    .and_then(|input| input.visible());
+                if let Some(occupant) = active.and_then(|id| workspace.blocks.get(id))
+                    && !occupant.shadow
+                    && occupant
                         .attrs
                         .get("movable")
                         .is_some_and(|value| value == "false")
-                })
-            {
-                continue;
+                {
+                    continue;
+                }
+                consider(
+                    Dock::At(port.socket.clone(), false),
+                    target.at + port.at.to_vec2(),
+                    local,
+                );
             }
-            consider_probe(
-                Dock::At(port.socket.clone(), port.statement),
-                target.at + port.at.to_vec2(),
-                leading,
-                leading,
+        }
+        // A candidate previous connection is only free when the target block has no parent, i.e.
+        // it is a script root (`core/connection.js:375-380`, `core/connection.js:405-417`).
+        if root_id.as_str() != target.id.as_str() || !target_shape.previous() {
+            continue;
+        }
+        // Local first statement input -> target previous connection surrounds the target stack.
+        if let Some(local) = statement_point
+            && let Some((name, _)) = first_statement
+        {
+            consider(
+                Dock::Surround {
+                    target: target.id.clone(),
+                    input: name.as_str().to_owned(),
+                },
+                target.at + target_notch,
+                local,
             );
         }
-        if tail.measure.outline.shape.next()
-            && target.measure.outline.shape.previous()
-            && *root_id == target.id
-        {
-            consider_probe(
+        // Local tail next connection -> target previous connection inserts the dragged stack
+        // before the target (`core/connection.js:409-417`).
+        if let Some(local) = tail_next {
+            consider(
                 Dock::Before(target.id.clone()),
                 target.at + target_notch,
-                tail_offset,
-                tail_offset,
+                local,
             );
         }
-        if target.measure.outline.shape.previous()
-            && let Some((input, mouth)) = first_mouth
-            && (shape.previous() || *root_id == target.id)
-        {
-            let dock = Dock::Surround {
-                target: target.id.clone(),
-                input: input.clone(),
-            };
-            let dest = target.at + target_notch;
-            let mouth_vec = mouth.to_vec2();
-            // Standard mouth-to-previous-notch snap.
-            consider_probe(dock.clone(), dest, mouth_vec, mouth_vec);
-            // GAP-6: When dragging a C-block directly onto a standalone stack's body
-            // (where the C-block's top bar overlaps the target, placing the mouth 48 wu below),
-            // allow wrapping the standalone stack into the C-block's first SUBSTACK input.
-            if *root_id == target.id {
-                let wrap_probe = vec2(mouth_vec.x, (mouth_vec.y - 12.0).max(0.0));
-                consider_probe(dock, dest, mouth_vec, wrap_probe);
-            }
-        }
     }
-    best
+    best.map(|(_, snap)| snap)
 }
 
 /// Single-script drag insertion preview overlay (O(single script) instead of rebuilding all blocks).
@@ -226,8 +355,11 @@ pub(crate) fn preview(
     let (id, at, target_block) = match &snap.dock {
         Dock::At(_, false) => return None,
         Dock::At(socket, true) => {
-            let tail = drag.workspace.blocks.get(drag.workspace.stack_tail(&drag.root))?;
-            if !tail.shape(definitions).next() && occupant(workspace, socket).is_some() {
+            // `shouldReplace_` replaces only when the dragged *top* block is terminal and the
+            // target next connection is occupied (`core/insertion_marker_manager.js:412-439`).
+            // A multi-block stack keeps its insertion marker even if its tail is a cap.
+            let root = drag.workspace.blocks.get(&drag.root)?;
+            if !root.shape(definitions).next() && occupant(workspace, socket).is_some() {
                 return None;
             }
             (&drag.root, snap.at, socket.parent().as_str())
@@ -315,37 +447,15 @@ pub(crate) fn drop(
             if let Some(replaced) = workspace.connect(root, &socket, statement, snap.at) {
                 if statement && has_next {
                     workspace.connect(&replaced, &Socket::Next(tail), true, snap.at);
-                } else if let Some(old) = layout.block(&replaced) {
-                    let port = layout.block(socket.parent()).and_then(|parent| {
-                        parent
-                            .measure
-                            .ports
-                            .iter()
-                            .find(|port| port.socket == socket)
-                            .map(|port| parent.at + port.at.to_vec2())
-                    });
-                    let offset = if statement {
-                        vec2(
-                            if old.measure.outline.rtl {
-                                old.measure.outline.size.x - NOTCH
-                            } else {
-                                NOTCH
-                            },
-                            0.0,
-                        )
-                    } else {
-                        vec2(
-                            if old.measure.outline.rtl {
-                                old.measure.outline.size.x
-                            } else {
-                                0.0
-                            },
-                            old.measure.outline.size.y / 2.0,
-                        )
-                    };
+                } else if let (Some(port), Some(offset)) = (
+                    connection_point(layout, &socket),
+                    connection_offset(layout, &replaced),
+                ) {
+                    // `Connection.connect_` bumps a displaced orphan away from the parent
+                    // connection along both axes by `SNAP_RADIUS`
+                    // (`core/connection.js:200-219`, `core/rendered_connection.js:97-102`).
                     if let Some(block) = workspace.blocks.get_mut(&replaced) {
-                        block.at =
-                            port.map_or(old.at, |port| port - offset) + Vec2::splat(SNAP_RADIUS);
+                        block.at = port - offset + Vec2::splat(SNAP_RADIUS);
                     }
                 }
             }
@@ -602,8 +712,11 @@ mod tests {
         theme.install(&ctx);
         let palette = crate::Palette::new(&theme, false, false);
         let definitions = Definitions::default();
-        let build =
-            |workspace| Layout::build(&ctx, workspace, &definitions, palette, None, |_, _| Vec::new());
+        let build = |workspace| {
+            Layout::build(&ctx, workspace, &definitions, palette, None, |_, _| {
+                Vec::new()
+            })
+        };
         ctx.run_ui(Default::default(), |_| {
             let layout = build(&workspace);
             let at = layout.block("after").unwrap().at;
@@ -711,7 +824,9 @@ mod tests {
         let palette = crate::Palette::new(&theme, false, false);
         let definitions = Definitions::default();
         ctx.run_ui(Default::default(), |_| {
-            let layout = Layout::build(&ctx, &workspace, &definitions, palette, None, |_, _| Vec::new());
+            let layout = Layout::build(&ctx, &workspace, &definitions, palette, None, |_, _| {
+                Vec::new()
+            });
             bump_neighbours(&mut workspace, &layout, &definitions, "b");
             // `b`'s previous notch at (10+32, 50) was within SNAP_RADIUS of `a`'s next notch at (32, 48).
             // Inferior root `b` should bump to (a_next + SNAP_RADIUS) - b_notch_offset = (48, 96).
@@ -726,7 +841,9 @@ mod tests {
                 .unwrap()
                 .attrs
                 .insert("movable".into(), "false".into());
-            let layout = Layout::build(&ctx, &workspace, &definitions, palette, None, |_, _| Vec::new());
+            let layout = Layout::build(&ctx, &workspace, &definitions, palette, None, |_, _| {
+                Vec::new()
+            });
             bump_neighbours(&mut workspace, &layout, &definitions, "a");
             assert_eq!(workspace.blocks["b"].at, pos2(10.0, 50.0));
             assert!(workspace.blocks["a"].at.y < 0.0);
@@ -735,16 +852,24 @@ mod tests {
     }
 
     #[test]
-    fn terminal_tail_stack_does_not_insert_before_non_terminal_statement() {
+    fn terminal_tail_stack_preview_follows_the_top_block_connection() {
         let workspace = Workspace::parse(
             r#"<xml><block id="hat" type="event_whenflagclicked"><next>
             <block id="after" type="motion_movesteps"/></next></block></xml>"#,
         )
         .unwrap();
-        // A two-block stack whose tail is terminal (`control_forever` has no next notch).
+        // A two-block stack whose tail is terminal (`control_forever` has no next notch), but
+        // whose *top* block has a next connection. `shouldReplace_` looks at the top block
+        // (`core/insertion_marker_manager.js:412-439`), so this inserts (marker) and `connect_`
+        // bumps the displaced non-terminal block (`core/connection.js:176-199`).
         let floating = Workspace::parse(
             r#"<xml><block id="head" type="motion_movesteps"><next>
             <block id="cap" type="control_forever"/></next></block></xml>"#,
+        )
+        .unwrap();
+        let terminal = Workspace::parse(
+            r#"<xml><block id="stop" type="control_stop">
+            <field name="STOP_OPTION">this script</field></block></xml>"#,
         )
         .unwrap();
         let ctx = egui::Context::default();
@@ -753,10 +878,17 @@ mod tests {
         let palette = crate::Palette::new(&theme, false, false);
         let definitions = Definitions::default();
         ctx.run_ui(Default::default(), |_| {
-            let ws_layout =
-                Layout::build(&ctx, &workspace, &definitions, palette, None, |_, _| Vec::new());
+            let ws_layout = Layout::build(&ctx, &workspace, &definitions, palette, None, |_, _| {
+                Vec::new()
+            });
             let drag_layout =
-                Layout::build(&ctx, &floating, &definitions, palette, None, |_, _| Vec::new());
+                Layout::build(&ctx, &floating, &definitions, palette, None, |_, _| {
+                    Vec::new()
+                });
+            let terminal_layout =
+                Layout::build(&ctx, &terminal, &definitions, palette, None, |_, _| {
+                    Vec::new()
+                });
             let at = ws_layout.block("after").unwrap().at;
             let snap = find(
                 &ws_layout,
@@ -767,32 +899,8 @@ mod tests {
                 "head",
                 at,
                 None,
-            );
-            // Must NOT insert between `hat` and `after` since `floating`'s tail is terminal.
-            assert_ne!(
-                snap.as_ref().map(|s| &s.dock),
-                Some(&Dock::At(Socket::Next("hat".into()), true))
-            );
-            // When `after` is also terminal, replacing it IS allowed and uses replacement glow
-            // (no insertion marker preview).
-            let terminal_ws = Workspace::parse(
-                r#"<xml><block id="hat" type="event_whenflagclicked"><next>
-                <block id="after" type="control_forever"/></next></block></xml>"#,
             )
-            .unwrap();
-            let terminal_layout =
-                Layout::build(&ctx, &terminal_ws, &definitions, palette, None, |_, _| Vec::new());
-            let snap = find(
-                &terminal_layout,
-                &drag_layout,
-                &terminal_ws,
-                &floating,
-                &definitions,
-                "head",
-                at,
-                None,
-            )
-            .expect("terminal tail replaces connected terminal block");
+            .expect("non-terminal top block inserts into an occupied next connection");
             assert_eq!(snap.dock, Dock::At(Socket::Next("hat".into()), true));
             let drag = crate::Drag {
                 root: "head".into(),
@@ -810,8 +918,62 @@ mod tests {
             assert!(
                 preview(
                     &ctx,
+                    &workspace,
+                    &ws_layout,
+                    &drag,
+                    &snap,
+                    &definitions,
+                    palette,
+                    &rw_core::AppState::default(),
+                )
+                .is_some(),
+                "multi-block stack keeps an insertion marker even with a terminal tail"
+            );
+
+            // A terminal single block replacing an occupied terminal next connection is a
+            // replacement, so it shows the replacement glow and no insertion marker.
+            let terminal_ws = Workspace::parse(
+                r#"<xml><block id="hat" type="event_whenflagclicked"><next>
+                <block id="after" type="control_stop">
+                <field name="STOP_OPTION">this script</field></block></next></block></xml>"#,
+            )
+            .unwrap();
+            let terminal_ws_layout =
+                Layout::build(&ctx, &terminal_ws, &definitions, palette, None, |_, _| {
+                    Vec::new()
+                });
+            let snap = find(
+                &terminal_ws_layout,
+                &terminal_layout,
+                &terminal_ws,
+                &terminal,
+                &definitions,
+                "stop",
+                at,
+                None,
+            )
+            .expect("terminal block replaces a connected terminal block");
+            assert_eq!(snap.dock, Dock::At(Socket::Next("hat".into()), true));
+            let drag = crate::Drag {
+                root: "stop".into(),
+                layout: Layout::build(&ctx, &terminal, &definitions, palette, None, |_, _| {
+                    Vec::new()
+                }),
+                workspace: terminal.clone(),
+                before: None,
+                offset: Vec2::ZERO,
+                at,
+                origin_at: at,
+                hidden_script: None,
+                click_to_drop: false,
+                snap: None,
+                preview: None,
+            };
+            assert!(
+                preview(
+                    &ctx,
                     &terminal_ws,
-                    &terminal_layout,
+                    &terminal_ws_layout,
                     &drag,
                     &snap,
                     &definitions,
@@ -819,6 +981,22 @@ mod tests {
                     &rw_core::AppState::default(),
                 )
                 .is_none()
+            );
+
+            // The same terminal block must not displace a non-terminal block from mid-stack.
+            let snap = find(
+                &ws_layout,
+                &terminal_layout,
+                &workspace,
+                &terminal,
+                &definitions,
+                "stop",
+                at,
+                None,
+            );
+            assert_ne!(
+                snap.as_ref().map(|s| &s.dock),
+                Some(&Dock::At(Socket::Next("hat".into()), true))
             );
         })
         .drop_without_applying_deltas();
@@ -838,10 +1016,13 @@ mod tests {
         let palette = crate::Palette::new(&theme, false, false);
         let definitions = Definitions::default();
         ctx.run_ui(Default::default(), |_| {
-            let ws_layout =
-                Layout::build(&ctx, &workspace, &definitions, palette, None, |_, _| Vec::new());
+            let ws_layout = Layout::build(&ctx, &workspace, &definitions, palette, None, |_, _| {
+                Vec::new()
+            });
             let drag_layout =
-                Layout::build(&ctx, &floating, &definitions, palette, None, |_, _| Vec::new());
+                Layout::build(&ctx, &floating, &definitions, palette, None, |_, _| {
+                    Vec::new()
+                });
             // Drop C-block slightly above/overlapping the standalone block's top bar.
             let target_at = ws_layout.block("standalone").unwrap().at;
             let drop_at = target_at - vec2(12.0, 36.0);
@@ -864,7 +1045,15 @@ mod tests {
                 }
             );
             let mut next = workspace.clone();
-            drop(&mut next, floating.clone(), "loop", drop_at, Some(snap), &ws_layout, &definitions);
+            drop(
+                &mut next,
+                floating.clone(),
+                "loop",
+                drop_at,
+                Some(snap),
+                &ws_layout,
+                &definitions,
+            );
             assert_eq!(next.roots, ["loop"]);
             assert_eq!(
                 next.blocks["loop"].inputs["SUBSTACK"].active.as_deref(),

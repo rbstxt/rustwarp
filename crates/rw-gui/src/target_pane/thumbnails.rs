@@ -60,6 +60,7 @@ fn uri_still_referenced(uri: &str) -> bool {
 /// プロジェクト切替・コスチューム編集／削除で不要になったサムネイルの
 /// リクエスト状態と GPU テクスチャを解放する。毎フレーム先頭で呼ぶ。
 pub fn sync_cache(ctx: &egui::Context, state: &AppState) {
+    let _perf = crate::scroll_span("thumbnail-sync");
     let project_changed = PROJECT_GEN.with(|generation| {
         if generation.get() != state.thumbnail_project_gen {
             generation.set(state.thumbnail_project_gen);
@@ -136,11 +137,9 @@ pub fn sync_cache(ctx: &egui::Context, state: &AppState) {
 /// （カレントコスチュームの切替直後・再生中は最後に有効だったサムネイルを保持して灰色チラつきを防ぐ）。
 pub fn source(state: &AppState, target: &str, index: usize) -> Option<ImageSource<'static>> {
     let key = (target.to_owned(), index);
-    let is_current_costume = state
-        .targets
-        .iter()
-        .find(|t| t.id == target)
-        .is_some_and(|t| t.current_costume == index && !t.costumes.is_empty());
+    let owner = state.targets.iter().find(|t| t.id == target);
+    let is_current_costume =
+        owner.is_some_and(|t| t.current_costume == index && !t.costumes.is_empty());
 
     let Some(png) = state.costume_thumbnails.get(&key) else {
         if is_current_costume {
@@ -165,7 +164,9 @@ pub fn source(state: &AppState, target: &str, index: usize) -> Option<ImageSourc
             cached.generation = generation;
             return (cached.uri.clone(), cached.source.clone());
         }
-        let uri = format!("bytes://costume-thumb/{target}/{index}/{hash:x}.png");
+        let asset_id = owner.and_then(|t| t.costumes.get(index))
+            .map_or("", |costume| costume.asset_id.as_str());
+        let uri = format!("bytes://costume-thumb/{asset_id}/{hash:x}.png");
         let source = ImageSource::Bytes {
             uri: Cow::Owned(uri.clone()),
             bytes: Bytes::Shared(png.clone().into()),
@@ -294,4 +295,235 @@ pub fn request_visible(ctx: &egui::Context, state: &AppState, rt: &mut dyn Runti
     {
         request_at(now, state, rt, editing, editing.current_costume);
     }
+}
+
+/// Load at the same size and with the same filtering as the regular egui image.
+pub(crate) fn load(
+    ctx: &egui::Context,
+    source: ImageSource<'_>,
+    size: egui::Vec2,
+) -> egui::load::TextureLoadResult {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return deferred::load(ctx, source, size);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    egui::Image::new(source).load_for_size(ctx, size)
+}
+
+#[cfg(target_arch = "wasm32")]
+mod deferred {
+    use std::{
+        collections::{HashMap, VecDeque},
+        sync::{Arc, Mutex},
+    };
+
+    use egui::{
+        Context, Id, ImageSource, TextureHandle, TextureOptions, Vec2,
+        load::{ImagePoll, LoadError, SizeHint, SizedTexture, TextureLoadResult, TexturePoll},
+    };
+    use wasm_bindgen::{JsCast as _, closure::Closure};
+    use wasm_bindgen_futures::{JsFuture, spawn_local};
+
+    // Keep enough textures for a return scroll, with a separate memory bound for large images.
+    const MAX_TILES: usize = 512;
+    const MAX_BYTES: usize = 32 * 1024 * 1024;
+    const LOAD_BUDGET_MS: f64 = 4.0;
+
+    struct Job {
+        key: Id,
+        uri: String,
+        hint: SizeHint,
+    }
+
+    enum Tile {
+        Queued,
+        Failed(LoadError),
+        Ready(TextureHandle, Vec2),
+    }
+
+    #[derive(Default)]
+    struct Cache {
+        entries: HashMap<Id, Tile>,
+        jobs: VecDeque<Job>,
+        loaded: VecDeque<(Id, usize)>,
+        bytes: usize,
+        scheduled: bool,
+    }
+
+    type SharedCache = Arc<Mutex<Cache>>;
+
+    pub(super) fn load(ctx: &Context, source: ImageSource<'_>, size: Vec2) -> TextureLoadResult {
+        let (uri, bytes) = match source {
+            ImageSource::Texture(texture) => return Ok(TexturePoll::Ready { texture }),
+            ImageSource::Uri(uri) => (uri, None),
+            ImageSource::Bytes { uri, bytes } => (uri, Some(bytes)),
+        };
+        // Animated images keep egui's per-frame loader.
+        if ["gif", "webp"].iter().any(|ext| egui::load::has_extension(&uri, ext)) {
+            if let Some(bytes) = bytes {
+                ctx.include_bytes(uri.to_string(), bytes);
+            }
+            return egui::Image::new(ImageSource::Uri(uri)).load_for_size(ctx, size);
+        }
+        let hint = egui::widgets::ImageSize::default().hint(size, ctx.pixels_per_point());
+        let svg = egui::load::has_extension(&uri, "svg");
+        let key = Id::new((&uri, svg.then_some(hint)));
+        let cache = ctx.data_mut(|data| {
+            data.get_temp_mut_or_default::<SharedCache>(Id::new("rw-thumbnail-textures")).clone()
+        });
+        {
+            let mut cache = cache.lock().unwrap();
+            if let Some(tile) = cache.entries.get(&key) {
+                return match tile {
+                    Tile::Queued => Ok(TexturePoll::Pending { size: None }),
+                    Tile::Failed(error) => Err(error.clone()),
+                    Tile::Ready(handle, size) => Ok(TexturePoll::Ready {
+                        texture: SizedTexture::new(handle.id(), *size),
+                    }),
+                };
+            }
+            // Remote loaders repaint when the fetch finishes. Check for bytes before enqueuing
+            // so a stalled request never drives a retry/repaint loop.
+            if let Some(bytes) = bytes {
+                ctx.include_bytes(uri.to_string(), bytes);
+            } else {
+                match ctx.try_load_bytes(&uri)? {
+                    egui::load::BytesPoll::Pending { size } => {
+                        return Ok(TexturePoll::Pending { size });
+                    }
+                    egui::load::BytesPoll::Ready { .. } => {}
+                }
+            }
+            cache.entries.insert(key, Tile::Queued);
+            cache.jobs.push_back(Job { key, uri: uri.into_owned(), hint });
+            if cache.scheduled {
+                return Ok(TexturePoll::Pending { size: None });
+            }
+            cache.scheduled = true;
+        }
+        schedule(ctx.clone(), cache);
+        Ok(TexturePoll::Pending { size: None })
+    }
+
+    fn schedule(ctx: Context, cache: SharedCache) {
+        let Some(window) = web_sys::window() else { return };
+        // A browser task yields to input and presentation between batches.
+        let callback = Closure::once_into_js(move || drain(ctx, cache));
+        let _ = window.set_timeout_with_callback_and_timeout_and_arguments_0(
+            callback.unchecked_ref(),
+            0,
+        );
+    }
+
+    fn drain(ctx: Context, cache: SharedCache) {
+        let clock = web_sys::window().and_then(|window| window.performance());
+        let start = clock.as_ref().map_or(0.0, web_sys::Performance::now);
+        let mut repaint = false;
+        loop {
+            let job = cache.lock().unwrap().jobs.pop_front();
+            let Some(Job { key, uri, hint }) = job else {
+                cache.lock().unwrap().scheduled = false;
+                if repaint {
+                    ctx.request_repaint();
+                }
+                return;
+            };
+            let _perf = crate::scroll_span("thumbnail-decode-upload");
+            if uri.starts_with("bytes://costume-thumb/")
+                && let Ok(egui::load::BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(&uri)
+            {
+                let ctx = ctx.clone();
+                let cache = cache.clone();
+                spawn_local(async move {
+                    let image = decode_png(&bytes).await;
+                    let _perf = crate::scroll_span("thumbnail-decode-upload");
+                    let image = image.or_else(|| match ctx.try_load_image(&uri, hint) {
+                        Ok(ImagePoll::Ready { image }) => Some(image),
+                        _ => None,
+                    });
+                    let result = image.ok_or_else(|| LoadError::Loading("costume thumbnail decode failed".into()));
+                    store(&ctx, &cache, key, uri, result);
+                    ctx.request_repaint();
+                });
+            } else {
+                let image = match ctx.try_load_image(&uri, hint) {
+                    Ok(ImagePoll::Ready { image }) => Ok(image),
+                    Ok(ImagePoll::Pending { .. }) => {
+                        // The image loader will request a repaint on completion.
+                        cache.lock().unwrap().entries.remove(&key);
+                        continue;
+                    }
+                    Err(error) => Err(error),
+                };
+                store(&ctx, &cache, key, uri, image);
+                repaint = true;
+            }
+            if clock.as_ref().is_none_or(|clock| clock.now() - start >= LOAD_BUDGET_MS) {
+                break;
+            }
+        }
+        if repaint {
+            ctx.request_repaint();
+        }
+        schedule(ctx, cache);
+    }
+
+    fn store(
+        ctx: &Context,
+        cache: &SharedCache,
+        key: Id,
+        uri: String,
+        image: Result<Arc<egui::ColorImage>, LoadError>,
+    ) {
+        let (tile, bytes) = match image {
+            Ok(image) => {
+                let source_size = image.source_size;
+                let bytes = image.pixels.len() * size_of::<egui::Color32>();
+                let handle = ctx.load_texture(uri, image, TextureOptions::LINEAR);
+                (Tile::Ready(handle, source_size), bytes)
+            }
+            Err(error) => (Tile::Failed(error), 0),
+        };
+        let mut cache = cache.lock().unwrap();
+        cache.entries.insert(key, tile);
+        cache.loaded.push_back((key, bytes));
+        cache.bytes += bytes;
+        while cache.loaded.len() > MAX_TILES || cache.bytes > MAX_BYTES && cache.loaded.len() > 1 {
+            if let Some((old, bytes)) = cache.loaded.pop_front() {
+                cache.entries.remove(&old);
+                cache.bytes -= bytes;
+            }
+        }
+    }
+
+    async fn decode_png(bytes: &[u8]) -> Option<Arc<egui::ColorImage>> {
+        let window = web_sys::window()?;
+        let parts = js_sys::Array::of1(js_sys::Uint8Array::from(bytes).as_ref());
+        let blob = web_sys::Blob::new_with_u8_array_sequence(&parts).ok()?;
+        let bitmap: web_sys::ImageBitmap = JsFuture::from(window.create_image_bitmap_with_blob(&blob).ok()?)
+            .await.ok()?.dyn_into().ok()?;
+        let image = read_bitmap(&window, &bitmap);
+        bitmap.close();
+        image
+    }
+
+    fn read_bitmap(window: &web_sys::Window, bitmap: &web_sys::ImageBitmap) -> Option<Arc<egui::ColorImage>> {
+        let canvas: web_sys::HtmlCanvasElement =
+            window.document()?.create_element("canvas").ok()?.dyn_into().ok()?;
+        let width = bitmap.width();
+        let height = bitmap.height();
+        canvas.set_width(width);
+        canvas.set_height(height);
+        let options = web_sys::ContextAttributes2d::new();
+        options.set_will_read_frequently(true);
+        let context: web_sys::CanvasRenderingContext2d =
+            canvas.get_context_with_context_options("2d", &options).ok()??.dyn_into().ok()?;
+        context.draw_image_with_image_bitmap(bitmap, 0.0, 0.0).ok()?;
+        let data = context.get_image_data(0.0, 0.0, f64::from(width), f64::from(height)).ok()?.data();
+        Some(Arc::new(egui::ColorImage::from_rgba_unmultiplied(
+            [width as usize, height as usize], &data.0,
+        )))
+    }
+
 }

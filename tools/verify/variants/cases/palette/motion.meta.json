@@ -1,0 +1,11 @@
+{
+  "title": "Motion",
+  "target": "Sprite1",
+  "palette": "motion",
+  "ceilings": {
+    "en-light": 3.57,
+    "en-dark": 4.45,
+    "ja-light": 3.76,
+    "ja-dark": 4.88
+  }
+}

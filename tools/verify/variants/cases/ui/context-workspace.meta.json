@@ -1,0 +1,31 @@
+{
+  "title": "Workspace right-click context menu",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    420,
+    380,
+    362,
+    340
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "type": "click",
+      "x": 45,
+      "y": 72
+    },
+    {
+      "type": "rightclick",
+      "x": 600,
+      "y": 620
+    }
+  ],
+  "ceiling": 2.23
+}

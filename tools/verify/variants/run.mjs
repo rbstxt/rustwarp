@@ -49,6 +49,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { diffBounds } from '../region_diff.mjs';
+import { capturePalette, preparePalettePage } from './cases/palette/capture.mjs';
 
 const VARIANTS_DIR = dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = resolve(VARIANTS_DIR, '../..');
@@ -158,18 +159,25 @@ export function discoverCases({ group = '', filter = '' } = {}) {
         }
         for (const file of projectFiles) {
             const name = file.slice(0, -'.project.json'.length);
-            const id = `${groupName}/${name}`;
-            if (filter && !id.includes(filter) && !name.includes(filter)) continue;
-            cases.push({
-                id,
-                group: groupName,
-                name,
-                projectPath: join(dir, file),
-                metaPath: join(dir, `${name}.meta.json`),
-                title: null,
-                meta: null,
-                project: null,
-            });
+            const variants = groupName === 'palette'
+                ? ['en', 'ja'].flatMap(locale => ['light', 'dark'].map(theme => ({locale, theme})))
+                : [null];
+            for (const variant of variants) {
+                const caseName = variant ? `${name}-${variant.locale}-${variant.theme}` : name;
+                const id = `${groupName}/${caseName}`;
+                if (filter && !id.includes(filter)) continue;
+                cases.push({
+                    id,
+                    group: groupName,
+                    name: caseName,
+                    projectPath: join(dir, file),
+                    metaPath: join(dir, `${name}.meta.json`),
+                    title: null,
+                    meta: null,
+                    project: null,
+                    variant,
+                });
+            }
         }
     }
     if (cases.length === 0) {
@@ -196,6 +204,10 @@ export function validateCases(cases) {
         let meta;
         try {
             meta = JSON.parse(readFileSync(item.metaPath, 'utf8'));
+            if (item.variant) {
+                const key = `${item.variant.locale}-${item.variant.theme}`;
+                meta = {...meta, ...item.variant, ceiling: meta.ceilings?.[key] ?? meta.ceiling};
+            }
         } catch (err) {
             fail(`meta.json is not valid JSON (${err.message})`);
             continue;
@@ -226,6 +238,12 @@ export function validateCases(cases) {
         }
         if (meta.theme !== undefined && !['light', 'dark'].includes(meta.theme)) {
             fail(`meta.theme must be "light" or "dark", got ${JSON.stringify(meta.theme)}`);
+        }
+        if (item.variant && (typeof meta.palette !== 'string' || !meta.palette)) {
+            fail('meta.palette must name the flyout category id');
+        }
+        if (item.variant && (!Number.isFinite(meta.ceiling) || meta.ceiling >= 100)) {
+            fail('palette variants require a measured ceiling below 100%');
         }
         if (meta.ceiling !== undefined &&
             (typeof meta.ceiling !== 'number' || !Number.isFinite(meta.ceiling) || meta.ceiling < 0 || meta.ceiling > 100)) {
@@ -527,7 +545,7 @@ function themeStorage(theme) {
     };
 }
 
-async function createVariantContext(browser, { locale, theme, isRef }) {
+async function createVariantContext(browser, { locale, theme, isRef, palette }) {
     const context = await browser.newContext({
         viewport: VIEWPORT,
         deviceScaleFactor: DPR,
@@ -537,7 +555,7 @@ async function createVariantContext(browser, { locale, theme, isRef }) {
         reducedMotion: 'reduce',
         serviceWorkers: 'block',
     });
-    await context.addInitScript(({ css, localeCode, themeObj, addonsObj, refMode }) => {
+    await context.addInitScript(({ css, localeCode, themeObj, addonsObj, refMode, paletteProbe }) => {
         try {
             localStorage.clear();
             localStorage.setItem('tw:language', localeCode);
@@ -562,12 +580,14 @@ async function createVariantContext(browser, { locale, theme, isRef }) {
             observer.observe(document, { childList: true });
         }
         if (refMode) window.__rwRefMode = true;
+        if (paletteProbe) window.__rwPaletteProbe = {};
     }, {
         css: FREEZE_STYLE,
         localeCode: locale,
         themeObj: themeStorage(theme),
         addonsObj: DISABLED_ADDONS,
         refMode: isRef,
+        paletteProbe: palette && !isRef,
     });
     return context;
 }
@@ -861,7 +881,8 @@ export function renderMarkdown(report) {
         '| --- | ---: | --- | --- | ---: | ---: | ---: | --- |',
     ];
     for (const item of report.cases) {
-        const status = item.status === 'pass' ? 'within ceiling' : '**over ceiling**';
+        const status = item.comparedPx === 0 ? '**capture failed**'
+            : item.status === 'pass' ? 'within ceiling' : '**failed**';
         lines.push(
             `| \`${item.id}\` | ${item.zoom.toFixed(3)} | \`${item.locale}\` | ${item.theme} | ` +
             `${item.diffPx} | ${formatPct(item.diffPct)} | ${item.ceiling.toFixed(2)} | ${status} |`
@@ -916,8 +937,9 @@ async function runSuite(cli) {
     for (const item of cases) {
         const locale = item.meta.locale ?? 'en';
         const theme = item.meta.theme ?? 'light';
-        const key = `${locale}|${theme}`;
-        if (!groups.has(key)) groups.set(key, { key, locale, theme, items: [] });
+        const palette = Boolean(item.meta.palette);
+        const key = `${locale}|${theme}|${palette}`;
+        if (!groups.has(key)) groups.set(key, { locale, theme, palette, items: [] });
         groups.get(key).items.push(item);
     }
 
@@ -930,6 +952,7 @@ async function runSuite(cli) {
                         locale: group.locale,
                         theme: group.theme,
                         isRef: false,
+                        palette: group.palette,
                     });
                     const refContext = await createVariantContext(browser, {
                         locale: group.locale,
@@ -951,6 +974,12 @@ async function runSuite(cli) {
                         refUrl.searchParams.set('lang', group.locale);
                         await refPage.goto(refUrl.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
                         await waitForReferenceReady(refPage, 30000);
+                        if (group.palette) {
+                            await Promise.all([
+                                preparePalettePage(refPage, true),
+                                preparePalettePage(rwPage, false),
+                            ]);
+                        }
 
                         for (const item of group.items) {
                             const meta = item.meta;
@@ -972,30 +1001,43 @@ async function runSuite(cli) {
                                 await loadProjectIntoReference(refPage, [...sb3], meta.target, marker);
                                 await loadProjectIntoRustWarp(rwPage, [...sb3], meta.target);
 
-                                const firstBlock = await referenceFirstTopLevelBlock(refPage);
-                                const pivot = zoomPivot(firstBlock);
-                                let panTarget = zoomPan(pivot, zoom);
+                                if (!meta.palette) {
+                                    const firstBlock = await referenceFirstTopLevelBlock(refPage);
+                                    const pivot = zoomPivot(firstBlock);
+                                    let panTarget = zoomPan(pivot, zoom);
 
-                                if (meta.scrollToBlock) {
-                                    const box = await referenceBlockBox(refPage, meta.scrollToBlock);
-                                    panTarget = desiredCenterPan(box, zoom);
+                                    if (meta.scrollToBlock) {
+                                        const box = await referenceBlockBox(refPage, meta.scrollToBlock);
+                                        panTarget = desiredCenterPan(box, zoom);
+                                    }
+
+                                    await applyReferenceView(refPage, { zoom, pan: panTarget });
+                                    await applyRustWarpView(rwPage, { zoom, pivot, panTarget });
+                                    await applyActions(refPage, meta.actions ?? []);
+                                    await applyActions(rwPage, meta.actions ?? []);
                                 }
-
-                                await applyReferenceView(refPage, { zoom, pan: panTarget });
-                                await applyRustWarpView(rwPage, { zoom, pivot, panTarget });
-                                await applyActions(refPage, meta.actions ?? []);
-                                await applyActions(rwPage, meta.actions ?? []);
-
-                                const region = meta.region ?? [WORKSPACE_CSS.x, WORKSPACE_CSS.y, WORKSPACE_CSS.w, WORKSPACE_CSS.h];
-                                const [rx, ry, rw, rh] = region;
-                                const bounds = clampBounds([rx, ry, rx + rw, ry + rh], VIEWPORT.width, VIEWPORT.height);
 
                                 const shotDir = join(cli.out, 'shots', item.group, item.name);
                                 const refPath = cli.shots ? join(shotDir, 'ref.png') : null;
                                 const rwPath = cli.shots ? join(shotDir, 'rw.png') : null;
 
-                                const refPng = await helpers.capturePng(refPage, refPath);
-                                const rwPng = await helpers.capturePng(rwPage, rwPath);
+                                let paletteBlocks = null;
+                                let refPng, rwPng, region;
+                                if (meta.palette) {
+                                    const capture = await capturePalette(refPage, rwPage, meta.palette, helpers);
+                                    ({refPng, rwPng, paletteBlocks} = capture);
+                                    caseErrors.push(...capture.errors);
+                                    region = [0, 0, refPng.width, refPng.height];
+                                    if (cli.shots) {
+                                        await mkdir(shotDir, { recursive: true });
+                                        await writeFile(refPath, helpers.PNG.sync.write(refPng));
+                                        await writeFile(rwPath, helpers.PNG.sync.write(rwPng));
+                                    }
+                                } else {
+                                    region = meta.region ?? [WORKSPACE_CSS.x, WORKSPACE_CSS.y, WORKSPACE_CSS.w, WORKSPACE_CSS.h];
+                                    refPng = await helpers.capturePng(refPage, refPath);
+                                    rwPng = await helpers.capturePng(rwPage, rwPath);
+                                }
 
                                 if (refPng.width !== rwPng.width || refPng.height !== rwPng.height) {
                                     throw new Error(
@@ -1004,6 +1046,8 @@ async function runSuite(cli) {
                                     );
                                 }
 
+                                const [rx, ry, rw, rh] = region;
+                                const bounds = clampBounds([rx, ry, rx + rw, ry + rh], refPng.width, refPng.height);
                                 const stats = diffBounds(refPng, rwPng, bounds);
                                 const ceiling = meta.ceiling ?? PARITY_GOAL_PCT;
 
@@ -1066,6 +1110,7 @@ async function runSuite(cli) {
                                     pageErrors,
                                     consoleErrors,
                                     shots: cli.shots ? shots : null,
+                                    ...(paletteBlocks && {paletteBlocks}),
                                 };
                                 results.push(entry);
                                 console.log(
@@ -1114,7 +1159,7 @@ async function runSuite(cli) {
     const passed = results.filter(item => item.status === 'pass').length;
     const failed = results.length - passed;
     const suggestedCeilings = Object.fromEntries(
-        results.map(item => [item.id, item.suggestedCeiling === null ? 100 : item.suggestedCeiling])
+        results.map(item => [item.id, item.suggestedCeiling])
     );
 
     const report = {

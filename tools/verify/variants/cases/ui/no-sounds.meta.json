@@ -1,0 +1,31 @@
+{
+  "title": "Sound editor with no sounds",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    0,
+    92,
+    780,
+    628
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "type": "click",
+      "x": 45,
+      "y": 72
+    },
+    {
+      "type": "click",
+      "x": 235,
+      "y": 72
+    }
+  ],
+  "ceiling": 0.64
+}

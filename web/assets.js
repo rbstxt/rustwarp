@@ -100,7 +100,8 @@ async function thumbnailPngBytes(costume, customFonts) {
         const w = Math.max(1, Math.round(width * scale));
         const h = Math.max(1, Math.round(height * scale));
         const canvas = canvasFor(w, h);
-        const ctx = canvas.getContext('2d');
+        // This canvas is read back immediately by toBlob. Keep that work off the GPU queue.
+        const ctx = canvas.getContext('2d', {willReadFrequently: true});
         if (!ctx) throw new Error('2D canvas context unavailable');
         ctx.drawImage(source, 0, 0, w, h);
         const outBlob = await new Promise((resolve, reject) => {

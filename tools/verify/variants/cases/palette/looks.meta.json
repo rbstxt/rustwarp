@@ -1,0 +1,11 @@
+{
+  "title": "Looks",
+  "target": "Sprite1",
+  "palette": "looks",
+  "ceilings": {
+    "en-light": 3.47,
+    "en-dark": 5.16,
+    "ja-light": 3.55,
+    "ja-dark": 5.62
+  }
+}
