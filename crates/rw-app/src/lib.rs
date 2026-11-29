@@ -1815,8 +1815,11 @@ fn show_player(
                 )
             } else {
                 // プローブは画面座標（スクロール後）を記録する。Playwright は
-                // ステージ直下の要素の位置をこの矩形と比べる。
-                project_page::probe_stage_frame(frame);
+                // ステージ直下の要素の位置をこの矩形と比べる。エラー面がステージの
+                // 位置を占めているフレームはステージが無いので記録しない。
+                if stage_rect.is_some() {
+                    project_page::probe_stage_frame(frame);
+                }
                 homepage::sections(
                     ui,
                     state,

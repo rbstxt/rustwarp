@@ -732,9 +732,12 @@ try {
         );
         check(
             `HTTP ${status} hides the stage header instead of drawing it over the panel`,
-            // The probe's `projectInput` is only written by the page sections; the stage
-            // header would move `projectInput` onto the stage frame if it were drawn.
-            errProbe.probe === null || errProbe.probe.stageFrame === null,
+            // `containers/gui.jsx:79-91` replaces the GUI with the error surface, so the
+            // stage header (and its See inside button) is never painted, and the stage
+            // frame is not recorded while the panel occupies its slot.
+            errProbe.probe !== null &&
+                errProbe.probe.toggleButton === null &&
+                errProbe.probe.stageFrame === null,
             errProbe,
             'containers/gui.jsx:79-91 (the whole GUI is replaced by the error surface)',
         );
