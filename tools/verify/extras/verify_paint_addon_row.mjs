@@ -125,17 +125,25 @@ const center = rect => ({ x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 });
 // the reference build: at 1280x720 the tab bar sits at y = 72 with Costumes centred at x = 125
 // (`tools/verify/extras/verify_b11_extras.mjs:1940`).
 const RW_COSTUMES_TAB = { x: 125, y: 72 };
-// `crates/rw-addons/src/paint.rs:33-40` records the live measurements the addon row is built
-// from: each `.button-group` is 65.375 x 33.1875 (33.1875 first button + 32.1875 second,
-// scratch-paint components/paint-editor/paint-editor.css:51-106), the onion-skinning group starts
-// at x = 548.875 and paint-snap at x = 622.25, and the row's top is y = 636.5
-// (scratch-paint components/paint-editor/paint-editor.css:168-170).
+// `crates/rw-addons/src/paint.rs:33-36` and `:480-487` record the live measurements the addon row
+// is built from: each `.button-group` is 65.375 x 33.1875 (33.1875 first button + 32.1875 second,
+// scratch-paint components/paint-editor/paint-editor.css:51-106), and at 1280x720 the row is
+// `paint-snap` x = 475.5, `onion-skinning` x = 548.875, zoom InputGroup x = 614.25 (146.75 wide).
+// The wrapper is `flex-direction: row-reverse` (`addons/api.js:378-390`) with `order` 0 for the
+// zoom group, 1 for onion-skinning and 2 for paint-snap
+// (`addons/onion-skinning/userscript.js:790-794`, `addons/paint-snap/ui.js:299-303`), so the
+// visual left-to-right order is paint-snap, onion-skinning, zoom — 475.5 is *not*
+// 548.875 + 65.375 + 8 = 622.25, which is the zoom-out button
+// (`tools/pixeldiff/reference/costumes-vector-brush/layout.json`, `[622.25, 638.40625, 33.1875]`).
+// The row's `.canvas-controls` top is y = 637
+// (scratch-paint components/paint-editor/paint-editor.css:168-170); the origins below use the
+// 33.1875px group height, so their centre (653.1) is inside every button.
 const ADDON_GROUP_W = 65.375;
 const ADDON_GROUP_H = 33.1875;
 const ADDON_BUTTON_FIRST = 33.1875;
 const ADDON_GROUP_ORIGIN = {
+    'sa-paint-snap': { x: 475.5, y: 636.5 },
     'sa-onion': { x: 548.875, y: 636.5 },
-    'sa-paint-snap': { x: 622.25, y: 636.5 },
 };
 
 /** The settings half of an addon group (`ui.js:74-78` appends it after the toggle). */
