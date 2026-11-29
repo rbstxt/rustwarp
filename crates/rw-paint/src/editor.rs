@@ -3577,8 +3577,11 @@ mod tests {
             rotation_center_y: ROTATION_CENTER.y,
             ..Default::default()
         };
-        // Canvas client size in the 1280×720 TurboWarp audit fixture.
-        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(465.0, 393.0));
+        // Paper view size in the 1280×720 TurboWarp audit fixture: the 469px-wide, 399px-tall
+        // canvas-container (paint-editor.css:128-137) minus its 1px border and 1px paper-canvas inset
+        // (paper-canvas.css:2-5). The fitted zoom is 1.11839 (the reference's checkerboard tile is
+        // 8.9471px = 8 × 1.11839).
+        let canvas = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(465.0, 395.0));
         editor.sync(Some(("sprite", 0, &costume)), &mut runtime);
         editor.fit(canvas);
         assert!(editor.fit_next, "fit must wait for the asset");

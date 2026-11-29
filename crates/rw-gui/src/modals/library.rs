@@ -34,6 +34,10 @@ const FILTER_BAR_HEIGHT: f32 = 72.0;
 const FILTER_HEIGHT: f32 = 40.0;
 // scratch-gui components/tag-button/tag-button.css:9 (height: $library-filter-bar-height = 40px)
 const TAG_HEIGHT: f32 = 40.0;
+// scratch-gui components/tag-button/tag-button.css:5 (padding: .625rem 1rem -> 16px horizontal)
+const TAG_PAD_X: f32 = 16.0;
+// scratch-gui components/library/library.css:30 (.filter-bar font-size: .875rem = 14px)
+const TAG_FONT_SIZE: f32 = 14.0;
 // scratch-gui components/library/library.css:34 (.filter-bar-item margin-right: .75rem = 12px)
 const TAG_GAP_X: f32 = 12.0;
 // scratch-gui css/units.css:4 ($space: 0.5rem = 8px, multi-row wrap vertical gap)
@@ -360,47 +364,23 @@ fn extension_cards(ctx: &egui::Context, status: Option<GalleryStatus>, version: 
     items
 }
 
-/// `icon--filter.svg` の形（円 + 斜めの持ち手）を任意の色で描く。
+/// `components/filter/filter.css:18-24` (`height/width: 1rem` = 16px) の箱に
+/// `components/filter/icon--filter.svg` をそのまま描く。
 ///
-/// `.filter-icon { height: 1rem; width: 1rem }` (scratch-gui components/filter/filter.css:17-21)
-/// gives a 16px box, and the asset itself is `width="14.5" height="14.6"`
-/// (`components/filter/icon--filter.svg:1`). `TWRenderRecoloredImage` blits the SVG at its natural
-/// size inside that box instead of stretching it, so the ink is 15px wide, not the 17px that a
-/// `rect.width() / 14.5` scale produced.
+/// 手描きで近似すると svg の輪郭（外径 5.4・内径 3.3 のリングと `2.1` 幅の持ち手）から
+/// 0.5px 以上ずれるので、`lib/tw-recolor` と同じく `#855CD6` をアクセント色へ置換した実 svg を使う。
 fn draw_filter_icon(ui: &Ui, rect: Rect, color: Color32, rtl: bool) {
-    // `1rem` box, `14.5 × 14.6` viewBox: one viewBox unit is one CSS px.
-    // scratch-gui components/filter/filter.css:19, components/filter/icon--filter.svg:1
-    let scale = rect.width() / 16.0;
-    let cx = if rtl {
-        rect.right() - 5.5 * scale
+    let source = crate::target_pane::widgets::recolored_svg_from(
+        include_bytes!("../../../../assets/gui/components/filter/icon--filter.svg"),
+        "icon--filter",
+        "#855CD6",
+        color,
+    );
+    if rtl {
+        crate::stage_header::icons::paint_image_flipped(ui, egui::Image::new(source), rect, color);
     } else {
-        rect.left() + 5.5 * scale
-    };
-    let cy = rect.top() + 5.5 * scale;
-    let radius = 5.0 * scale;
-    let stroke = Stroke::new(2.0 * scale, color);
-    let segments = 20;
-    let mut points = Vec::with_capacity(segments + 1);
-    for i in 0..=segments {
-        let angle = std::f32::consts::TAU * i as f32 / segments as f32;
-        points.push(pos2(cx + radius * angle.cos(), cy + radius * angle.sin()));
+        egui::Image::new(source).paint_at(ui, rect);
     }
-    ui.painter().add(egui::Shape::line(points, stroke));
-    // Handle ends at the SVG's own `14.5 × 14.6` viewBox corner, not at the 16px
-    // `.filter-icon` box (components/filter/icon--filter.svg:1, filter.css:19). Using
-    // `rect.right()`/`rect.bottom()` overshot by 1.5px on both axes.
-    let handle = if rtl {
-        [
-            pos2(rect.right() - 9.2 * scale, rect.top() + 9.2 * scale),
-            pos2(rect.right() - 14.5 * scale, rect.top() + 14.6 * scale),
-        ]
-    } else {
-        [
-            pos2(rect.left() + 9.2 * scale, rect.top() + 9.2 * scale),
-            pos2(rect.left() + 14.5 * scale, rect.top() + 14.6 * scale),
-        ]
-    };
-    ui.painter().line_segment(handle, stroke);
 }
 
 fn title_for(kind: LibraryKind) -> String {
@@ -551,15 +531,23 @@ fn filter_bar(
         .min((body.width() - 32.0).max(80.0));
 
     // タグボタン（`library.css` `.filter-bar { font-size: .875rem; }` = 14px、`tag-button.css` `color: white`）
+    //
+    // `components/library/library.jsx:264-299` lays the bar out as a flex row of
+    // `.filter-bar-item` children with `margin-right: .75rem` (12px, `library.css:33-35`):
+    // the filter pill, then `<Divider>` (a 1px dashed `border-right`, `divider.css:3`), then the
+    // `.tag-wrapper`. So the divider box starts 12px after the pill and the tags 12px after the
+    // divider's single-pixel box.
+    // scratch-gui components/divider/divider.css:3 (border-right: 1px dashed)
+    const DIVIDER_WIDTH: f32 = 1.0;
     let divider_x = if rtl {
-        body.right() - 16.0 - width - 12.0
+        body.right() - 16.0 - width - TAG_GAP_X - DIVIDER_WIDTH
     } else {
-        body.left() + 16.0 + width + 12.0
+        body.left() + 16.0 + width + TAG_GAP_X
     };
     let tag_start_x = if rtl {
-        divider_x - 12.0
+        divider_x - TAG_GAP_X
     } else {
-        divider_x + 12.0
+        divider_x + DIVIDER_WIDTH + TAG_GAP_X
     };
     let tag_area_width = if rtl {
         (tag_start_x - (body.left() + 16.0)).max(0.0)
@@ -567,7 +555,11 @@ fn filter_bar(
         ((body.right() - 16.0) - tag_start_x).max(0.0)
     };
 
-    let font = TextStyle::gui(14.0);
+    // `components/tag-button/tag-button.jsx:18-24` renders a `Button`
+    // (`components/button/button.css:6` `font-weight: bold`) whose label comes from
+    // `library.css:30` (`font-size: .875rem` = 14px). The bold weight is what makes the
+    // reference's pills 1-4px wider than a regular run of the same text.
+    let font = TextStyle::gui(TAG_FONT_SIZE).bold();
     let measured_tags: Vec<(&'static data::Tag, Arc<text::TextLayout>, f32)> =
         std::iter::once(&data::ALL_TAG)
             .chain(tags.iter())
@@ -578,15 +570,16 @@ fn filter_bar(
                     rw_i18n::t(tag.id, tag.default)
                 };
                 let natural = text::cached_gui_layout(ui.ctx(), &label, font, Overflow::Visible);
-                let natural_w = natural.size.x + 32.0;
+                // `tag-button.css:5` (`padding: .625rem 1rem` = 16px each side)
+                let natural_w = natural.size.x + TAG_PAD_X * 2.0;
                 if tag_area_width >= 48.0 && natural_w > tag_area_width {
                     let elided = text::cached_gui_layout(
                         ui.ctx(),
                         &label,
                         font,
-                        Overflow::Ellipsis((tag_area_width - 32.0).max(16.0)),
+                        Overflow::Ellipsis((tag_area_width - TAG_PAD_X * 2.0).max(16.0)),
                     );
-                    let w = (elided.size.x + 32.0).min(tag_area_width);
+                    let w = (elided.size.x + TAG_PAD_X * 2.0).min(tag_area_width);
                     (tag, elided, w)
                 } else {
                     (tag, natural, natural_w)
@@ -632,6 +625,9 @@ fn filter_bar(
     };
     draw_filter_icon(ui, icon_rect, pal.looks_secondary, rtl);
 
+    // `components/filter/filter.css:104-123`: the input is `0.75rem` (12px) with
+    // `.filter-input::placeholder { font-size: 0.875rem }` (14px) and `padding-left: 3rem`
+    // (48px) in LTR / `padding-right: 3rem` in RTL (the icon side stays at 2rem = 32px).
     let input_rect = if rtl {
         Rect::from_min_max(
             pos2(filter_rect.left() + 32.0, filter_rect.top()),
@@ -652,11 +648,14 @@ fn filter_bar(
         )
         .id(egui::Id::unique("library-search"))
         .right_aligned(rtl)
-        // `.filter-input { font-size: 0.75rem }` (scratch-gui components/filter/filter.css:84-92)
-        // but `.filter-input::placeholder { opacity: .5; font-size: 0.875rem }`
-        // (filter.css:94-97): the placeholder is the larger, fainter run, not the field style.
-        .hint_style(TextStyle::gui(14.0), 0.5)
-        .hint_text(rw_i18n::t("gui.library.filterPlaceholder", "Search")),
+        // `filter.css:125-134` (.filter-input::placeholder font-size: 0.875rem = 14px,
+        // `opacity: .5`, `padding: 0 0 0 0.25rem` = 4px inset in LTR / `0 0.25rem 0 0` in RTL)
+        .hint_text_styled(
+            rw_i18n::t("gui.library.filterPlaceholder", "Search"),
+            TextStyle::gui(14.0),
+        )
+        .hint_inset(4.0)
+        .hint_alpha(0.5),
     );
     if response.changed() {
         filter_changed = true;
@@ -670,14 +669,16 @@ fn filter_bar(
     }
 
     if !lib.filter_query.is_empty() {
+        // `components/filter/filter.css:44-70`: `.x-icon-wrapper` is a `1.25rem` (20px) box at
+        // `margin: 0.625rem` (10px) from the pill's right edge (LTR) / left edge (RTL).
         let x_rect = if rtl {
-            Rect::from_center_size(
-                pos2(filter_rect.left() + 20.0, filter_rect.center().y),
+            Rect::from_min_size(
+                pos2(filter_rect.left() + 10.0, filter_rect.top() + 10.0),
                 vec2(20.0, 20.0),
             )
         } else {
-            Rect::from_center_size(
-                pos2(filter_rect.right() - 20.0, filter_rect.center().y),
+            Rect::from_min_size(
+                pos2(filter_rect.right() - 10.0 - 20.0, filter_rect.top() + 10.0),
                 vec2(20.0, 20.0),
             )
         };
@@ -688,13 +689,16 @@ fn filter_bar(
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
-        let c = x_rect.center();
-        let r = 3.5;
-        let stroke = Stroke::new(2.0, pal.looks_secondary);
-        ui.painter()
-            .line_segment([c + vec2(-r, -r), c + vec2(r, r)], stroke);
-        ui.painter()
-            .line_segment([c + vec2(r, -r), c + vec2(-r, r)], stroke);
+        // `.x-icon` is the 9x8 `icon--x.svg` with `margin: 0.25rem` = 4px inside the wrapper
+        // (`filter.css:89-95`, `components/filter/icon--x.svg:1`), recolored like the filter icon.
+        let icon_rect = x_rect.shrink(4.0);
+        egui::Image::new(crate::target_pane::widgets::recolored_svg_from(
+            include_bytes!("../../../../assets/gui/components/filter/icon--x.svg"),
+            "icon--x",
+            "#855CD6",
+            pal.looks_secondary,
+        ))
+        .paint_at(ui, icon_rect);
         if resp.clicked() {
             filter_changed = true;
             lib.filter_query.clear();
@@ -706,15 +710,24 @@ fn filter_bar(
         }
     }
 
-    // 区切り線（`transform: scaleY(1.39)` で 55.6px）
-    let divider_height = FILTER_HEIGHT * 1.39;
-    let mut dy = bar.center().y - divider_height / 2.0;
-    while dy < bar.center().y + divider_height / 2.0 {
+    // 区切り線: `divider.css:3` (`border-right: 1px dashed`) を
+    // `library.css:51-54` (`.divider { transform: scaleY(1.39); height: $library-filter-bar-height }`)
+    // で 1.39 倍に伸ばしたもの。Blink は 1px の dashed 境界線を 3px のダッシュ + 1.5px の隙間で
+    // 描くので、拡大後はダッシュ 4.17px・周期 6.26px・全体 55.6px になる（ピクセル比較の
+    // 参照画像で dash 4.17 / period 6.26 を確認）。
+    const DIVIDER_SCALE: f32 = 1.39;
+    const DIVIDER_DASH: f32 = 3.0 * DIVIDER_SCALE;
+    const DIVIDER_PERIOD: f32 = 4.5 * DIVIDER_SCALE;
+    let divider_height = FILTER_HEIGHT * DIVIDER_SCALE;
+    let divider_top = bar.center().y - divider_height / 2.0;
+    let mut dy = divider_top;
+    while dy < divider_top + divider_height {
+        let dash_end = (dy + DIVIDER_DASH).min(divider_top + divider_height);
         ui.painter().line_segment(
-            [pos2(divider_x, dy), pos2(divider_x, dy + 3.0)],
+            [pos2(divider_x, dy), pos2(divider_x, dash_end)],
             Stroke::new(1.0, pal.ui_black_transparent),
         );
-        dy += 6.0;
+        dy += DIVIDER_PERIOD;
     }
 
     let tags_top = bar.top() + 16.0;
@@ -742,31 +755,26 @@ fn filter_bar(
             pal.looks_secondary
         };
         ui.painter().rect_filled(button, TAG_HEIGHT / 2.0, fill);
-        // `.tag-button { background: $looks-secondary; color: white; border-radius: 1.375rem }`
-        // (scratch-gui components/tag-button/tag-button.css:5-9) is one opaque CSS pill, so the
-        // reference rasterizes the label with LCD coverage (`|G-B|` reaches 56 inside `.active`'s
-        // orange pill too) while the grayscale painter leaves `G == B`. Paint through the pill's own
-        // opaque fill, exactly like the menu bar labels.
-        let label_pos = button.center() - galley.size / 2.0;
-        let label_rect = Rect::from_min_size(label_pos, galley.size);
+        // `tag-button.css:4-10` paints white text on an opaque `$looks-secondary`/`$data-primary`
+        // pill, so Blink rasterizes the label with LCD (subpixel) coverage.
+        let text_pos = button.center() - galley.size / 2.0;
         #[cfg(target_arch = "wasm32")]
-        let painted = text::paint_opaque(
+        if text::paint_opaque(
             ui.ctx(),
             ui.painter(),
-            label_rect,
+            Rect::from_min_size(text_pos, galley.size),
             &galley,
             Color32::WHITE,
             fill,
         )
-        .is_some();
-        #[cfg(not(target_arch = "wasm32"))]
-        let painted = {
-            let _ = fill;
-            false
-        };
-        if !painted {
-            galley.paint(ui.painter(), label_pos, Color32::WHITE);
+        .is_some()
+        {
+            // 描画済み
+        } else {
+            galley.paint(ui.painter(), text_pos, Color32::WHITE);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        galley.paint(ui.painter(), text_pos, Color32::WHITE);
         if resp.clicked() {
             filter_changed = true;
             lib.selected_tag = tag.tag.to_string();
@@ -944,13 +952,41 @@ fn grid(
                     note_style,
                     Overflow::Wrap((width - 32.0).max(40.0)),
                 );
+                let note_bounds = Rect::from_min_max(
+                    pos2(origin.x + 16.0, note_top + 8.0),
+                    pos2(origin.x + width - 16.0, note_top + 44.0),
+                );
+                // `tw-removed-trademarks/removed-trademarks.css:1-3` only sets `opacity: .75`;
+                // the text is HTML on the opaque `$ui-secondary` grid (`library.css:9`), so Blink
+                // still uses LCD (subpixel) coverage, composited at 75% by the layer.
+                #[cfg(target_arch = "wasm32")]
+                if !rtl
+                    && text::paint_opaque(
+                        ui.ctx(),
+                        ui.painter(),
+                        Rect::from_min_size(note_bounds.min, note_layout.size),
+                        &note_layout,
+                        muted_text_color(pal),
+                        pal.ui_secondary,
+                    )
+                    .is_some()
+                {
+                    // 描画済み
+                } else {
+                    paint_layout_aligned(
+                        ui.painter(),
+                        &note_layout,
+                        note_bounds,
+                        note_style,
+                        muted_text_color(pal),
+                        rtl,
+                    );
+                }
+                #[cfg(not(target_arch = "wasm32"))]
                 paint_layout_aligned(
                     ui.painter(),
                     &note_layout,
-                    Rect::from_min_max(
-                        pos2(origin.x + 16.0, note_top + 8.0),
-                        pos2(origin.x + width - 16.0, note_top + 44.0),
-                    ),
+                    note_bounds,
                     note_style,
                     muted_text_color(pal),
                     rtl,
