@@ -8,10 +8,13 @@ const workerLoader = path.join(__dirname, 'worker-source-loader.cjs');
 
 const STATIC_ASSETS = [
     ['favicon.ico', path.join(__dirname, 'favicon.ico')],
+    ['manifest.webmanifest', path.join(__dirname, 'manifest.webmanifest')],
+    ['images/192.png', path.join(__dirname, 'images', '192.png')],
+    ['images/512.png', path.join(__dirname, 'images', '512.png')],
+    ['images/apple-touch-icon.png', path.join(__dirname, 'images', 'apple-touch-icon.png')],
     ['_headers', path.join(__dirname, '_headers')],
     ['_redirects', path.join(__dirname, '_redirects')],
     ['sw.js', path.join(__dirname, 'sw.js')],
-    ['og-card.png', path.join(__dirname, 'og-card.png')],
 ];
 
 const I18N_DATA_DIR = path.resolve(__dirname, '..', 'crates', 'rw-i18n', 'data');
