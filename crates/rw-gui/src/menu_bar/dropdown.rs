@@ -469,11 +469,18 @@ pub(crate) fn show(
                 } else {
                     120
                 };
-                painter.rect_filled(
-                    thumb,
-                    CornerRadius::same((thumb_w * 0.5) as u8),
-                    Color32::from_white_alpha(thumb_alpha),
-                );
+                // Chromium のオーバーレイスクロールバーは、ポインタがスクロール領域に
+                // 載っているかドラッグ中のときだけ描かれる。menu.css:73 の
+                // `scrollbar-color` は Firefox 用で、リファレンスのスクロールバー列は
+                // ul の背景色のまま（`tools/pixeldiff/reference/menu-settings-language/
+                // reference.png` の x 366..379, y 130 は rgb(255,76,76)）。
+                if pointer_inside || sb_resp.dragged() {
+                    painter.rect_filled(
+                        thumb,
+                        CornerRadius::same((thumb_w * 0.5) as u8),
+                        Color32::from_white_alpha(thumb_alpha),
+                    );
+                }
             }
 
             if response.clicked()
@@ -488,7 +495,6 @@ pub(crate) fn show(
             }
             let clicked_sub = clicked_item.and_then(|i| entries[i].submenu.as_ref().map(|_| i));
 
-            let _ = pointer_inside;
             MenuInteraction {
                 clicked_item,
                 clicked_sub,
