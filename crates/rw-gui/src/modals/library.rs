@@ -649,12 +649,13 @@ fn filter_bar(
         .id(egui::Id::unique("library-search"))
         .right_aligned(rtl)
         // `filter.css:125-134` (.filter-input::placeholder font-size: 0.875rem = 14px,
-        // `padding: 0 0 0 0.25rem` = 4px inset in LTR / `0 0.25rem 0 0` in RTL)
+        // `opacity: .5`, `padding: 0 0 0 0.25rem` = 4px inset in LTR / `0 0.25rem 0 0` in RTL)
         .hint_text_styled(
             rw_i18n::t("gui.library.filterPlaceholder", "Search"),
             TextStyle::gui(14.0),
         )
-        .hint_inset(4.0),
+        .hint_inset(4.0)
+        .hint_alpha(0.5),
     );
     if response.changed() {
         filter_changed = true;
@@ -795,7 +796,6 @@ fn filter_bar(
 // ---------------------------------------------------------------------------
 
 #[allow(clippy::too_many_arguments)]
-#[allow(clippy::too_many_arguments)]
 fn grid(
     ui: &mut Ui,
     body: Rect,
@@ -816,6 +816,11 @@ fn grid(
     let placed = cached_grid(ui, items, items_version, kind, lib, width);
     drop(layout_perf);
 
+    // `.library-scroll-grid { overflow-y: auto }` (scratch-gui components/library/library.css:13)
+    // is a plain CSS scroller: a cut-off row stops at the padding edge with full opacity.
+    // egui 0.37 `ScrollArea` adds a bottom fade over the last 20px at `strength: 0.5`
+    // (`egui-0.37.0/src/style.rs` `ScrollFadeStyle::default`), which tinted the partly visible
+    // third row of featured cards with `$ui-secondary` and is pure extra ink here.
     let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
     if lib.scroll_to_top {
         scroll = scroll.vertical_scroll_offset(0.0);
@@ -1010,6 +1015,47 @@ fn paint_layout_aligned(
         text::paint_baseline(painter, pos2(x, y + line.baseline), &line.text, style, color);
         y += line.height;
     }
+}
+
+/// Paint a card run on the card's opaque `$ui-white` fill with the browser's LCD rasterizer.
+///
+/// Every library card is `.library-item { background: $ui-white }`
+/// (scratch-gui components/library-item/library-item.css:15), so the reference browsers rasterize
+/// `.library-item-name` / `.featured-description` with LCD (subpixel) coverage: the reference crop
+/// carries RGB channel spread up to ~96 on glyph edges, while the grayscale painter leaves
+/// `G == B` on every text pixel. Rows that upstream wraps in `opacity: .75`
+/// (`.extension-links`, `.featured-extension-metadata`, library-item.css:154-160,186-192) are
+/// composited into their own layer and stay grayscale, so they keep using
+/// [`paint_layout_aligned`].
+///
+/// Falls back to the grayscale painter on native builds, in RTL (the per-line baseline path) and
+/// whenever a tile cannot be built.
+fn paint_card_text(
+    painter: &egui::Painter,
+    layout: &text::TextLayout,
+    bounds: Rect,
+    style: TextStyle,
+    color: Color32,
+    background: Color32,
+    rtl: bool,
+) {
+    #[cfg(target_arch = "wasm32")]
+    if !rtl
+        && text::paint_opaque(
+            painter.ctx(),
+            painter,
+            Rect::from_min_size(bounds.min, layout.size),
+            layout,
+            color,
+            background,
+        )
+        .is_some()
+    {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = background;
+    paint_layout_aligned(painter, layout, bounds, style, color, rtl);
 }
 
 struct CachedGrid {
@@ -1669,21 +1715,31 @@ fn featured_item(
         inner.left() + 20.0
     };
     let name_rect = Rect::from_min_size(pos2(text_x, y + 10.0), vec2(FEATURED_TEXT_WIDTH, 19.0));
-    text::paint_aligned(
-        ui.painter(),
-        if rtl {
-            name_rect.right_center()
-        } else {
-            name_rect.left_center()
-        },
-        if rtl {
-            Align2::RIGHT_CENTER
-        } else {
-            Align2::LEFT_CENTER
-        },
+    let name_layout = text::cached_gui_layout(
+        ui.ctx(),
         &item.name,
         TextStyle::gui(16.0).bold(),
+        Overflow::Visible,
+    );
+    let name_pos = if rtl {
+        pos2(
+            name_rect.right() - name_layout.size.x,
+            (name_rect.center().y - name_layout.size.y / 2.0).round(),
+        )
+    } else {
+        pos2(
+            name_rect.left(),
+            (name_rect.center().y - name_layout.size.y / 2.0).round(),
+        )
+    };
+    paint_card_text(
+        ui.painter(),
+        &name_layout,
+        Rect::from_min_size(name_pos, name_layout.size),
+        TextStyle::gui(16.0).bold(),
         pal.text_primary,
+        pal.ui_white,
+        rtl,
     );
     let description = text::cached_gui_layout(
         ui.ctx(),
@@ -1692,7 +1748,7 @@ fn featured_item(
         Overflow::Wrap(FEATURED_TEXT_WIDTH),
     );
     let description_top = name_rect.bottom() + 5.0;
-    paint_layout_aligned(
+    paint_card_text(
         ui.painter(),
         &description,
         Rect::from_min_max(
@@ -1701,6 +1757,7 @@ fn featured_item(
         ),
         FEATURED_DESCRIPTION_STYLE,
         pal.text_primary,
+        pal.ui_white,
         rtl,
     );
     let mut bottom = description_top + description.size.y + 4.0 + 10.0;
