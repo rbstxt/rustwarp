@@ -114,6 +114,8 @@ class BinWriter {
     }
 }
 
+import {PROJECT_LIMITS, ProjectRejected, traverseBlockGraph} from './project-guard.js';
+
 function encodeMutation(w, intern, mutation) {
     w.u32(intern(mutation.tagName || 'mutation'));
     const attrs = [];
@@ -146,6 +148,13 @@ function encodeMutation(w, intern, mutation) {
 /**
  * Directly encode `vm.editingTarget` workspace (variables, comments, scripts, blocks)
  * into a compact deduplicated binary payload matching `Workspace::parse(xml)`.
+ *
+ * The block walk is the iterative single-owner traversal in `project-guard.js`, not a recursive
+ * `toXML`-style expansion: a shared-suffix DAG such as project #700594743 is rejected before any
+ * block is copied twice, and a 1,411-block linear `next` chain still encodes in one pass.
+ * Returns `null` when the workspace cannot be encoded (no editing target).
+ *
+ * @throws {ProjectRejected} for a cyclic or shared block graph, or a graph above the ceilings.
  */
 export function encodeWorkspaceBinary(vm) {
     const target = vm.editingTarget;
@@ -166,7 +175,6 @@ export function encodeWorkspaceBinary(vm) {
     };
 
     const blocksMap = target.blocks._blocks;
-    const scripts = target.blocks._scripts;
     const targetComments = target.comments || {};
 
     // Collect variables (stage globals + target locals).
@@ -186,13 +194,8 @@ export function encodeWorkspaceBinary(vm) {
         }
     }
 
-    // Traverse reachable blocks from _scripts matching blocks.toXML() traversal order.
-    const roots = [];
-    const orderedBlocks = [];
-    const emittedBlockIds = new Set();
-    const comments = [];
-
     // Standalone workspace comments (blockId === null).
+    const comments = [];
     for (const k in targetComments) {
         if (!Object.prototype.hasOwnProperty.call(targetComments, k)) continue;
         const c = targetComments[k];
@@ -201,24 +204,43 @@ export function encodeWorkspaceBinary(vm) {
         }
     }
 
-    const activeStack = new Set();
-    const visit = (origId, isRoot) => {
-        if (activeStack.has(origId)) return null;
-        const block = blocksMap[origId];
-        if (!block) return null;
-        activeStack.add(origId);
-        let id = block.id;
-        while (emittedBlockIds.has(id)) id += '@';
-        emittedBlockIds.add(id);
-
-        if (block.comment && Object.prototype.hasOwnProperty.call(targetComments, block.comment)) {
-            comments.push({comment: targetComments[block.comment], blockId: id});
+    // Iterative single-owner walk over the target's blocks. Block ids are unique by construction,
+    // so the encoder never needs the `id + '@'` disambiguation loop that made the old recursive
+    // walk quadratic on a shared suffix.
+    //
+    // Roots come from `_scripts` in workspace order like `blocks.toXML()`
+    // (`scratch-vm/src/engine/blocks.js:1171`), plus any `topLevel` record the script list has not
+    // caught up with yet, so no reachable block is dropped.
+    const roots = [];
+    const seenRoots = new Set();
+    const scripts = target.blocks._scripts;
+    if (Array.isArray(scripts)) {
+        for (const id of scripts) {
+            if (typeof id === 'string' && blocksMap[id] && seenRoots.add(id)) roots.push(id);
         }
+    }
+    for (const k in blocksMap) {
+        if (!Object.prototype.hasOwnProperty.call(blocksMap, k)) continue;
+        if (blocksMap[k]?.topLevel && seenRoots.add(k)) roots.push(k);
+    }
+    const walk = traverseBlockGraph(blocksMap, roots, {
+        maxBlocks: PROJECT_LIMITS.maxTargetBlocks,
+        maxDepth: PROJECT_LIMITS.maxInputDepth,
+    });
 
+    const orderedBlocks = new Array(walk.order.length);
+    const assigned = new Map();
+    for (let i = 0; i < walk.order.length; i++) {
+        const origId = walk.order[i];
+        const block = blocksMap[origId];
+        assigned.set(origId, origId);
+        if (block.comment && Object.prototype.hasOwnProperty.call(targetComments, block.comment)) {
+            comments.push({comment: targetComments[block.comment], blockId: origId});
+        }
         const bx = Number(block.x);
         const by = Number(block.y);
-        const entry = {
-            id,
+        orderedBlocks[i] = {
+            id: origId,
             opcode: block.opcode || '',
             x: block.topLevel && Number.isFinite(bx) ? bx : 0,
             y: block.topLevel && Number.isFinite(by) ? by : 0,
@@ -228,9 +250,12 @@ export function encodeWorkspaceBinary(vm) {
             next: null,
             mutation: block.mutation || null,
         };
-        orderedBlocks.push(entry);
-        if (isRoot) roots.push(id);
+    }
 
+    for (let i = 0; i < walk.order.length; i++) {
+        const origId = walk.order[i];
+        const block = blocksMap[origId];
+        const entry = orderedBlocks[i];
         if (block.inputs) {
             for (const key in block.inputs) {
                 if (!Object.prototype.hasOwnProperty.call(block.inputs, key)) continue;
@@ -238,34 +263,24 @@ export function encodeWorkspaceBinary(vm) {
                 if (!inp || (!inp.block && !inp.shadow)) continue;
                 let activeId = null;
                 let shadowId = null;
-                if (inp.block && blocksMap[inp.block]) {
-                    const childBlock = blocksMap[inp.block];
-                    const childAssigned = visit(inp.block, false);
-                    if (childAssigned != null) {
-                        if (childBlock.shadow) shadowId = childAssigned;
-                        else activeId = childAssigned;
-                    }
+                if (inp.block && assigned.has(inp.block)) {
+                    const child = blocksMap[inp.block];
+                    const childAssigned = assigned.get(inp.block);
+                    if (child.shadow) shadowId = childAssigned;
+                    else activeId = childAssigned;
                 }
-                if (inp.shadow && inp.shadow !== inp.block && blocksMap[inp.shadow]) {
+                if (inp.shadow && inp.shadow !== inp.block && assigned.has(inp.shadow)) {
                     const shBlock = blocksMap[inp.shadow];
-                    const shAssigned = visit(inp.shadow, false);
-                    if (shAssigned != null) {
-                        if (shBlock.shadow) shadowId = shAssigned;
-                        else if (!activeId) activeId = shAssigned;
-                    }
+                    const shAssigned = assigned.get(inp.shadow);
+                    if (shBlock.shadow) shadowId = shAssigned;
+                    else if (!activeId) activeId = shAssigned;
                 }
                 entry.inputs.push({name: inp.name || key, active: activeId, shadow: shadowId});
             }
         }
-        if (block.next && blocksMap[block.next]) {
-            entry.next = visit(block.next, false);
+        if (block.next && assigned.has(block.next)) {
+            entry.next = assigned.get(block.next);
         }
-        activeStack.delete(origId);
-        return id;
-    };
-
-    for (let i = 0; i < scripts.length; i++) {
-        visit(scripts[i], true);
     }
 
     // Write body first so the string table is completely populated before writing the header.

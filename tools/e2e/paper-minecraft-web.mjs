@@ -1197,17 +1197,36 @@ async function main() {
         // is inside `|mousex| < 85` and `|mousey + 135| < 29`, i.e. the Done button at (0, -135).
         const doneButton = await page.evaluate(() => window.__pm.findByCostume('Done'));
         notes.push(`done button: ${JSON.stringify(doneButton ?? await page.evaluate(() => window.__pm.visibleTargets()))}`);
-        await clickScratch(page, rect, doneButton?.x ?? 0, doneButton?.y ?? -135);
-        const worldStart = Date.now();
+        // The Done handler is edge-triggered inside `forever`: `Menu1`'s
+        // `event_whenbroadcastreceived(world options)` script runs `wait until <mouse down?>` and
+        // only then tests the pointer and calls `Do Done`. The click's 120 ms hold spans a few
+        // 30 fps frames, so a click that lands before the script reaches that `wait until` (it has
+        // a couple of `create clone` / `switch costume` frames to go first) is swallowed and the
+        // world never generates — the same build then passes or fails depending on that phase.
+        // Retry until the world reacts instead of trusting a single click; the loop stops as soon
+        // as `_Level`/`_Mode` answer, so it never clicks into a started world.
         let world = null;
-        while (Date.now() - worldStart < 150_000) {
-            world = await page.evaluate(() => window.__pm.globals([
-                '_Mode', '_Time', '_ticks', '_x', '_y', '_Level', '_RefData', '_RefPool', '_Light', '_Grow',
-            ]));
-            const level = world._Level;
-            const refs = world._RefData;
-            if ((level && level.len > 0) || (refs && refs.len > 0) || world._Mode === 'S' || world._Mode === 'C') break;
-            await sleep(1500);
+        const worldStarted = () => world &&
+            ((world._Level?.len ?? 0) > 0 || (world._RefData?.len ?? 0) > 0 ||
+                world._Mode === 'S' || world._Mode === 'C');
+        for (let attempt = 1; attempt <= 5 && !worldStarted(); attempt++) {
+            await clickScratch(page, rect, doneButton?.x ?? 0, doneButton?.y ?? -135);
+            const deadline = Date.now() + 30_000;
+            while (Date.now() < deadline && !worldStarted()) {
+                world = await page.evaluate(() => window.__pm.globals([
+                    '_Mode', '_Time', '_ticks', '_x', '_y', '_Level', '_RefData', '_RefPool', '_Light', '_Grow',
+                ]));
+                if (worldStarted()) break;
+                await sleep(500);
+            }
+            if (!worldStarted()) {
+                const menu = await page.evaluate(() => ({
+                    costume: window.__pm.sprite('Menu1')?.costume ?? null,
+                    threads: window.__pm.vmState().threads,
+                }));
+                notes.push(`"Done" click attempt ${attempt} did not start the world; retrying ` +
+                    `(menu costume ${JSON.stringify(menu.costume)}, ${menu.threads} threads)`);
+            }
         }
         record(
             'world: generation completed (tile lists + gameplay mode)',

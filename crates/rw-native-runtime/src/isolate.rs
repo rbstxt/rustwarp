@@ -3,6 +3,8 @@
 use std::cell::RefCell;
 use std::io::Read;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -91,6 +93,71 @@ pub struct V8Host {
     context: v8::Global<v8::Context>,
     state: Rc<RefCell<HostState>>,
     headless_audio_tick: Option<Instant>,
+}
+
+/// How long a single `scratch-vm` `loadProject` may run before the watchdog terminates it.
+///
+/// Real projects are far below this: Paper Minecraft (#10128407, ~4.2 MB, 748 costumes) loads in a
+/// few seconds. The ceiling only exists so a pathological project cannot freeze the editor: the
+/// old code only checked elapsed time *after* `pump()` returned, which a runaway V8 call never
+/// does.
+pub const PROJECT_LOAD_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Watchdog that terminates a runaway V8 execution from a helper thread.
+///
+/// `IsolateHandle::terminate_execution` can be called from any thread without the V8 lock, which
+/// is the only way to break out of a long-running `loadProject`: the UI thread is *inside* V8, so
+/// it cannot observe a deadline on its own.
+struct ExecutionWatchdog {
+    handle: v8::IsolateHandle,
+    cancel: Arc<AtomicBool>,
+    worker: Option<std::thread::JoinHandle<()>>,
+}
+
+impl ExecutionWatchdog {
+    fn arm(isolate: &v8::Isolate, timeout: Duration) -> Self {
+        let handle = isolate.thread_safe_handle();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let worker = {
+            let cancel = Arc::clone(&cancel);
+            let handle = handle.clone();
+            std::thread::Builder::new()
+                .name("rustwarp-v8-watchdog".into())
+                .spawn(move || {
+                    // `thread::sleep` in 50 ms slices so `disarm` returns promptly.
+                    let deadline = Instant::now() + timeout;
+                    while Instant::now() < deadline {
+                        if cancel.load(Ordering::Relaxed) {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_millis(50));
+                    }
+                    if cancel.load(Ordering::Relaxed) {
+                        return;
+                    }
+                    log::warn!(
+                        "[rw-native-runtime] terminating V8 execution after {}s",
+                        timeout.as_secs()
+                    );
+                    handle.terminate_execution();
+                })
+                .ok()
+        };
+        Self {
+            handle,
+            cancel,
+            worker,
+        }
+    }
+
+    /// Disarm the watchdog, returning whether it actually fired.
+    fn disarm(mut self) -> bool {
+        self.cancel.store(true, Ordering::Relaxed);
+        if let Some(worker) = self.worker.take() {
+            let _ = worker.join();
+        }
+        self.handle.is_execution_terminating()
+    }
 }
 
 impl V8Host {
@@ -246,17 +313,48 @@ impl V8Host {
     }
 
     /// Pump microtasks and timers until an in-flight `loadProject` promise settles.
+    ///
+    /// A helper thread terminates V8 if the load outlives `timeout`, so a runaway `loadProject`
+    /// (the shape of #700594743 walked recursively) cannot freeze the UI thread: the old loop only
+    /// checked elapsed time *after* `pump()` returned, and a runaway V8 call never returns.
     pub fn wait_project_loaded(&mut self, timeout: Duration) -> Result<(), NativeError> {
         let deadline = Instant::now() + timeout;
+        let mut watchdog = Some(ExecutionWatchdog::arm(&self.isolate, timeout));
         loop {
-            self.pump()?;
+            match self.pump() {
+                Ok(()) => {}
+                Err(err) => {
+                    if let Some(watchdog) = watchdog.take()
+                        && watchdog.disarm()
+                    {
+                        self.cancel_termination();
+                        return Err(NativeError::Timeout(format!(
+                            "project load exceeded {}s and was terminated",
+                            timeout.as_secs()
+                        )));
+                    }
+                    return Err(err);
+                }
+            }
             if !self.is_load_pending()? {
+                let fired = watchdog.take().is_some_and(ExecutionWatchdog::disarm);
+                if fired {
+                    self.cancel_termination();
+                    return Err(NativeError::Timeout(format!(
+                        "project load exceeded {}s and was terminated",
+                        timeout.as_secs()
+                    )));
+                }
                 if let Some(err) = self.last_load_error()? {
                     return Err(NativeError::LoadFailed(err));
                 }
                 return Ok(());
             }
             if Instant::now() >= deadline {
+                if let Some(watchdog) = watchdog.take() {
+                    watchdog.disarm();
+                }
+                self.cancel_termination();
                 return Err(NativeError::Timeout(
                     "Timed out waiting for scratch-vm loadProject".into(),
                 ));
@@ -272,6 +370,16 @@ impl V8Host {
             if sleep_ms > 0.0 {
                 std::thread::sleep(Duration::from_secs_f64(sleep_ms / 1000.0));
             }
+        }
+    }
+
+    /// Clear a terminated execution so the isolate can run again (`IsolateHandle::
+    /// cancel_terminate_execution`), matching how V8 expects a killed load to recover.
+    fn cancel_termination(&mut self) {
+        if self.isolate.is_execution_terminating() {
+            self.isolate.cancel_terminate_execution();
+            // Drain the outstanding termination exception so the next script call is clean.
+            self.isolate.perform_microtask_checkpoint();
         }
     }
 
