@@ -291,6 +291,32 @@ product bugs:
   whose `pointer-events` is not `none`, and both the first menu and the re-opened one are read
   through it.
 
+The first runs after that fix found four more harness bugs and two product bugs:
+
+- **The boot script never ran.** `context.addInitScript(contextScript({...}))` handed Playwright a
+  function whose *parameter* was destructured, but `addInitScript` is called without an argument
+  (and Playwright serializes callbacks with `toString()`, so a closure loses its variables), so
+  every page threw `TypeError: Cannot destructure property 'addons' of 'undefined'` and both
+  editors booted on defaults: addons off, light theme, browser locale. Only `onion-skinning`
+  appeared, because it is the one addon with `enabledByDefault`. The data now goes through
+  `addInitScript(fn, arg)`, `tw:theme` is written in TurboWarp's object form
+  (`lib/themes/themePersistance.js:84-92` only migrates the raw strings), so light/dark and en/ja
+  are real for the first time.
+- **The reference page was the project page.** `refUrl` is the site root; the editor (menu bar,
+  sprite pane, costume editor) is `editor.html` (`scratch-gui` `webpack.config.js:189-192`), the
+  entry `verify_paint_text.mjs` and `verify_sprite_list_behaviour.mjs` already used.
+- **The structural scans read the wrong rects.** `ADDON_BAND_RECT` is in page coordinates while
+  the capture is clipped to `ROW_RECT`, so `rwAccentPx`/`rwBorderPx` were always 0.
+- **The row's fallback origins** are the reference DOM's own rects at 1280×720
+  (`paint-snap` 475.5, `onion-skinning` 548.875, y = 638), and the settings click point is a few
+  px inside each settings button's left edge (`sa-onion-group` is 65.375px: toggle then settings).
+- **Product: the addon icons were `⚠️`.** The icon URI had no `.svg` extension, so
+  `egui_extras`' `SvgLoader` (which claims by extension) never loaded it and `egui::Image` painted
+  its error glyph. The four icons also carried the reference's `width="1em"` root.
+- **Product: the settings popover never stayed open.** `addon_popup` builds an `egui::Popup` with
+  `OpenKind::Open`, which does not refresh the popup's `Memory` entry, so `Memory::end_pass`
+  dropped it after the frame that painted it.
+
 `Verify` can run just these jobs (see the workflow header):
 
 ```sh
