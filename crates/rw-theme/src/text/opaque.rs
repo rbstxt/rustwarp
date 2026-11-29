@@ -57,7 +57,15 @@ pub fn paint_opaque_raw(
     let offset = rect.min.to_vec2() * ppp - tile.min.to_vec2();
     let font = layout.style.canvas_font();
     let rtl = super::is_rtl();
-    let mut id = egui::Id::new((&font, rtl, foreground, background, size, ppp.to_bits()));
+    let mut id = egui::Id::new((
+        &font,
+        rtl,
+        foreground,
+        background,
+        size,
+        ppp.to_bits(),
+        layout.style.letter_spacing.to_bits(),
+    ));
     id = id.with((offset.x.to_bits(), offset.y.to_bits()));
     for line in &layout.lines {
         id = id.with((&line.text, line.baseline.to_bits(), line.height.to_bits()));
@@ -127,6 +135,9 @@ fn rasterize(
     set_direction(&ctx, rtl);
     ctx.set_text_align("left");
     ctx.set_text_baseline("alphabetic");
+    // CSS `letter-spacing` (`components/modal/modal.css:105`) must reach the LCD rasterizer too,
+    // otherwise an opaque tile measures full width but paints tightly-spaced glyphs.
+    set_letter_spacing(&ctx, layout.style.letter_spacing);
     ctx.set_fill_style_str(&css_color(foreground));
     let mut line_top = 0.0;
     for line in &layout.lines {
@@ -153,4 +164,17 @@ fn set_direction(ctx: &CanvasRenderingContext2d, rtl: bool) {
     }
     ctx.unchecked_ref::<CanvasDirectionExt>()
         .set_direction(if rtl { "rtl" } else { "ltr" });
+}
+
+/// CSS `letter-spacing` for canvas text (`CanvasRenderingContext2D.letterSpacing`).
+fn set_letter_spacing(ctx: &CanvasRenderingContext2d, spacing: f32) {
+    use wasm_bindgen::prelude::wasm_bindgen;
+    #[wasm_bindgen]
+    extern "C" {
+        type CanvasLetterSpacingExt;
+        #[wasm_bindgen(method, setter = letterSpacing)]
+        fn set_letter_spacing(this: &CanvasLetterSpacingExt, value: &str);
+    }
+    ctx.unchecked_ref::<CanvasLetterSpacingExt>()
+        .set_letter_spacing(&format!("{spacing}px"));
 }

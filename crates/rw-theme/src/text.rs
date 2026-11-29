@@ -145,6 +145,8 @@ pub struct TextStyle {
     pub weight: Weight,
     /// Explicit CSS line-height in logical pixels. The default uses the font's metrics.
     pub line_height: Option<f32>,
+    /// CSS `letter-spacing` in logical pixels, added after every glyph cluster (`0.0` = normal).
+    pub letter_spacing: f32,
 }
 
 impl TextStyle {
@@ -154,6 +156,7 @@ impl TextStyle {
             size,
             weight: Weight::Regular,
             line_height: None,
+            letter_spacing: 0.0,
         }
     }
 
@@ -176,6 +179,12 @@ impl TextStyle {
 
     pub const fn line_height(mut self, height: f32) -> Self {
         self.line_height = Some(height);
+        self
+    }
+
+    /// CSS `letter-spacing` in logical pixels (`components/modal/modal.css:105` uses `0.4px`).
+    pub const fn letter_spacing(mut self, spacing: f32) -> Self {
+        self.letter_spacing = spacing;
         self
     }
 
@@ -303,6 +312,11 @@ fn egui_run(
     let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), style.egui_id(), color);
     job.keep_trailing_whitespace = true;
     job.round_output_to_gui = false;
+    // Native fallback only (the web build shapes through Canvas2D, which already honours
+    // `letterSpacing`). egui's layout job carries CSS `letter-spacing` as extra advance.
+    if let Some(section) = job.sections.first_mut() {
+        section.format.extra_letter_spacing = style.letter_spacing;
+    }
     ctx.fonts_mut(|fonts| fonts.layout_job(job))
 }
 
@@ -413,6 +427,7 @@ pub fn cached_gui_layout(
         let id = egui::Id::new((
             value, style.font, style.weight, style.size.to_bits(),
             style.line_height.map(f32::to_bits), width,
+            style.letter_spacing.to_bits(),
             is_rtl(), ctx.pixels_per_point().to_bits(),
         ));
         if let Some(layout) = ctx.memory_mut(|mem| mem.caches.cache::<Layouts>().get(&id).cloned()) {
