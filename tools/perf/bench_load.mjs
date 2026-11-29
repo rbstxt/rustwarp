@@ -80,6 +80,16 @@ function parseArgs(argv) {
 
 function buildTargetUrl(baseUrl, projectId) {
     const url = new URL(baseUrl);
+    // `web/index.html` (`/`) is the player-only homepage since PR #102
+    // (`web/routing.js`); the editor document is `editor.html`, which Cloudflare Pages
+    // serves at the pretty URL `/editor` (308 from `/editor.html`). A `--url=` that
+    // already names a page (`/editor`, `editor.html`, `https://turbowarp.org/editor`) is
+    // left alone; a bare site root gets the editor route.
+    if (!/\.html?$/.test(url.pathname) && !/\/editor\/?$/.test(url.pathname)) {
+        const loopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(url.hostname);
+        // The loopback static server only answers the real file; Pages answers `/editor`.
+        url.pathname = loopback ? '/editor.html' : '/editor';
+    }
     if (projectId) url.hash = `#${projectId}`;
     return url.href;
 }

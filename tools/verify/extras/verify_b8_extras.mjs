@@ -274,7 +274,13 @@ async function openEditorPage(browser, baseUrl, {
         });
     }
 
-    await page.goto(`${baseUrl}?lang=${locale}`, { waitUntil: 'domcontentloaded', timeout: 25000 });
+    // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
+    // the editor document is `editor.html`. `?lang=` is the editor's locale override
+    // (`web/external-assets.js:75-80` accepts both `?locale=` and `?lang=`).
+    await page.goto(new URL(`editor.html?lang=${encodeURIComponent(locale)}`, baseUrl).href, {
+        waitUntil: 'domcontentloaded',
+        timeout: 25000,
+    });
     await page.waitForFunction(() => {
         const canvas = document.getElementById('rustwarp-canvas');
         return Boolean(

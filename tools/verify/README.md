@@ -8,6 +8,33 @@ Portable Playwright verification suites covering RustWarp's Wave 3 batches (`bat
 - Playwright and `pngjs` installed in `tools/pixeldiff` (`npm --prefix tools/pixeldiff ci`)
 - Optional: pinned Reference TurboWarp `scratch-gui` build at `tools/pixeldiff/out/scratch-gui/build` (or override via `TURBOWARP_BUILD_DIR`) for reference-comparison checks in `verify_b4_extras.mjs`, `verify_b7_extras.mjs`, `verify_user_regressions.mjs` and `verify_glow_parity.mjs`
 
+## Which document does a check open?
+
+Since PR #102 (`be5f7f5e`, `web/routing.js`) the web build matches turbowarp.org's routing:
+
+| URL | Document / mode |
+| --- | --- |
+| `/` | player-only **homepage** (default project, project input, footer) |
+| `/editor` | editor — the file is `editor.html` |
+| `/<id>` | project page (player) |
+| `/<id>/editor` | editor for that project |
+| `/addons`, `/embed`, `/fullscreen` | the `addons.html` / `embed.html` / `fullscreen.html` documents |
+| `?player=1`, `?embed`, `?fullscreen` on `/` | the same player/embed/fullscreen modes |
+
+Every harness here runs against a **static file server** (`tools/pixeldiff/static-site.mjs` and the
+`serve.py` snippets in `.github/workflows`), which only answers the real files — unlike Cloudflare
+Pages, which 308-canonicalises `/editor.html` to `/editor`. So:
+
+- editor checks open `${baseUrl}editor.html` (add `?locale=` / `?lang=` / `?size=` / `?fps=` after it);
+- `addons.html`, `?player=1`, `?embed`, `?fullscreen` and the homepage keep their own URLs;
+- reference TurboWarp builds keep their own `editor.html` entry point
+  (`tools/pixeldiff/reference-source.mjs`).
+
+`tools/verify/helpers.mjs` exports `EDITOR_PAGE = 'editor.html'` and `editorUrl(baseUrl, search)`
+for new harnesses. A check that opens the bare site root and expects the editor menu bar, workspace,
+sprite pane or modals will silently compare the homepage instead — that is what turned
+`Variant pixel parity` into 43/43 failing cases after PR #102 merged.
+
 ## Running Locally
 
 ```sh

@@ -24,6 +24,12 @@ if (process.env.RUSTWARP_URL) {
 
 async function capture(address) {
     const url = new URL(address);
+    // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
+    // the editor document is `editor.html`. `?pixeltest=1` short-circuits the router
+    // (`web/host.js:429-432`, `crates/rw-app/src/url_params.rs:37-40`), so the capture
+    // still works on `/`, but naming the editor document keeps the URL honest and
+    // survives a future where the pixel-test driver is gated on the route.
+    if (!url.pathname.endsWith('.html')) url.pathname = 'editor.html';
     url.searchParams.set('pixeltest', '1');
 
     try {
