@@ -15,6 +15,11 @@ use flate2::{Compression, Crc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::project_guard::{
+    ProjectLimits, ProjectRejected, guard_asset_total, guard_entry, guard_project_json,
+    guard_project_json_bytes,
+};
+
 // ZIP format signatures (PKWARE APPNOTE / web/fast-sb3.js:9-11).
 const EOCD_SIG: u32 = 0x0605_4b50;
 const CD_SIG: u32 = 0x0201_4b50;
@@ -63,6 +68,8 @@ pub enum Sb3Error {
     MissingProjectJson,
     InvalidProjectJson(String),
     ArchiveTooLarge(String),
+    /// A malicious-project ceiling refused the archive (`project_guard::ProjectLimits`).
+    Rejected(ProjectRejected),
 }
 
 impl fmt::Display for Sb3Error {
@@ -94,7 +101,14 @@ impl fmt::Display for Sb3Error {
             Self::MissingProjectJson => write!(f, "missing project.json in .sb3 archive"),
             Self::InvalidProjectJson(msg) => write!(f, "invalid project.json: {msg}"),
             Self::ArchiveTooLarge(msg) => write!(f, "archive exceeds ZIP32 limits: {msg}"),
+            Self::Rejected(err) => f.write_str(err.message()),
         }
+    }
+}
+
+impl From<ProjectRejected> for Sb3Error {
+    fn from(err: ProjectRejected) -> Self {
+        Self::Rejected(err)
     }
 }
 
@@ -249,8 +263,17 @@ fn parse_central_directory(bytes: &[u8]) -> Result<Vec<ZipCentralEntry>, Sb3Erro
     Ok(entries)
 }
 
-/// Extract and CRC32-validate a single entry from the ZIP buffer.
-fn extract_entry(bytes: &[u8], entry: &ZipCentralEntry) -> Result<Vec<u8>, Sb3Error> {
+/// Extract one entry, inflating no more than the ceilings allow.
+///
+/// A zip bomb hides its real cost inside the deflate streams, so the declared sizes from the
+/// central directory are not enough: this reads at most `limits.max_entry_bytes` per entry, which
+/// refuses a lying header before the whole payload is allocated (`project_guard::guard_entry`).
+fn extract_entry_limited(
+    bytes: &[u8],
+    entry: &ZipCentralEntry,
+    limits: ProjectLimits,
+) -> Result<Vec<u8>, Sb3Error> {
+    guard_entry(&entry.name, entry.comp_size as usize, entry.uncomp_size as usize, limits)?;
     let off = entry.local_offset as usize;
     if off.checked_add(30).is_none_or(|end| end > bytes.len())
         || read_u32_le(bytes, off)? != LOCAL_SIG
@@ -282,14 +305,29 @@ fn extract_entry(bytes: &[u8], entry: &ZipCentralEntry) -> Result<Vec<u8>, Sb3Er
     let uncompressed = match entry.method {
         METHOD_STORED => payload.to_vec(),
         METHOD_DEFLATE => {
-            let mut decoder = DeflateDecoder::new(payload);
-            let mut out = Vec::with_capacity(entry.uncomp_size as usize);
-            decoder.read_to_end(&mut out).map_err(|err| {
-                Sb3Error::DecompressionFailed {
+            // `take` bounds the inflate: a stream that expands past the ceiling stops immediately
+            // instead of growing the buffer until the process runs out of memory.
+            let budget = u64::try_from(limits.max_entry_bytes)
+                .unwrap_or(u64::MAX)
+                .saturating_add(1);
+            let mut decoder = DeflateDecoder::new(payload).take(budget);
+            // `uncomp_size` is attacker-controlled, so cap the pre-allocation too.
+            let capacity = (entry.uncomp_size as usize).min(limits.max_entry_bytes);
+            let mut out = Vec::with_capacity(capacity);
+            decoder
+                .read_to_end(&mut out)
+                .map_err(|err| Sb3Error::DecompressionFailed {
                     entry: entry.name.clone(),
                     message: err.to_string(),
-                }
-            })?;
+                })?;
+            if out.len() > limits.max_entry_bytes {
+                return Err(ProjectRejected::new(format!(
+                    "'{}' expands past the {} file limit.",
+                    entry.name,
+                    limits.max_entry_bytes / (1024 * 1024)
+                ))
+                .into());
+            }
             out
         }
         method => {
@@ -546,9 +584,26 @@ impl Sb3Project {
     /// Fast-path extraction of only `project.json` without decompressing any binary assets
     /// (`web/fast-sb3.js:extractProjectJson`).
     pub fn extract_project_json(bytes: &[u8]) -> Result<Value, Sb3Error> {
+        Self::extract_project_json_limited(bytes, ProjectLimits::default())
+    }
+
+    /// [`Self::extract_project_json`] with explicit malicious-project ceilings.
+    pub fn extract_project_json_limited(
+        bytes: &[u8],
+        limits: ProjectLimits,
+    ) -> Result<Value, Sb3Error> {
+        crate::project_guard::guard_archive(bytes, limits)?;
         let entries = parse_central_directory(bytes)?;
+        if entries.len() > limits.max_zip_entries {
+            return Err(ProjectRejected::new(format!(
+                "The project archive has more than {} files.",
+                limits.max_zip_entries
+            ))
+            .into());
+        }
         let (idx, _) = find_project_json_entry(&entries).ok_or(Sb3Error::MissingProjectJson)?;
-        let raw = extract_entry(bytes, &entries[idx])?;
+        let raw = extract_entry_limited(bytes, &entries[idx], limits)?;
+        guard_project_json_bytes(raw.len(), limits)?;
         parse_project_json_bytes(&raw)
     }
 
@@ -556,14 +611,59 @@ impl Sb3Project {
     ///
     /// Supports Stored (0) and Deflate (8) entries and validates uncompressed sizes and CRC32.
     pub fn from_zip_bytes(bytes: &[u8]) -> Result<Self, Sb3Error> {
+        Self::from_zip_bytes_limited(bytes, ProjectLimits::default(), false)
+    }
+
+    /// [`Self::from_zip_bytes`] with explicit ceilings.
+    ///
+    /// `validate_blocks` walks each target's block graph (`project_guard::guard_project_json`)
+    /// and must be `true` in editor mode only: the player never builds a workspace, so a project
+    /// TurboWarp's player runs must keep loading there. This is a read-only check, so it can run
+    /// before the UI thread hands the archive to the runtime.
+    pub fn from_zip_bytes_limited(
+        bytes: &[u8],
+        limits: ProjectLimits,
+        validate_blocks: bool,
+    ) -> Result<Self, Sb3Error> {
+        crate::project_guard::guard_archive(bytes, limits)?;
         let entries = parse_central_directory(bytes)?;
+        if entries.len() > limits.max_zip_entries {
+            return Err(ProjectRejected::new(format!(
+                "The project archive has more than {} files.",
+                limits.max_zip_entries
+            ))
+            .into());
+        }
+        // Every declared size is checked from the headers before anything is inflated, so a zip
+        // bomb is refused without spending the memory it asks for.
+        let mut declared_total = 0usize;
+        for entry in &entries {
+            guard_entry(
+                &entry.name,
+                entry.comp_size as usize,
+                entry.uncomp_size as usize,
+                limits,
+            )?;
+            declared_total = declared_total.saturating_add(entry.uncomp_size as usize);
+        }
+        if declared_total > limits.max_uncompressed_total {
+            return Err(ProjectRejected::new(format!(
+                "The project expands to more than {}.",
+                limits.max_uncompressed_total / (1024 * 1024)
+            ))
+            .into());
+        }
+
         let (project_idx, root_prefix) =
             find_project_json_entry(&entries).ok_or(Sb3Error::MissingProjectJson)?;
 
-        let project_raw = extract_entry(bytes, &entries[project_idx])?;
+        let project_raw = extract_entry_limited(bytes, &entries[project_idx], limits)?;
+        guard_project_json_bytes(project_raw.len(), limits)?;
         let project_json = parse_project_json_bytes(&project_raw)?;
+        guard_project_json(&project_json, limits, validate_blocks)?;
 
         let mut assets = HashMap::new();
+        let mut inflated_total = project_raw.len();
         for (idx, entry) in entries.iter().enumerate() {
             if idx == project_idx || entry.name.ends_with('/') {
                 continue;
@@ -576,9 +676,18 @@ impl Sb3Project {
                     _ => continue,
                 }
             };
-            let data = extract_entry(bytes, entry)?;
+            let data = extract_entry_limited(bytes, entry, limits)?;
+            inflated_total = inflated_total.saturating_add(data.len());
+            if inflated_total > limits.max_uncompressed_total {
+                return Err(ProjectRejected::new(format!(
+                    "The project expands to more than {}.",
+                    limits.max_uncompressed_total / (1024 * 1024)
+                ))
+                .into());
+            }
             assets.insert(normalized_name.to_owned(), data);
         }
+        guard_asset_total(&assets, limits)?;
 
         Ok(Self {
             project_json,
@@ -951,5 +1060,176 @@ mod tests {
             matches!(err, Sb3Error::UnsupportedCompression { method: 99, .. }),
             "got {err:?}"
         );
+    }
+
+    /// The `#700594743` topology: a `next` chain whose tail every root shares.
+    fn shared_suffix_blocks(chain: usize, branches: usize) -> Value {
+        let mut blocks = serde_json::Map::new();
+        for i in 0..chain {
+            blocks.insert(
+                format!("d{i}"),
+                json!({
+                    "opcode": "motion_movesteps",
+                    "next": if i + 1 < chain { json!(format!("d{}", i + 1)) } else { Value::Null },
+                    "inputs": {}, "fields": {}, "shadow": false, "topLevel": false,
+                }),
+            );
+        }
+        for i in 0..branches {
+            blocks.insert(
+                format!("r{i}"),
+                json!({
+                    "opcode": "event_whenflagclicked",
+                    "next": "d0",
+                    "inputs": {}, "fields": {}, "shadow": false, "topLevel": true,
+                }),
+            );
+        }
+        Value::Object(blocks)
+    }
+
+    fn project_with_blocks(blocks: Value) -> Sb3Project {
+        Sb3Project::new(
+            json!({
+                "targets": [
+                    {
+                        "isStage": true, "name": "Stage", "currentCostume": 0,
+                        "costumes": [{"md5ext": "stage.svg"}], "sounds": [], "blocks": blocks,
+                    },
+                    {
+                        "isStage": false, "name": "Sprite1", "currentCostume": 0,
+                        "costumes": [{"md5ext": "sprite.svg"}], "sounds": [], "blocks": {},
+                    },
+                ],
+                "meta": {"semver": "3.0.0"},
+            }),
+            HashMap::from([
+                ("stage.svg".to_owned(), b"<svg/>".to_vec()),
+                ("sprite.svg".to_owned(), b"<svg/>".to_vec()),
+            ]),
+        )
+    }
+
+    #[test]
+    fn sb3_rejects_the_shared_suffix_block_bomb_in_editor_mode() {
+        let project = project_with_blocks(shared_suffix_blocks(24, 20));
+        let bytes = project
+            .to_zip_bytes_with_compression(ZipCompression::Stored)
+            .unwrap();
+        let err = Sb3Project::from_zip_bytes_limited(&bytes, ProjectLimits::default(), true)
+            .expect_err("a shared suffix must be rejected in editor mode");
+        assert!(matches!(err, Sb3Error::Rejected(_)), "got {err:?}");
+        assert_eq!(err.to_string(), "A block belongs to more than one script.");
+    }
+
+    #[test]
+    fn sb3_accepts_the_shared_suffix_block_bomb_in_player_mode() {
+        // TurboWarp's player never builds a workspace, so #700594743 plays there; so must it here.
+        let project = project_with_blocks(shared_suffix_blocks(24, 20));
+        let bytes = project
+            .to_zip_bytes_with_compression(ZipCompression::Stored)
+            .unwrap();
+        Sb3Project::from_zip_bytes_limited(&bytes, ProjectLimits::default(), false)
+            .expect("player mode must keep loading it");
+    }
+
+    #[test]
+    fn sb3_rejects_a_cyclic_next_chain() {
+        let project = project_with_blocks(json!({
+            "a": {"opcode": "event_whenflagclicked", "next": "b", "inputs": {}, "fields": {}, "topLevel": true},
+            "b": {"opcode": "motion_movesteps", "next": "a", "inputs": {}, "fields": {}, "topLevel": false},
+        }));
+        let bytes = project.to_zip_bytes().unwrap();
+        let err = Sb3Project::from_zip_bytes_limited(&bytes, ProjectLimits::default(), true)
+            .expect_err("a cycle must be rejected");
+        assert_eq!(err.to_string(), "Project contains a loop in its scripts.");
+    }
+
+    #[test]
+    fn sb3_accepts_a_long_linear_next_chain() {
+        // 1,411 sequential blocks: the #700594743 playback floor, walked iteratively.
+        let mut blocks = serde_json::Map::new();
+        for i in 0..1_411 {
+            blocks.insert(
+                format!("c{i}"),
+                json!({
+                    "opcode": "motion_movesteps", "next": if i + 1 < 1_411 { json!(format!("c{}", i + 1)) } else { Value::Null },
+                    "inputs": {}, "fields": {}, "topLevel": i == 0,
+                }),
+            );
+        }
+        let project = project_with_blocks(Value::Object(blocks));
+        let bytes = project.to_zip_bytes().unwrap();
+        Sb3Project::from_zip_bytes_limited(&bytes, ProjectLimits::default(), true)
+            .expect("a linear next chain must walk iteratively");
+    }
+
+    #[test]
+    fn sb3_rejects_an_archive_above_the_compressed_ceiling() {
+        let limits = ProjectLimits {
+            max_compressed_bytes: 64,
+            ..ProjectLimits::default()
+        };
+        let bytes = sample_project().to_zip_bytes().unwrap();
+        assert!(bytes.len() > 64);
+        let err = Sb3Project::from_zip_bytes_limited(&bytes, limits, false)
+            .expect_err("an oversized archive must be rejected");
+        assert!(matches!(err, Sb3Error::Rejected(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn sb3_rejects_a_declared_zip_bomb_without_inflating_it() {
+        let project = sample_project();
+        let mut bytes = project.to_zip_bytes().unwrap();
+        // Rewrite the central directory's declared uncompressed sizes: 3 assets × 100 MB.
+        let eocd = find_eocd(&bytes).unwrap();
+        let entry_count = read_u16_le(&bytes, eocd + 10).unwrap() as usize;
+        let mut pos = read_u32_le(&bytes, eocd + 16).unwrap() as usize;
+        for _ in 0..entry_count {
+            let name_len = read_u16_le(&bytes, pos + 28).unwrap() as usize;
+            let extra_len = read_u16_le(&bytes, pos + 30).unwrap() as usize;
+            let comment_len = read_u16_le(&bytes, pos + 32).unwrap() as usize;
+            bytes[pos + 24..pos + 28].copy_from_slice(&(100u32 * 1024 * 1024).to_le_bytes());
+            pos += 46 + name_len + extra_len + comment_len;
+        }
+        let err = Sb3Project::from_zip_bytes_limited(&bytes, ProjectLimits::default(), false)
+            .expect_err("a zip bomb must be rejected from its headers");
+        assert!(matches!(err, Sb3Error::Rejected(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn sb3_rejects_a_huge_project_json_entry() {
+        let project = sample_project();
+        let mut bytes = project.to_zip_bytes().unwrap();
+        let eocd = find_eocd(&bytes).unwrap();
+        let cd_offset = read_u32_le(&bytes, eocd + 16).unwrap() as usize;
+        // project.json is written first.
+        bytes[cd_offset + 24..cd_offset + 28]
+            .copy_from_slice(&((ProjectLimits::default().max_project_json_bytes as u32) + 1).to_le_bytes());
+        let err = Sb3Project::from_zip_bytes_limited(&bytes, ProjectLimits::default(), false)
+            .expect_err("an oversized project.json must be rejected");
+        assert!(matches!(err, Sb3Error::Rejected(_)), "got {err:?}");
+    }
+
+    #[test]
+    fn sb3_rejects_a_huge_list_and_too_many_targets() {
+        let mut project = project_with_blocks(json!({}));
+        project.project_json["targets"][0]["lists"] = json!({
+            "big": ["big", vec!["x"; ProjectLimits::default().max_list_items + 1]],
+        });
+        let bytes = project.to_zip_bytes().unwrap();
+        let err = Sb3Project::from_zip_bytes_limited(&bytes, ProjectLimits::default(), false)
+            .expect_err("a huge list must be rejected");
+        assert!(err.to_string().contains("items"), "got {err}");
+
+        let mut project = project_with_blocks(json!({}));
+        let targets = (0..ProjectLimits::default().max_targets + 1)
+            .map(|_| json!({"blocks": {}}))
+            .collect::<Vec<_>>();
+        project.project_json["targets"] = Value::Array(targets);
+        let bytes = project.to_zip_bytes().unwrap();
+        let err = Sb3Project::from_zip_bytes_limited(&bytes, ProjectLimits::default(), false)
+            .expect_err("too many targets must be rejected");
+        assert!(err.to_string().contains("sprites"), "got {err}");
     }
 }
