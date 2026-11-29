@@ -271,10 +271,10 @@ pub(super) fn paint_opaque_at(
                     (tile.height() / ppp).into(),
                 ];
                 set(&context, "fillStyle", gradient_object)?;
-                call(&context, "fillRect", tile_rect)?;
+                call(&context, "fillRect", tile_rect.clone())?;
                 if let Some(veil) = backdrop.veil {
                     set(&context, "fillStyle", css_color(veil))?;
-                    call(&context, "fillRect", tile_rect.clone())?;
+                    call(&context, "fillRect", tile_rect)?;
                 }
             }
             set(&context, "font", font)?;
