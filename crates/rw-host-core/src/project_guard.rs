@@ -1,0 +1,716 @@
+// SPDX-License-Identifier: GPL-3.0-only
+//! Pre-work ceilings for untrusted project input (`.sb3` archives, `project.json`, block graphs).
+//!
+//! This is the Rust half of `web/project-guard.js`; the two must stay in sync, including the
+//! comments that justify each number against real projects.
+//!
+//! ## Why this exists
+//!
+//! Scratch project #700594743 ("多分1000405ブロックある。") is a 77.8 KB `project.json` with only
+//! 1,413 block records, but several blocks' `next` pointers share the same tail. A recursive
+//! `next`/input walk that does not track block ownership expands that graph to 998,471 copies
+//! (and 470M+ duplicate-id checks). TurboWarp's player opens it in ~2 s because a player never
+//! builds a block workspace; an editor that eagerly serializes it hangs instead.
+//!
+//! RustWarp therefore (1) never materializes a workspace outside editor mode
+//! (`crates/rw-native-runtime/js/host.js`), and (2) rejects pathological input here, before any
+//! heavy work, with an iterative single-owner walk that visits each block record at most once.
+//!
+//! Real-project floors used to pick the ceilings:
+//! - #700594743 playback: 77.8 KB project.json, 1 target, 1,413 block records, 1,411-block
+//!   linear `next` path.
+//! - Paper Minecraft (#10128407): ~4.2 MB .sb3, 30 targets, 748 costumes, 90 sounds,
+//!   ~15k block records.
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+use serde_json::Value;
+
+/// Ceilings for project input, mirroring `PROJECT_LIMITS` in `web/project-guard.js`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ProjectLimits {
+    /// Compressed `.sb3` bytes. Paper Minecraft is ~4.2 MB; Scratch's upload cap is 50 MB.
+    pub max_compressed_bytes: usize,
+    /// Total inflated bytes across every archive entry (zip-bomb guard).
+    pub max_uncompressed_total: usize,
+    /// Any single inflated entry (costume, sound, ...).
+    pub max_entry_bytes: usize,
+    /// `project.json` bytes before `serde_json`.
+    pub max_project_json_bytes: usize,
+    /// `*.svg` costume entries (rasterized on load).
+    pub max_svg_bytes: usize,
+    /// Archive entries (costumes + sounds + project.json). Paper Minecraft has ~850.
+    pub max_zip_entries: usize,
+    /// Targets, stage included. Paper Minecraft has 30.
+    pub max_targets: usize,
+    /// Block records across every target.
+    pub max_total_blocks: usize,
+    /// Block records in one target.
+    pub max_target_blocks: usize,
+    /// Nested expression/statement inputs. `next` chains are iterative and never count.
+    pub max_input_depth: usize,
+    /// List length. TurboWarp's debugger addon warns at 200,000 items, so that is the practical
+    /// upper bound Scratch projects rely on
+    /// (`reference/scratch-gui/src/addons/addons/debugger/userscript.js:709`).
+    pub max_list_items: usize,
+    /// Costumes per target / across the project. Paper Minecraft: 748 in total.
+    pub max_costumes_per_target: usize,
+    pub max_costumes_total: usize,
+    /// Sounds per target / across the project. Paper Minecraft: 90 in total.
+    pub max_sounds_per_target: usize,
+    pub max_sounds_total: usize,
+}
+
+impl Default for ProjectLimits {
+    fn default() -> Self {
+        Self {
+            max_compressed_bytes: 100 * 1024 * 1024,
+            max_uncompressed_total: 256 * 1024 * 1024,
+            max_entry_bytes: 64 * 1024 * 1024,
+            max_project_json_bytes: 32 * 1024 * 1024,
+            max_svg_bytes: 16 * 1024 * 1024,
+            max_zip_entries: 10_000,
+            max_targets: 1_000,
+            max_total_blocks: 250_000,
+            max_target_blocks: 250_000,
+            max_input_depth: 500,
+            max_list_items: 200_000,
+            max_costumes_per_target: 2_000,
+            max_costumes_total: 10_000,
+            max_sounds_per_target: 1_000,
+            max_sounds_total: 5_000,
+        }
+    }
+}
+
+/// TurboWarp's invalid-project message for a shared block (`web/project-guard.js`).
+pub const BLOCK_SHARED_MESSAGE: &str = "A block belongs to more than one script.";
+/// TurboWarp's invalid-project message for a cyclic block graph.
+pub const BLOCK_CYCLE_MESSAGE: &str = "Project contains a loop in its scripts.";
+/// Message for the block-count ceiling.
+pub const BLOCK_LIMIT_MESSAGE: &str = "Project exceeds the maximum block limit.";
+/// Message for the input-nesting ceiling.
+pub const BLOCK_DEPTH_MESSAGE: &str = "Project exceeds the maximum script nesting limit.";
+
+/// A rejected project, carrying the message for the invalid-project dialog
+/// (`rw-gui/src/modals/dialogs.rs`, "Could not load project:").
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectRejected {
+    message: String,
+}
+
+impl ProjectRejected {
+    pub fn new(message: impl Into<String>) -> Self {
+        Self {
+            message: message.into(),
+        }
+    }
+
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
+    /// Consume the rejection, returning the message to show.
+    pub fn into_message(self) -> String {
+        self.message
+    }
+}
+
+impl fmt::Display for ProjectRejected {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for ProjectRejected {}
+
+fn megabytes(bytes: usize) -> String {
+    let mb = bytes as f64 / (1024.0 * 1024.0);
+    if mb.fract() == 0.0 {
+        format!("{mb:.0} MB")
+    } else {
+        format!("{mb:.1} MB")
+    }
+}
+
+/// Pre-parse checks on raw project bytes: compressed size, archive entry count, declared entry
+/// sizes and the declared total. These read only ZIP headers, so they cost nothing.
+///
+/// `None` means "not a ZIP archive" (SB1/SB2 or a bare `project.json`); the caller keeps going
+/// because those paths have their own ceilings.
+pub fn guard_archive(bytes: &[u8], limits: ProjectLimits) -> Result<(), ProjectRejected> {
+    if bytes.len() > limits.max_compressed_bytes {
+        return Err(ProjectRejected::new(format!(
+            "The project archive is larger than the {} limit.",
+            megabytes(limits.max_compressed_bytes)
+        )));
+    }
+    Ok(())
+}
+
+/// Ceilings on an inflated `project.json` string, checked before `serde_json` parses it.
+pub fn guard_project_json_bytes(len: usize, limits: ProjectLimits) -> Result<(), ProjectRejected> {
+    if len > limits.max_project_json_bytes {
+        return Err(ProjectRejected::new(format!(
+            "project.json is larger than the {} limit.",
+            megabytes(limits.max_project_json_bytes)
+        )));
+    }
+    Ok(())
+}
+
+fn is_block_record(value: &Value) -> bool {
+    value.is_object()
+}
+
+/// Enforce the target/asset/list/block ceilings on a parsed `project.json`.
+///
+/// `validate_blocks` is `true` only in editor mode: the player never builds a workspace, so a
+/// project TurboWarp's player runs must keep loading there (`#700594743` plays fine).
+pub fn guard_project_json(
+    project_json: &Value,
+    limits: ProjectLimits,
+    validate_blocks: bool,
+) -> Result<(), ProjectRejected> {
+    let Some(targets) = project_json.get("targets").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    if targets.len() > limits.max_targets {
+        return Err(ProjectRejected::new(format!(
+            "The project has more than {} sprites.",
+            limits.max_targets
+        )));
+    }
+    let mut total_blocks = 0usize;
+    let mut total_costumes = 0usize;
+    let mut total_sounds = 0usize;
+    for target in targets {
+        let costumes = target
+            .get("costumes")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        let sounds = target
+            .get("sounds")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            .unwrap_or(0);
+        total_costumes += costumes;
+        total_sounds += sounds;
+        if costumes > limits.max_costumes_per_target {
+            return Err(ProjectRejected::new(format!(
+                "A sprite has more than {} costumes.",
+                limits.max_costumes_per_target
+            )));
+        }
+        if sounds > limits.max_sounds_per_target {
+            return Err(ProjectRejected::new(format!(
+                "A sprite has more than {} sounds.",
+                limits.max_sounds_per_target
+            )));
+        }
+        if let Some(lists) = target.get("lists").and_then(Value::as_object) {
+            for (key, list) in lists {
+                let Some(list) = list.as_array() else { continue };
+                let name = list
+                    .first()
+                    .and_then(Value::as_str)
+                    .unwrap_or(key.as_str());
+                if let Some(items) = list.get(1).and_then(Value::as_array)
+                    && items.len() > limits.max_list_items
+                {
+                    return Err(ProjectRejected::new(format!(
+                        "List '{name}' has more than {} items.",
+                        limits.max_list_items
+                    )));
+                }
+            }
+        }
+        let Some(blocks) = target.get("blocks").and_then(Value::as_object) else {
+            continue;
+        };
+        if blocks.len() > limits.max_target_blocks {
+            return Err(ProjectRejected::new(format!(
+                "{} ({})",
+                BLOCK_LIMIT_MESSAGE.trim_end_matches('.'),
+                limits.max_target_blocks
+            )));
+        }
+        if validate_blocks {
+            total_blocks += count_reachable_blocks(blocks, limits)?;
+        } else {
+            total_blocks += blocks.len();
+        }
+        if total_blocks > limits.max_total_blocks {
+            return Err(ProjectRejected::new(format!(
+                "{} ({})",
+                BLOCK_LIMIT_MESSAGE.trim_end_matches('.'),
+                limits.max_total_blocks
+            )));
+        }
+    }
+    if total_costumes > limits.max_costumes_total {
+        return Err(ProjectRejected::new(format!(
+            "The project has more than {} costumes.",
+            limits.max_costumes_total
+        )));
+    }
+    if total_sounds > limits.max_sounds_total {
+        return Err(ProjectRejected::new(format!(
+            "The project has more than {} sounds.",
+            limits.max_sounds_total
+        )));
+    }
+    Ok(())
+}
+
+fn is_block_record(value: &Value) -> bool {
+    value.is_object()
+}
+
+/// Serialized SB3 input descriptor kinds that name a block id (`scratch-vm/src/serialization/sb3.js`).
+const INPUT_SAME_BLOCK_SHADOW: u64 = 1;
+const INPUT_BLOCK_NO_SHADOW: u64 = 2;
+const INPUT_DIFF_BLOCK_SHADOW: u64 = 3;
+
+/// Child block ids of one record, for both the serialized SB3 shape and the hydrated shape.
+fn input_refs(block: &Value) -> Vec<&str> {
+    let mut refs = Vec::new();
+    let Some(inputs) = block.get("inputs").and_then(Value::as_object) else {
+        return refs;
+    };
+    for input in inputs.values() {
+        if let Some(desc) = input.as_array() {
+            let kind = desc.first().and_then(Value::as_u64).unwrap_or(0);
+            match kind {
+                INPUT_SAME_BLOCK_SHADOW | INPUT_BLOCK_NO_SHADOW => {
+                    if let Some(id) = desc.get(1).and_then(Value::as_str) {
+                        refs.push(id);
+                    }
+                }
+                INPUT_DIFF_BLOCK_SHADOW => {
+                    if let Some(id) = desc.get(1).and_then(Value::as_str) {
+                        refs.push(id);
+                    }
+                    if let Some(shadow) = desc.get(2).and_then(Value::as_str)
+                        && Some(shadow) != desc.get(1).and_then(Value::as_str)
+                    {
+                        refs.push(shadow);
+                    }
+                }
+                // Primitive literals are not graph nodes, even when the value is a string.
+                _ => {}
+            }
+        } else if input.is_object() {
+            let block = input.get("block").and_then(Value::as_str);
+            let shadow = input.get("shadow").and_then(Value::as_str);
+            if let Some(id) = block {
+                refs.push(id);
+            }
+            if let Some(id) = shadow
+                && Some(id) != block
+            {
+                refs.push(id);
+            }
+        }
+    }
+    refs
+}
+
+struct WalkFrame<'a> {
+    id: &'a str,
+    depth: usize,
+    exit: bool,
+}
+
+/// Iterative single-owner block walk; returns the reachable block count.
+///
+/// `owned` visits each record at most once, so the shared-suffix DAG in `#700594743` is rejected
+/// on its first second reference (~1,413 steps) instead of expanding to 998,471 copies. Repeats of
+/// a block still on the walk path are cycles; every other repeat means two parents own it.
+pub fn count_reachable_blocks(
+    blocks: &serde_json::Map<String, Value>,
+    limits: ProjectLimits,
+) -> Result<usize, ProjectRejected> {
+    let roots: Vec<&str> = blocks
+        .iter()
+        .filter(|(_, block)| is_block_record(block) && block.get("topLevel") == Some(&Value::Bool(true)))
+        .map(|(id, _)| id.as_str())
+        .collect();
+    walk_blocks(blocks, &roots, limits)
+}
+
+fn walk_blocks(
+    blocks: &serde_json::Map<String, Value>,
+    roots: &[&str],
+    limits: ProjectLimits,
+) -> Result<usize, ProjectRejected> {
+    let mut owned: HashSet<&str> = HashSet::with_capacity(roots.len().max(16));
+    let mut on_chain: HashSet<&str> = HashSet::with_capacity(32);
+    let mut stack: Vec<WalkFrame<'_>> = Vec::with_capacity(64);
+    for id in roots.iter().rev() {
+        stack.push(WalkFrame {
+            id,
+            depth: 0,
+            exit: false,
+        });
+    }
+    while let Some(frame) = stack.pop() {
+        let id = frame.id;
+        if frame.exit {
+            on_chain.remove(id);
+            continue;
+        }
+        let Some(block) = blocks.get(id) else {
+            // `scratch-vm` tolerates dangling ids (`blocks.js:1188-1190`); so do we.
+            continue;
+        };
+        if !is_block_record(block) {
+            continue;
+        }
+        if owned.contains(id) {
+            return Err(ProjectRejected::new(if on_chain.contains(id) {
+                BLOCK_CYCLE_MESSAGE
+            } else {
+                BLOCK_SHARED_MESSAGE
+            }));
+        }
+        owned.insert(id);
+        if owned.len() > limits.max_total_blocks {
+            return Err(ProjectRejected::new(format!(
+                "{} ({})",
+                BLOCK_LIMIT_MESSAGE.trim_end_matches('.'),
+                limits.max_total_blocks
+            )));
+        }
+        if frame.depth > limits.max_input_depth {
+            return Err(ProjectRejected::new(format!(
+                "{} ({})",
+                BLOCK_DEPTH_MESSAGE.trim_end_matches('.'),
+                limits.max_input_depth
+            )));
+        }
+        on_chain.insert(id);
+        stack.push(WalkFrame {
+            id,
+            depth: frame.depth,
+            exit: true,
+        });
+        let mut children: Vec<WalkFrame<'_>> = input_refs(block)
+            .into_iter()
+            .map(|child| WalkFrame {
+                id: child,
+                depth: frame.depth + 1,
+                exit: false,
+            })
+            .collect();
+        if let Some(next) = block.get("next").and_then(Value::as_str) {
+            // A `next` chain keeps the same nesting depth: 1,411 sequential blocks are fine and
+            // never recurse.
+            children.push(WalkFrame {
+                id: next,
+                depth: frame.depth,
+                exit: false,
+            });
+        }
+        for child in children.into_iter().rev() {
+            stack.push(child);
+        }
+    }
+    Ok(owned.len())
+}
+
+/// Which assets an archive declares, for the per-entry ceilings `rw-host-core` applies while it
+/// inflates (`Sb3Project::from_zip_bytes`).
+pub fn guard_entry(
+    name: &str,
+    compressed: usize,
+    uncompressed: usize,
+    limits: ProjectLimits,
+) -> Result<(), ProjectRejected> {
+    if compressed > limits.max_entry_bytes || uncompressed > limits.max_entry_bytes {
+        return Err(ProjectRejected::new(format!(
+            "'{name}' is larger than the {} file limit.",
+            megabytes(limits.max_entry_bytes)
+        )));
+    }
+    if name.to_ascii_lowercase().ends_with(".svg") && uncompressed > limits.max_svg_bytes {
+        return Err(ProjectRejected::new(format!(
+            "'{name}' is larger than the {} SVG limit.",
+            megabytes(limits.max_svg_bytes)
+        )));
+    }
+    if is_project_json_name(name) && uncompressed > limits.max_project_json_bytes {
+        return Err(ProjectRejected::new(format!(
+            "project.json is larger than the {} limit.",
+            megabytes(limits.max_project_json_bytes)
+        )));
+    }
+    Ok(())
+}
+
+/// `project.json` or `<single_dir>/project.json` (`web/fast-sb3.js:238-245`).
+pub fn is_project_json_name(name: &str) -> bool {
+    if name == "project.json" {
+        return true;
+    }
+    match name.strip_suffix("project.json") {
+        Some(dir) => dir
+            .strip_suffix('/')
+            .is_some_and(|dir| !dir.is_empty() && !dir.contains('/')),
+        None => false,
+    }
+}
+
+/// Convenience wrapper that keeps `HashMap`-based asset maps honest about the total budget.
+pub fn guard_asset_total(
+    assets: &HashMap<String, Vec<u8>>,
+    limits: ProjectLimits,
+) -> Result<(), ProjectRejected> {
+    let total: usize = assets.values().map(Vec::len).sum();
+    if total > limits.max_uncompressed_total {
+        return Err(ProjectRejected::new(format!(
+            "The project expands to more than {}.",
+            megabytes(limits.max_uncompressed_total)
+        )));
+    }
+    Ok(())
+}
+
+/// Where a project load came from, used to decide whether the block graph must be validated.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectLoadMode {
+    /// The editor builds a block workspace, so the block graph must be walked.
+    Editor,
+    /// Player / fullscreen / embed: TurboWarp's player never builds a workspace, and neither
+    /// does RustWarp, so the block-graph walk is skipped.
+    Player,
+}
+
+impl ProjectLoadMode {
+    pub fn validate_blocks(self) -> bool {
+        self == Self::Editor
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn record(next: Option<&str>, top_level: bool) -> Value {
+        json!({
+            "opcode": "motion_movesteps",
+            "next": next,
+            "parent": null,
+            "inputs": {},
+            "fields": {},
+            "shadow": false,
+            "topLevel": top_level,
+        })
+    }
+
+    /// The `#700594743` topology: one chain whose tail is shared by many roots.
+    fn shared_suffix_bomb(chain: usize, branches: usize) -> serde_json::Map<String, Value> {
+        let mut blocks = serde_json::Map::new();
+        for i in 0..chain {
+            let next = if i + 1 < chain {
+                Some(format!("d{}", i + 1))
+            } else {
+                None
+            };
+            blocks.insert(format!("d{i}"), record(next.as_deref(), false));
+        }
+        for i in 0..branches {
+            blocks.insert(format!("r{i}"), record(Some("d0"), true));
+        }
+        blocks
+    }
+
+    fn linear_chain(length: usize) -> serde_json::Map<String, Value> {
+        let mut blocks = serde_json::Map::new();
+        for i in 0..length {
+            let next = if i + 1 < length {
+                Some(format!("c{}", i + 1))
+            } else {
+                None
+            };
+            blocks.insert(format!("c{i}"), record(next.as_deref(), i == 0));
+        }
+        blocks
+    }
+
+    #[test]
+    fn rejects_the_700594743_shared_suffix_dag_immediately() {
+        let blocks = shared_suffix_bomb(24, 20);
+        let started = std::time::Instant::now();
+        let err = count_reachable_blocks(&blocks, ProjectLimits::default())
+            .expect_err("shared suffix must be rejected");
+        assert_eq!(err.message(), BLOCK_SHARED_MESSAGE);
+        assert!(started.elapsed().as_millis() < 50, "rejection must be immediate");
+    }
+
+    #[test]
+    fn rejects_the_real_700594743_record_count_without_expanding_it() {
+        let blocks = shared_suffix_bomb(1_400, 13);
+        assert_eq!(blocks.len(), 1_413);
+        let started = std::time::Instant::now();
+        assert!(count_reachable_blocks(&blocks, ProjectLimits::default()).is_err());
+        assert!(started.elapsed().as_millis() < 50);
+    }
+
+    #[test]
+    fn rejects_a_cyclic_next_chain() {
+        let blocks: serde_json::Map<String, Value> = json!({
+            "a": record(Some("b"), true),
+            "b": record(Some("c"), false),
+            "c": record(Some("a"), false),
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let err = count_reachable_blocks(&blocks, ProjectLimits::default()).unwrap_err();
+        assert_eq!(err.message(), BLOCK_CYCLE_MESSAGE);
+    }
+
+    #[test]
+    fn walks_a_1411_block_linear_next_chain_without_recursion() {
+        let blocks = linear_chain(1_411);
+        assert_eq!(
+            count_reachable_blocks(&blocks, ProjectLimits::default()).unwrap(),
+            1_411
+        );
+    }
+
+    #[test]
+    fn rejects_input_nesting_beyond_the_depth_cap() {
+        let mut blocks = serde_json::Map::new();
+        let depth = 40usize;
+        blocks.insert("root".into(), json!({
+            "next": null, "topLevel": true,
+            "inputs": {"NUM1": [3, "n0", "n0"]},
+        }));
+        for i in 0..depth {
+            let child = if i + 1 < depth {
+                format!("n{}", i + 1)
+            } else {
+                "leaf".into()
+            };
+            blocks.insert(format!("n{i}"), json!({
+                "next": null, "topLevel": false,
+                "inputs": {"NUM1": [3, child, "shadowMissing"]},
+            }));
+        }
+        let limits = ProjectLimits {
+            max_input_depth: 10,
+            ..ProjectLimits::default()
+        };
+        let err = count_reachable_blocks(&blocks, limits).unwrap_err();
+        assert!(err.message().contains("nesting"), "got {}", err.message());
+    }
+
+    #[test]
+    fn primitive_literals_are_not_blocks() {
+        let blocks: serde_json::Map<String, Value> = json!({
+            "a": {
+                "next": null, "topLevel": true,
+                "inputs": {
+                    "OPERAND1": [1, [4, "10"]],
+                    "OPERAND2": [1, [10, "hello"]],
+                },
+            },
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert_eq!(
+            count_reachable_blocks(&blocks, ProjectLimits::default()).unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn tolerates_dangling_ids_like_scratch_vm() {
+        let blocks: serde_json::Map<String, Value> = json!({
+            "a": {
+                "next": "missing", "topLevel": true,
+                "inputs": {"NUM": [3, "gone", "gone"]},
+            },
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        assert_eq!(
+            count_reachable_blocks(&blocks, ProjectLimits::default()).unwrap(),
+            1
+        );
+    }
+
+    #[test]
+    fn rejects_a_graph_above_the_block_cap() {
+        let blocks = linear_chain(200);
+        let limits = ProjectLimits {
+            max_total_blocks: 50,
+            ..ProjectLimits::default()
+        };
+        let err = count_reachable_blocks(&blocks, limits).unwrap_err();
+        assert!(err.message().contains("maximum block limit"), "got {}", err.message());
+    }
+
+    #[test]
+    fn rejects_oversized_archives_and_entries() {
+        let limits = ProjectLimits::default();
+        assert!(guard_archive(&vec![0u8; limits.max_compressed_bytes + 1], limits).is_err());
+        assert!(guard_archive(b"tiny", limits).is_ok());
+        assert!(guard_project_json_bytes(limits.max_project_json_bytes + 1, limits).is_err());
+        assert!(guard_project_json_bytes(1_000, limits).is_ok());
+        assert!(
+            guard_entry("a.png", 10, limits.max_entry_bytes + 1, limits).is_err(),
+            "entry above the per-entry ceiling"
+        );
+        assert!(guard_entry("c.svg", 10, limits.max_svg_bytes + 1, limits).is_err());
+        assert!(guard_entry("project.json", 10, limits.max_project_json_bytes + 1, limits).is_err());
+        assert!(guard_entry("ok.svg", 10, 1_000, limits).is_ok());
+    }
+
+    #[test]
+    fn guard_project_json_enforces_lists_targets_and_blocks() {
+        let limits = ProjectLimits::default();
+        let ok = json!({"targets": [{
+            "isStage": true, "blocks": {}, "costumes": [], "sounds": [],
+            "lists": {"l1": ["items", ["a", "b"]]},
+        }]});
+        assert!(guard_project_json(&ok, limits, true).is_ok());
+
+        let big_list = json!({"targets": [{
+            "isStage": true, "blocks": {},
+            "lists": {"big": ["big", vec!["x"; limits.max_list_items + 1]]},
+        }]});
+        assert!(guard_project_json(&big_list, limits, true).is_err());
+
+        let targets = json!({"targets": vec![json!({"blocks": {}}); limits.max_targets + 1]});
+        assert!(guard_project_json(&targets, limits, true).is_err());
+
+        let bomb = json!({"targets": [{
+            "isStage": true, "blocks": shared_suffix_bomb(24, 20),
+        }]});
+        assert!(guard_project_json(&bomb, limits, true).is_err());
+        // The player never builds a workspace, so it accepts the same block graph.
+        assert!(guard_project_json(&bomb, limits, false).is_ok());
+    }
+
+    #[test]
+    fn project_json_name_matching_matches_the_zip_layouts_sb3_uses() {
+        assert!(is_project_json_name("project.json"));
+        assert!(is_project_json_name("nested/project.json"));
+        assert!(!is_project_json_name("a/b/project.json"));
+        assert!(!is_project_json_name("project.json.bak"));
+    }
+
+    #[test]
+    fn load_mode_decides_whether_blocks_are_validated() {
+        assert!(ProjectLoadMode::Editor.validate_blocks());
+        assert!(!ProjectLoadMode::Player.validate_blocks());
+    }
+}

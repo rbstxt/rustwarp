@@ -174,11 +174,65 @@ pub struct DesktopRuntimeState {
     /// List monitor import waiting for the column prompt.
     list_import_pending: Option<ListImportRequest>,
     /// VM commands waiting for their library assets to download.
-    library_pending: Vec<PendingLibraryCommand>,
-    /// Voice id of a library sound preview (native mixer).
+    library_pending: Vec<PendingLibraryCommand>,    /// Voice id of a library sound preview (native mixer).
     sound_preview: Option<rw_native_audio::VoiceId>,
     /// Library sound whose bytes are still downloading for a preview.
     sound_preview_pending: Option<String>,
+    /// A background `.sb3` inflation + validation job (`begin_sb3_load`).
+    sb3_load: Option<Sb3LoadJob>,
+    /// Whether the UI is in the editor. The player / fullscreen / embed never materialize a block
+    /// workspace, matching TurboWarp's player (#700594743 plays there in ~2 s).
+    in_editor: bool,
+}
+
+/// `.sb3` inflation and pre-validation running off the UI thread.
+///
+/// `load_sb3_bytes` used to inflate (`Sb3Project::from_zip_bytes`) and validate on the egui thread,
+/// so a large archive froze the window. The worker only does the pure-Rust work; the VM command
+/// still runs on the UI thread, where the V8 isolate lives.
+struct Sb3LoadJob {
+    handle: JoinHandle<Result<PreparedProject, String>>,
+    metadata: Sb3LoadMetadata,
+}
+
+/// Pre-checked archive produced by the background worker.
+struct PreparedProject {
+    bytes: Vec<u8>,
+    parsed: Sb3Project,
+    plan: rw_host_core::AssetLoadPlan,
+}
+
+/// What the UI thread needs to restore file/project metadata after a background load.
+#[derive(Clone, Debug, Default)]
+struct Sb3LoadMetadata {
+    project_title: Option<String>,
+    file_path: Option<PathBuf>,
+    file_name: Option<String>,
+    /// Remote project identity, when the archive came from a project id or URL.
+    project_id: Option<String>,
+    project_meta: Option<RemoteProjectMetadata>,
+}
+
+/// Spawn a worker that validates and parses an `.sb3` archive with the malicious-project ceilings.
+///
+/// `validate_blocks` is set in editor mode only: the player never builds a workspace, so a project
+/// TurboWarp's player runs must keep loading there. This runs the entire archive through
+/// `project_guard` before a single byte reaches V8.
+fn spawn_sb3_load(bytes: Vec<u8>, validate_blocks: bool) -> Result<JoinHandle<Result<PreparedProject, String>>, String> {
+    std::thread::Builder::new()
+        .name("rustwarp-sb3-load".into())
+        .spawn(move || {
+            let limits = rw_host_core::ProjectLimits::default();
+            let parsed = Sb3Project::from_zip_bytes_limited(&bytes, limits, validate_blocks)
+                .map_err(|err| err.to_string())?;
+            let plan = plan_initial_asset_priority(&parsed.project_json);
+            Ok(PreparedProject {
+                bytes,
+                parsed,
+                plan,
+            })
+        })
+        .map_err(|err| format!("Could not start the project loader: {err}"))
 }
 
 /// A `scratch-vm` command that needs library assets cached in storage first.
@@ -324,6 +378,8 @@ impl DesktopRuntimeState {
             library_pending: Vec::new(),
             sound_preview: None,
             sound_preview_pending: None,
+            sb3_load: None,
+            in_editor: true,
         })
     }
 
@@ -340,8 +396,20 @@ impl DesktopRuntimeState {
 
     /// Validate an `.sb3` archive with `rw-host-core`, reset per-project session state,
     /// and load it into the embedded V8 `scratch-vm`.
+    ///
+    /// Validation runs the malicious-project ceilings first: archive/JSON size limits and, in
+    /// editor mode, the iterative single-owner block-graph walk. A rejected archive never reaches
+    /// V8, so it cannot freeze the UI mid-deserialize either.
     pub fn load_sb3_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
-        let parsed = Sb3Project::from_zip_bytes(bytes).map_err(|err| err.to_string())?;
+        let limits = rw_host_core::ProjectLimits::default();
+        let mode = if self.in_editor {
+            rw_host_core::ProjectLoadMode::Editor
+        } else {
+            rw_host_core::ProjectLoadMode::Player
+        };
+        let parsed =
+            Sb3Project::from_zip_bytes_limited(bytes, limits, mode.validate_blocks())
+                .map_err(|err| err.to_string())?;
         let plan = plan_initial_asset_priority(&parsed.project_json);
         log::info!(
             "[rw-native-host] loading .sb3 ({} bytes, {} priority / {} deferred assets)",
@@ -364,6 +432,14 @@ impl DesktopRuntimeState {
         self.vm
             .load_project_sync(bytes)
             .map_err(|err| err.to_string())?;
+        self.after_project_load()
+    }
+
+    /// Reset per-project session state after the VM accepted a project, and return success.
+    ///
+    /// Shared by the synchronous and background load paths so a background load cannot forget a
+    /// step the synchronous one performs.
+    fn after_project_load(&mut self) -> Result<(), String> {
         self.security.reset_session();
         self.monitor_layout.reset();
         self.monitors = StageMonitors::default();
@@ -403,6 +479,123 @@ impl DesktopRuntimeState {
         self.project_title = title;
         self.current_file_path = Some(path.to_path_buf());
         self.publish_file_metadata(false, file_name);
+        Ok(())
+    }
+
+    /// Queue an `.sb3` load that inflates and validates on a worker thread.
+    ///
+    /// The UI keeps painting while the archive is inflated and checked, and the VM command itself
+    /// runs on the next tick once the worker is done (`poll_sb3_load`). Without this, a large
+    /// archive froze the egui loop for its whole inflation, and a malicious one froze it forever.
+    pub fn begin_sb3_load(
+        &mut self,
+        bytes: Vec<u8>,
+        metadata: Sb3LoadMetadata,
+    ) -> Result<(), String> {
+        if self.sb3_load.is_some() {
+            return Err("A project is already loading".to_owned());
+        }
+        self.pending_events.push(Event::ProjectLoadStart { creating: false });
+        let validate_blocks = if self.in_editor {
+            rw_host_core::ProjectLoadMode::Editor.validate_blocks()
+        } else {
+            rw_host_core::ProjectLoadMode::Player.validate_blocks()
+        };
+        match spawn_sb3_load(bytes, validate_blocks) {
+            Ok(handle) => {
+                self.sb3_load = Some(Sb3LoadJob { handle, metadata });
+                Ok(())
+            }
+            Err(message) => {
+                self.pending_events.push(Event::ProjectLoadEnd);
+                Err(message)
+            }
+        }
+    }
+
+    /// Finish a background load once its worker is done; called once per UI frame.
+    pub fn poll_sb3_load(&mut self) {
+        let Some(job) = self.sb3_load.as_ref() else {
+            return;
+        };
+        if !job.handle.is_finished() {
+            return;
+        }
+        let job = self.sb3_load.take().expect("sb3_load checked above");
+        let metadata = job.metadata;
+        match job.handle.join() {
+            Ok(Ok(prepared)) => {
+                if let Err(message) = self.apply_prepared_project(prepared, &metadata) {
+                    self.pending_events.push(Event::ProjectLoadEnd);
+                    self.pending_events.push(Event::ProjectLoadError {
+                        kind: ProjectLoadErrorKind::Invalid,
+                        message,
+                        more_url: None,
+                    });
+                }
+            }
+            Ok(Err(message)) => {
+                log::warn!("[rw-native-host] project rejected: {message}");
+                self.pending_events.push(Event::ProjectLoadEnd);
+                self.pending_events.push(Event::ProjectLoadError {
+                    kind: ProjectLoadErrorKind::Invalid,
+                    message,
+                    more_url: None,
+                });
+            }
+            Err(_) => {
+                self.pending_events.push(Event::ProjectLoadEnd);
+                self.pending_events.push(Event::ProjectLoadError {
+                    kind: ProjectLoadErrorKind::Invalid,
+                    message: "The project loader stopped unexpectedly".into(),
+                    more_url: None,
+                });
+            }
+        }
+    }
+
+    /// Load a worker-prepared archive into V8 and restore its file/project metadata.
+    fn apply_prepared_project(
+        &mut self,
+        prepared: PreparedProject,
+        metadata: &Sb3LoadMetadata,
+    ) -> Result<(), String> {
+        log::info!(
+            "[rw-native-host] loading .sb3 ({} bytes, {} priority / {} deferred assets)",
+            prepared.bytes.len(),
+            prepared.plan.priority_assets.len(),
+            prepared.plan.deferred_assets.len(),
+        );
+        // Check custom project extension URLs against TurboWarp's security policy.
+        for untrusted_url in self
+            .security
+            .untrusted_project_extension_urls(&prepared.parsed.project_json)
+        {
+            log::warn!(
+                "[rw-native-host] project declares untrusted custom extension URL: {untrusted_url}"
+            );
+        }
+        self.media.reset(&mut self.vm);
+        self.vm
+            .load_project_sync(&prepared.bytes)
+            .map_err(|err| err.to_string())?;
+        self.after_project_load()?;
+        if let Some(title) = metadata.project_title.as_ref() {
+            self.project_title.clone_from(title);
+        }
+        if let Some(path) = metadata.file_path.as_ref() {
+            self.current_file_path = Some(path.clone());
+        }
+        if let Some(id) = metadata.project_id.as_ref() {
+            self.project_id = Some(id.clone()).filter(|id| !id.is_empty());
+        }
+        if let Some(meta) = metadata.project_meta.as_ref() {
+            self.project_meta = Some(meta.clone());
+        }
+        if metadata.project_id.is_some() {
+            self.sync_cloud();
+        }
+        self.publish_file_metadata(false, metadata.file_name.clone());
         Ok(())
     }
 
@@ -572,6 +765,7 @@ impl DesktopRuntimeState {
     /// green flag is idle. Keep stepping on the VM's frame cadence.
     pub fn tick_frame(&mut self, now: Instant) -> Duration {
         self.poll_remote_load();
+        self.poll_sb3_load();
         self.tick_cloud();
         self.maybe_auto_restore();
         if std::mem::take(&mut self.open_dialog_pending) {
@@ -1041,7 +1235,6 @@ impl DesktopRuntimeState {
         self.publish_file_metadata(false, None);
         self.sync_cloud();
     }
-
     fn set_username(&mut self, username: &str, persist: bool) {
         if !native_cloud::is_valid_username(username) {
             self.pending_events.push(Event::Error {
@@ -1575,9 +1768,22 @@ impl DesktopRuntimeState {
                     });
                 }
             }
+            // Editor mode decides whether the block workspace is ever materialized. The player /
+            // fullscreen / embed skip it entirely, matching TurboWarp's player: #700594743 plays
+            // there in ~2 s, and building its 1,413-record DAG as a workspace is what froze the
+            // editor.
+            "tw.setInEditor" => {
+                let next = args
+                    .as_array()
+                    .and_then(|list| list.first())
+                    .or_else(|| args.as_bool().map(|_| &args))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                self.in_editor = next;
+                self.vm.send_raw("tw.setInEditor", json!([next]));
+            }
             // Benign web-shell UI sync methods that have no side effects in pure native mode.
-            "tw.setInEditor"
-            | "tw.syncRoute"
+            "tw.syncRoute"
             | "setPaintEyedropper"
             | "tw.setWindowFullscreen"
             | "tw.fetchFeaturedProjects" => {
@@ -1622,8 +1828,11 @@ impl DesktopRuntimeState {
                 self.vm.send(Command::SetStageSize { width, height });
             }
             Command::LoadProject { bytes } => {
-                if let Err(message) = self.load_sb3_bytes(&bytes) {
+                // Inflate and validate on a worker thread so egui keeps painting; the VM command
+                // runs from `poll_sb3_load` once the archive has passed every ceiling.
+                if let Err(message) = self.begin_sb3_load(bytes, Sb3LoadMetadata::default()) {
                     log::error!("[rw-native-host] LoadProject failed: {message}");
+                    self.pending_events.push(Event::ProjectLoadEnd);
                     self.pending_events.push(Event::ProjectLoadError {
                         kind: ProjectLoadErrorKind::Invalid,
                         message,
@@ -2189,6 +2398,18 @@ impl DesktopNativeRuntime {
             },
             DesktopRuntimeHandle { inner },
         ))
+    }
+
+    /// Create a paired runtime for a player / fullscreen / embed session.
+    ///
+    /// The initial editor state is pushed to the VM by the first UI frame (`rw-app/src/lib.rs`
+    /// `in_editor`), so player mode never materializes a block workspace (#700594743).
+    pub fn set_in_editor(&mut self, in_editor: bool) {
+        self.inner.borrow_mut().in_editor = in_editor;
+        self.inner
+            .borrow_mut()
+            .vm
+            .send_raw("setInEditor", serde_json::json!([in_editor]));
     }
 
     #[allow(dead_code)]
@@ -3060,6 +3281,279 @@ mod tests {
         build_keyboard_test_sb3, build_movement_and_math_sb3, build_pen_motion_sb3,
         build_svg_sprite_sb3,
     };
+
+    /// The `#700594743` topology: a `next` chain whose tail many roots share.
+    fn shared_suffix_project_json(chain: usize, branches: usize) -> Value {
+        let mut blocks = serde_json::Map::new();
+        for i in 0..chain {
+            blocks.insert(
+                format!("d{i}"),
+                json!({
+                    "opcode": "motion_movesteps",
+                    "next": if i + 1 < chain { json!(format!("d{}", i + 1)) } else { Value::Null },
+                    "parent": null, "inputs": {}, "fields": {}, "shadow": false, "topLevel": false,
+                }),
+            );
+        }
+        for i in 0..branches {
+            blocks.insert(
+                format!("r{i}"),
+                json!({
+                    "opcode": "event_whenflagclicked", "next": "d0",
+                    "parent": null, "inputs": {}, "fields": {}, "shadow": false, "topLevel": true,
+                }),
+            );
+        }
+        json!({
+            "targets": [{
+                "isStage": true, "name": "Stage", "currentCostume": 0,
+                "costumes": [{"name": "backdrop", "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+                    "assetId": "cd21514d0531fdffb22204e0ec5ed84a", "dataFormat": "svg",
+                    "rotationCenterX": 0, "rotationCenterY": 0}],
+                "sounds": [], "blocks": blocks, "variables": {}, "lists": {},
+            }],
+            "monitors": [], "meta": {"semver": "3.0.0"},
+        })
+    }
+
+    fn sb3_with_project_json(project_json: Value) -> Vec<u8> {
+        Sb3Project::new(
+            project_json,
+            HashMap::from([(
+                "cd21514d0531fdffb22204e0ec5ed84a.svg".to_owned(),
+                rw_native_runtime::sb3::BLANK_SVG.as_bytes().to_vec(),
+            )]),
+        )
+        .to_zip_bytes()
+        .expect("build fixture .sb3")
+    }
+
+    #[test]
+    fn editor_load_rejects_the_shared_suffix_block_bomb_without_hanging() {
+        let sb3 = sb3_with_project_json(shared_suffix_project_json(24, 20));
+        let started = Instant::now();
+        let err = DesktopNativeRuntime::new_headless()
+            .expect("runtime")
+            .load_sb3_bytes(&sb3)
+            .expect_err("editor mode must reject the shared-suffix DAG");
+        assert_eq!(err, "A block belongs to more than one script.");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "rejection must be immediate, took {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn player_mode_loads_the_shared_suffix_block_bomb_like_turbowarps_player() {
+        let sb3 = sb3_with_project_json(shared_suffix_project_json(24, 20));
+        let mut rt = DesktopNativeRuntime::new_headless().expect("runtime");
+        rt.with_state_mut(|state| {
+            state.in_editor = false;
+            state.load_sb3_bytes(&sb3)
+        })
+        .expect("player mode must keep loading #700594743");
+        assert!(
+            rt.poll()
+                .iter()
+                .any(|event| matches!(event, Event::ProjectLoaded)),
+            "player mode must finish loading"
+        );
+    }
+
+    #[test]
+    fn editor_load_rejects_a_cyclic_next_chain() {
+        let project_json = json!({
+            "targets": [{
+                "isStage": true, "name": "Stage", "currentCostume": 0, "costumes": [], "sounds": [],
+                "blocks": {
+                    "a": {"opcode": "event_whenflagclicked", "next": "b", "inputs": {}, "fields": {}, "topLevel": true},
+                    "b": {"opcode": "motion_movesteps", "next": "a", "inputs": {}, "fields": {}, "topLevel": false},
+                },
+                "variables": {}, "lists": {},
+            }],
+            "monitors": [], "meta": {"semver": "3.0.0"},
+        });
+        let sb3 = sb3_with_project_json(project_json);
+        let err = DesktopNativeRuntime::new_headless()
+            .expect("runtime")
+            .load_sb3_bytes(&sb3)
+            .expect_err("a cycle must be rejected");
+        assert_eq!(err, "Project contains a loop in its scripts.");
+    }
+
+    #[test]
+    fn editor_load_accepts_a_1411_block_linear_next_chain() {
+        // The #700594743 playback floor: a long sequential chain must never trip the depth cap.
+        let mut blocks = serde_json::Map::new();
+        for i in 0..1_411 {
+            blocks.insert(
+                format!("c{i}"),
+                json!({
+                    "opcode": "motion_movesteps",
+                    "next": if i + 1 < 1_411 { json!(format!("c{}", i + 1)) } else { Value::Null },
+                    "parent": null, "inputs": {}, "fields": {}, "shadow": false, "topLevel": i == 0,
+                }),
+            );
+        }
+        let project_json = json!({
+            "targets": [{
+                "isStage": true, "name": "Stage", "currentCostume": 0, "costumes": [], "sounds": [],
+                "blocks": blocks, "variables": {}, "lists": {},
+            }],
+            "monitors": [], "meta": {"semver": "3.0.0"},
+        });
+        let sb3 = sb3_with_project_json(project_json);
+        DesktopNativeRuntime::new_headless()
+            .expect("runtime")
+            .load_sb3_bytes(&sb3)
+            .expect("a 1,411-block linear chain must load in editor mode");
+    }
+
+    #[test]
+    fn editor_load_rejects_a_deeply_nested_input_tree() {
+        let mut blocks = serde_json::Map::new();
+        let depth = 600usize;
+        blocks.insert(
+            "root".into(),
+            json!({"next": null, "topLevel": true, "inputs": {"SUBSTACK": [2, "s0"]}, "fields": {}}),
+        );
+        for i in 0..depth {
+            let child = if i + 1 < depth {
+                json!(format!("s{}", i + 1))
+            } else {
+                Value::Null
+            };
+            blocks.insert(
+                format!("s{i}"),
+                json!({"next": null, "topLevel": false, "inputs": {"SUBSTACK": [2, child]}, "fields": {}}),
+            );
+        }
+        let project_json = json!({
+            "targets": [{
+                "isStage": true, "name": "Stage", "currentCostume": 0, "costumes": [], "sounds": [],
+                "blocks": blocks, "variables": {}, "lists": {},
+            }],
+            "monitors": [], "meta": {"semver": "3.0.0"},
+        });
+        let sb3 = sb3_with_project_json(project_json);
+        let err = DesktopNativeRuntime::new_headless()
+            .expect("runtime")
+            .load_sb3_bytes(&sb3)
+            .expect_err("600 nested inputs must be rejected");
+        assert!(err.contains("nesting"), "got {err}");
+    }
+
+    #[test]
+    fn editor_load_rejects_a_huge_list_and_a_huge_svg() {
+        let limits = rw_host_core::ProjectLimits::default();
+        let project_json = json!({
+            "targets": [{
+                "isStage": true, "name": "Stage", "currentCostume": 0, "costumes": [], "sounds": [],
+                "blocks": {}, "variables": {},
+                "lists": {"big": ["big", vec!["x"; limits.max_list_items + 1]]},
+            }],
+            "monitors": [], "meta": {"semver": "3.0.0"},
+        });
+        let err = DesktopNativeRuntime::new_headless()
+            .expect("runtime")
+            .load_sb3_bytes(&sb3_with_project_json(project_json))
+            .expect_err("a huge list must be rejected");
+        assert!(err.contains("items"), "got {err}");
+
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+        let project_json = json!({
+            "targets": [{
+                "isStage": true, "name": "Stage", "currentCostume": 0,
+                "costumes": [{"name": "huge", "md5ext": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg",
+                    "assetId": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "dataFormat": "svg"}],
+                "sounds": [], "blocks": {}, "variables": {}, "lists": {},
+            }],
+            "monitors": [], "meta": {"semver": "3.0.0"},
+        });
+        let mut sb3 = Sb3Project::new(
+            project_json,
+            HashMap::from([(
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.svg".to_owned(),
+                svg.as_bytes().to_vec(),
+            )]),
+        )
+        .to_zip_bytes()
+        .expect("build fixture");
+        // Declare the SVG as larger than the SVG ceiling: the header check must refuse it before
+        // inflating anything at all.
+        let eocd = sb3.len() - 22;
+        let entry_count = u16::from_le_bytes([sb3[eocd + 10], sb3[eocd + 11]]) as usize;
+        let mut pos = u32::from_le_bytes([
+            sb3[eocd + 16], sb3[eocd + 17], sb3[eocd + 18], sb3[eocd + 19],
+        ]) as usize;
+        for _ in 0..entry_count {
+            let name_len = u16::from_le_bytes([sb3[pos + 28], sb3[pos + 29]]) as usize;
+            let extra_len = u16::from_le_bytes([sb3[pos + 30], sb3[pos + 31]]) as usize;
+            let comment_len = u16::from_le_bytes([sb3[pos + 32], sb3[pos + 33]]) as usize;
+            let name = String::from_utf8_lossy(&sb3[pos + 46..pos + 46 + name_len]).to_string();
+            if name.ends_with(".svg") {
+                sb3[pos + 24..pos + 28]
+                    .copy_from_slice(&((limits.max_svg_bytes as u32) + 1).to_le_bytes());
+            }
+            pos += 46 + name_len + extra_len + comment_len;
+        }
+        let err = DesktopNativeRuntime::new_headless()
+            .expect("runtime")
+            .load_sb3_bytes(&sb3)
+            .expect_err("a huge SVG must be rejected from its header");
+        assert!(err.contains("SVG"), "got {err}");
+    }
+
+    #[test]
+    fn background_sb3_load_keeps_the_ui_tickable_and_reports_errors_as_events() {
+        let mut rt = DesktopNativeRuntime::new_headless().expect("runtime");
+        // Valid project: the worker inflates/validates, the next tick loads it into V8.
+        rt.with_state_mut(|state| {
+            state
+                .begin_sb3_load(build_svg_sprite_sb3(), Sb3LoadMetadata::default())
+                .unwrap();
+        });
+        let mut loaded = false;
+        for _ in 0..400 {
+            rt.with_state_mut(DesktopRuntimeState::poll_sb3_load);
+            if rt
+                .poll()
+                .iter()
+                .any(|event| matches!(event, Event::ProjectLoaded))
+            {
+                loaded = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(loaded, "background load must finish and emit ProjectLoaded");
+
+        // Malicious project: the worker rejects it, and the UI gets a load error plus LoadEnd.
+        rt.with_state_mut(|state| {
+            state
+                .begin_sb3_load(
+                    sb3_with_project_json(shared_suffix_project_json(24, 20)),
+                    Sb3LoadMetadata::default(),
+                )
+                .expect("queue malicious archive");
+        });
+        let mut error: Option<String> = None;
+        for _ in 0..400 {
+            rt.with_state_mut(DesktopRuntimeState::poll_sb3_load);
+            for event in rt.poll() {
+                match event {
+                    Event::ProjectLoadError { message, .. } => error = Some(message),
+                    _ => {}
+                }
+            }
+            if error.is_some() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(error.as_deref(), Some("A block belongs to more than one script."));
+    }
 
     #[test]
     fn headless_loads_sb3_green_flag_steps_and_renders_rgba_stage() {

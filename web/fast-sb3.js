@@ -5,6 +5,7 @@
 // Falls back to vm.loadProject(data) for SB1/SB2/JSON/Zip64/non-standard inputs.
 
 import validate from 'scratch-parser/lib/validate';
+import {PROJECT_LIMITS, ProjectRejected} from './project-guard.js';
 
 const EOCD_SIG = 0x06054b50;
 const CD_SIG = 0x02014b50;
@@ -80,7 +81,7 @@ function createLimiter(maxConcurrent) {
     });
 }
 
-async function inflateRawNative(compressed, expectedSize) {
+async function inflateRawNative(compressed, expectedSize, limits = PROJECT_LIMITS) {
     const ds = new DecompressionStream('deflate-raw');
     const writer = ds.writable.getWriter();
     // Do not await write before reading; drain reader concurrently to avoid backpressure deadlock.
@@ -96,8 +97,15 @@ async function inflateRawNative(compressed, expectedSize) {
         for (;;) {
             const {done, value} = await reader.read();
             if (done) break;
-            chunks.push(value);
             total += value.byteLength;
+            // Zip-bomb guard: stop inflating as soon as the stream passes the per-entry ceiling,
+            // instead of allocating the whole output first (project-guard.js:maxEntryBytes).
+            if (total > limits.maxEntryBytes) {
+                await reader.cancel().catch(() => {});
+                throw new ProjectRejected(
+                    `The project contains a file larger than the ${limits.maxEntryBytes} byte limit.`);
+            }
+            chunks.push(value);
         }
     } catch (err) {
         readErr = err;
@@ -129,11 +137,26 @@ function stripBackspaceControlChars(input) {
     });
 }
 
-function createFastZip(bytes, entries) {
+/**
+ * Enforce the archive-wide inflated-byte ceiling as entries are extracted
+ * (`project-guard.js:maxUncompressedTotal`).
+ */
+function guardInflatedTotal(inflated, limits) {
+    if (inflated.total > limits.maxUncompressedTotal) {
+        throw new ProjectRejected(
+            `The project expands to more than ${limits.maxUncompressedTotal / (1024 * 1024)} MB.`);
+    }
+}
+
+function createFastZip(bytes, entries, limits = PROJECT_LIMITS) {
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const limit = createLimiter(24);
     const cache = new Map();
     const fileWrappers = new Map();
+    // Running total of inflated bytes. A zip bomb hides its real cost inside the deflate streams,
+    // so the central directory's declared sizes are not enough: count as we inflate and stop at
+    // the ceiling (project-guard.js:maxUncompressedTotal).
+    const inflated = {total: 0};
 
     const extractEntry = entry => {
         let promise = cache.get(entry.name);
@@ -152,9 +175,14 @@ function createFastZip(bytes, entries) {
             }
             const slice = bytes.subarray(dataStart, dataEnd);
             if (entry.method === 0) {
+                inflated.total += slice.byteLength;
+                guardInflatedTotal(inflated, limits);
                 return slice.slice();
             }
-            return limit(() => inflateRawNative(slice, entry.uncompSize));
+            const out = await limit(() => inflateRawNative(slice, entry.uncompSize, limits));
+            inflated.total += out.byteLength;
+            guardInflatedTotal(inflated, limits);
+            return out;
         })();
         cache.set(entry.name, promise);
         return promise;
@@ -210,6 +238,10 @@ function createFastZip(bytes, entries) {
 /**
  * Best-effort extraction of `project.json` from raw `.sb3`/JSON input without modifying the VM.
  * Used to pre-check untrusted custom `extensionURLs` before `vm.quit()` / `vm.clear()`.
+ *
+ * Returns `null` for input that cannot be inspected. Ceiling violations are *not* swallowed by
+ * the caller: `loadProject` runs [`guardProjectInput`] first, so a rejected archive never reaches
+ * a scratch-vm/JSZip fallback.
  */
 export async function extractProjectJson(data) {
     if (typeof data === 'string') {
@@ -255,8 +287,12 @@ export async function extractProjectJson(data) {
 
 /**
  * Fast-path loader for binary .sb3 archives.
+ *
  * Returns `'loaded'` if loaded via the fast path, `'aborted'` if cancelled by `precheck`,
- * or `'fallback'` if the caller should fall back to `vm.loadProject(data)`.
+ * `'fallback'` if the caller should fall back to `vm.loadProject(data)`, and `'rejected'` when a
+ * ceiling in [`PROJECT_LIMITS`] refused the input. A rejected archive must never reach
+ * `vm.loadProject`, because scratch-vm's JSZip path would inflate and deserialize the whole
+ * payload — exactly the work the ceilings exist to avoid.
  */
 export async function tryFastLoadSb3(vm, data, precheck = null) {
     if (typeof DecompressionStream !== 'function') return 'fallback';
@@ -273,6 +309,10 @@ export async function tryFastLoadSb3(vm, data, precheck = null) {
 
     const entries = parseZipEntries(bytes);
     if (!entries) return 'fallback';
+    if (entries.size > PROJECT_LIMITS.maxZipEntries) {
+        throw new ProjectRejected(
+            `The project archive has more than ${PROJECT_LIMITS.maxZipEntries} files.`);
+    }
 
     let projectEntry = entries.get('project.json');
     if (!projectEntry) {
@@ -284,13 +324,18 @@ export async function tryFastLoadSb3(vm, data, precheck = null) {
         }
     }
     if (!projectEntry) return 'fallback';
+    if (projectEntry.uncompSize > PROJECT_LIMITS.maxProjectJsonBytes) {
+        throw new ProjectRejected(
+            `project.json is larger than the ${PROJECT_LIMITS.maxProjectJsonBytes / (1024 * 1024)} MB limit.`);
+    }
 
     const fastZip = createFastZip(bytes, entries);
     let projectJson;
     try {
         const text = await fastZip.file(projectEntry.name).async('string');
         projectJson = JSON.parse(stripBackspaceControlChars(text));
-    } catch {
+    } catch (error) {
+        if (error instanceof ProjectRejected) throw error;
         return 'fallback';
     }
 

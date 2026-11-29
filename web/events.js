@@ -1,4 +1,5 @@
 import {encodeWorkspaceBinary, frameWorkspaceBinary} from './workspace-binary.js';
+import {ProjectRejected} from './project-guard.js';
 
 const finite = (value, fallback) => Number.isFinite(value) ? value : fallback;
 
@@ -122,8 +123,16 @@ function prepareCategoryForTransport(category, extensionMenuFns) {
     return next;
 }
 
-export function connectEvents(vm, stage, emit, reportError, emitBinary) {
+export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = null) {
     const runtime = vm.runtime;
+    // Workspace trees are only materialized for the editor. In the player / fullscreen / embed,
+    // TurboWarp never builds a block workspace, and neither do we: encoding 1,413 records that
+    // expand to ~1M blocks is the entire #700594743 freeze (web/project-guard.js).
+    const inEditorMode = () => (typeof mode?.inEditor === 'function' ? Boolean(mode.inEditor()) : true);
+    const onWorkspaceRejected = message => {
+        if (typeof mode?.onWorkspaceRejected === 'function') mode.onWorkspaceRejected(message);
+        else reportError(new ProjectRejected(message), 'workspaceUpdate');
+    };
     let cachedBlocksJson = null;
     const encodedWorkspaceCache = new Map();
     const extensionMenuFns = new Map();
@@ -244,9 +253,13 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
     // Fast binary workspace bridge: bypasses multi-megabyte XML string generation &
     // JSON escaping unless external listeners are explicitly attached to `workspaceUpdate`.
     const origEmitWorkspaceUpdate = vm.emitWorkspaceUpdate.bind(vm);
+    // Set once a malicious/invalid graph was reported, so the workspace is not retried on every
+    // VM tick (the guard would reject it again, and the error dialog must stay a single event).
+    let workspaceRejected = false;
     vm.emitWorkspaceUpdate = function fastEmitWorkspaceUpdate() {
+        const inEditor = inEditorMode();
         const stageTarget = runtime.getTargetForStage();
-        if (stageTarget?.variables) {
+        if (inEditor && stageTarget?.variables) {
             const unused = new Set();
             for (const varId in stageTarget.variables) {
                 if (stageTarget.variables[varId]?.type === 'broadcast_msg') {
@@ -274,14 +287,24 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
             }
         }
         if (vm.editingTarget) {
-            if (emitBinary) {
+            // Player / fullscreen / embed: no workspace at all, matching TurboWarp's player, which
+            // opens #700594743 in seconds precisely because it never builds one.
+            if (inEditor && emitBinary && !workspaceRejected) {
                 const targetId = vm.editingTarget.id;
                 let frame = encodedWorkspaceCache.get(targetId);
                 if (!frame) {
-                    const blob = encodeWorkspaceBinary(vm);
-                    if (blob) {
-                        frame = frameWorkspaceBinary(targetId, blob);
-                        encodedWorkspaceCache.set(targetId, frame);
+                    try {
+                        const blob = encodeWorkspaceBinary(vm);
+                        if (blob) {
+                            frame = frameWorkspaceBinary(targetId, blob);
+                            encodedWorkspaceCache.set(targetId, frame);
+                        }
+                    } catch (error) {
+                        if (!(error instanceof ProjectRejected)) throw error;
+                        // Leave `workspaceRejected` set so the guard does not run on every VM
+                        // tick: BLOCKS_NEED_UPDATE and a project reload both clear it.
+                        workspaceRejected = true;
+                        onWorkspaceRejected(error.message);
                     }
                 }
                 if (frame) {
@@ -290,9 +313,15 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
             }
             updateToolbox();
         }
-        if (vm.listenerCount('workspaceUpdate') > 0) {
+        // External `workspaceUpdate` listeners get scratch-vm's recursive `toXML`, which is the
+        // pathological path this guard exists to avoid; only the editor attaches them.
+        if (inEditor && vm.listenerCount('workspaceUpdate') > 0) {
             origEmitWorkspaceUpdate();
         }
+    };
+    const resetWorkspaceRejection = () => {
+        workspaceRejected = false;
+        encodedWorkspaceCache.clear();
     };
 
     vm.on('PROJECT_CHANGED', () => {
@@ -300,7 +329,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
         emit('projectChanged');
     });
     runtime.on('BLOCKS_NEED_UPDATE', () => {
-        encodedWorkspaceCache.clear();
+        resetWorkspaceRejection();
     });
     let lastAssetProgressAt = 0;
     runtime.on('ASSET_PROGRESS', (finished, total) => {
@@ -332,6 +361,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
 
     runtime.on('RUNTIME_DISPOSED', () => {
         cachedBlocksJson = null;
+        workspaceRejected = false;
         encodedWorkspaceCache.clear();
         extensionMenuFns.clear();
         lastTargetsSignature = null;
@@ -390,7 +420,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
     let lastVisibleMonitorsKey = null;
     runtime.on('PROJECT_LOADED', () => {
         cachedBlocksJson = null;
-        encodedWorkspaceCache.clear();
+        resetWorkspaceRejection();
         lastTargetsSignature = null;
         lastVisibleMonitorsKey = null;
         flushPendingTargets();
