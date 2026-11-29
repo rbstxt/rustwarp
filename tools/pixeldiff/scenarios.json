@@ -473,12 +473,6 @@
       {"id": "filter_bar", "bounds": [0, 50, 1280, 122]},
       {"id": "grid", "bounds": [0, 122, 1280, 720]}
     ],
-    "masks": [
-      {
-        "selector": "[class*=\"library_library-scroll-grid_\"]",
-        "reason": "The library grid renders thumbnails downloaded from the live Scratch CDN on both sides (cdn.assets.scratch.mit.edu); their decoded bytes differ by ±1 per channel per request, which is outside this suite's control, so the grid is masked like the live stage canvas."
-      }
-    ],
     "steps": [
       {"action": "click", "selector": "[class*=\"sprite-selector_add-button_\"] [class*=\"action-menu_main-button_\"]"},
       {"action": "visible", "selector": "[class*=\"library_library-scroll-grid_\"] [class*=\"library-item_library-item_\"]", "index": 0}
@@ -487,12 +481,6 @@
   {
     "name": "library-backdrop",
     "pointer": "park",
-    "masks": [
-      {
-        "selector": "[class*=\"library_library-scroll-grid_\"]",
-        "reason": "The library grid renders thumbnails downloaded from the live Scratch CDN on both sides (cdn.assets.scratch.mit.edu); their decoded bytes differ by ±1 per channel per request, which is outside this suite's control, so the grid is masked like the live stage canvas."
-      }
-    ],
     "steps": [
       {"action": "click", "selector": "[class*=\"stage-selector_add-button_\"] [class*=\"action-menu_main-button_\"]"},
       {"action": "visible", "selector": "[class*=\"library_library-scroll-grid_\"] [class*=\"library-item_library-item_\"]", "index": 0}
@@ -501,12 +489,6 @@
   {
     "name": "library-costume",
     "pointer": "park",
-    "masks": [
-      {
-        "selector": "[class*=\"library_library-scroll-grid_\"]",
-        "reason": "The library grid renders thumbnails downloaded from the live Scratch CDN on both sides (cdn.assets.scratch.mit.edu); their decoded bytes differ by ±1 per channel per request, which is outside this suite's control, so the grid is masked like the live stage canvas."
-      }
-    ],
     "steps": [
       {"action": "click", "selector": "[role=\"tab\"]", "index": 1},
       {"action": "click", "selector": "[class*=\"selector_wrapper_\"] [class*=\"action-menu_main-button_\"]"},
