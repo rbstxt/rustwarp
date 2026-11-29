@@ -6,7 +6,7 @@
 //! - 左右のヘッダー項目は 20rem (320px) で、タイトルは画面中央
 
 use egui::{
-    Align2, Color32, CornerRadius, Id, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Align2, Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use rw_theme::{
     Theme,
