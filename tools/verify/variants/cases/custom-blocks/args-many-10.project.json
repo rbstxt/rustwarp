@@ -1,0 +1,374 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "on",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {
+        "ten_def": {
+          "opcode": "procedures_definition",
+          "next": null,
+          "parent": null,
+          "inputs": {
+            "custom_block": [
+              1,
+              "ten_proto"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 60,
+          "y": 60
+        },
+        "ten_arg_a": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "ten_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "arg a",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "ten_arg_b": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "ten_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "arg b",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "ten_arg_c": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "ten_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "arg c",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "ten_arg_d": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "ten_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "arg d",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "ten_arg_e": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "ten_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "arg e",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "ten_arg_f": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "ten_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "arg f",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "ten_arg_g": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "ten_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "arg g",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "ten_arg_h": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "ten_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "arg h",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "ten_arg_i": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "ten_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "arg i",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "ten_arg_j": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "ten_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "arg j",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "ten_proto": {
+          "opcode": "procedures_prototype",
+          "next": null,
+          "parent": "ten_def",
+          "inputs": {
+            "a": [
+              1,
+              "ten_arg_a"
+            ],
+            "b": [
+              1,
+              "ten_arg_b"
+            ],
+            "c": [
+              1,
+              "ten_arg_c"
+            ],
+            "d": [
+              1,
+              "ten_arg_d"
+            ],
+            "e": [
+              1,
+              "ten_arg_e"
+            ],
+            "f": [
+              1,
+              "ten_arg_f"
+            ],
+            "g": [
+              1,
+              "ten_arg_g"
+            ],
+            "h": [
+              1,
+              "ten_arg_h"
+            ],
+            "i": [
+              1,
+              "ten_arg_i"
+            ],
+            "j": [
+              1,
+              "ten_arg_j"
+            ]
+          },
+          "fields": {},
+          "shadow": true,
+          "topLevel": false,
+          "mutation": {
+            "tagName": "mutation",
+            "children": [],
+            "proccode": "ten args %s %s %s %s %s %s %s %s %s %s",
+            "argumentids": "[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\",\"i\",\"j\"]",
+            "argumentnames": "[\"arg a\",\"arg b\",\"arg c\",\"arg d\",\"arg e\",\"arg f\",\"arg g\",\"arg h\",\"arg i\",\"arg j\"]",
+            "argumentdefaults": "[\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\",\"\"]",
+            "warp": "false"
+          }
+        },
+        "ten_call": {
+          "opcode": "procedures_call",
+          "next": null,
+          "parent": null,
+          "inputs": {
+            "a": [
+              1,
+              [
+                10,
+                "1"
+              ]
+            ],
+            "b": [
+              1,
+              [
+                10,
+                "2"
+              ]
+            ],
+            "c": [
+              1,
+              [
+                10,
+                "3"
+              ]
+            ],
+            "d": [
+              1,
+              [
+                10,
+                "4"
+              ]
+            ],
+            "e": [
+              1,
+              [
+                10,
+                "5"
+              ]
+            ],
+            "f": [
+              1,
+              [
+                10,
+                "6"
+              ]
+            ],
+            "g": [
+              1,
+              [
+                10,
+                "7"
+              ]
+            ],
+            "h": [
+              1,
+              [
+                10,
+                "8"
+              ]
+            ],
+            "i": [
+              1,
+              [
+                10,
+                "9"
+              ]
+            ],
+            "j": [
+              1,
+              [
+                10,
+                "10"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 60,
+          "y": 760,
+          "mutation": {
+            "tagName": "mutation",
+            "children": [],
+            "proccode": "ten args %s %s %s %s %s %s %s %s %s %s",
+            "argumentids": "[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\",\"g\",\"h\",\"i\",\"j\"]",
+            "warp": "false"
+          }
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}

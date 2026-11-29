@@ -123,8 +123,14 @@ fn paint_thumbnail(
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
-    let image = egui::Image::new(source);
-    match image.load_for_size(painter.ctx(), rect.size()) {
+    let project_thumbnail = matches!(&source, ImageSource::Bytes { uri, .. }
+        if uri.starts_with("bytes://costume-thumb/"));
+    let texture = if project_thumbnail {
+        super::thumbnails::load(painter.ctx(), source, rect.size())
+    } else {
+        egui::Image::new(source).load_for_size(painter.ctx(), rect.size())
+    };
+    match texture {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
             if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
                 return;
@@ -136,7 +142,7 @@ fn paint_thumbnail(
             // whole layout pixels and the 32px thumbnail is resampled from integer edges. Keeping
             // the fractional centre here instead produced an extra antialiased row/column and
             // shifted the ink by half a pixel against TurboWarp.
-            // reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:60-64
+            // reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:57-62
             let size = texture.size * scale;
             let dst = Rect::from_min_size(
                 Pos2::new(
@@ -158,10 +164,10 @@ fn paint_thumbnail(
             }
             painter.image(texture.id, dst, uv, Color32::WHITE);
         }
-        Ok(egui::load::TexturePoll::Pending { .. }) => {
+        Ok(egui::load::TexturePoll::Pending { .. }) if !project_thumbnail => {
             painter.ctx().request_repaint();
         }
-        Err(_) => {}
+        Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {}
     }
 }
 
@@ -174,7 +180,12 @@ pub(crate) fn draw_with_thumbnail_limit(
     theme: &Theme,
     thumbnail_limit: Option<f32>,
 ) -> ItemResponse {
-    let response = ui.interact(rect, id, Sense::click_and_drag());
+    // `.sprite-selector-item` is a plain `div` in TurboWarp: not in the tab order, and neither
+    // Space nor Enter activates it (`components/sprite-selector-item/sprite-selector-item.jsx:16-37`).
+    // Leaving egui's FOCUSABLE flag off reproduces that (egui otherwise turns a focused clickable
+    // widget's Space/Enter into a click, `egui context.rs:1756-1765`); only the delete badge, a real
+    // `role="button" tabIndex={0}` element, can be reached with Tab.
+    let response = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
     let hovered = response.hovered();
     let selected = options.selected;
     if hovered {
@@ -196,25 +207,36 @@ pub(crate) fn draw_with_thumbnail_limit(
     let inner = rect.shrink(2.0);
     // `.sprite-info` is the last flex child of the column, so `.sprite-image-outer`
     // (`height: 100%`, flex-shrink) gives up exactly the footer's height. That height is
-    // `padding: 0.25rem` top+bottom (sprite-selector-item.css:63) plus the text row's CSS line
-    // box for `font-size: 0.625rem` (css:68). Deriving it from the real font metrics (and
-    // rounding, as the browser snaps painted background boxes) reproduces TurboWarp's 19px
-    // footer; a hardcoded 20px drew the seam and the thumbnail one row high.
-    // With `.sprite-details` (css:79 `margin-top: 0.125rem`, css:80 `font-size: 0.5rem`) the
-    // asset-tile footer keeps its existing 32px box.
-    let info_h = if options.details.is_some() {
-        32.0
-    } else {
-        let pad = 4.0; // sprite-selector-item.css:63 `padding: 0.25rem`
-        let name_line = text::layout(
+    // `padding: 0.25rem` top+bottom (sprite-selector-item.css:65) plus the text rows' CSS line
+    // boxes: `.sprite-name` at `font-size: 0.625rem` (css:69,74-83) and, for asset tiles,
+    // `.sprite-details` after `margin-top: 0.125rem` (css:86) at `font-size: 0.5rem` (css:87).
+    // Deriving them from the real font metrics (and rounding the box, as the browser snaps
+    // painted background boxes) reproduces TurboWarp on every host: a 20px/19px sprite footer,
+    // and a 32px asset footer with Helvetica Neue but 30px with the Linux Liberation Sans the
+    // Verify reference build measures (8 + 11 + 2 + 9), matching the DOM `.sprite-info` box.
+    let pad = 4.0; // sprite-selector-item.css:65 `padding: 0.25rem`
+    let name_line_h = text::cached_gui_layout(
+        ui.ctx(),
+        options.name,
+        TextStyle::gui(10.0), // sprite-selector-item.css:69 `font-size: 0.625rem`
+        Overflow::Ellipsis(inner.width()),
+    )
+    .line_height;
+    let detail_line_h = options.details.map(|details| {
+        text::cached_gui_layout(
             ui.ctx(),
-            options.name,
-            TextStyle::gui(10.0), // sprite-selector-item.css:68 `font-size: 0.625rem`
+            details,
+            TextStyle::gui(8.0), // sprite-selector-item.css:87 `font-size: 0.5rem`
             Overflow::Ellipsis(inner.width()),
         )
-        .line_height;
-        (pad * 2.0 + name_line).round()
+        .line_height
+    });
+    let info_h = match detail_line_h {
+        // sprite-selector-item.css:86 `margin-top: 0.125rem` between the name and details rows.
+        Some(detail_line_h) => (pad * 2.0 + name_line_h + 2.0 + detail_line_h).round(),
+        None => (pad * 2.0 + name_line_h).round(),
     };
+    let detail_line_h = detail_line_h.unwrap_or(0.0);
     let image_area = Rect::from_min_max(
         inner.min,
         Pos2::new(inner.right(), (inner.bottom() - info_h).max(inner.top())),
@@ -272,10 +294,9 @@ pub(crate) fn draw_with_thumbnail_limit(
     }
     painter.rect_stroke(rect, 8.0, Stroke::new(2.0, colors.border), StrokeKind::Inside);
 
-    let padding = 4.0;
     let name_rect = Rect::from_min_max(
-        Pos2::new(info_area.left() + padding, info_area.top() + padding),
-        Pos2::new(info_area.right() - padding, info_area.bottom() - padding),
+        Pos2::new(info_area.left() + pad, info_area.top() + pad),
+        Pos2::new(info_area.right() - pad, info_area.bottom() - pad),
     );
     // `.sprite-info` is HTML on an opaque fill in the reference, so Blink paints the label with LCD
     // coverage: `$looks-secondary` for the selected footer (`sprite-selector-item.css:90-93`), the
@@ -293,7 +314,7 @@ pub(crate) fn draw_with_thumbnail_limit(
     if let Some(details) = options.details {
         let name_line = Rect::from_min_max(
             name_rect.min,
-            Pos2::new(name_rect.right(), name_rect.top() + 12.0),
+            Pos2::new(name_rect.right(), name_rect.top() + name_line_h),
         );
         draw_text_truncated_on(
             painter,
@@ -304,9 +325,11 @@ pub(crate) fn draw_with_thumbnail_limit(
             false,
             label_background,
         );
+        // `.sprite-details { margin-top: 0.125rem; font-size: 0.5rem }` (sprite-selector-item.css:85-88).
+        let detail_top = name_line.bottom() + 2.0;
         let detail_line = Rect::from_min_max(
-            Pos2::new(name_rect.left(), name_line.bottom() + 2.0),
-            Pos2::new(name_rect.right(), name_line.bottom() + 12.0),
+            Pos2::new(name_rect.left(), detail_top),
+            Pos2::new(name_rect.right(), detail_top + detail_line_h),
         );
         draw_text_truncated_on(
             painter,
@@ -330,12 +353,16 @@ pub(crate) fn draw_with_thumbnail_limit(
     }
 
     let rtl = rw_i18n::is_rtl();
-    // 番号（アセット一覧のみ）。LTR は左上、RTL は右上（`[dir="rtl"] .number { right: 0.25rem }`）。
+    // 番号（アセット一覧のみ）。`.number { position: absolute; top: 0.15rem; font-size: 0.625rem;
+    // font-weight: bold }` (sprite-selector-item.css:109-115) の `top`/`left` は
+    // `position: relative` な `.sprite-selector-item` の padding box 基準（2px の枠線の内側）
+    // なので、枠線 2px + 0.15rem (2.4px) = 4.4px が行ボックスの左上。
+    // LTR は左、RTL は右（sprite-selector-item.css:117-123 `left/right: 0.15rem`）。
     if let Some(number) = options.number {
         let (pos, align) = if rtl {
-            (Pos2::new(rect.right() - 4.4, rect.top() + 2.4), Align2::RIGHT_TOP)
+            (Pos2::new(rect.right() - 4.4, rect.top() + 4.4), Align2::RIGHT_TOP)
         } else {
-            (Pos2::new(rect.left() + 4.4, rect.top() + 2.4), Align2::LEFT_TOP)
+            (Pos2::new(rect.left() + 4.4, rect.top() + 4.4), Align2::LEFT_TOP)
         };
         draw_text(
             painter,
@@ -368,6 +395,10 @@ pub(crate) fn draw_with_thumbnail_limit(
         let hit_rect = visible.intersect(painter.clip_rect());
         if hit_rect.is_positive() {
             let delete_id = id.with("delete");
+            // `delete-button.jsx:10-24`: the badge is a `role="button" tabIndex={0}` element, so it
+            // is in the tab order and Enter / Space activate it (egui maps a focused clickable
+            // widget's Space/Enter to `clicked`). `delete-button.css` sets no `:hover` or focus
+            // style beyond the cursor.
             let delete_response = ui.interact(hit_rect, delete_id, Sense::click());
             if delete_response.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

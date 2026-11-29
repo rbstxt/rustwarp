@@ -956,7 +956,7 @@ async function runBatch2(baseUrl, browser) {
     // 3. "Convert to Vector" not clipped (last_font cache fix);
     //    "Search" hint visible in libraries;
     //    settings_ui.rs: wraps 15 editor-theme3 settings, visible checkboxes,
-    //    visible dark-mode icons, exports turbowarp-addon-settings.json
+    //    visible dark-mode icons, exports rustwarp-addon-settings.json
     // ------------------------------------------------------------------------
     try {
         // 3a & 3b: Main editor checks ("Convert to Vector" + Library "Search" hint)
@@ -1226,7 +1226,7 @@ async function runBatch2(baseUrl, browser) {
             } catch {
                 exportFilename = null;
             }
-            exportPass = exportFilename === 'turbowarp-addon-settings.json' && exportValidJson;
+            exportPass = exportFilename === 'rustwarp-addon-settings.json' && exportValidJson;
             await volPage.close();
 
             settingsLightDetails = {
@@ -1308,7 +1308,7 @@ async function runBatch2(baseUrl, browser) {
         if (!theme3WrapPass) reasons.push(`editor-theme3 settings wrap failed (rows=${settingsLightDetails.editorTheme3SwatchRows?.length}, overflow=${settingsLightDetails.editorTheme3RightOverflowPx})`);
         if (!checkboxVisiblePass) reasons.push('unchecked checkbox border not visible in settings_ui');
         if (!darkIconsPass) reasons.push(`dark mode icons not visible (${JSON.stringify(darkIconsDetails)})`);
-        if (!exportPass) reasons.push(`export filename expected "turbowarp-addon-settings.json", got ${JSON.stringify(settingsLightDetails.exportFilename)}`);
+        if (!exportPass) reasons.push(`export filename expected "rustwarp-addon-settings.json", got ${JSON.stringify(settingsLightDetails.exportFilename)}`);
 
         checks.push(
             checkResult(
@@ -2162,21 +2162,34 @@ async function runBatch4(baseUrl, browser) {
                     (r, g, b) => r > 230 && g >= 85 && g <= 125 && b >= 110 && b <= 150
                 );
             }
-            // Find the focused white input pill inside the pink procedure block in preview
-            // (x=290..990, y=130..250). Since it's the rightmost (3rd) part, take the rightmost
-            // white box inside the pink block row.
-            const focusedPill = pinkBlock.bbox
+            // Every argument editor is a white shadow reporter in TurboWarp, so a
+            // white-pixel bbox spans all of them. The remove icon and reorder arrows are
+            // orange, are only painted for the focused part, and are centred on its pill,
+            // so use their bbox centre as the focused pill centre.
+            const activeControls = pinkBlock.bbox
                 ? scanRegion(
                       previewPngBeforeReorder,
                       {
-                          x: Math.round(pinkBlock.bbox.x + pinkBlock.bbox.w * 0.45),
-                          y: pinkBlock.bbox.y + 4,
-                          w: Math.round(pinkBlock.bbox.w * 0.55),
-                          h: Math.max(10, pinkBlock.bbox.h - 8),
+                          x: pinkBlock.bbox.x,
+                          y: pinkBlock.bbox.y - 60,
+                          w: pinkBlock.bbox.w,
+                          h: 60,
                       },
-                      (r, g, b) => r > 248 && g > 248 && b > 248
+                      (r, g, b) => r > 220 && g > 60 && g < 160 && b < 100
                   )
                 : { bbox: null };
+            const focusedPill = {
+                bbox: activeControls.bbox
+                    ? {
+                          x: Math.round(
+                              activeControls.bbox.x + activeControls.bbox.w / 2 - 1
+                          ),
+                          y: pinkBlock.bbox.y + 6,
+                          w: 2,
+                          h: Math.max(10, pinkBlock.bbox.h - 8),
+                      }
+                    : null,
+            };
 
             // Look for a '<' reorder arrow button near the focused pill:
             // TurboWarp / RustWarp places '<' either:

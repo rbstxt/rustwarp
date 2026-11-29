@@ -27,7 +27,13 @@ wasm-bindgen-futures.workspace = true
 js-sys.workspace = true
 web-sys = { workspace = true, features = [
     "Window",
+    "Performance",
     "Document",
+    "CanvasRenderingContext2d",
+    "ContextAttributes2d",
+    "HtmlCanvasElement",
+    "ImageData",
+    "ImageBitmap",
     "HtmlElement",
     "HtmlInputElement",
     "Element",

@@ -1,0 +1,505 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "off",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {
+        "var-empty": [
+          "empty var",
+          0
+        ]
+      },
+      "lists": {
+        "list-empty": [
+          "empty list",
+          []
+        ]
+      },
+      "broadcasts": {},
+      "blocks": {
+        "flag": {
+          "opcode": "event_whenflagclicked",
+          "next": "move",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 48
+        },
+        "move": {
+          "opcode": "motion_movesteps",
+          "next": "say",
+          "parent": "flag",
+          "inputs": {
+            "STEPS": [
+              1,
+              [
+                4,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "say": {
+          "opcode": "looks_say",
+          "next": "repeat",
+          "parent": "move",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "repeat": {
+          "opcode": "control_repeat",
+          "next": "if",
+          "parent": "say",
+          "inputs": {
+            "TIMES": [
+              1,
+              [
+                6,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "if": {
+          "opcode": "control_if",
+          "next": "wait",
+          "parent": "repeat",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "wait": {
+          "opcode": "control_wait",
+          "next": "setx",
+          "parent": "if",
+          "inputs": {
+            "DURATION": [
+              1,
+              [
+                5,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "setx": {
+          "opcode": "motion_setx",
+          "next": "sety",
+          "parent": "wait",
+          "inputs": {
+            "X": [
+              1,
+              [
+                4,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "sety": {
+          "opcode": "motion_sety",
+          "next": "setsize",
+          "parent": "setx",
+          "inputs": {
+            "Y": [
+              1,
+              [
+                4,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "setsize": {
+          "opcode": "looks_setsizeto",
+          "next": "setvar",
+          "parent": "sety",
+          "inputs": {
+            "SIZE": [
+              1,
+              [
+                4,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "setvar": {
+          "opcode": "data_setvariableto",
+          "next": "add",
+          "parent": "setsize",
+          "inputs": {
+            "VALUE": [
+              1,
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {
+            "VARIABLE": [
+              "empty var",
+              "var-empty"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "add": {
+          "opcode": "data_addtolist",
+          "next": "say-join",
+          "parent": "setvar",
+          "inputs": {
+            "ITEM": [
+              1,
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {
+            "LIST": [
+              "empty list",
+              "list-empty"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "say-join": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "add",
+          "inputs": {
+            "MESSAGE": [
+              3,
+              "j-empty",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "j-empty": {
+          "opcode": "operator_join",
+          "next": null,
+          "parent": "say-join",
+          "inputs": {
+            "STRING1": [
+              1,
+              [
+                10,
+                ""
+              ]
+            ],
+            "STRING2": [
+              1,
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "flag2": {
+          "opcode": "event_whenflagclicked",
+          "next": "if2",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 330,
+          "y": 48
+        },
+        "if2": {
+          "opcode": "control_if",
+          "next": "ifelse2",
+          "parent": "flag2",
+          "inputs": {
+            "SUBSTACK": [
+              2,
+              "if2-say"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "if2-say": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "if2",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "ifelse2": {
+          "opcode": "control_if_else",
+          "next": "until2",
+          "parent": "if2",
+          "inputs": {
+            "SUBSTACK": [
+              2,
+              "ifelse2-say"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "ifelse2-say": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "ifelse2",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "then"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "until2": {
+          "opcode": "control_repeat_until",
+          "next": "waituntil",
+          "parent": "ifelse2",
+          "inputs": {
+            "SUBSTACK": [
+              2,
+              "until2-say"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "until2-say": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "until2",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "loop"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "waituntil": {
+          "opcode": "control_wait_until",
+          "next": "say-done",
+          "parent": "until2",
+          "inputs": {
+            "CONDITION": [
+              2,
+              "and"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "say-done": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "waituntil",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "done"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "and": {
+          "opcode": "operator_and",
+          "next": null,
+          "parent": "waituntil",
+          "inputs": {
+            "OPERAND1": [
+              2,
+              "and-l"
+            ],
+            "OPERAND2": [
+              2,
+              "and-r"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "and-l": {
+          "opcode": "sensing_mousedown",
+          "next": null,
+          "parent": "and",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "and-r": {
+          "opcode": "sensing_keypressed",
+          "next": null,
+          "parent": "and",
+          "inputs": {
+            "KEY_OPTION": [
+              1,
+              "and-key"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "and-key": {
+          "opcode": "sensing_keyoptions",
+          "next": null,
+          "parent": "and-r",
+          "inputs": {},
+          "fields": {
+            "KEY_OPTION": [
+              "any"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "or-empty": {
+          "opcode": "operator_or",
+          "next": null,
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 600
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}

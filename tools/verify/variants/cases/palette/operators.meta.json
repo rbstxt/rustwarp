@@ -1,0 +1,11 @@
+{
+  "title": "Operators",
+  "target": "Sprite1",
+  "palette": "operators",
+  "ceilings": {
+    "en-light": 6.38,
+    "en-dark": 6.18,
+    "ja-light": 5.79,
+    "ja-dark": 5.57
+  }
+}

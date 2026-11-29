@@ -205,6 +205,10 @@ impl Editor {
             .script_glows
             .iter()
             .filter_map(|id| {
+                // Flyout-only scripts are drawn by the flyout pass below, which shares this cache.
+                if !self.workspace.blocks.contains_key(id) {
+                    return None;
+                }
                 let blocks = self
                     .workspace
                     .descendants(id)
@@ -458,6 +462,56 @@ impl Editor {
                 cover: Some(cover),
             });
             let fview = self.flyout_view(flyout);
+            // A script clicked in the flyout glows there too: `Blockly.Workspace.prototype.getBlockById`
+            // falls back to the flyout's block store (scratch-blocks core/workspace.js:579-585), so
+            // `glowStack` applies the filter to the flyout block's own `<g>`
+            // (core/workspace_svg.js:1075-1084) over the flyout background and under its blocks
+            // (core/inject.js:164-178).
+            let flyout_glows: Vec<_> = self
+                .script_glows
+                .iter()
+                .filter_map(|id| {
+                    // Workspace scripts are drawn by the workspace pass above, which shares this cache.
+                    if self.workspace.blocks.contains_key(id) {
+                        return None;
+                    }
+                    // Flyout clicks send a VM-side canonical id (`input.rs`), so resolve it to the
+                    // local flyout root before walking the stack.
+                    let root = self.flyout_report_map.get(id).unwrap_or(id);
+                    let blocks = self
+                        .flyout
+                        .workspace
+                        .descendants(root)
+                        .into_iter()
+                        .filter_map(|desc_id| self.flyout.layout.block(desc_id));
+                    stack_glow::StackGlow::shape(
+                        self.stack_glow_textures.entry(id.clone()).or_default(),
+                        &fp,
+                        fview,
+                        palette.get("stackGlow"),
+                        blocks,
+                    )
+                })
+                .collect();
+            let flyout_grid = if flyout_glows.is_empty() {
+                flyout_grid
+            } else {
+                if flyout_grid.is_some() {
+                    render::draw(
+                        &painter,
+                        &Layout::default(),
+                        flyout,
+                        fview,
+                        self.format,
+                        WidgetId::unique((&self.instance_key, "flyout-glow-grid")),
+                        flyout_grid,
+                        None,
+                        None,
+                    );
+                }
+                fp.extend(flyout_glows);
+                None
+            };
             render::draw(
                 &painter,
                 &self.flyout.layout,
@@ -646,6 +700,30 @@ impl Editor {
         // VISUAL_REPORT value bubble: painted AFTER workspace & flyout so flyout clicks display
         // cleanly over the flyout with wrapping, caret, shadow, min-width 50, max 300x200.
         self.report_copy_rect = None;
+        // `Blockly.hideChaff` -> `DropDownDiv.hideWithoutAnimation` (scratch-blocks core/blockly.js:341-344)
+        // runs at the start of every workspace gesture (core/gesture.js:501,638-643), so a primary press
+        // inside the blocks area dismisses the bubble immediately, with no exit animation. The bubble is a
+        // detached `document.body` child (core/dropdowndiv.js:119-120), so pressing inside it is not a
+        // workspace gesture and leaves it alone.
+        let now = ui.input(|i| i.time);
+        let keep = self
+            .report_rect
+            .map(|rect| rect.expand(VALUE_REPORT_CARET_LIFT));
+        // A report that arrived in this very frame (its serial has no animation yet) is the result of
+        // this press, not something the press may dismiss.
+        let bubble_serial = self.report_anim.map(|(serial, _)| serial);
+        if bubble_serial == Some(self.report_serial)
+            && ui.input(|i| i.pointer.primary_pressed())
+            && ui.ctx().pointer_interact_pos().is_some_and(|pointer| {
+                outer.contains(pointer) && !keep.is_some_and(|rect| rect.contains(pointer))
+            })
+        {
+            self.report = None;
+        }
+        if self.report.is_none() {
+            self.report_anim = None;
+            self.report_rect = None;
+        }
         if let Some((id, text)) = self.report.clone() {
             let copy_enabled = self
                 .addon_settings
@@ -669,89 +747,113 @@ impl Editor {
                 });
             if let Some(anchor_rect) = anchor_rect {
                 let rp = painter.with_clip_rect(painter.clip_rect().intersect(outer));
-                let text_style = TextStyle::gui(12.0);
+                // `.valueReportBox` font-size: `.8em` (scratch-blocks core/css.js:346-362) against the
+                // 16px document font size (scratch-gui sets only `font-family` on `body`,
+                // src/css/typography.css:1-3), so 12.8px.
+                let text_style = TextStyle::gui(VALUE_REPORT_FONT_SIZE);
                 let copy_extra: f32 = if copy_enabled { 24.0 } else { 0.0 };
                 let measured = rw_theme::text::layout(
                     ui.ctx(),
                     &text,
                     text_style,
-                    rw_theme::text::Overflow::Wrap((284.0_f32 - copy_extra).max(40.0)),
+                    rw_theme::text::Overflow::Wrap(
+                        (VALUE_REPORT_MAX_W - copy_extra).max(40.0),
+                    ),
                 );
-                let box_w = (measured.size.x + 16.0 + copy_extra).clamp(50.0 + copy_extra, 300.0);
-                let natural_h = measured.size.y + 10.0;
-                let box_h = natural_h.clamp(24.0, 200.0);
-                let gap = 12.0;
-                let min_x = (outer.left() + 8.0).min(outer.right() - box_w);
-                let max_x = (outer.right() - 8.0 - box_w).max(min_x);
-                let x = (anchor_rect.center().x - box_w * 0.5).clamp(min_x, max_x);
-                let flip_above = anchor_rect.bottom() + gap + box_h > outer.bottom() - 8.0
-                    && anchor_rect.top() - gap - box_h >= outer.top() + 8.0;
-                let y = if flip_above {
-                    anchor_rect.top() - gap - box_h
-                } else {
-                    anchor_rect.bottom() + gap
+                // Shrink-to-fit width bounded by `.valueReportBox` `min-width: 50px` /
+                // `max-width: 300px`, plus the drop-down's `padding: 4px` and `border: 1px` on each
+                // side (scratch-blocks core/css.js:239-252,346-362).
+                let inner_w = (measured.size.x + copy_extra)
+                    .clamp(VALUE_REPORT_MIN_W, VALUE_REPORT_MAX_W);
+                let inner_h = measured.size.y.min(VALUE_REPORT_MAX_H);
+                let size = vec2(inner_w, inner_h) + Vec2::splat(VALUE_REPORT_INSETS);
+                // The box starts at its initial origin and transitions `transform: translate()` to the
+                // final origin over `ANIMATION_TIME` 0.25s with the CSS default `ease` timing function
+                // (scratch-blocks core/dropdowndiv.js:96,127-129,254-256,330-342).
+                let started = match self.report_anim {
+                    Some((serial, started)) if serial == self.report_serial => started,
+                    _ => {
+                        self.report_anim = Some((self.report_serial, now));
+                        now
+                    }
                 };
-                let rect = Rect::from_min_size(pos2(x, y), vec2(box_w, box_h));
-                // 3-pass soft drop shadow approximating `0 0 8px 1px rgba(0,0,0,0.3)`.
-                for (expand, alpha) in [(6.0, 14), (3.5, 22), (1.5, 32)] {
-                    rp.rect_filled(rect.expand(expand), 4.0 + expand * 0.5, Color32::from_black_alpha(alpha));
+                let elapsed = (now - started).max(0.0);
+                if elapsed < VALUE_REPORT_ANIMATION {
+                    ui.ctx().request_repaint();
                 }
+                let progress =
+                    css_ease((elapsed / VALUE_REPORT_ANIMATION).clamp(0.0, 1.0) as f32);
+                // Primary below the block, secondary above it, clamped into the blocks area
+                // (scratch-blocks core/dropdowndiv.js:186-205,269-347).
+                let (origin, above) = dropdown_ui::position(anchor_rect, size, outer, progress);
+                let rect = Rect::from_min_size(origin, size);
+                self.report_rect = Some(rect);
                 let bg = palette.get("valueReportBackground");
                 let border = palette.get("valueReportBorder");
                 let fg = palette.get("valueReportForeground");
-                rp.rect(rect, 4.0, bg, Stroke::new(1.0, border), StrokeKind::Inside);
-                // 16px rotated caret pointing toward anchor_rect.center().x.
-                let half_diag = 8.0 * std::f32::consts::SQRT_2;
-                let pad = 12.0 + half_diag;
-                let cx = anchor_rect
-                    .center()
-                    .x
-                    .clamp(rect.left() + pad.min(box_w * 0.5), (rect.right() - pad).max(rect.left() + box_w * 0.5));
-                let edge_y = if flip_above { rect.bottom() } else { rect.top() };
-                let dir = if flip_above { 1.0 } else { -1.0 };
-                let caret = vec![
-                    pos2(cx - half_diag * 0.65, edge_y - dir),
-                    pos2(cx, edge_y + dir * half_diag * 0.65),
-                    pos2(cx + half_diag * 0.65, edge_y - dir),
-                ];
-                rp.add(egui::Shape::convex_polygon(caret.clone(), bg, Stroke::NONE));
-                rp.line_segment([caret[0], caret[1]], Stroke::new(1.0, border));
-                rp.line_segment([caret[1], caret[2]], Stroke::new(1.0, border));
+                rp.add(dropdown_ui::shadow_shape(
+                    rect,
+                    palette.get("dropDownShadow"),
+                    1.0,
+                ));
+                dropdown_ui::paint_arrow(&rp, rect, anchor_rect.center().x, above, bg, border);
+                rp.rect(
+                    rect,
+                    VALUE_REPORT_RADIUS,
+                    bg,
+                    Stroke::new(1.0, border),
+                    StrokeKind::Inside,
+                );
                 let content_rect = if copy_enabled {
-                    Rect::from_min_max(rect.min, pos2(rect.right() - 22.0, rect.bottom()))
+                    Rect::from_min_max(
+                        rect.min + Vec2::splat(VALUE_REPORT_INSETS * 0.5),
+                        pos2(rect.right() - 22.0, rect.bottom() - VALUE_REPORT_INSETS * 0.5),
+                    )
                 } else {
-                    rect
+                    rect.shrink(VALUE_REPORT_INSETS * 0.5)
                 };
-                if natural_h > 200.0 {
-                    let inner_rect = content_rect.shrink2(vec2(8.0, 5.0));
+                if measured.size.y > VALUE_REPORT_MAX_H {
                     let text_clone = text.clone();
                     egui::Area::new(WidgetId::unique((&self.instance_key, "visual_report_scroll")))
                         .order(egui::Order::Foreground)
-                        .fixed_pos(inner_rect.min)
+                        .fixed_pos(content_rect.min)
                         .show(ui.ctx(), |ui| {
-                            ui.set_max_size(inner_rect.size());
+                            ui.set_max_size(content_rect.size());
                             egui::ScrollArea::vertical()
-                                .max_height(inner_rect.height())
+                                .max_height(content_rect.height())
                                 .show(ui, |ui| {
                                     let lay = rw_theme::text::layout(
                                         ui.ctx(),
                                         &text_clone,
                                         text_style,
-                                        rw_theme::text::Overflow::Wrap(inner_rect.width().max(1.0)),
+                                        rw_theme::text::Overflow::Wrap(
+                                            content_rect.width().max(1.0),
+                                        ),
                                     );
                                     let (alloc, _) = ui.allocate_exact_size(
-                                        vec2(inner_rect.width(), lay.size.y.max(1.0)),
+                                        vec2(content_rect.width(), lay.size.y.max(1.0)),
                                         Sense::hover(),
                                     );
-                                    lay.paint(ui.painter(), alloc.min, fg);
+                                    paint_centered_lines(
+                                        ui.painter(),
+                                        &lay,
+                                        alloc.min.x,
+                                        alloc.min.y,
+                                        content_rect.width(),
+                                        fg,
+                                    );
                                 });
                         });
                 } else {
-                    let text_pos = pos2(
-                        content_rect.center().x - measured.size.x * 0.5,
-                        content_rect.center().y - measured.size.y * 0.5,
+                    let clipped = rp.with_clip_rect(content_rect);
+                    paint_centered_lines(
+                        &clipped,
+                        &measured,
+                        content_rect.left(),
+                        content_rect.top(),
+                        content_rect.width(),
+                        fg,
                     );
-                    measured.paint(&rp.with_clip_rect(content_rect.shrink(2.0)), text_pos, fg);
                 }
                 if copy_enabled {
                     let btn_rect = Rect::from_center_size(
@@ -814,34 +916,53 @@ impl Editor {
                     ));
                 }
             }
-            let editor_rect = category_rect.union(workspace);
+            let editor_rect = category_rect
+                .union(workspace)
+                .union(flyout)
+                .union(outer);
             if editor_rect.is_positive() {
                 let origin = view.point(drag.at);
                 let shadow_painter =
                     painter.with_clip_rect(painter.clip_rect().intersect(editor_rect));
-                // Soft unified 3-tap filled drop shadow beneath the composite dragged stack;
-                // opaque blocks rendered on top hide internal seams between stacked blocks.
+                // Soft unified filled drop shadow beneath the composite dragged stack; opaque
+                // blocks rendered on top hide internal seams between stacked blocks.
                 let mut shadow_fill = layout::SolidBatch::default();
                 let mut scratch = geometry::TriangulateScratch::default();
-                let tap_color = Color32::from_black_alpha(18);
                 for block in drag.layout.scripts.iter().flat_map(|s| &s.blocks) {
                     geometry::triangulate_outline(
                         &block.measure.outline,
                         block.at.to_vec2(),
-                        tap_color,
+                        Color32::BLACK,
                         Stroke::NONE,
                         &mut shadow_fill.vertices,
                         &mut shadow_fill.indices,
                         &mut scratch,
                     );
                 }
+                // Scratch draws the dragged stack on a drag surface with a Gaussian drop shadow:
+                // `feGaussianBlur stdDeviation = 6` (workspace units) and `feFuncA slope = 0.3`
+                // over the block group alpha (`scratch-blocks/core/block_drag_surface.js:106,
+                // 137-172`, `core/colours.js:110`). egui has no SVG filters, so approximate the
+                // blur with nine alpha taps; `1 - (1 - a)^9 = 0.3` gives `a = 10/255`.
+                let tap_color = Color32::from_black_alpha(10);
+                const TAPS: [Vec2; 9] = [
+                    vec2(0.0, 0.0),
+                    vec2(-6.0, 0.0),
+                    vec2(6.0, 0.0),
+                    vec2(0.0, -6.0),
+                    vec2(0.0, 6.0),
+                    vec2(-4.0, -4.0),
+                    vec2(4.0, -4.0),
+                    vec2(-4.0, 4.0),
+                    vec2(4.0, 4.0),
+                ];
                 if !shadow_fill.indices.is_empty() {
-                    for tap in [vec2(0.0, 2.5), vec2(4.0, 2.5), vec2(2.0, 6.0)] {
+                    for tap in TAPS {
                         let mut mesh = egui::Mesh::default();
                         mesh.vertices.reserve(shadow_fill.vertices.len());
                         for v in &shadow_fill.vertices {
                             mesh.vertices.push(egui::epaint::Vertex {
-                                pos: origin + vec2(v.pos[0], v.pos[1]) * self.zoom + tap,
+                                pos: origin + (vec2(v.pos[0], v.pos[1]) + tap) * self.zoom,
                                 uv: egui::epaint::WHITE_UV,
                                 color: tap_color,
                             });
@@ -5339,6 +5460,86 @@ fn theme_frame(palette: Palette) -> Frame {
         .stroke(Stroke::new(1.0, palette.get("contextMenuBorder")))
 }
 
+// ---------------------------------------------------------------------------
+// `.blocklyDropDownDiv` / `.valueReportBox` geometry (scratch-blocks core/css.js:239-268,346-362).
+// The visual-report bubble is the same drop-down element as a field menu, so it shares
+// `dropdown_ui`'s frame, shadow and caret painters.
+// ---------------------------------------------------------------------------
+
+/// `padding: 4px` + `border: 1px solid` on each side (scratch-blocks core/css.js:245-248).
+const VALUE_REPORT_INSETS: f32 = 2.0 * (1.0 + 4.0);
+/// `.blocklyDropDownDiv { border-radius: 4px; }` (scratch-blocks core/css.js:247).
+const VALUE_REPORT_RADIUS: f32 = 4.0;
+/// `.valueReportBox { min-width: 50px; max-width: 300px; max-height: 200px; }`
+/// (scratch-blocks core/css.js:346-362).
+const VALUE_REPORT_MIN_W: f32 = 50.0;
+const VALUE_REPORT_MAX_W: f32 = 300.0;
+const VALUE_REPORT_MAX_H: f32 = 200.0;
+/// `.valueReportBox { font-size: .8em; }` (scratch-blocks core/css.js:362) against the 16px
+/// document font size — scratch-gui only sets `font-family` on `body` (src/css/typography.css:1-3).
+const VALUE_REPORT_FONT_SIZE: f32 = 0.8 * 16.0;
+/// `Blockly.DropDownDiv.ANIMATION_TIME = 0.25` and `transition: transform .25s, opacity .25s`
+/// (scratch-blocks core/dropdowndiv.js:96,127-129).
+const VALUE_REPORT_ANIMATION: f64 = 0.25;
+/// `.blocklyDropDownArrow` tip: a 16px square rotated 45° reaches 16/√2 px past the box edge
+/// (scratch-blocks core/dropdowndiv.js:68,326-327; core/css.js:258-268).
+const VALUE_REPORT_CARET_LIFT: f32 = 16.0 * std::f32::consts::FRAC_1_SQRT_2;
+
+/// CSS `ease` = `cubic-bezier(0.25, 0.1, 0.25, 1)`, the initial value of
+/// `transition-timing-function` applied by the drop-down's `transition`
+/// (scratch-blocks core/dropdowndiv.js:127-129; CSS Transitions Level 1 §2).
+fn css_ease(t: f32) -> f32 {
+    const X1: f32 = 0.25;
+    const Y1: f32 = 0.1;
+    const X2: f32 = 0.25;
+    const Y2: f32 = 1.0;
+    let sample = |a: f32, b: f32, u: f32| {
+        let v = 1.0 - u;
+        3.0 * v * v * u * a + 3.0 * v * u * u * b + u * u * u
+    };
+    let slope = |a: f32, b: f32, u: f32| {
+        let v = 1.0 - u;
+        3.0 * v * v * a + 6.0 * v * u * (b - a) + 3.0 * u * u * (1.0 - b)
+    };
+    let mut u = t;
+    for _ in 0..8 {
+        let error = sample(X1, X2, u) - t;
+        if error.abs() < 1e-5 {
+            break;
+        }
+        let derivative = slope(X1, X2, u);
+        if derivative.abs() < 1e-6 {
+            break;
+        }
+        u = (u - error / derivative).clamp(0.0, 1.0);
+    }
+    sample(Y1, Y2, u)
+}
+
+/// Paint a `white-space: pre-wrap` + `text-align: center` box (scratch-blocks core/css.js:349-361):
+/// every wrapped line is centred inside `width`.
+fn paint_centered_lines(
+    painter: &Painter,
+    layout: &rw_theme::text::TextLayout,
+    left: f32,
+    top: f32,
+    width: f32,
+    color: Color32,
+) {
+    let mut y = top;
+    for line in &layout.lines {
+        let x = left + (width - line.width) * 0.5;
+        rw_theme::text::paint_baseline(
+            painter,
+            pos2(x, y + line.baseline),
+            &line.text,
+            layout.style,
+            color,
+        );
+        y += line.height;
+    }
+}
+
 fn blend_srgb(fg: Color32, alpha: f32, bg: Color32) -> Color32 {
     let mix = |a: u8, b: u8| -> u8 {
         (f32::from(a) * alpha + f32::from(b) * (1.0 - alpha))
@@ -5770,6 +5971,16 @@ mod tests {
         assert_eq!(button, Rect::from_min_size(pos2(0.0, 15.0), vec2(62.0, 54.0)));
         assert_eq!(fade, Rect::from_min_size(Pos2::ZERO, vec2(60.5, 15.0)));
     }
+    #[test]
+    fn css_ease_matches_the_cubic_bezier() {
+        // `cubic-bezier(0.25, 0.1, 0.25, 1)` progress at 25% / 50% / 75% of the duration.
+        assert!(css_ease(0.0).abs() < 1e-6);
+        assert!((css_ease(0.25) - 0.408511).abs() < 1e-3);
+        assert!((css_ease(0.5) - 0.802403).abs() < 1e-3);
+        assert!((css_ease(0.75) - 0.960459).abs() < 1e-3);
+        assert!((css_ease(1.0) - 1.0).abs() < 1e-6);
+    }
+
     use rw_bridge::NullRuntime;
 
     #[test]

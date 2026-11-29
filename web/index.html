@@ -45,12 +45,80 @@
     <style>
         html[data-theme="dark"], html[data-theme="dark"] body { background: #111111; }
         #stage-canvas, #rustwarp-canvas { user-select: none; -webkit-user-select: none; }
+        /* Static startup splash, inlined so the first paint needs no extra request.
+           Values copied from scratch-gui src/playground/index.ejs:14-49. TurboWarp
+           covers the viewport with the accent colour (its script sets the inline
+           background from the same tw:theme setting) and centers a 64px spinner. */
+        .splash-screen {
+            /* TurboWarp uses position: absolute in a body that style.css has already
+               sized to 100%; the shell paints before that stylesheet loads, so pin it
+               to the viewport instead of the (unsized) body box. */
+            position: fixed;
+            inset: 0;
+            z-index: 3; /* above #rustwarp-canvas (style.css:35), below #startup-error (style.css:467) */
+            display: flex;
+            flex-direction: column;
+            gap: 1rem; /* index.ejs:21 */
+            align-items: center;
+            justify-content: center;
+            text-align: center;
+            font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; /* index.ejs:23 */
+            background-color: var(--splash-accent, #ff4c4c); /* index.ejs:101 */
+            color: white; /* index.ejs:137 */
+            pointer-events: none; /* never swallow input on the last frame before it is removed */
+        }
+        .splash-screen[hidden] { display: none; } /* index.ejs:28 */
+        html[data-theme="dark"] .splash-screen { /* index.ejs:31 */
+            background-color: #333;
+            color: white;
+        }
+        html[data-splash="off"] .splash-screen { display: none !important; }
+        .splash-screen > * { max-width: 80%; } /* index.ejs:35 */
+        /* TurboWarp's splash is spinner-only, which Chromium does not record as a
+           contentful paint (background and borders are not content). The wordmark
+           is the one addition: RustWarp's own name, styled like the loader title,
+           so the splash moves FCP instead of only First Paint. */
+        .splash-title { /* loader.css:222-226 */
+            font-size: 2rem;
+            font-weight: bold;
+            margin: 0.75rem 0;
+        }
+        .splash-spinner:after { /* index.ejs:38 */
+            content: " ";
+            display: block;
+            width: 64px;
+            height: 64px;
+            border-radius: 50%;
+            border: 6px solid;
+            border-color: currentColor transparent currentColor transparent;
+            animation: splash-spinner 1.2s linear infinite;
+        }
+        @keyframes splash-spinner { /* index.ejs:48 */
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
     </style>
     <script>
         (function(){try{
+            // Pixeltest pages drive the editor frame by frame from the first pass;
+            // capture tools must never see the splash.
+            if (new URLSearchParams(location.search).get('pixeltest') === '1') {
+                document.documentElement.dataset.splash = 'off';
+            }
             if (location.pathname.endsWith('/embed.html') || /[?&]embed(?:=|&|$)/.test(location.search)) return;
+            var accent = '#ff4c4c'; // scratch-gui src/playground/index.ejs:101
             var raw = localStorage.getItem('tw:theme');
-            var gui = raw ? (raw === 'dark' || raw === 'light' ? raw : JSON.parse(raw).gui) : null;
+            var gui = null;
+            if (raw === 'dark' || raw === 'light') {
+                gui = raw;
+            } else if (raw) {
+                var parsed = JSON.parse(raw);
+                gui = parsed.gui;
+                // scratch-gui src/playground/index.ejs:115-119
+                if (parsed.accent === 'purple') accent = '#855cd6';
+                else if (parsed.accent === 'blue') accent = '#4c97ff';
+            }
+            document.documentElement.style.setProperty('--splash-accent', accent);
             var dark = gui === 'dark' || ((!gui || gui === 'system') && matchMedia('(prefers-color-scheme: dark)').matches);
             if (dark) {
                 document.documentElement.dataset.theme = 'dark';
@@ -58,9 +126,14 @@
             }
         }catch(e){}})();
     </script>
-    <title>RustWarp</title>
+    <title><%= title %></title>
 </head>
 <body>
+    <div class="splash-screen" id="rustwarp-splash">
+        <div class="splash-title">RustWarp</div>
+        <div class="splash-spinner"></div>
+        <noscript><p>RustWarp requires JavaScript.</p></noscript>
+    </div>
     <div id="stage" hidden>
         <canvas id="stage-canvas" aria-label="Scratch stage"></canvas>
     </div>

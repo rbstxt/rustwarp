@@ -1,0 +1,390 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "off",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {
+        "flag": {
+          "opcode": "event_whenflagclicked",
+          "next": "clear",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 48
+        },
+        "clear": {
+          "opcode": "pen_clear",
+          "next": "down",
+          "parent": "flag",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "down": {
+          "opcode": "pen_penDown",
+          "next": "color",
+          "parent": "clear",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "color": {
+          "opcode": "pen_setPenColorToColor",
+          "next": "param",
+          "parent": "down",
+          "inputs": {
+            "COLOR": [
+              1,
+              [
+                9,
+                "#00c800"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "param": {
+          "opcode": "pen_setPenColorParamTo",
+          "next": "size",
+          "parent": "color",
+          "inputs": {
+            "COLOR_PARAM": [
+              1,
+              "param-menu"
+            ],
+            "VALUE": [
+              1,
+              [
+                4,
+                "50"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "param-menu": {
+          "opcode": "pen_menu_colorParam",
+          "next": null,
+          "parent": "param",
+          "inputs": {},
+          "fields": {
+            "colorParam": [
+              "brightness"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "size": {
+          "opcode": "pen_setPenSizeTo",
+          "next": "stamp",
+          "parent": "param",
+          "inputs": {
+            "SIZE": [
+              1,
+              [
+                4,
+                "8"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "stamp": {
+          "opcode": "pen_stamp",
+          "next": "up",
+          "parent": "size",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "up": {
+          "opcode": "pen_penUp",
+          "next": null,
+          "parent": "stamp",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "flag2": {
+          "opcode": "event_whenflagclicked",
+          "next": "drum",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 360,
+          "y": 48
+        },
+        "drum": {
+          "opcode": "music_playDrumForBeats",
+          "next": "rest",
+          "parent": "flag2",
+          "inputs": {
+            "DRUM": [
+              1,
+              "drum-menu"
+            ],
+            "BEATS": [
+              1,
+              [
+                4,
+                "0.25"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "drum-menu": {
+          "opcode": "music_menu_DRUM",
+          "next": null,
+          "parent": "drum",
+          "inputs": {},
+          "fields": {
+            "DRUM": [
+              "1"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "rest": {
+          "opcode": "music_restForBeats",
+          "next": "note",
+          "parent": "drum",
+          "inputs": {
+            "BEATS": [
+              1,
+              [
+                4,
+                "0.5"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "note": {
+          "opcode": "music_playNoteForBeats",
+          "next": "instrument",
+          "parent": "rest",
+          "inputs": {
+            "NOTE": [
+              1,
+              [
+                4,
+                "60"
+              ]
+            ],
+            "BEATS": [
+              1,
+              [
+                4,
+                "0.5"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "instrument": {
+          "opcode": "music_setInstrument",
+          "next": "tempo",
+          "parent": "note",
+          "inputs": {
+            "INSTRUMENT": [
+              1,
+              "instrument-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "instrument-menu": {
+          "opcode": "music_menu_INSTRUMENT",
+          "next": null,
+          "parent": "instrument",
+          "inputs": {},
+          "fields": {
+            "INSTRUMENT": [
+              "1"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "tempo": {
+          "opcode": "music_setTempo",
+          "next": "change-tempo",
+          "parent": "instrument",
+          "inputs": {
+            "TEMPO": [
+              1,
+              [
+                4,
+                "120"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "change-tempo": {
+          "opcode": "music_changeTempo",
+          "next": "say-tempo",
+          "parent": "tempo",
+          "inputs": {
+            "TEMPO": [
+              1,
+              [
+                4,
+                "20"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "say-tempo": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "change-tempo",
+          "inputs": {
+            "MESSAGE": [
+              3,
+              "tempo-reporter",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "tempo-reporter": {
+          "opcode": "music_getTempo",
+          "next": null,
+          "parent": "say-tempo",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "flag3": {
+          "opcode": "event_whenflagclicked",
+          "next": "wait",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 440
+        },
+        "wait": {
+          "opcode": "control_wait",
+          "next": null,
+          "parent": "flag3",
+          "inputs": {
+            "DURATION": [
+              1,
+              [
+                5,
+                "1"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [
+    "pen",
+    "music"
+  ],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}

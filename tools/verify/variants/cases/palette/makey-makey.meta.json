@@ -1,0 +1,11 @@
+{
+  "title": "Makey Makey",
+  "target": "Sprite1",
+  "palette": "makeymakey",
+  "ceilings": {
+    "en-light": 5.91,
+    "en-dark": 4.94,
+    "ja-light": 6.29,
+    "ja-dark": 6.16
+  }
+}

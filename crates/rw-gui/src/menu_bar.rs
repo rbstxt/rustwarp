@@ -15,6 +15,7 @@
 //! Runtime commands are documented in docs/bridge.md.
 
 mod assets;
+mod browser_icon;
 mod dropdown;
 mod file_load;
 mod label_text;
@@ -501,14 +502,21 @@ fn show_mode(
         )
     });
 
-    // LV-06: Reserve width for trailing items (block-count, inline alert, save-status)
+    // LV-06: Reserve width for trailing items (inline alert, save-status)
     // so they never collide with the Feedback button in long locales (ru/de/ja) at 1125..1280px.
     // scratch-gui components/menu-bar/menu-bar.css:10,139-143 & save-status.css:5 (.save-now { padding: 0 0.5rem })
     // & alerts/inline-message.css:11 (.inline-message { padding: 0 0.5rem })
     let mut trailing_width = 0.0_f32;
-    if let Some(count) = Addons::block_count_for(&ctx) {
-        trailing_width += text_width(&ctx, &format!("Blocks: {count}")) + 16.0;
-    }
+    // block-count appends a bare `<span>` as the last `.main-menu` flex child (`style.order = 1`),
+    // i.e. after the Feedback `.menu-bar-item` and one bar `gap` further along
+    // (addons/block-count/blockcount.js:31-35, components/menu-bar/menu-bar.css:5-11).
+    let block_count_label = Addons::block_count_for(&ctx).map(Addons::block_count_label);
+    // `.main-menu` is `flex-grow: 1` with the title field `flex: 1`, so the extra child eats into
+    // the growable title slot instead of moving `.community-button`/`.feedback-button`
+    // (components/menu-bar/menu-bar.css:38-46,70-85).
+    let block_count_width = block_count_label
+        .as_ref()
+        .map_or(0.0, |label| text_width(&ctx, label) + GAP);
     if let Some(inline) = state
         .modals
         .alerts
@@ -536,6 +544,7 @@ fn show_mode(
 
     let available = bar_rect.width()
         - trailing_width
+        - block_count_width
         - (items_span + DIVIDER_WIDTH + GAP)
         - (GAP
             + community_width
@@ -757,23 +766,42 @@ fn show_mode(
     // (scratch-gui components/menu-bar/menu-bar.css:8,139-143); each child supplies its own
     // `padding: 0 0.5rem` (8px) (`save-status.css:5`, `alerts/inline-message.css:11`).
     let mut right_inset = 0.0_f32;
-    if let Some(count) = Addons::block_count_for(&ctx) {
-        let count_text = format!("Blocks: {count}");
-        let (pos, align) = if rtl {
-            (Pos2::new(bar_rect.left() + 8.0, bar_rect.center().y), Align2::LEFT_CENTER)
+    // block-count appends a bare `<span>` to `.menu-bar_main-menu` with `style.order = 1`, so it is
+    // the last flex child of the main menu — after the Feedback `.menu-bar-item` — separated by the
+    // bar's `gap: 0.5rem`, and inherits `font-size: $menu-bar-standard-font-size` (0.75rem) /
+    // `font-weight: bold` from `.menu-bar`
+    // (addons/block-count/blockcount.js:31-35, components/menu-bar/menu-bar.css:5-11,31-33).
+    // `.main-menu` is `flex-grow: 1`, so the span never shifts `.account-info-group`.
+    if let Some(label) = &block_count_label {
+        // `feedback_x`/`community_x` are left edges in both directions (rects are built with
+        // `min_size`), so the span hangs off the opposite side per direction.
+        let (anchor_left, anchor_width) = if show_feedback {
+            (feedback_x, feedback_width)
         } else {
-            (Pos2::new(bar_rect.right() - 8.0, bar_rect.center().y), Align2::RIGHT_CENTER)
+            (community_x, community_width)
         };
+        let width = text_width(&ctx, label);
+        let left = if rtl {
+            anchor_left - GAP - width
+        } else {
+            anchor_left + anchor_width + GAP
+        };
+        let count_rect = Rect::from_min_size(
+            Pos2::new(left, bar_rect.top()),
+            Vec2::new(width, bar_rect.height()),
+        );
         paint_run(
             ui.painter(),
-            pos,
-            align,
-            &count_text,
+            Pos2::new(
+                count_rect.center().x,
+                count_rect.center().y + text::hidpi_centered_offset(ui.painter().pixels_per_point()),
+            ),
+            Align2::CENTER_CENTER,
+            label,
             font,
             fg,
-            bar_surface(theme).map(|bar| label_text::Surface::new(fg, bar, bar_rect)),
+            bar_surface(theme).map(|bar| label_text::Surface::new(fg, bar, count_rect)),
         );
-        right_inset += text_width(&ctx, &count_text) + 16.0;
     }
 
     // インラインアラート（`components/alerts/inline-message.jsx`）または未保存ステータス（`tw-save-status.jsx`）
@@ -1797,6 +1825,15 @@ fn draw_community(
         Stroke::new(1.0, theme.ui_black_transparent),
         StrokeKind::Outside,
     );
+    // 参照実装の `.community-button` ラベルだけは、ワークスペースのズームが 2.0 以上に
+    // なると LCD サブピクセル被覆を失ってグレースケールになる（同じ撮影の
+    // `light_en_z2.0` / `dark_ja_z2.0` で、このボタンのグリフ端は G==B になり、他の
+    // メニューバーラベルは色フリンジが残る。インク量は 407→343 に落ちる）。
+    // `rw_theme::text::lcd_text_enabled` がその閾値（ズーム < 2.0）を持つ。
+    let label_surface = rw_theme::text::lcd_text_enabled(ui.ctx())
+        .then_some(bar_surface(theme))
+        .flatten()
+        .map(|bar| label_text::Surface::new(theme.menu_bar_foreground, bar, rect));
     if rtl {
         Icon::Community.paint(
             ui,
@@ -1819,9 +1856,7 @@ fn draw_community(
             label,
             bar_font(),
             theme.menu_bar_foreground,
-            bar_surface(theme).map(|bar| {
-                label_text::Surface::new(theme.menu_bar_foreground, bar, rect)
-            }),
+            label_surface,
         );
     } else {
         Icon::Community.paint(
@@ -1845,9 +1880,7 @@ fn draw_community(
             label,
             bar_font(),
             theme.menu_bar_foreground,
-            bar_surface(theme).map(|bar| {
-                label_text::Surface::new(theme.menu_bar_foreground, bar, rect)
-            }),
+            label_surface,
         );
     }
     let response = ui.interact(
@@ -1903,67 +1936,100 @@ fn draw_feedback(ui: &mut egui::Ui, rect: Rect, label: &str, theme: &Theme) {
 }
 
 /// CSS の `border: 1px dashed` を角丸のパスに沿って描く。
+///
+/// Blink は dashed の角丸ボーダーを「角丸矩形の中央線パスを 2.2px 幅でストロークし、
+/// ボーダーのリングでクリップする」形で描く（box_border_painter.cc:1805-1835
+/// `DrawCurvedDashedDottedBoxSide`）。ダッシュ配列は styled_stroke_data.cc:26-42
+/// `SelectBestDashGap` が dash 3px / gap 2px を閉パスの長さに合わせて調整して決める。
+/// Skia のストロークは butt cap なので、egui の round cap 付きポリストロークではなく
+/// 1 本ずつ塗りつぶした四角形で描く（round cap だと 3px のダッシュが 4px に見える）。
 fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: Color32) {
     use std::f32::consts::{FRAC_PI_2, PI};
 
     let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
     const ARC_SEGMENTS: u32 = 8;
-    let mut points = Vec::with_capacity(1 + 4 * (ARC_SEGMENTS as usize + 1));
-    // SkPathBuilder::addRRect starts at the lower-left tangent and winds clockwise.
-    points.push(Pos2::new(rect.left(), rect.bottom() - radius));
-    points.push(Pos2::new(rect.left(), rect.top() + radius));
-    let corners = [
-        (Pos2::new(rect.left() + radius, rect.top() + radius), PI),
-        (
-            Pos2::new(rect.right() - radius, rect.top() + radius),
-            -FRAC_PI_2,
-        ),
-        (
-            Pos2::new(rect.right() - radius, rect.bottom() - radius),
-            0.0,
-        ),
-        (
-            Pos2::new(rect.left() + radius, rect.bottom() - radius),
-            FRAC_PI_2,
-        ),
-    ];
-    let next_tangents = [
-        Pos2::new(rect.right() - radius, rect.top()),
-        Pos2::new(rect.right(), rect.bottom() - radius),
-        Pos2::new(rect.left() + radius, rect.bottom()),
-    ];
-    for (index, (center, start)) in corners.iter().enumerate() {
+    let arc = |points: &mut Vec<Pos2>, center: Pos2, from: f32, to: f32| {
         for step in 1..=ARC_SEGMENTS {
-            let angle = start + (step as f32 / ARC_SEGMENTS as f32) * FRAC_PI_2;
+            let angle = from + (to - from) * (step as f32 / ARC_SEGMENTS as f32);
             points.push(Pos2::new(
                 center.x + radius * angle.cos(),
                 center.y + radius * angle.sin(),
             ));
         }
-        points.extend(next_tangents.get(index).copied());
-    }
-    // scratch-gui components/menu-bar/project-title-input.css:12-13.
-    // Blink box_border_painter.cc and styled_stroke_data.cc use a 3px dash and
-    // fit the gaps closest to 2px around the closed path for a 1px dashed border.
-    let path_length = points.windows(2).map(|edge| edge[0].distance(edge[1])).sum::<f32>();
+    };
+    // Blink の中央線パスは左上の接点から時計回りに始まる。この始点がダッシュの位相を
+    // 決める（リファレンスでは上辺のダッシュが x=494 の接点から 3px 間隔で並ぶ）。
+    let mut points = Vec::with_capacity(4 * (ARC_SEGMENTS as usize + 2));
+    points.push(Pos2::new(rect.left() + radius, rect.top()));
+    points.push(Pos2::new(rect.right() - radius, rect.top()));
+    arc(
+        &mut points,
+        Pos2::new(rect.right() - radius, rect.top() + radius),
+        -FRAC_PI_2,
+        0.0,
+    );
+    points.push(Pos2::new(rect.right(), rect.bottom() - radius));
+    arc(
+        &mut points,
+        Pos2::new(rect.right() - radius, rect.bottom() - radius),
+        0.0,
+        FRAC_PI_2,
+    );
+    points.push(Pos2::new(rect.left() + radius, rect.bottom()));
+    arc(
+        &mut points,
+        Pos2::new(rect.left() + radius, rect.bottom() - radius),
+        FRAC_PI_2,
+        PI,
+    );
+    points.push(Pos2::new(rect.left(), rect.top() + radius));
+    arc(
+        &mut points,
+        Pos2::new(rect.left() + radius, rect.top() + radius),
+        PI,
+        PI + FRAC_PI_2,
+    );
+    // scratch-gui components/menu-bar/project-title-input.css:12-13 (`1px dashed`).
+    // styled_stroke_data.cc:37-50: DashLengthRatio(1) = 3, DashGapRatio(1) = 2.
     let dash_length = 3.0;
     let preferred_gap = 2.0;
-    let fewer_dashes = (path_length / (dash_length + preferred_gap)).floor();
-    let wider_gap = path_length / fewer_dashes - dash_length;
-    let narrower_gap = path_length / (fewer_dashes + 1.0) - dash_length;
+    // styled_stroke_data.cc:26-42 `SelectBestDashGap(..., closed_path = true)` with
+    // `path_length = static_cast<int>(centerline_path.length())`.
+    let path_length = points
+        .windows(2)
+        .map(|edge| edge[0].distance(edge[1]))
+        .sum::<f32>()
+        .trunc()
+        .max(dash_length + preferred_gap);
+    let fewer_dashes = (path_length / (dash_length + preferred_gap)).floor().max(1.0);
+    let wider_gap = (path_length - fewer_dashes * dash_length) / fewer_dashes;
+    let narrower_gap = (path_length - (fewer_dashes + 1.0) * dash_length) / (fewer_dashes + 1.0);
     let gap = if (wider_gap - preferred_gap).abs() < (narrower_gap - preferred_gap).abs() {
         wider_gap
     } else {
         narrower_gap
     };
-    let stroke = Stroke::new(1.0, color);
-    let dashes = egui::Shape::dashed_line(&points, stroke, dash_length, gap);
-    // LineSegment snaps both caps to whole pixels. Paths preserve the dash
-    // positions along the border so fractional gaps accumulate correctly.
-    painter.extend(dashes.into_iter().map(|dash| match dash {
-        egui::Shape::LineSegment { points, stroke } => egui::Shape::line(points.to_vec(), stroke),
-        shape => shape,
-    }));
+    // Blink strokes the path with a `SkDashPathEffect` (phase 0) and butt caps
+    // (styled_stroke_data.cc:149-160). `Shape::dashed_line` starts a dash at the
+    // path start and carries the phase across segments, so emit each dash as a
+    // filled quad instead of a round-capped stroke.
+    let mut quads = Vec::new();
+    for shape in egui::Shape::dashed_line(&points, Stroke::new(1.0, color), dash_length, gap) {
+        let egui::Shape::LineSegment { points: [a, b], .. } = shape else {
+            continue;
+        };
+        let direction = (b - a).normalized();
+        if !direction.is_finite() {
+            continue;
+        }
+        let normal = Vec2::new(-direction.y, direction.x) * 0.5;
+        quads.push(egui::Shape::convex_polygon(
+            vec![a + normal, b + normal, b - normal, a - normal],
+            color,
+            Stroke::NONE,
+        ));
+    }
+    painter.extend(quads);
 }
 
 pub(crate) fn test_menu(ctx: &egui::Context, name: &str) {
@@ -2147,6 +2213,95 @@ mod tests {
             (delta - rw_theme::text::hidpi_centered_offset(2.0)).abs() < 0.001,
             "menu bar labels must drop by the HiDPI baseline offset (1 CSS px) at DPR=2, got {delta}"
         );
+    }
+
+    #[test]
+    fn block_count_label_sits_after_the_feedback_button_in_the_reference_plural_form() {
+        let _locale = crate::target_pane::locale_test_guard();
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState::default();
+        let mut rt = RecordingRuntime::default();
+
+        // No block-count addon: no label, and the Feedback button keeps its reference position
+        // (reference `menu-file` layout: +8px after the see-project-page item ends at 832.5).
+        let plain = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let plain_texts = painted_texts(&plain);
+        plain.drop_without_applying_deltas();
+        assert!(
+            !plain_texts.iter().any(|(t, _)| t.ends_with("block") || t.ends_with("blocks")),
+            "block-count label must not render while the addon is disabled"
+        );
+        let (_, plain_feedback) = plain_texts
+            .iter()
+            .find(|(t, _)| t == "RustWarp GitHub")
+            .expect("Feedback button label");
+
+        // Enabled addon: `msg("blocks", {num})` -> "{num, plural, one {1 block} other {# blocks}}"
+        // (addons/block-count/blockcount.js:35, addons-l10n/en.json:112).
+        install_block_count(&ctx, 1);
+        let one = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let one_texts = painted_texts(&one);
+        one.drop_without_applying_deltas();
+        let (count_text, count_rect) = one_texts
+            .iter()
+            .find(|(t, _)| t == "1 block")
+            .unwrap_or_else(|| panic!("expected the addon's singular label, got {one_texts:?}"));
+        assert_eq!(count_text, "1 block");
+        let (_, feedback_one) = one_texts
+            .iter()
+            .find(|(t, _)| t == "RustWarp GitHub")
+            .expect("Feedback button label");
+        // The span is a `.main-menu` flex child after the Feedback `.menu-bar-item`: one
+        // `gap: 0.5rem` (8px) to the right of that item, whose button label starts `.75rem` inside
+        // the button (`button.css:10-11`); `.main-menu { flex-grow: 1 }` keeps the trailing buttons
+        // where they were (components/menu-bar/menu-bar.css:5-11,38-46).
+        let feedback_item_right = feedback_one.left() + text_width(&ctx, "RustWarp GitHub") + BUTTON_PAD_X;
+        assert!(
+            (count_rect.left() - (feedback_item_right + GAP)).abs() < 0.01,
+            "block count must start one gap after the Feedback item: count={count_rect:?} \
+             feedback ink {feedback_one:?} -> item right {feedback_item_right}"
+        );
+        assert!(
+            (feedback_one.left() - plain_feedback.left()).abs() < 0.01,
+            "enabling block-count must not move the Feedback button (feedback {plain_feedback:?} -> {feedback_one:?})"
+        );
+        assert!(
+            count_rect.right() < 1280.0 - metrics::MENU_BAR_BUTTON_SIZE,
+            "block count must stay left of the account-info group: {count_rect:?}"
+        );
+
+        // Plural form and Japanese message: addons-l10n/ja.json:91 `{num, plural, other {# ブロック}}`.
+        install_block_count(&ctx, 3);
+        let three = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let three_texts = painted_texts(&three);
+        three.drop_without_applying_deltas();
+        assert!(
+            three_texts.iter().any(|(t, _)| t == "3 blocks"),
+            "expected plural '3 blocks', got {three_texts:?}"
+        );
+
+        assert!(rw_i18n::set_locale_code("ja"));
+        let ja = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let ja_texts = painted_texts(&ja);
+        ja.drop_without_applying_deltas();
+        assert!(
+            ja_texts.iter().any(|(t, _)| t == "3 ブロック"),
+            "expected the ja plural label, got {ja_texts:?}"
+        );
+    }
+
+    fn install_block_count(ctx: &egui::Context, count: u32) {
+        let mut store = rw_addons::SettingsStore::new(rw_addons::Capabilities::default());
+        store.force_enabled("block-count");
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("rw-active-addons"),
+                std::sync::Arc::new(store),
+            );
+            data.insert_temp(egui::Id::unique("rw-addon-block-count"), Some(count));
+        });
     }
 
     #[test]

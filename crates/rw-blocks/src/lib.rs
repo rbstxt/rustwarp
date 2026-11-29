@@ -339,6 +339,13 @@ pub struct Editor {
     flash: Option<(Id, f64)>,
     flash_pending: Option<Id>,
     report: Option<(Id, String)>,
+    /// Serial bumped for every `VISUAL_REPORT`, so a repeat click on the same reporter restarts the
+    /// drop-down's `transform` transition (scratch-blocks core/dropdowndiv.js:254-256).
+    report_serial: u64,
+    /// `(serial, egui time)` of the transition currently animating the report bubble.
+    report_anim: Option<(u64, f64)>,
+    /// Last painted report-bubble rect, so a press inside it is not a workspace gesture.
+    report_rect: Option<Rect>,
     flyout_report_map: BTreeMap<Id, Id>,
     last_motion_xy: Option<(i32, i32)>,
     pending_alerts: Vec<String>,
@@ -443,6 +450,9 @@ impl Editor {
             flash: None,
             flash_pending: None,
             report: None,
+            report_serial: 0,
+            report_anim: None,
+            report_rect: None,
             flyout_report_map: BTreeMap::new(),
             last_motion_xy: None,
             pending_alerts: Vec::new(),
@@ -631,6 +641,7 @@ impl Editor {
                         }
                         self.target_cache.clear();
                         self.layout_dirty = true;
+                        self.flyout_dirty = true;
                     }
                 }
                 let xml_changed = self.extension_xml != *xml || self.toolbox_target != *target;
@@ -663,6 +674,7 @@ impl Editor {
                     self.pending_clipboard_text = Some(value.clone());
                 } else {
                     self.report = Some((id.clone(), value.clone()));
+                    self.report_serial = self.report_serial.wrapping_add(1);
                 }
             }
             Event::MonitorsUpdate { monitors_json } => {
@@ -1304,6 +1316,8 @@ impl Editor {
         }
         state.dragging_block = self.drag.is_some();
         self.rebuild(ui.ctx(), state, theme, palette);
+        #[cfg(target_arch = "wasm32")]
+        let _ = browser_text::capture_palette(self, flyout);
         self.draw(ui, outer, workspace, flyout, categories, state, rt, theme, palette);
         self.context_menu(ui, &response, workspace, flyout, state, rt, palette);
         self.show_field(ui, outer, workspace, flyout, state, rt, palette);
@@ -1867,6 +1881,137 @@ mod tests {
         }
 
         fn set_stage_rect(&mut self, _: Option<[f32; 4]>) {}
+    }
+
+    #[test]
+    fn dropping_a_workspace_block_on_the_palette_deletes_it() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let sprite_xml = r#"<xml>
+            <block id="mv" type="motion_movesteps" x="320" y="120">
+                <value name="STEPS"><shadow id="num" type="math_number"><field name="NUM">10</field></shadow></value>
+            </block>
+        </xml>"#;
+        // `ProjectLoaded` resets the workspace (`lib.rs` `Event::ProjectLoaded`), so the block has
+        // to arrive after it — same ordering as the other editor tests.
+        editor.on_event(&Event::ProjectLoaded);
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: sprite_xml.into(),
+        });
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let mut origin = Pos2::ZERO;
+        let mut frame = |editor: &mut Editor, runtime: &mut RecordingRuntime, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                origin = ui.cursor().min;
+                editor.show(ui, &mut state, runtime, &theme);
+            })
+            .drop_without_applying_deltas();
+            origin
+        };
+        let origin = frame(&mut editor, &mut runtime, vec![]);
+        let workspace = editor.workspace_rect;
+        // Palette geometry as laid out for this frame (`toolbox.rs` CATEGORY_WIDTH / FLYOUT_WIDTH).
+        let categories = Rect::from_min_max(
+            origin + vec2(1.0, 0.0),
+            origin + vec2(1.0 + CATEGORY_WIDTH, 630.0),
+        );
+        let flyout = Rect::from_min_max(
+            categories.right_top(),
+            categories.right_bottom() + vec2(FLYOUT_WIDTH, 0.0),
+        );
+
+        // `WorkspaceSvg.isDeleteArea` semantics (`core/workspace_svg.js:1342-1357`,
+        // `core/flyout_vertical.js:718-740`, `core/toolbox.js:295-303`).
+        let flyout_pt = flyout.center();
+        let rail_pt = categories.center();
+        assert!(editor.over_delete_area(flyout_pt, flyout, categories));
+        assert!(editor.over_delete_area(rail_pt, flyout, categories));
+        assert!(
+            editor.over_delete_area(pos2(2.0, 40.0), flyout, categories),
+            "the whole rail height is a delete area, not just the middle"
+        );
+        assert!(
+            !editor.over_delete_area(pos2(flyout_pt.x, -20.0), flyout, categories),
+            "above the flyout is an outside drop (undo), not a delete"
+        );
+
+        // Dropping a workspace block on the flyout deletes it in the VM
+        // (`BlockDragger.maybeDeleteBlock_`, `core/block_dragger.js:341-356`).
+        assert_eq!(editor.block_count(), 1);
+        let button = |at, pressed| egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let block_screen = editor
+            .view(workspace)
+            .point(editor.layout.block("mv").unwrap().at + vec2(24.0, 12.0));
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerMoved(block_screen), button(block_screen, true)],
+        );
+        frame(&mut editor, &mut runtime, vec![egui::Event::PointerMoved(flyout_pt)]);
+        assert!(editor.drag.is_some(), "the drag must be in progress over the flyout");
+        assert!(
+            editor.drag_would_delete(flyout_pt, flyout, categories),
+            "the dragged block would be deleted on release"
+        );
+        frame(&mut editor, &mut runtime, vec![button(flyout_pt, false)]);
+        assert!(editor.drag.is_none());
+        assert_eq!(editor.block_count(), 0, "dropping on the flyout deletes the block");
+        assert!(
+            runtime.0.iter().any(|event| event["type"] == "delete" && event["blockId"] == "mv"),
+            "the VM receives a delete event for the dropped block: {:?}",
+            runtime.0
+        );
+
+        // Same for the category rail. Use a fresh id so the editor's target sync cannot treat the
+        // restored tree as the already-synced one.
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: sprite_xml.replace("\"mv\"", "\"mv2\"").into(),
+        });
+        frame(&mut editor, &mut runtime, vec![]);
+        assert_eq!(editor.block_count(), 1);
+        let rail_block = editor.layout.block("mv2").expect("restored block is laid out").at;
+        let block_screen = editor.view(workspace).point(rail_block + vec2(24.0, 12.0));
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerMoved(block_screen), button(block_screen, true)],
+        );
+        frame(&mut editor, &mut runtime, vec![egui::Event::PointerMoved(rail_pt)]);
+        assert!(editor.drag.is_some(), "the drag must be in progress over the rail");
+        frame(&mut editor, &mut runtime, vec![button(rail_pt, false)]);
+        assert_eq!(
+            editor.block_count(),
+            0,
+            "dropping on the category rail deletes the block"
+        );
     }
 
     #[test]

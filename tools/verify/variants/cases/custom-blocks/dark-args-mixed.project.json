@@ -1,0 +1,171 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "on",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {
+        "dark_def": {
+          "opcode": "procedures_definition",
+          "next": null,
+          "parent": null,
+          "inputs": {
+            "custom_block": [
+              1,
+              "dark_proto"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 60,
+          "y": 60
+        },
+        "dark_arg_a": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "dark_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "text",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "dark_arg_b": {
+          "opcode": "argument_reporter_boolean",
+          "next": null,
+          "parent": "dark_proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "flag",
+              null
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "dark_proto": {
+          "opcode": "procedures_prototype",
+          "next": null,
+          "parent": "dark_def",
+          "inputs": {
+            "a": [
+              1,
+              "dark_arg_a"
+            ],
+            "b": [
+              1,
+              "dark_arg_b"
+            ]
+          },
+          "fields": {},
+          "shadow": true,
+          "topLevel": false,
+          "mutation": {
+            "tagName": "mutation",
+            "children": [],
+            "proccode": "dark %s %b",
+            "argumentids": "[\"a\",\"b\"]",
+            "argumentnames": "[\"text\",\"flag\"]",
+            "argumentdefaults": "[\"\",\"false\"]",
+            "warp": "false"
+          }
+        },
+        "dark_call": {
+          "opcode": "procedures_call",
+          "next": null,
+          "parent": null,
+          "inputs": {
+            "a": [
+              1,
+              [
+                10,
+                "theme"
+              ]
+            ],
+            "b": [
+              1,
+              null
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 60,
+          "y": 760,
+          "mutation": {
+            "tagName": "mutation",
+            "children": [],
+            "proccode": "dark %s %b",
+            "argumentids": "[\"a\",\"b\"]",
+            "warp": "false"
+          }
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "title": "Custom block at zoom 2",
+  "zoom": 2,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": null,
+  "locale": "en",
+  "theme": "light",
+  "actions": [],
+  "ceiling": 1.01
+}

@@ -1,0 +1,31 @@
+{
+  "title": "Block right-click context menu on a script",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    310,
+    92,
+    472,
+    288
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "type": "click",
+      "x": 45,
+      "y": 72
+    },
+    {
+      "type": "rightclick",
+      "x": 640,
+      "y": 184
+    }
+  ],
+  "ceiling": 0.94
+}

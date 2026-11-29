@@ -5,6 +5,7 @@
 
 use std::borrow::Cow;
 
+use egui::emath::GuiRounding;
 use egui::load::Bytes;
 use egui::{
     Align2, Color32, CornerRadius, ImageSource, Key, Margin, Painter, Pos2, Rect, Sense, Stroke,
@@ -130,7 +131,7 @@ pub fn draw_text_truncated_on(
     background: Option<Color32>,
 ) {
     let style = TextStyle::gui(size);
-    let layout = text::layout(
+    let layout = text::cached_gui_layout(
         painter.ctx(),
         value,
         if bold { style.bold() } else { style },
@@ -240,8 +241,27 @@ pub fn paint_icon(ui: &Ui, rect: Rect, source: ImageSource<'static>) {
     paint_icon_in(ui.painter(), rect, source);
 }
 
+/// ブラウザが `<img>` を置くのと同じく、アイコンの描画矩形をデバイスピクセル境界へ丸める。
+///
+/// Chromium は画像の描画矩形の min/max をそれぞれ丸めるため、中央揃えで
+/// 半ピクセルに落ちたアイコン（34px ボタン内の 16px、`calc(2rem + 2px)` 枠内の
+/// 18px）でもラスタライズ結果は等倍で描かれる。
+fn icon_pixel_rect(rect: Rect, pixels_per_point: f32) -> Rect {
+    rect.round_to_pixels(pixels_per_point)
+}
+
 /// 指定 `painter` のクリップ領域内で枠にぴったり描く。
 pub fn paint_icon_in(painter: &Painter, rect: Rect, source: ImageSource<'static>) {
+    // ブラウザは `<img>` の描画矩形をデバイスピクセル境界へ丸める。Chromium は
+    // 矩形の min/max をそれぞれ `round()` するので、参照実装のアイコンは常に
+    // ラスタライズ結果が等倍で置かれる（例: 34px のトグルボタン内で 16x16 の
+    // `icon--show.svg` は内容ボックス 837..870 の中央 845.5 に置かれ、描画は
+    // 846 に丸められた等倍 16px。`light_en` 参照の目玉アイコンは x847 が
+    // 被覆 0.745、848..849 が 1.0 の等倍パターンになる）。
+    // 小数座標のまま描くと、rasterize 済み SVG がバイリニア再サンプリングされて
+    // 輪郭が 1px にじむ（同アイコンが x846.5..849.5 に広がる）ので、同じ丸めを
+    // `egui::Image::paint_at` と同様に適用する。
+    let rect = icon_pixel_rect(rect, painter.pixels_per_point());
     let image = egui::Image::new(source);
     match image.load_for_size(painter.ctx(), rect.size()) {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
@@ -1310,6 +1330,27 @@ mod tests {
         assert_eq!(rounded(89.5), "90");
         assert_eq!(rounded(-89.5), "-90");
         assert_eq!(rounded(90.4), "90");
+    }
+
+    #[test]
+    fn icon_rects_snap_to_whole_device_pixels() {
+        // Chromium rounds an `<img>` dest rect, so a sprite-info show/hide icon centered
+        // on 845.5 inside its 34px button is painted as the crisp 846..862 box
+        // (components/toggle-buttons/toggle-buttons.css:13,26-30).
+        let half = Rect::from_min_max(Pos2::new(845.5, 528.5), Pos2::new(861.5, 544.5));
+        assert_eq!(
+            icon_pixel_rect(half, 1.0),
+            Rect::from_min_max(Pos2::new(846.0, 529.0), Pos2::new(862.0, 545.0))
+        );
+        // Whole-pixel rects (the unselected 879..895 icon) are untouched.
+        let crisp = Rect::from_min_max(Pos2::new(879.0, 528.0), Pos2::new(895.0, 544.0));
+        assert_eq!(icon_pixel_rect(crisp, 1.0), crisp);
+        // At 2x device pixels the grid is half a CSS px.
+        let hidpi = Rect::from_min_max(Pos2::new(10.2, 20.2), Pos2::new(26.2, 36.2));
+        assert_eq!(
+            icon_pixel_rect(hidpi, 2.0),
+            Rect::from_min_max(Pos2::new(10.0, 20.0), Pos2::new(26.0, 36.0))
+        );
     }
 
     #[test]

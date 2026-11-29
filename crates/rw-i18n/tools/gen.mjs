@@ -19,11 +19,18 @@
  *
  * Usage:
  *   node tools/gen.mjs [--reference DIR] [--l10n DIR] [--upstream DIR]
+ *   node tools/gen.mjs --rebrand-only
  *
  * Without flags the reference checkout is found at $RUSTWARP_REFERENCE,
  * `../../../reference` or the standard TurboWarp checkout. Missing npm packages
  * are fetched once with `npm pack` into `tools/.cache/` (git-ignored); the packed
  * data is committed under `data/`, so building RustWarp never needs npm.
+ *
+ * Every extracted value goes through `applyBranding()` (see below) before it is
+ * written: RustWarp is a Rust rewrite and must not present itself as TurboWarp
+ * in user-visible text. `--rebrand-only` re-applies that step to the committed
+ * tables in place, so branding fixes never drag in unrelated translation drift
+ * (and never need the reference checkout or npm).
  *
  * Output format (all integers little-endian):
  *   keys.bin:    u32 count, then per key: u16 byte_len, UTF-8 bytes.
@@ -179,6 +186,44 @@ function writeFile(file, bytes) {
     fs.writeFileSync(file, bytes);
 }
 
+// ---------------------------------------------------------------------------
+// Branding
+// ---------------------------------------------------------------------------
+
+/**
+ * Product name substitutions applied to every user-visible string.
+ *
+ * RustWarp reuses TurboWarp's translations and addon catalog, but its UI must
+ * not present itself as TurboWarp, so strings that name the editor become
+ * RustWarp. "TurboWarp Packager" is the one exception: it is a different
+ * product, and its link must keep working.
+ *
+ * Only the editor name is substituted. Host names (`extensions.turbowarp.org`,
+ * `docs.turbowarp.org`, `https://turbowarp.org/`) are lowercase and stay
+ * untouched because they are real links to TurboWarp services RustWarp uses.
+ * The "not affiliated with TurboWarp" disclaimers are Rust copy in the About
+ * modal (`crates/rw-gui/src/modals/dialogs.rs`), not translation data.
+ *
+ * Keep in sync with `APP_NAME` in `src/lib.rs` and the test
+ * `no_turbowarp_branding_in_visible_messages`.
+ */
+export const BRANDING_EXCEPTIONS = ['TurboWarp Packager'];
+
+export function applyBranding(value) {
+    if (typeof value !== 'string' || !value.includes('TurboWarp')) return value;
+    let out = value;
+    // Protect the exceptions behind sentinels so the blanket pass cannot touch them.
+    const protectedSpans = [];
+    for (const exception of BRANDING_EXCEPTIONS) {
+        out = out.replaceAll(exception, () => {
+            protectedSpans.push(exception);
+            return `\u0000${protectedSpans.length - 1}\u0000`;
+        });
+    }
+    out = out.replaceAll('TurboWarp', 'RustWarp');
+    return out.replace(/\u0000(\d+)\u0000/g, (_, index) => protectedSpans[Number(index)]);
+}
+
 function u16(value) {
     const buffer = Buffer.alloc(2);
     buffer.writeUInt16LE(value);
@@ -212,7 +257,7 @@ function writeLocale(entries, keyIndex) {
     for (const [key, value] of entries) {
         const index = keyIndex.get(key);
         if (index === undefined) fail(`internal: missing key ${key}`);
-        rows.push([index, value]);
+        rows.push([index, applyBranding(value)]);
     }
     rows.sort((a, b) => a[0] - b[0]);
     const parts = [u32(rows.length)];
@@ -240,6 +285,91 @@ function rustString(value) {
 function writeRustArray(name, values) {
     const lines = values.map((v) => `    ${v},`).join('\n');
     return `pub(crate) static ${name}: &[&[u8]] = &[\n${lines}\n];\n`;
+}
+
+// ---------------------------------------------------------------------------
+// --rebrand-only: re-apply applyBranding() to the committed tables
+// ---------------------------------------------------------------------------
+
+function readTableBlob(file) {
+    const bytes = fs.readFileSync(file);
+    let offset = 0;
+    const count = bytes.readUInt32LE(offset);
+    offset += 4;
+    const rows = [];
+    for (let i = 0; i < count; i++) {
+        const index = bytes.readUInt16LE(offset);
+        offset += 2;
+        const length = bytes.readUInt16LE(offset);
+        offset += 2;
+        rows.push([index, bytes.toString('utf8', offset, offset + length)]);
+        offset += length;
+    }
+    return rows;
+}
+
+function writeTableBlob(rows) {
+    const parts = [u32(rows.length)];
+    for (const [index, value] of rows) parts.push(u16(index), ...stringParts(value));
+    return Buffer.concat(parts);
+}
+
+/**
+ * Rewrites the committed `data/` tables with the current branding rules.
+ *
+ * Translations are regenerated from upstream packages, which move independently
+ * of RustWarp's branding: a full `gen.mjs` run would also pull in every unrelated
+ * upstream translation change. This mode touches only strings that still name
+ * TurboWarp, so a branding fix stays a small, reviewable diff.
+ */
+function rebrandOnly() {
+    let changedRows = 0;
+    let changedFiles = 0;
+    const bytes = {};
+    for (const namespace of ['gui', 'blocks', 'addons']) {
+        const dir = path.join(DATA, namespace);
+        if (!exists(dir)) continue;
+        bytes[namespace] = 0;
+        for (const name of fs.readdirSync(dir)) {
+            if (!name.endsWith('.bin') || name === 'keys.bin') continue;
+            const file = path.join(dir, name);
+            const rows = readTableBlob(file);
+            let changed = false;
+            const rebranded = rows.map(([index, value]) => {
+                const next = applyBranding(value);
+                if (next !== value) {
+                    changed = true;
+                    changedRows++;
+                }
+                return [index, next];
+            });
+            if (changed) {
+                changedFiles++;
+                writeFile(file, writeTableBlob(rebranded));
+            }
+            bytes[namespace] += fs.statSync(file).size;
+        }
+    }
+    // Keep the recorded payload sizes truthful when only the branding changed.
+    const sourcesFile = path.join(DATA, 'sources.json');
+    if (changedRows > 0 && exists(sourcesFile)) {
+        const sources = readJson(sourcesFile);
+        sources.bytes = {
+            gui: bytes.gui,
+            blocks: bytes.blocks,
+            addons: bytes.addons,
+            // Same formula as the full run: payload bytes plus one byte per id.
+            total: bytes.gui + bytes.blocks + bytes.addons
+                + sources.guiIds + sources.blockIds + sources.addonIds
+        };
+        writeFile(sourcesFile, `${JSON.stringify(sources, null, 2)}\n`);
+    }
+    console.log(`rebrand: ${changedRows} messages in ${changedFiles} tables now say RustWarp`);
+}
+
+if (hasFlag('--rebrand-only')) {
+    rebrandOnly();
+    process.exit(0);
 }
 
 // ---------------------------------------------------------------------------

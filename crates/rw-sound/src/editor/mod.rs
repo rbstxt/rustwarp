@@ -1187,8 +1187,15 @@ impl Editor {
         let Some(loaded) = self.loaded.as_ref() else {
             return;
         };
+        // scratch-gui containers/sound-editor.jsx:141-148:
+        //   this.audioBufferPlayer.play(this.state.trimStart || 0, this.state.trimEnd || 1, ...)
+        // `||` means a zero-length selection starting at 0 still previews the whole
+        // sound (trimEnd 0 is falsy), unlike every other zero-length selection.
         let start = self.trim_start.unwrap_or(0.0);
-        let end = self.trim_end.unwrap_or(1.0);
+        let end = match self.trim_end {
+            Some(end) if end != 0.0 => end,
+            _ => 1.0,
+        };
         self.player.play(&loaded.buffer, start, end);
         self.playhead = self.player.is_playing().then_some(start);
     }
@@ -2768,6 +2775,73 @@ mod tests {
         assert_eq!(editor.handle_hit(inner, Pos2::new(x0 - 28.0, top + 10.0)), None);
         assert_eq!(editor.handle_hit(inner, Pos2::new(x1 - 3.0, top + 10.0)), Some(Side::End));
         assert_eq!(editor.handle_hit(inner, Pos2::new(x1 + 28.0, top + 10.0)), None);
+    }
+
+    #[test]
+    fn space_toggles_playback_and_escape_clears_the_selection() {
+        // scratch-gui containers/sound-editor.jsx:99-131: Space starts/stops the
+        // preview and Escape clears the trim range.
+        let (mut editor, state, mut rt) = setup();
+        let theme = Theme::default();
+        let ctx = egui::Context::default();
+        theme.install(&ctx);
+        let run_key = |editor: &mut Editor, rt: &mut Recorder, key: egui::Key| {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            let mut output = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    editor.show(ui, &state, rt, &theme);
+                });
+            });
+            output.textures_delta.clear();
+        };
+
+        run_key(&mut editor, &mut rt, egui::Key::Space);
+        assert!(editor.player.is_playing(), "Space should start preview playback");
+        assert!(editor.playhead.is_some());
+        run_key(&mut editor, &mut rt, egui::Key::Space);
+        assert!(!editor.player.is_playing(), "Space should stop preview playback");
+        assert!(editor.playhead.is_none());
+
+        editor.set_trim(0.2, 0.5);
+        run_key(&mut editor, &mut rt, egui::Key::Escape);
+        assert_eq!(editor.trim_start, None);
+        assert_eq!(editor.trim_end, None);
+    }
+
+    #[test]
+    fn zero_length_selection_at_zero_plays_the_whole_sound() {
+        // scratch-gui containers/sound-editor.jsx:146 `trimEnd || 1` — only the
+        // 0..0 selection is promoted to the whole sound.
+        let (mut editor, _state, _rt) = setup();
+        editor.set_trim(0.0, 0.0);
+        editor.play();
+        assert!(editor.player.is_playing());
+        assert_eq!(editor.playhead, Some(0.0));
+
+        editor.stop();
+        editor.set_trim(0.5, 0.5);
+        editor.play();
+        assert!(!editor.player.is_playing());
+        assert_eq!(editor.playhead, None);
+    }
+
+    #[test]
+    fn applying_an_effect_repaints_the_waveform() {
+        // LoadedSound::set_buffer recomputes chunk RMS + the Waveform SVG, so the
+        // visible waveform must change after an effect (sound-editor.jsx:228-244).
+        let (mut editor, _state, mut rt) = setup();
+        editor.set_trim(0.25, 0.75);
+        let before = editor.loaded.as_ref().unwrap().waveform.points.clone();
+        editor.apply_effect(Effect::Mute, &mut rt);
+        let after = editor.loaded.as_ref().unwrap().waveform.points.clone();
+        assert_ne!(before, after, "Mute must rebuild the waveform from the new chunk RMS");
     }
 
     #[test]

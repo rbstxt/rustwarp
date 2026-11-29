@@ -71,10 +71,10 @@ function normalizeMenuOptions(raw) {
 function prepareBlockJsonForTransport(blockJson, extensionMenuFns) {
     if (!blockJson || typeof blockJson !== 'object') return blockJson;
     let copy = null;
-    for (let i = 0; ; i++) {
-        const key = `args${i}`;
+    for (const key of Object.keys(blockJson)) {
+        if (!/^args\d+$/.test(key)) continue;
         const args = blockJson[key];
-        if (!Array.isArray(args)) break;
+        if (!Array.isArray(args)) continue;
         let argsCopy = null;
         for (let j = 0; j < args.length; j++) {
             const arg = args[j];
@@ -114,6 +114,11 @@ function prepareCategoryForTransport(category, extensionMenuFns) {
     const next = {...category};
     if (Array.isArray(category.menus)) next.menus = category.menus.map(mapEntry);
     if (Array.isArray(category.blocks)) next.blocks = category.blocks.map(mapEntry);
+    next.customFieldTypes = Object.fromEntries(
+        Object.entries(category.customFieldTypes ?? {}).map(([name, field]) => [
+            name, {...field, scratchBlocksDefinition: mapEntry(field.scratchBlocksDefinition)}
+        ])
+    );
     return next;
 }
 
@@ -133,7 +138,14 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary) {
     };
     const getBlocksJson = () => {
         if (cachedBlocksJson === null) {
-            const raw = runtime.getBlocksJSON().map(entry => {
+            // scratch-vm runtime.js:getBlocksJSON returns only ordinary blocks.
+            // scratch-gui containers/blocks.jsx:handleExtensionAdded also defines
+            // the reporter menus and custom field shadows for every category.
+            const shadowDefinitions = runtime._blockInfo.flatMap(category => [
+                ...category.menus.map(menu => menu.json),
+                ...Object.values(category.customFieldTypes).map(field => field.scratchBlocksDefinition.json),
+            ]);
+            const raw = [...runtime.getBlocksJSON(), ...shadowDefinitions].map(entry => {
                 if (typeof entry === 'string') return entry;
                 return prepareBlockJsonForTransport(entry, extensionMenuFns);
             });

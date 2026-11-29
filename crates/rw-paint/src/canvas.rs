@@ -7,8 +7,11 @@ use rw_addons::paint::{SnapGuide, StageColorPatch};
 use rw_theme::Theme;
 
 use crate::{
-    editor::{Action, AnchorRef, DEFAULT_ZOOM, Document, Editor, GestureKind, Handle, Mode, Selection, View},
-    geometry, vector, workspace,
+    editor::{
+        Action, AnchorRef, DEFAULT_ZOOM, Document, Editor, GestureKind, Handle, Mode, Selection,
+        View,
+    },
+    geometry, text_raster, vector, workspace,
 };
 
 const MIN_ZOOM: f64 = 0.333; // scratch-paint helper/view.js:21 (OUTERMOST_ZOOM_LEVEL = 0.333)
@@ -39,11 +42,19 @@ const SCALE_HANDLE_RADIUS: f32 = 4.0; // scratch-paint helper/selection-tools/bo
 const SCALE_HANDLE_SHADOW_RADIUS: f32 = 5.5; // scratch-paint helper/selection-tools/bounding-box-tool.js:249 (radius: 5.5 / zoom)
 const SCALE_HANDLE_SHADOW_ALPHA: u8 = 31; // scratch-paint helper/selection-tools/bounding-box-tool.js:251 (opacity: .12)
 const ROTATE_HANDLE_OFFSET: f32 = 20.0; // scratch-paint helper/selection-tools/bounding-box-tool.js:277 (offset = Point(0, 20))
+/// SVG path of the rotation arrow (scratch-paint helper/selection-tools/bounding-box-tool.js:17-31, ARROW_PATH).
+const ROTATE_ARROW_D: &str = "M19.28,1.09C19.28.28,19,0,18.2,0c-1.67,0-3.34,0-5,0-.34,0-.88.24-1,.47a1.4,1.4,0,0,0,.36,1.08,15.27,15.27,0,0,0,1.46,1.36A6.4,6.4,0,0,1,6.52,4,5.85,5.85,0,0,1,5.24,3,15.27,15.27,0,0,0,6.7,1.61,1.4,1.4,0,0,0,7.06.54C7,.3,6.44.07,6.1.06c-1.67,0-3.34,0-5,0C.28,0,0,.31,0,1.12c0,1.67,0,3.34,0,5a1.23,1.23,0,0,0,.49,1,1.22,1.22,0,0,0,1-.31A14.38,14.38,0,0,0,2.84,5.26l.73.62a9.45,9.45,0,0,0,7.34,2,9.45,9.45,0,0,0,4.82-2.05l.73-.62a14.38,14.38,0,0,0,1.29,1.51,1.22,1.22,0,0,0,1,.31,1.23,1.23,0,0,0,.49-1C19.31,4.43,19.29,2.76,19.28,1.09Z";
+/// ARROW_PATH ink extents, used as the icon's viewBox (bounding-box-tool.js:17-31).
+/// Measured from the path data (flattened Beziers + arc endpoints): x 0..19.29, y 0..7.98.
+const ROTATE_ARROW_SIZE: ScreenVec = ScreenVec { x: 19.29, y: 7.98 };
+/// scratch-paint bounding-box-tool.js:280 (arrows.translate(point + offset + (-10.5, -5))).
+const ROTATE_ARROW_SHIFT: ScreenVec = ScreenVec { x: -10.5, y: -5.0 };
+/// scratch-paint helper/style-path.js:608 (`strokeColor = 'cornflowerblue'`).
+const CORNFLOWER_BLUE: Color32 = Color32::from_rgb(0x64, 0x95, 0xED);
 const LOUPE_RADIUS: usize = 20; // scratch-paint helper/tools/eye-dropper.js:4 (LOUPE_RADIUS = 20)
 const LOUPE_ZOOM_SCALE: usize = 3; // scratch-paint helper/tools/eye-dropper.js:5 (ZOOM_SCALE = 3)
 const LOUPE_BOX_SIZE: f32 = 5.0; // scratch-paint components/loupe/loupe.jsx:22 (boxSize = 5)
 const LOUPE_RING_WIDTH: f32 = 15.0; // scratch-paint components/loupe/loupe.jsx:24 (colorRingWidth = 15; inner half = 7.5 visible)
-const MAX_VECTOR_TEX_DIM: f32 = 2048.0;
 const OVERSCAN_FRAC: f64 = 0.35;
 
 #[derive(Clone, Copy)]
@@ -51,6 +62,9 @@ struct VectorCache {
     world_rect: Rect,
     zoom: f64,
     dpr: f32,
+    draft: bool,
+    #[cfg(target_arch = "wasm32")]
+    font_state: (usize, usize),
 }
 
 pub(crate) struct CanvasTexture {
@@ -111,7 +125,7 @@ pub(crate) fn zoom(editor: &mut Editor, step: i8) {
 }
 
 fn zoom_at(view: &mut View, next: f64, anchor: Point) {
-    let next = next.clamp(MIN_ZOOM, 64.0);
+    let next = next.max(MIN_ZOOM); // scratch-paint helper/view.js:124
     view.center = anchor - (anchor - view.center) * (view.zoom / next);
     view.zoom = next;
 }
@@ -200,7 +214,9 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         let world = mapping.to_world(position);
         if hovered && editor.gesture.is_none() {
             if scroll != ScreenVec::ZERO || pinch != 1.0 {
-                if modifiers.command || pinch != 1.0 {
+                // scratch-paint containers/scrollable-canvas.jsx:145 (`event.metaKey || event.ctrlKey`)
+                // zooms on either command modifier; everything else pans.
+                if modifiers.command || modifiers.ctrl || pinch != 1.0 {
                     let next = if pinch != 1.0 {
                         editor.view.zoom * f64::from(pinch)
                     } else {
@@ -490,7 +506,7 @@ fn press(
         return;
     }
 
-    if modifiers.alt && mapping.to_screen(editor.board.center()).distance(screen) <= 9.0 {
+    if modifiers.alt && center_anchor_hit(mapping.to_screen(editor.board.center()), screen) {
         let previous = if editor.document.is_bitmap() {
             Selection::None
         } else {
@@ -742,15 +758,49 @@ fn reshape_paths(editor: &Editor, vector: &vector::Vector) -> Vec<vector::NodePa
     paths
 }
 
+/// The selection anchor is a 12x12 cross (bounding-box-tool.js:13,216-227) drawn at 1/zoom and hit
+/// tested with the tool tolerance of 2/zoom (select-tool.js:110), so its half extent is 8 screen px.
+fn center_anchor_hit(center: Pos2, pointer: Pos2) -> bool {
+    let delta = pointer - center;
+    delta.x.abs() <= 8.0 && delta.y.abs() <= 8.0
+}
+
 fn handle_hit(rect: egui::Rect, pos: Pos2) -> Option<Handle> {
-    handles(rect).into_iter().find_map(|(handle, p)| {
-        let radius = if matches!(handle, Handle::Rotate) {
-            10.0
-        } else {
-            6.0
-        };
-        (p.distance(pos) <= radius).then_some(handle)
-    })
+    // scratch-paint bounding-box-tool.js:106-124: scale handles take priority over rotation.
+    // A scale handle's hit area is its r=4 circle plus the 2/zoom hit tolerance
+    // (bounding-box-tool.js:254-267, select-tool.js:110) -> 6 screen px.
+    for (handle, point) in handles(rect) {
+        if matches!(handle, Handle::Rotate) {
+            continue;
+        }
+        if point.distance(pos) <= 6.0 {
+            return Some(handle);
+        }
+    }
+    rotate_handle_rect(rect)
+        .expand(2.0)
+        .contains(pos)
+        .then_some(Handle::Rotate)
+}
+
+/// Screen rect covered by the rotation handle: the 1x20 stem plus the 19.31x6.13 arrow, both
+/// scaled by 1/zoom around the bottom-center (scratch-paint bounding-box-tool.js:270-292).
+fn rotate_handle_rect(bounds: egui::Rect) -> egui::Rect {
+    let stem = egui::Rect::from_min_max(
+        pos2(bounds.center().x - 1.0, bounds.bottom()),
+        pos2(bounds.center().x, bounds.bottom() + ROTATE_HANDLE_OFFSET),
+    );
+    stem.union(rotate_arrow_rect(bounds))
+}
+
+fn rotate_arrow_rect(bounds: egui::Rect) -> egui::Rect {
+    egui::Rect::from_min_size(
+        pos2(
+            bounds.center().x + ROTATE_ARROW_SHIFT.x,
+            bounds.bottom() + ROTATE_HANDLE_OFFSET + ROTATE_ARROW_SHIFT.y,
+        ),
+        ROTATE_ARROW_SIZE,
+    )
 }
 
 fn handle_cursor(handle: Handle, dragging: bool) -> CursorIcon {
@@ -775,7 +825,7 @@ fn hover_cursor(
     }
     if matches!(editor.mode, Mode::Select | Mode::Reshape)
         && modifiers.alt
-        && map.to_screen(editor.board.center()).distance(pointer) <= 9.0
+        && center_anchor_hit(map.to_screen(editor.board.center()), pointer)
     {
         return CursorIcon::Grab;
     }
@@ -1292,18 +1342,32 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                 );
             }
         }
-        Document::Vector(_) => {
+        Document::Vector(vector) => {
             let visible = map.visible();
+            let draft = editor
+                .text
+                .as_ref()
+                .filter(|entry| entry.item.is_none() && !entry.text.is_empty());
+            #[cfg(target_arch = "wasm32")]
+            let font_state = crate::text_raster::font_state();
+            #[cfg(target_arch = "wasm32")]
+            if font_state.1 != 0 {
+                ui.ctx().request_repaint();
+            }
             let cache_hit = editor.texture.as_ref().is_some_and(|tex| {
                 !tex.is_bitmap
                     && tex.generation == editor.generation
                     && tex.vector_cache.is_some_and(|cache| {
-                        (cache.zoom - map.view.zoom).abs() < 1e-6
-                            && (cache.dpr - dpr).abs() < 1e-4
-                            && visible.x0 >= cache.world_rect.x0 - 1e-4
-                            && visible.y0 >= cache.world_rect.y0 - 1e-4
-                            && visible.x1 <= cache.world_rect.x1 + 1e-4
-                            && visible.y1 <= cache.world_rect.y1 + 1e-4
+                        #[cfg(target_arch = "wasm32")]
+                        if cache.font_state != font_state {
+                            return false;
+                        }
+                        let origin = map.to_screen(cache.world_rect.origin()) * dpr;
+                        origin.distance(origin.round()) < 1e-3
+                            && cache.draft == draft.is_some()
+                            && cache.zoom == map.view.zoom
+                            && cache.dpr == dpr
+                            && cache.world_rect.contains_rect(visible)
                     })
             });
             if !cache_hit {
@@ -1311,65 +1375,80 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                     return;
                 };
                 let scale = map.view.zoom * f64::from(dpr);
-                let max_dim = ui
-                    .ctx()
-                    .input(|i| i.max_texture_side as f32)
-                    .min(MAX_VECTOR_TEX_DIM);
-                let margin_x = visible.width() * OVERSCAN_FRAC;
-                let margin_y = visible.height() * OVERSCAN_FRAC;
-                let mut world_rect = visible.inflate(margin_x, margin_y);
-                let raw_w = (world_rect.width() * scale).ceil() as f32;
-                let raw_h = (world_rect.height() * scale).ceil() as f32;
-                if raw_w > max_dim || raw_h > max_dim {
-                    // Shrink overscan margin so pixel size stays within `max_dim` while covering `visible`.
-                    let max_world_w = (f64::from(max_dim) / scale).max(visible.width());
-                    let max_world_h = (f64::from(max_dim) / scale).max(visible.height());
-                    let c = visible.center();
-                    world_rect = Rect::from_center_size(c, (max_world_w, max_world_h));
-                }
-                let px_w = ((world_rect.width() * scale).ceil() as u32)
-                    .clamp(1, max_dim as u32);
-                let px_h = ((world_rect.height() * scale).ceil() as u32)
-                    .clamp(1, max_dim as u32);
-                // Align world_rect right/bottom to exact integer pixel count so UV mapping is exact.
-                let exact_world_rect = Rect::from_origin_size(
-                    world_rect.origin(),
+                let max_dim = ui.input(|i| i.max_texture_side) as f64;
+                // Paper CanvasView._setElementSize/update (paper-full.js:13581-13595,13624-13635)
+                // draws in device pixels. Trim the pan margin to the texture limit before drawing.
+                let raster_axis = |min: f32, max: f32| {
+                    let min = (f64::from(min) * f64::from(dpr)).floor();
+                    let max = (f64::from(max) * f64::from(dpr)).ceil();
+                    let span = (max - min).max(1.0);
+                    let margin = (span * OVERSCAN_FRAC)
+                        .floor()
+                        .min(((max_dim - span).max(0.0) / 2.0).floor());
+                    (min - margin, (span + 2.0 * margin).min(max_dim) as u32)
+                };
+                let (left, px_w) = raster_axis(map.canvas.left(), map.canvas.right());
+                let (top, px_h) = raster_axis(map.canvas.top(), map.canvas.bottom());
+                let world_origin = map.view.center
+                    + Vec2::new(
+                        (left - f64::from(map.canvas.center().x) * f64::from(dpr)) / scale,
+                        (top - f64::from(map.canvas.center().y) * f64::from(dpr)) / scale,
+                    );
+                let world_rect = Rect::from_origin_size(
+                    world_origin,
                     (f64::from(px_w) / scale, f64::from(px_h) / scale),
                 );
+                let draft_vector = draft.map(|entry| {
+                    let mut draft_vector = vector.clone();
+                    let mut node = vector::Element::text(entry.point, &entry.text, &editor.font);
+                    let (fill, opacity) = draft_vector.paint_parts(editor.fill);
+                    node.set_paint_attr("fill", &fill, opacity.as_deref());
+                    draft_vector.items.push(vector::Item::new(node));
+                    draft_vector
+                });
+                #[cfg(target_arch = "wasm32")]
+                let viewport_tree = draft_vector.as_ref().unwrap_or(vector).viewport_tree(
+                    &editor.project_fonts,
+                    kurbo::Affine::scale(scale) * kurbo::Affine::translate(-world_origin.to_vec2()),
+                    px_w,
+                    px_h,
+                );
+                #[cfg(not(target_arch = "wasm32"))]
+                let viewport_tree = draft_vector
+                    .and_then(|draft| draft.tree_with_fonts(&editor.project_fonts).ok());
                 if let Some(pixmap) = vector::render(
-                    tree,
+                    viewport_tree.as_ref().unwrap_or(tree),
                     px_w,
                     px_h,
                     scale as f32,
-                    (-exact_world_rect.x0 * scale) as f32,
-                    (-exact_world_rect.y0 * scale) as f32,
+                    (-world_origin.x * scale) as f32,
+                    (-world_origin.y * scale) as f32,
                 ) {
-                    let img = ColorImage::from_rgba_premultiplied(
-                        [px_w as usize, px_h as usize],
-                        pixmap.data(),
-                    );
-                    let options = TextureOptions::LINEAR;
+                    let pixel_size = [px_w as usize, px_h as usize];
+                    let img = ColorImage::from_rgba_premultiplied(pixel_size, pixmap.data());
+                    let options = TextureOptions::NEAREST;
                     let cache = Some(VectorCache {
-                        world_rect: exact_world_rect,
+                        world_rect,
                         zoom: map.view.zoom,
                         dpr,
+                        draft: draft.is_some(),
+                        #[cfg(target_arch = "wasm32")]
+                        font_state,
                     });
                     if let Some(tex) = &mut editor.texture
                         && !tex.is_bitmap
-                        && tex.pixel_size == [px_w as usize, px_h as usize]
+                        && tex.pixel_size == pixel_size
                     {
                         tex.handle.set_partial([0, 0], img, options);
                         tex.generation = editor.generation;
                         tex.vector_cache = cache;
                     } else {
-                        let handle = ui
-                            .ctx()
-                            .load_texture("Scratch paint artwork", img, options);
+                        let handle = ui.ctx().load_texture("Scratch paint artwork", img, options);
                         editor.texture = Some(CanvasTexture {
                             handle,
                             generation: editor.generation,
                             is_bitmap: false,
-                            pixel_size: [px_w as usize, px_h as usize],
+                            pixel_size,
                             vector_cache: cache,
                         });
                     }
@@ -1378,22 +1457,16 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
             if let Some(tex) = &editor.texture
                 && let Some(cache) = tex.vector_cache
             {
-                let uv = egui::Rect::from_min_max(
-                    pos2(
-                        ((visible.x0 - cache.world_rect.x0) / cache.world_rect.width()) as f32,
-                        ((visible.y0 - cache.world_rect.y0) / cache.world_rect.height()) as f32,
-                    ),
-                    pos2(
-                        ((visible.x1 - cache.world_rect.x0) / cache.world_rect.width()) as f32,
-                        ((visible.y1 - cache.world_rect.y0) / cache.world_rect.height()) as f32,
-                    ),
-                );
-                painter.with_clip_rect(map.rect(workspace(editor.board))).image(
-                    tex.handle.id(),
-                    map.canvas,
-                    uv,
-                    Color32::WHITE,
-                );
+                let origin = (map.to_screen(cache.world_rect.origin()) * dpr).round() / dpr;
+                let size = vec2(tex.pixel_size[0] as f32, tex.pixel_size[1] as f32) / dpr;
+                painter
+                    .with_clip_rect(map.rect(workspace(editor.board)))
+                    .image(
+                        tex.handle.id(),
+                        egui::Rect::from_min_size(origin, size),
+                        egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
             }
         }
     }
@@ -1513,38 +1586,127 @@ fn paint_dashed_rect(painter: &egui::Painter, rect: egui::Rect, stroke: Stroke, 
     }
 }
 
-fn paint_rotate_handle(painter: &egui::Painter, center: Pos2) {
-    let stroke = Stroke::new(1.5, GUIDE);
-    let r = 6.5_f32;
-    let mut arc = Vec::with_capacity(13);
-    for i in 0..=12 {
-        let angle =
-            std::f32::consts::FRAC_PI_4 + (i as f32 / 12.0) * std::f32::consts::FRAC_PI_2;
-        arc.push(pos2(
-            center.x + r * angle.cos(),
-            center.y + r * angle.sin() - 2.0,
-        ));
+/// scratch-paint bounding-box-tool.js:270-292: the handle is a 1x20 stem from the bottom-center
+/// plus the ARROW_PATH icon, both scaled 1/zoom so they keep this screen size.
+fn paint_rotate_handle(painter: &egui::Painter, bounds: egui::Rect) {
+    // `new paper.Path.Rectangle(segment.point + offset - (1, 0), segment.point)` scaled by 1/zoom:
+    // a 1 CSS px wide, 20 CSS px tall stem from the bottom-center (bounding-box-tool.js:282-286).
+    let stem = egui::Rect::from_min_max(
+        pos2(bounds.center().x - 0.5, bounds.bottom()),
+        pos2(bounds.center().x + 0.5, bounds.bottom() + ROTATE_HANDLE_OFFSET),
+    );
+    paint_crisp_bar(painter, stem, GUIDE);
+    let arrow = rotate_arrow_rect(bounds);
+    if let Some(texture) = rotate_arrow_texture(painter.ctx()) {
+        painter.image(
+            texture.id(),
+            arrow,
+            egui::Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+            Color32::WHITE,
+        );
+    } else {
+        painter.rect_filled(arrow, 1.0, GUIDE);
     }
-    painter.add(egui::Shape::line(arc.clone(), stroke));
-    if let (Some(&first), Some(&last)) = (arc.first(), arc.last()) {
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                first + vec2(3.0, -3.5),
-                first + vec2(-2.5, -1.5),
-                first + vec2(1.5, 2.5),
-            ],
-            GUIDE,
-            Stroke::NONE,
-        ));
-        painter.add(egui::Shape::convex_polygon(
-            vec![
-                last + vec2(-3.0, -3.5),
-                last + vec2(2.5, -1.5),
-                last + vec2(-1.5, 2.5),
-            ],
-            GUIDE,
-            Stroke::NONE,
-        ));
+}
+
+fn rotate_arrow_texture(ctx: &egui::Context) -> Option<TextureHandle> {
+    let id = egui::Id::new("paint-rotate-arrow-texture");
+    if let Some(handle) = ctx.data(|data| data.get_temp::<TextureHandle>(id)) {
+        return Some(handle);
+    }
+    let supersample = 8.0;
+    let width = (ROTATE_ARROW_SIZE.x * supersample).round() as u32;
+    let height = (ROTATE_ARROW_SIZE.y * supersample).round() as u32;
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"{w}\" height=\"{h}\" viewBox=\"0 0 {w} {h}\"><path d=\"{d}\" fill=\"#009dec\"/></svg>",
+        w = ROTATE_ARROW_SIZE.x,
+        h = ROTATE_ARROW_SIZE.y,
+        d = ROTATE_ARROW_D,
+    );
+    let image = vector::rasterize_svg(&svg, width, height)?;
+    let options = TextureOptions {
+        magnification: TextureFilter::Linear,
+        minification: TextureFilter::Linear,
+        wrap_mode: TextureWrapMode::ClampToEdge,
+        mipmap_mode: None,
+    };
+    let handle = ctx.load_texture("Painting rotation arrow", image, options);
+    ctx.data_mut(|data| data.insert_temp(id, handle.clone()));
+    Some(handle)
+}
+
+/// scratch-paint brush/eraser cursor previews.
+///
+/// Vector mode: `styleCursorPreview` (helper/style-path.js:605-616) draws an ellipse of radius
+/// `brushSize / 2` (helper/blob-tools/blob.js:179-186) filled with the brush colour; erasers get a
+/// white fill and a 1px `cornflowerblue` outline.
+/// Bitmap mode: the `getBrushMark` stamp itself (helper/bitmap.js:239-273) placed at the floored
+/// cursor position (helper/bit-tools/brush-tool.js:90-93): solid `size x size` squares for sizes
+/// 1..=5, a filled ellipse above that, and erasers drawn as a guide-blue frame around white.
+fn brush_cursor(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Pos2) {
+    let (diameter, erase) = match (editor.mode, editor.document.is_bitmap()) {
+        (Mode::Brush, false) => (editor.vector_brush, false),
+        (Mode::Brush, true) => (editor.bitmap_brush, false),
+        (Mode::Eraser, false) => (editor.vector_eraser, true),
+        (Mode::Eraser, true) => (editor.bitmap_eraser, true),
+        _ => return,
+    };
+    if diameter <= 0.0 {
+        return;
+    }
+    let zoom = editor.view.zoom;
+    let color = editor.fill.colors[0].unwrap_or(Color32::BLACK);
+    let world = map.to_world(pointer);
+    if !editor.document.is_bitmap() {
+        let radius = (diameter / 2.0 * zoom) as f32;
+        if radius <= 0.0 {
+            return;
+        }
+        let screen = map.to_screen(world);
+        if erase {
+            painter.circle(
+                screen,
+                radius,
+                Color32::WHITE,
+                Stroke::new(zoom as f32, CORNFLOWER_BLUE),
+            );
+        } else {
+            painter.circle_filled(screen, radius, color);
+        }
+        return;
+    }
+    // Bitmap marks are integer-aligned rasters: `~~event.point` (brush-tool.js:91).
+    let center = Point::new(world.x.floor(), world.y.floor());
+    let size = diameter.trunc().max(1.0); // brush-tool.js:44 `Math.max(1, ~~size)`
+    let half = (size / 2.0).ceil(); // bitmap.js:242 `roundedUpRadius`
+    let offset = if (size as u32) & 1 == 1 { 1.0 } else { 0.0 }; // bitmap.js:249-250
+    if size <= 5.0 {
+        // bitmap.js:247-258: squares for pixel artists, one project-pixel frame for erasers.
+        let tl = Point::new(center.x - half + offset, center.y - half + offset);
+        let rect = egui::Rect::from_min_max(
+            map.to_screen(tl),
+            map.to_screen(Point::new(tl.x + size, tl.y + size)),
+        );
+        if erase {
+            painter.rect_filled(rect, 0.0, GUIDE);
+            painter.rect_filled(rect.shrink(zoom as f32), 0.0, Color32::WHITE);
+        } else {
+            painter.rect_filled(rect, 0.0, color);
+        }
+    } else {
+        // bitmap.js:259-272: filled ellipse, plus a guide-blue 1px outline for erasers.
+        let radius = (size / 2.0 * zoom) as f32;
+        let screen = map.to_screen(center);
+        if erase {
+            painter.circle(
+                screen,
+                radius,
+                Color32::WHITE,
+                Stroke::new(zoom as f32, GUIDE),
+            );
+        } else {
+            painter.circle_filled(screen, radius, color);
+        }
     }
 }
 
@@ -1657,35 +1819,14 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                 } else if let Some(bounds) = editor
                     .scene
                     .as_deref()
-                    .and_then(|tree| vector::geometry_bounds(tree, item))
+                    .and_then(|tree| vector.item_bounds(tree, item))
                 {
-                    painter.rect_stroke(map.rect(bounds), 0.0, stroke, StrokeKind::Middle);
+                    paint_crisp_rect(painter, map.rect(bounds), GUIDE);
                 }
             }
         }
         if matches!(editor.mode, Mode::Brush | Mode::Eraser) {
-            let diameter = match (editor.mode, editor.document.is_bitmap()) {
-                (Mode::Brush, false) => editor.vector_brush,
-                (Mode::Brush, true) => editor.bitmap_brush,
-                (Mode::Eraser, false) => editor.vector_eraser,
-                (Mode::Eraser, true) => editor.bitmap_eraser,
-                _ => 0.0,
-            };
-            let radius = (diameter * editor.view.zoom / 2.0) as f32;
-            if radius >= 1.5 {
-                painter.circle_stroke(
-                    pointer,
-                    radius,
-                    Stroke::new(1.0, Color32::from_black_alpha(128)),
-                );
-                if radius >= 2.5 {
-                    painter.circle_stroke(
-                        pointer,
-                        radius - 1.0,
-                        Stroke::new(1.0, Color32::from_white_alpha(128)),
-                    );
-                }
-            }
+            brush_cursor(editor, painter, map, pointer);
         }
         if editor.mode == Mode::Line
             && let Document::Vector(vector) = &editor.document
@@ -1762,41 +1903,110 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                 }
             }
         }
-    } else if let Some(bounds) = editor.selection_bounds() {
-        let rect = map.rect(bounds);
-        painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Middle);
-        let anchor = rect.center();
-        // scratch-paint helper/selection-tools/bounding-box-tool.js:13,216-227 (12x2 and 2x12, radius 1)
-        for size in [
-            vec2(SELECTION_ANCHOR_SIZE, 2.0),
-            vec2(2.0, SELECTION_ANCHOR_SIZE),
-        ] {
-            painter.rect_filled(egui::Rect::from_center_size(anchor, size), 1.0, GUIDE);
-        }
-        for (handle, point) in handles(rect) {
-            if matches!(handle, Handle::Rotate) {
-                painter.line_segment(
-                    [pos2(rect.center().x, rect.bottom()), point - vec2(0.0, 4.0)],
-                    stroke,
-                );
-                paint_rotate_handle(painter, point);
+    } else if matches!(
+        editor.mode,
+        Mode::Select | Mode::Rectangle | Mode::Oval | Mode::Text
+    ) && let Some(bounds) = editor.selection_bounds()
+    {
+        // scratch-paint bounding-box-tool.js:127-140: while moving or scaling, the bounds path and
+        // its center anchor stay but the scale/rotation handles are removed; while rotating the
+        // whole bounds path is removed.
+        let transform = editor.gesture.as_ref().and_then(|gesture| {
+            if let GestureKind::Transform { handle, .. } = &gesture.kind {
+                Some(*handle)
             } else {
-                painter.circle_filled(
-                    point,
-                    SCALE_HANDLE_SHADOW_RADIUS,
-                    Color32::from_black_alpha(SCALE_HANDLE_SHADOW_ALPHA),
-                );
-                painter.circle_filled(point, SCALE_HANDLE_RADIUS, GUIDE);
+                None
+            }
+        });
+        let rotating = matches!(transform, Some(Handle::Rotate));
+        if !rotating {
+            let rect = map.rect(bounds);
+            // helper/guides.js:9 (strokeWidth = 1 / paper.view.zoom) -> a constant 1 CSS px outline.
+            paint_crisp_rect(painter, rect, GUIDE);
+            let anchor = rect.center();
+            // scratch-paint helper/selection-tools/bounding-box-tool.js:13,216-227 (12x2 and 2x12, radius 1)
+            for size in [
+                vec2(SELECTION_ANCHOR_SIZE, 2.0),
+                vec2(2.0, SELECTION_ANCHOR_SIZE),
+            ] {
+                paint_crisp_bar(painter, egui::Rect::from_center_size(anchor, size), GUIDE);
+            }
+            if transform.is_none() {
+                for (handle, point) in handles(rect) {
+                    if matches!(handle, Handle::Rotate) {
+                        paint_rotate_handle(painter, rect);
+                    } else {
+                        painter.circle_filled(
+                            point,
+                            SCALE_HANDLE_SHADOW_RADIUS,
+                            Color32::from_black_alpha(SCALE_HANDLE_SHADOW_ALPHA),
+                        );
+                        painter.circle_filled(point, SCALE_HANDLE_RADIUS, GUIDE);
+                    }
+                }
             }
         }
     }
+}
+
+/// Snap a rect to the device pixel grid, keeping its size in whole device pixels.
+fn snap_rect_to_device_grid(ctx: &egui::Context, rect: egui::Rect) -> egui::Rect {
+    let ppp = ctx.pixels_per_point().max(1.0);
+    let snap = |value: f32| (value * ppp).round() / ppp;
+    let min = pos2(snap(rect.min.x), snap(rect.min.y));
+    let width = ((snap(rect.max.x) - min.x) * ppp).round().max(1.0) / ppp;
+    let height = ((snap(rect.max.y) - min.y) * ppp).round().max(1.0) / ppp;
+    egui::Rect::from_min_size(min, vec2(width, height))
+}
+
+/// Stroke a rect outline with four 1-CSS-px lines snapped to the device grid.
+///
+/// scratch-paint draws every guide with `strokeWidth = 1 / paper.view.zoom` (helper/guides.js:9), so
+/// the line is exactly 1 CSS px on screen at any zoom. Paper rasterises that on the canvas device
+/// grid; drawing it through egui's antialiasing instead smears a fractional edge across two rows and
+/// reads as a 2px box. Snapping each edge to the device grid keeps it 1 CSS px at every zoom and DPR.
+fn paint_crisp_rect(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    let rect = snap_rect_to_device_grid(painter.ctx(), rect);
+    let line = 1.0_f32;
+    for edge in [
+        // top, bottom, left, right
+        egui::Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + line)),
+        egui::Rect::from_min_max(pos2(rect.left(), rect.bottom() - line), rect.right_bottom()),
+        egui::Rect::from_min_max(rect.left_top(), pos2(rect.left() + line, rect.bottom())),
+        egui::Rect::from_min_max(pos2(rect.right() - line, rect.top()), rect.right_bottom()),
+    ] {
+        if edge.width() > 0.0 && edge.height() > 0.0 {
+            painter.rect_filled(edge, 0.0, color);
+        }
+    }
+}
+
+/// Fill an axis-aligned guide bar snapped to the device grid (the 12x2 / 2x12 selection anchor and
+/// the rotation stem are solid fills, so only their edges need snapping).
+fn paint_crisp_bar(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
+    painter.rect_filled(snap_rect_to_device_grid(painter.ctx(), rect), 0.0, color);
 }
 
 fn text(editor: &mut Editor, ui: &mut Ui, map: Mapping) {
     let Some(entry) = &mut editor.text else {
         return;
     };
-    let pos = map.to_screen(entry.point) - vec2(0.0, entry.size * 0.9 * editor.view.zoom as f32);
+    let edit_layout = match (&editor.document, editor.scene.as_deref(), entry.item) {
+        (Document::Vector(vector), Some(scene), Some(index)) => vector
+            .items
+            .get(index)
+            .and_then(|item| item.text_edit_layout(scene, index)),
+        _ => None,
+    };
+    // scratch-paint helper/tools/text-tool.js:176-185,253-260 and PointText measured bounds.
+    let (origin, leading) = edit_layout.unwrap_or_else(|| {
+        let leading = f64::from(entry.size) * text_raster::TOOL_LEADING_RATIO;
+        (
+            entry.point - Vec2::new(0.0, text_raster::baseline_offset(leading)),
+            leading,
+        )
+    });
+    let pos = map.to_screen(origin);
     let rect = egui::Rect::from_min_max(pos, map.canvas.right_bottom());
     if !rect.is_positive() {
         editor.commit_text();
@@ -1811,13 +2021,24 @@ fn text(editor: &mut Editor, ui: &mut Ui, map: Mapping) {
         .find(|font| font.name() == editor.font)
         .unwrap_or(CostumeFont::SansSerif);
     let style = TextStyle::new(Font::Costume(font), entry.size * editor.view.zoom as f32);
-    let color = if entry.item.is_some() {
+    let color = if matches!(editor.document, Document::Vector(_)) {
         Color32::TRANSPARENT
     } else {
         editor.fill.colors[0].unwrap_or(Color32::BLACK)
     };
+    let mut layout = |ui: &Ui, buffer: &dyn egui::TextBuffer, _: f32| {
+        let mut job = egui::text::LayoutJob::simple(
+            buffer.as_str().to_owned(),
+            style.egui_id(),
+            color,
+            f32::INFINITY,
+        );
+        job.sections[0].format.line_height = Some((leading * map.view.zoom) as f32);
+        ui.fonts_mut(|fonts| fonts.layout_job(job))
+    };
     let response = child.add(
         egui::TextEdit::multiline(&mut entry.text)
+            .layouter(&mut layout)
             .id(ui.scope_id().with("paint-text"))
             .desired_width(rect.width().min(320.0))
             .desired_rows(1)

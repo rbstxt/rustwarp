@@ -19,6 +19,14 @@
 //   /<id>/fullscreen        fullscreen player
 //   /<id>/embed             transparent embed player
 //   /editor /fullscreen /embed /addons     default-project variants
+//   /<unknown>              player page (`WildcardRouter.parseURL` falls through
+//                           to `parsePageType('…')` -> player for every page type
+//                           it does not know). turbowarp.org answers these with a
+//                           real 404 page before the shell runs; RustWarp's Pages
+//                           SPA fallback has no 404 document yet, so the client
+//                           falls back to the player page instead of the editor.
+//                           `index.html` is the upstream player document too
+//                           (`https://turbowarp.org/index.html` is the player).
 //
 // Every function here is pure so `web/tests/routing.mjs` can assert the matrix
 // without a browser.
@@ -46,7 +54,8 @@ export const MODE = {
  * the extensions, so both spellings must resolve to the same mode.
  */
 const FILE_ROUTES = {
-    'index.html': MODE.home,
+    // `https://turbowarp.org/index.html` is the player document (200, player bundle).
+    'index.html': MODE.player,
     'player.html': MODE.player,
     'editor.html': MODE.editor,
     'fullscreen.html': MODE.fullscreen,
@@ -68,10 +77,15 @@ export function readHashRoute(hash = '') {
     const query = queryIndex >= 0 ? raw.slice(queryIndex + 1) : '';
     const modeFirst = /^(embed|player|editor|fullscreen|addons)\/(\d+)$/i.exec(path);
     const idFirst = /^(\d+)(?:\/(embed|player|editor|fullscreen|addons))?$/i.exec(path);
-    if (!modeFirst && !idFirst) return null;
+    // `hash-parser-hoc.jsx:56` / `tw-state-manager-hoc.jsx:44` use
+    // `location.hash.match(/#(\d+)/)`, which only requires the digits directly
+    // after `#`. So `#104abc` (or `#104/anything`) is project 104 with no page
+    // type of its own; the trailing text is ignored.
+    const looseId = /^\/?(\d+)/.exec(path);
+    if (!modeFirst && !idFirst && !looseId) return null;
     return {
-        projectId: modeFirst ? modeFirst[2] : idFirst[1],
-        mode: (modeFirst ? modeFirst[1] : (idFirst[2] || '')).toLowerCase(),
+        projectId: modeFirst ? modeFirst[2] : (idFirst ? idFirst[1] : looseId[1]),
+        mode: (modeFirst ? modeFirst[1] : (idFirst?.[2] || '')).toLowerCase(),
         query,
         raw,
     };
@@ -119,17 +133,20 @@ const truthyParam = (params, name) => params.has(name) &&
  * entry point, which is how this project has always accepted the legacy
  * `?embed` / `?player` / `?fullscreen` forms.
  *
- * `home` (bare `/`) currently boots the editor because RustWarp has no
- * homepage interface yet; the wildcard number routes below already match
- * turbowarp.org (`/<id>` is the player page). The homepage itself is the
- * separate project-page task.
+ * The bare `/` entry point is the homepage: `isPlayerOnly` with the default
+ * project, `ProjectInput` / description / featured / footer, exactly like
+ * turbowarp.org (`render-interface.jsx` `isHomepage = isPlayerOnly &&
+ * !isFullScreen`). `/editor` is the default-project editor and `generateURL`
+ * pushes `/` when the homepage is restored. Every other bare path (`/foo`,
+ * `/104/foo`) resolves to the player page as well, which is what upstream's
+ * `parsePageType` falls through to.
  */
 export function resolveRoute({
     pathname = '/',
     search = '',
     hash = '',
     protocol = 'http:',
-    homeMode = MODE.editor,
+    homeMode = MODE.player,
 } = {}) {
     const params = new URLSearchParams(search);
     const hashRoute = readHashRoute(hash);
@@ -152,6 +169,10 @@ export function resolveRoute({
         // A legacy `#<id>` inherits the page type of the document it is on. Upstream
         // serves the player from `index.html`, so `/#104` is the project page.
         else if (hashRoute?.projectId) mode = MODE.player;
+        // `WildcardRouter.parseURL` calls `parsePageType(parts[0])`, whose final
+        // `else` is the player page: `/foo` and `/104/foo` are player pages
+        // upstream (after the server answered 404, which RustWarp does not do yet).
+        else if (segment) mode = MODE.player;
         else mode = homeMode;
     }
 
@@ -201,6 +222,24 @@ export function generateRoutePath({projectId, playerOnly, fullscreen, embedded})
  * upstream would otherwise silently drop them.
  */
 export function canonicalizeHashRoute({pathname = '/', search = '', hash = '', protocol = 'http:'} = {}) {
+    return hashRouteHistory({pathname, search, hash, protocol})?.pushedUrl ?? null;
+}
+
+/**
+ * The **two** history steps a legacy hash URL takes upstream:
+ *
+ * 1. `WildcardRouter.onhashchange` (`tw-state-manager-hoc.jsx:160-172`) reads the
+ *    id and calls `history.replaceState(null, null, pathname + search)`, which
+ *    drops the hash from the current entry.
+ * 2. The resulting project-id change runs `componentDidUpdate`'s
+ *    `history.pushState(null, null, router.generateURL(...))`, which adds a new
+ *    entry for `/<id>` (`/editor#104` → `/104/editor`).
+ *
+ * So `/#104` ends with `[/, /104]` and `back` returns to the hash-free `/`.
+ * `pushedUrl` equals `replacedUrl` when the id did not change (e.g. `/#0` on
+ * `/`), and upstream pushes nothing in that case.
+ */
+export function hashRouteHistory({pathname = '/', search = '', hash = '', protocol = 'http:'} = {}) {
     if (protocol !== 'http:' && protocol !== 'https:') return null;
     const hashRoute = readHashRoute(hash);
     if (!hashRoute) return null;
@@ -213,6 +252,10 @@ export function canonicalizeHashRoute({pathname = '/', search = '', hash = '', p
     // The path's own mode wins; otherwise the hash mode (`#embed/104`) applies, and
     // a bare `#104` keeps the player document it came from.
     const mode = pathMode ?? modeForSegment(hashRoute.mode) ?? MODE.player;
+    // Addon Settings is a separate document with `routingStyle="none"`; its hash
+    // is an addon id to focus (`render-interface.jsx` `handleClickAddonSettings`
+    // builds `addons#<id>`), not a project. Never rewrite `/addons#foo` to `/<id>`.
+    if (mode === MODE.addons) return null;
     const params = new URLSearchParams(search);
     if (hashRoute.query) {
         for (const [key, value] of new URLSearchParams(hashRoute.query)) params.set(key, value);
@@ -221,13 +264,21 @@ export function canonicalizeHashRoute({pathname = '/', search = '', hash = '', p
         const text = params.toString();
         return text ? `?${text}` : '';
     })();
-    const nextPath = generateRoutePath({
+    const path = pathname || ROUTE_ROOT;
+    const pushedPath = generateRoutePath({
         projectId: nextId,
         embedded: mode === MODE.embed,
         playerOnly: mode !== MODE.editor,
         fullscreen: mode === MODE.fullscreen,
     });
-    return `${nextPath}${nextSearch}`;
+    return {
+        projectId: nextId,
+        mode,
+        // Step 1: `history.replaceState` — same entry, hash gone.
+        replacedUrl: `${path}${nextSearch}`,
+        // Step 2: `history.pushState` — new entry for the wildcard path.
+        pushedUrl: `${pushedPath}${nextSearch}`,
+    };
 }
 
 /**
@@ -294,14 +345,17 @@ export function runtimeSearchParams({
         else next.delete('stuck');
     }
 
+    // `tw-state-manager-hoc.jsx:447-481` sets `clones` before `offscreen` /
+    // `limitless`; `URLSearchParams` keeps insertion order, so the produced URL
+    // must use the same order.
+    if (runtimeOptions.maxClones === 300) next.delete('clones');
+    else next.set('clones', String(runtimeOptions.maxClones));
+
     if (runtimeOptions.fencing) next.delete('offscreen');
     else next.set('offscreen', '');
 
     if (runtimeOptions.miscLimits) next.delete('limitless');
     else next.set('limitless', '');
-
-    if (runtimeOptions.maxClones === 300) next.delete('clones');
-    else next.set('clones', String(runtimeOptions.maxClones));
 
     return next;
 }

@@ -1,0 +1,11 @@
+{
+  "title": "Variables and lists",
+  "target": "Sprite1",
+  "palette": "variables",
+  "ceilings": {
+    "en-light": 7.27,
+    "en-dark": 9.82,
+    "ja-light": 8.96,
+    "ja-dark": 11.96
+  }
+}

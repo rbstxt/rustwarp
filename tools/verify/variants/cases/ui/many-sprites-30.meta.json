@@ -1,0 +1,26 @@
+{
+  "title": "Sprite list with 30 sprites",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    782,
+    560,
+    426,
+    160
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "type": "click",
+      "x": 45,
+      "y": 72
+    }
+  ],
+  "ceiling": 3.04
+}

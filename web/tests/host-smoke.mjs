@@ -124,7 +124,11 @@ try {
             Object.defineProperty(window, 'rustwarpHost', {value: host});
         }});
     });
-    await page.goto(site);
+    // The bare `/` document is the homepage (player-only); the host smoke drives
+    // the editor UI, so it opens the editor document. `editor.html` is the real file
+    // `webpack.config.cjs` emits: a plain static server (CI's `serve.py`) answers it
+    // directly, while Cloudflare Pages 308-redirects it to `/editor`.
+    await page.goto(`${site.replace(/\/$/, '')}/editor.html`);
     await page.waitForFunction(() => window.vm?.editingTarget && window.testEvents.some(e => e.type === 'projectLoaded'));
     await page.waitForFunction(() => document.querySelector('#stage').offsetWidth > 0);
     await page.mouse.click(765, 62);

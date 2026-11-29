@@ -1,0 +1,31 @@
+{
+  "title": "Advanced Settings modal open",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    255,
+    48,
+    770,
+    672
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "type": "click",
+      "x": 45,
+      "y": 72
+    },
+    {
+      "type": "click",
+      "x": 420,
+      "y": 24
+    }
+  ],
+  "ceiling": 9.31
+}

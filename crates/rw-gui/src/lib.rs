@@ -6,6 +6,7 @@ pub mod drop_zones;
 pub mod menu_bar;
 pub mod modals;
 mod perf;
+pub use perf::scroll_span;
 pub mod stage_header;
 pub mod target_pane;
 

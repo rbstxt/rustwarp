@@ -297,6 +297,26 @@ impl Addons {
             .then_some(self.runtime.block_count)
     }
 
+    /// The `block-count` menu bar label for `count`.
+    ///
+    /// The addon writes `msg("blocks", {num})` into a bare `<span>`
+    /// (scratch-gui addons/block-count/blockcount.js:35), i.e. the Scratch Addons ICU plural
+    /// message, not a `Blocks: N` prefix:
+    /// - en: `"{num, plural, one {1 block} other {# blocks}}"` (addons-l10n/en.json:112)
+    /// - ja: `"{num, plural, other {# ブロック}}"` (addons-l10n/ja.json:91)
+    pub fn block_count_label(count: u32) -> String {
+        let label = rw_i18n::addon_msg_args("block-count/blocks", &[("num", &count.to_string())]);
+        if !label.is_empty() {
+            return label;
+        }
+        // English source string, in case the addon table is missing the id.
+        if count == 1 {
+            "1 block".to_owned()
+        } else {
+            format!("{count} blocks")
+        }
+    }
+
     pub fn show_feedback(&self) -> bool {
         !self.active.enabled("tw-remove-feedback")
     }

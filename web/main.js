@@ -51,6 +51,57 @@ if (profileStartup && performance.getEntriesByName('rustwarp:bundle-start').leng
     measure('bundle-evaluation', 'bundle-start', 'bundle-ready');
 }
 
+// web/index.html paints a static splash so the page has content before these
+// deferred bundles finish evaluating. The Wasm reports the end of the first
+// egui pass through this callback: the pass has recorded the first editor frame
+// but eframe has not submitted it yet, so removing the splash there lands in the
+// same browser commit as that frame. RustWarp only installs the first-pass path
+// when the hook exists, so it is defined for every load while the marks and
+// measures stay `?perf=1`-only.
+function hideSplash() {
+    document.getElementById('rustwarp-splash')?.remove();
+}
+window.__rustwarpStartupMark = name => {
+    mark(name);
+    if (name === 'wgpu-ready') measure('wgpu-init', 'wgpu-start', 'wgpu-ready');
+    if (name === 'first-egui-begin') {
+        measure('first-pass-delay', 'ui-start-return', 'first-egui-begin');
+    }
+    if (name === 'first-paint-prepared') {
+        measure('first-paint-gpu', 'first-egui-pass', 'first-paint-prepared');
+    }
+    if (name === 'first-egui-pass') {
+        // The pass has recorded the first editor frame but eframe has not submitted
+        // it yet, so the browser composites the removal and the first frame in the
+        // same commit: the splash is never in a frame with the editor, and there is
+        // no extra frame that has to rasterize a canvas the splash was covering.
+        hideSplash();
+        // eframe paints synchronously after the egui pass. The next RAF samples
+        // the first frame after that render submission.
+        requestAnimationFrame(() => {
+            mark('first-egui-frame');
+            measure('ui-start-to-first-frame', 'ui-start', 'first-egui-frame');
+            measure('first-egui-frame', 'ui-start-return', 'first-egui-frame');
+            if (performance.getEntriesByName('rustwarp:first-paint-prepared').length) {
+                measure('first-paint-present', 'first-paint-prepared', 'first-egui-frame');
+            }
+            delete window.__rustwarpStartupMark;
+        });
+        // Diagnostic: a zero-delay task scheduled from the end of the pass. It runs
+        // as soon as the main thread yields again. If it lands next to the RAF
+        // above, the paint blocked the main thread (GPU submit/present); if it
+        // lands immediately after the pass, the wait is in the browser's frame
+        // pipeline instead.
+        setTimeout(() => {
+            mark('post-pass-task');
+            measure('first-paint-main-thread', 'first-egui-pass', 'post-pass-task');
+        }, 0);
+    }
+};
+// If the first frame never arrives (failed context, hung startup), the splash
+// must not stay over the page forever.
+setTimeout(hideSplash, 15000);
+
 async function gzipWasmResponse() {
     const response = await fetch(wasmGzUrl);
     if (!response.ok || !response.body) throw new Error(`Wasm gzip fetch failed (${response.status})`);
@@ -923,13 +974,17 @@ async function main() {
 
     // Cloudflare Pages serves addons.html at the pretty URL /addons (308 from /addons.html).
     // `routing.js` owns both spellings, so the standalone settings page is detected the same
-    // way as everywhere else.
-    const isAddonsPage = resolveRoute({
+    // way as everywhere else. `/<id>/embed` is served by the shell document, not
+    // `embed.html`, so its title has to be set here (the embed document's template title is
+    // already `Embedded Project - RustWarp`, from `webpack.config.cjs` `PAGE_TITLES`).
+    const documentRoute = resolveRoute({
         pathname: location.pathname,
         search: location.search,
         hash: location.hash,
         protocol: location.protocol,
-    }).addons;
+    });
+    const isAddonsPage = documentRoute.addons;
+    const isEmbedDocument = documentRoute.embedded;
     if (!isAddonsPage && checkInvalidEmbed()) {
         return;
     }
@@ -986,46 +1041,22 @@ async function main() {
         await wasmReady;
         await window.rustwarpExternalAssets?.ensureInitialLocaleLoaded?.(wasmAssetsApi);
         await start_addons(canvas.id);
+        // `start_addons` has no `?perf=1` first-pass hook, so let its first two
+        // frames present before dropping the static splash.
+        requestAnimationFrame(() => requestAnimationFrame(hideSplash));
         return;
     }
+    // `/embed` serves `embed.html`, whose template title already matches the upstream
+    // embed document. `/<id>/embed` has no document of its own, so it reaches this
+    // shell through Pages' fallback: apply the embed title here. Rust never syncs the
+    // document title in embedded mode (`crates/rw-app/src/lib.rs` `sync_document_title`).
+    if (isEmbedDocument) document.title = 'Embedded Project - RustWarp';
 
     let editorReady;
     if (profileStartup) {
         window.__rustwarpPerfSpan = (name, start, end) => {
             if (!(end > start)) return;
             performance.measure(`rustwarp:${name}`, {start, end});
-        };
-        window.__rustwarpStartupMark = name => {
-            mark(name);
-            if (name === 'wgpu-ready') measure('wgpu-init', 'wgpu-start', 'wgpu-ready');
-            if (name === 'first-egui-begin') {
-                measure('first-pass-delay', 'ui-start-return', 'first-egui-begin');
-            }
-            if (name === 'first-paint-prepared') {
-                measure('first-paint-gpu', 'first-egui-pass', 'first-paint-prepared');
-            }
-            if (name === 'first-egui-pass') {
-                // eframe paints synchronously after the egui pass. The next RAF samples
-                // the first frame after that render submission.
-                requestAnimationFrame(() => {
-                    mark('first-egui-frame');
-                    measure('ui-start-to-first-frame', 'ui-start', 'first-egui-frame');
-                    measure('first-egui-frame', 'ui-start-return', 'first-egui-frame');
-                    if (performance.getEntriesByName('rustwarp:first-paint-prepared').length) {
-                        measure('first-paint-present', 'first-paint-prepared', 'first-egui-frame');
-                    }
-                    delete window.__rustwarpStartupMark;
-                });
-                // Diagnostic: a zero-delay task scheduled from the end of the pass. It runs
-                // as soon as the main thread yields again. If it lands next to the RAF
-                // above, the paint blocked the main thread (GPU submit/present); if it
-                // lands immediately after the pass, the wait is in the browser's frame
-                // pipeline instead.
-                setTimeout(() => {
-                    mark('post-pass-task');
-                    measure('first-paint-main-thread', 'first-egui-pass', 'post-pass-task');
-                }, 0);
-            }
         };
         editorReady = observeEditorReady();
     }
@@ -1122,5 +1153,6 @@ async function main() {
 
 main().catch(error => {
     console.error('[RustWarp] Startup failed', error);
+    hideSplash();
     showCrashMessage(error?.stack || error?.message || String(error));
 });

@@ -47,8 +47,8 @@ pub(crate) enum FlyoutAction {
 
 enum Entry {
     Block(Id, Option<f32>),
-    Label(String),
-    Button(String, FlyoutAction),
+    Label(String, Option<f32>),
+    Button(String, FlyoutAction, Option<f32>),
     Gap(f32),
 }
 
@@ -237,7 +237,9 @@ impl Flyout {
             choices,
         );
         let rtl = rw_i18n::is_rtl();
-        let flyout_world_w = (FLYOUT_WIDTH - 14.0) / START_SCALE;
+        // Flyout content width in workspace units (scratch-blocks/core/flyout_vertical.js:497:
+        // `this.getWidth() / this.workspace_.scale`); the scrollbar lives outside this box.
+        let flyout_world_w = FLYOUT_WIDTH / START_SCALE;
         let mut sizes: BTreeMap<_, _> = layout
             .scripts
             .iter()
@@ -283,7 +285,11 @@ impl Flyout {
                                     displayed_id: monitored_value_id(monitor, block),
                                     source: id.clone(),
                                     rect: Rect::from_center_size(
-                                        pos2(cb_x, y_pos + first.stack_height / 2.0),
+                                        // Uses the pre-hat cursor Y, as `createCheckbox_` runs
+                                        // before `moveBy` adds START_HAT_HEIGHT
+                                        // (scratch-blocks/core/flyout_vertical.js:608-610:
+                                        // `cursorY + blockHW.height / 2 - CHECKBOX_SIZE / 2`).
+                                        pos2(cb_x, y + first.stack_height / 2.0),
                                         vec2(25.0, 25.0),
                                     ),
                                 });
@@ -306,7 +312,7 @@ impl Flyout {
                         layout.translate_script(script_idx, delta);
                         y = y_pos + first_height(&layout.scripts[script_idx]) + gap.unwrap_or(MARGIN);
                     }
-                    Entry::Label(text) => {
+                    Entry::Label(text, gap) => {
                         let lx = if rtl { flyout_world_w - MARGIN } else { MARGIN };
                         result.labels.push(Label {
                             text,
@@ -314,9 +320,9 @@ impl Flyout {
                             action: None,
                             status_extension_id: None,
                         });
-                        y += 40.0 + MARGIN;
+                        y += 40.0 + gap.unwrap_or(MARGIN);
                     }
-                    Entry::Button(text, action) => {
+                    Entry::Button(text, action, gap) => {
                         let width = text_width(ctx, &text, 16.0) + 80.0;
                         let bx = if rtl {
                             (flyout_world_w - MARGIN - width).max(MARGIN)
@@ -329,7 +335,7 @@ impl Flyout {
                             action: Some(action),
                             status_extension_id: None,
                         });
-                        y += 40.0 + MARGIN;
+                        y += 40.0 + gap.unwrap_or(MARGIN);
                     }
                     Entry::Gap(gap) => y += gap,
                 }
@@ -373,7 +379,8 @@ impl Flyout {
         procedure_returns: bool,
     ) {
         let id = node.attribute("id").unwrap_or_default().to_owned();
-        let name = message(node.attribute("name").unwrap_or(&id)).into_owned();
+        let name =
+            branded_category_name(&id, message(node.attribute("name").unwrap_or(&id)).into_owned());
         let icon_uri = node
             .attribute("iconURI")
             .or_else(|| node.attribute("iconuri"))
@@ -382,6 +389,12 @@ impl Flyout {
         let colors = palette.category(&id);
         let mut entries = Vec::new();
         if id == "tw" {
+            // These two reporters are looked up by name inside scratch-vm
+            // (`scratch3_procedures.js:120-127`, `compiler/irgen.js:246`): the
+            // `VALUE` field must stay exactly "is compiled?" / "is TurboWarp?" or
+            // the blocks stop reporting true. The second one is an identity check
+            // that genuinely answers "am I running on a TurboWarp-compatible
+            // runtime?", so the upstream label is also correct here.
             for label in ["is compiled?", "is TurboWarp?"] {
                 add_block(
                     &mut self.workspace,
@@ -413,6 +426,7 @@ impl Flyout {
                     entries.push(Entry::Button(
                         block_msg_or("PROCEDURES_DOCS", "How to use return").into_owned(),
                         FlyoutAction::OpenUrl("https://docs.turbowarp.org/return".into()),
+                        None,
                     ));
                     add_block(
                         &mut self.workspace,
@@ -440,6 +454,7 @@ impl Flyout {
                         }
                         "label" => entries.push(Entry::Label(
                             message(child.attribute("text").unwrap_or_default()).into_owned(),
+                            None,
                         )),
                         "button" => {
                             let key = child
@@ -465,6 +480,7 @@ impl Flyout {
                             entries.push(Entry::Button(
                                 message(child.attribute("text").unwrap_or_default()).into_owned(),
                                 action,
+                                None,
                             ));
                         }
                         "sep" => {
@@ -472,10 +488,19 @@ impl Flyout {
                                 .attribute("gap")
                                 .and_then(|s| s.parse().ok())
                                 .unwrap_or(36.0);
-                            if let Some(Entry::Block(_, previous)) = entries.last_mut() {
+                            // `<sep>` overwrites the gap that follows the previous item,
+                            // whatever its kind (scratch-blocks/core/flyout_base.js:508-517).
+                            if entries.is_empty() {
+                                // A leading `<sep>` is ignored; the default gap applies
+                                // (scratch-blocks/core/flyout_base.js:512-517).
+                                entries.push(Entry::Gap(MARGIN));
+                            } else if let Some(
+                                Entry::Block(_, previous)
+                                | Entry::Label(_, previous)
+                                | Entry::Button(_, _, previous),
+                            ) = entries.last_mut()
+                            {
                                 *previous = Some(gap);
-                            } else {
-                                entries.push(Entry::Gap(gap));
                             }
                         }
                         _ => {}
@@ -488,7 +513,11 @@ impl Flyout {
             .or_else(|| node.attribute("showstatusbutton"))
             .is_some_and(|v| v.eq_ignore_ascii_case("true"));
         // A trailing category separator already provides room for this category's next heading.
-        let color = if extension {
+        let color = if extension && let Some(colors) =
+            palette.extension_category(node.attribute("colour").and_then(parse_color))
+        {
+            colors
+        } else if extension {
             let primary = node.attribute("colour").and_then(parse_color);
             let secondary = node.attribute("secondaryColour").and_then(parse_color);
             match (primary, secondary) {
@@ -674,7 +703,11 @@ fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &
             "data_listcontents",
         ),
     ] {
-        entries.push(Entry::Button(label, FlyoutAction::Variable(kind.into())));
+        entries.push(Entry::Button(
+            label,
+            FlyoutAction::Variable(kind.into()),
+            None,
+        ));
         let mut vars: Vec<_> = project
             .variables
             .iter()
@@ -688,8 +721,12 @@ fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &
             id: Some(id.clone()),
             variable_type: Some(kind.into()),
         };
+        // Variable/list items carry no `gap` attribute: their following gap is the flyout
+        // default GAP_Y = MARGIN = 12 (scratch-blocks/core/flyout_base.js:192-199, 496);
+        // `setAttribute('gap', 28)` only follows the last variable/list reporter
+        // (core/data_category.js:55,73).
         for (idx, (id, var)) in vars.iter().enumerate() {
-            let gap = if idx + 1 == vars.len() { 28.0 } else { 10.0 };
+            let gap = if idx + 1 == vars.len() { 28.0 } else { MARGIN };
             add_block_with_gap(
                 workspace,
                 entries,
@@ -715,31 +752,41 @@ fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &
             );
         };
         if kind.is_empty() {
-            add("data_setvariableto", &[("VALUE", "text", "0")], 10.0);
-            add("data_changevariableby", &[("VALUE", "math_number", "1")], 10.0);
-            add("data_showvariable", &[], 10.0);
-            add("data_hidevariable", &[], 10.0);
+            add("data_setvariableto", &[("VALUE", "text", "0")], MARGIN);
+            add(
+                "data_changevariableby",
+                &[("VALUE", "math_number", "1")],
+                MARGIN,
+            );
+            add("data_showvariable", &[], MARGIN);
+            add("data_hidevariable", &[], MARGIN);
         } else {
             let item = default_item.as_str();
+            // `addSep` after Add/Replace/Contains sets a 36 gap
+            // (scratch-blocks/core/data_category.js:77-88,483-489).
             add("data_addtolist", &[("ITEM", "text", item)], 36.0);
-            add("data_deleteoflist", &[("INDEX", "math_integer", "1")], 10.0);
-            add("data_deletealloflist", &[], 10.0);
+            add(
+                "data_deleteoflist",
+                &[("INDEX", "math_integer", "1")],
+                MARGIN,
+            );
+            add("data_deletealloflist", &[], MARGIN);
             add(
                 "data_insertatlist",
                 &[("INDEX", "math_integer", "1"), ("ITEM", "text", item)],
-                10.0,
+                MARGIN,
             );
             add(
                 "data_replaceitemoflist",
                 &[("INDEX", "math_integer", "1"), ("ITEM", "text", item)],
                 36.0,
             );
-            add("data_itemoflist", &[("INDEX", "math_integer", "1")], 10.0);
-            add("data_itemnumoflist", &[("ITEM", "text", item)], 10.0);
-            add("data_lengthoflist", &[], 10.0);
+            add("data_itemoflist", &[("INDEX", "math_integer", "1")], MARGIN);
+            add("data_itemnumoflist", &[("ITEM", "text", item)], MARGIN);
+            add("data_lengthoflist", &[], MARGIN);
             add("data_listcontainsitem", &[("ITEM", "text", item)], 36.0);
-            add("data_showlist", &[], 10.0);
-            add("data_hidelist", &[], 10.0);
+            add("data_showlist", &[], MARGIN);
+            add("data_hidelist", &[], MARGIN);
         }
     }
 }
@@ -749,6 +796,7 @@ fn add_procedures(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: 
     entries.push(Entry::Button(
         message("%{BKY_NEW_PROCEDURE}").into_owned(),
         FlyoutAction::Procedure,
+        None,
     ));
     let mut returning_codes: BTreeSet<&str> = BTreeSet::new();
     for (def_id, block) in &project.blocks {
@@ -868,7 +916,9 @@ pub(crate) fn initialize_fields(
             {
                 continue;
             }
-            let first_choice = if is_menu(arg) {
+            // FieldNumberDropdown inherits the editable text default from
+            // scratch-blocks/core/field_textdropdown.js, independently of its options.
+            let first_choice = if is_menu(arg) && arg.kind != "field_numberdropdown" {
                 first_menu_option(project, state, block, arg)
             } else {
                 None
@@ -1387,6 +1437,20 @@ pub(crate) fn category_label_style() -> rw_theme::text::TextStyle {
     rw_theme::text::TextStyle::new(rw_theme::text::Font::Blocks, CATEGORY_LABEL_FONT_SIZE)
 }
 
+/// The visible name of a toolbox category.
+///
+/// scratch-vm's `tw` extension reports `name: 'TurboWarp'`
+/// (`scratch-vm/src/extensions/tw/index.js`) and RustWarp renders that category
+/// label in its own palette, so the label is rebranded while the id stays `tw`
+/// (the VM, palette colors and CSS all key off the id).
+fn branded_category_name(id: &str, name: String) -> String {
+    if id == "tw" && name == "TurboWarp" {
+        "RustWarp".to_owned()
+    } else {
+        name
+    }
+}
+
 /// Compute per-row heights for all categories in `.scratchCategoryMenu`.
 pub(crate) fn category_row_heights(ctx: &Context, categories: &[Category]) -> Vec<f32> {
     categories
@@ -1438,6 +1502,52 @@ mod tests {
             flyout_label_anchor(edge, width, true),
             pos2(MARGIN - width / 2.0, edge.center().y),
         );
+    }
+
+    #[test]
+    fn sep_after_label_overrides_the_labels_own_gap() {
+        // scratch-blocks/core/flyout_base.js:508-517 applies `<sep gap>` to the gap of
+        // whichever item precedes it, labels included; the label itself still advances
+        // by its 40px height (core/flyout_button.js:82) plus that gap.
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let state = AppState::default();
+        let defs = Definitions::new();
+        let palette = Palette::new(&Theme::default(), false, false);
+        let project = Workspace::default();
+        let fields = BTreeMap::new();
+        let ext_xml = r##"<category name="Sep" id="sep" colour="#8B5CF6"><label text="First"/><sep gap="36"/><label text="Second"/></category>"##;
+
+        ctx.run_ui(Default::default(), |ui| {
+            let flyout = Flyout::build(
+                ui.ctx(),
+                &Defaults::new(&state),
+                ext_xml,
+                &project,
+                &defs,
+                palette,
+                &state,
+                &fields,
+            );
+            let first = flyout
+                .labels
+                .iter()
+                .find(|l| l.text == "First")
+                .expect("First label");
+            let second = flyout
+                .labels
+                .iter()
+                .find(|l| l.text == "Second")
+                .expect("Second label");
+            assert!((second.rect.top() - first.rect.top() - (40.0 + 36.0)).abs() < 1e-4);
+            let category = flyout
+                .categories
+                .iter()
+                .find(|c| c.id == "sep")
+                .expect("sep category");
+            assert!((first.rect.top() - category.y - (40.0 + MARGIN)).abs() < 1e-4);
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]
@@ -1612,6 +1722,18 @@ mod tests {
         assert_eq!(CATEGORY_BUBBLE_SIZE, 20.0);
         assert_eq!(CATEGORY_LABEL_TOP_OFFSET, 28.0);
         assert_eq!(category_label_style().font, rw_theme::text::Font::Blocks);
+    }
+
+    #[test]
+    fn tw_category_renders_as_rustwarp_without_changing_its_id() {
+        // scratch-vm/src/extensions/tw/index.js reports `name: 'TurboWarp'`.
+        assert_eq!(branded_category_name("tw", "TurboWarp".to_owned()), "RustWarp");
+        // The id stays `tw` and every other category keeps its upstream name.
+        assert_eq!(branded_category_name("pen", "Pen".to_owned()), "Pen");
+        assert_eq!(
+            branded_category_name("tw", "Blöcke von RustWarp".to_owned()),
+            "Blöcke von RustWarp"
+        );
     }
 
     #[test]

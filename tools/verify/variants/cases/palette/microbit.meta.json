@@ -1,0 +1,11 @@
+{
+  "title": "micro:bit",
+  "target": "Sprite1",
+  "palette": "microbit",
+  "ceilings": {
+    "en-light": 7.12,
+    "en-dark": 6.2,
+    "ja-light": 7.25,
+    "ja-dark": 6.2
+  }
+}

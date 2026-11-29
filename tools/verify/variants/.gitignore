@@ -1,0 +1,7 @@
+# Case definitions are source, not verification artifacts. tools/verify/.gitignore ignores
+# *.json / *.png globally for verification reports, so re-include them here.
+!*.json
+!*.png
+
+# Run output (report.json, summary.md, shots/) is still an artifact.
+out/

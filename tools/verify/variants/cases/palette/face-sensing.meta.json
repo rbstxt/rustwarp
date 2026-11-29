@@ -1,0 +1,11 @@
+{
+  "title": "Face Sensing",
+  "target": "Sprite1",
+  "palette": "faceSensing",
+  "ceilings": {
+    "en-light": 7.16,
+    "en-dark": 7.55,
+    "ja-light": 7.31,
+    "ja-dark": 7.64
+  }
+}

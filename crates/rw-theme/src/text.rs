@@ -86,6 +86,58 @@ pub fn paint_opaque(
     paint_opaque_raw(painter, rect, layout, foreground, background)
 }
 
+/// Retain rasterized runs across frames so scroll-away/return does not rebuild textures.
+#[cfg(target_arch = "wasm32")]
+struct TextTiles<Key, Value> {
+    entries: std::collections::HashMap<Key, Value>,
+    order: std::collections::VecDeque<Key>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<Key, Value> Default for TextTiles<Key, Value> {
+    fn default() -> Self {
+        Self {
+            entries: Default::default(),
+            order: Default::default(),
+        }
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<Key: Eq + std::hash::Hash + Clone, Value> TextTiles<Key, Value> {
+    fn get(&self, key: &Key) -> Option<&Value> {
+        self.entries.get(key)
+    }
+
+    fn set(&mut self, key: Key, value: Value) {
+        if self.entries.contains_key(&key) {
+            return;
+        }
+        // Limit texture handles independently for grayscale runs and LCD tiles.
+        const MAX_TILES: usize = 2048;
+        if self.entries.len() >= MAX_TILES
+            && let Some(old) = self.order.pop_front()
+        {
+            self.entries.remove(&old);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, value);
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+impl<Key, Value> egui::cache::CacheTrait for TextTiles<Key, Value>
+where
+    Key: 'static + Send + Sync,
+    Value: 'static + Send + Sync,
+{
+    fn update(&mut self) {}
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextStyle {
     pub font: Font,
@@ -340,6 +392,38 @@ pub fn rasterize_atlas_canvas(
     draws: &[AtlasDraw<'_>],
 ) -> Option<web_sys::HtmlCanvasElement> {
     web::rasterize_atlas_canvas(width, height, draws)
+}
+
+/// Cache the full line layout for labels that move through a scrolling viewport.
+pub fn cached_gui_layout(
+    ctx: &Context,
+    value: &str,
+    style: TextStyle,
+    overflow: Overflow,
+) -> std::sync::Arc<TextLayout> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        type Layouts = TextTiles<egui::Id, std::sync::Arc<TextLayout>>;
+
+        let width = match overflow {
+            Overflow::Visible => (0, 0),
+            Overflow::Wrap(px) => (1, px.to_bits()),
+            Overflow::Ellipsis(px) => (2, px.to_bits()),
+        };
+        let id = egui::Id::new((
+            value, style.font, style.weight, style.size.to_bits(),
+            style.line_height.map(f32::to_bits), width,
+            is_rtl(), ctx.pixels_per_point().to_bits(),
+        ));
+        if let Some(layout) = ctx.memory_mut(|mem| mem.caches.cache::<Layouts>().get(&id).cloned()) {
+            return layout;
+        }
+        let layout = std::sync::Arc::new(layout(ctx, value, style, overflow));
+        ctx.memory_mut(|mem| mem.caches.cache::<Layouts>().set(id, layout.clone()));
+        layout
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    std::sync::Arc::new(layout(ctx, value, style, overflow))
 }
 
 pub fn layout(ctx: &Context, value: &str, style: TextStyle, overflow: Overflow) -> TextLayout {

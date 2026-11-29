@@ -195,7 +195,7 @@ pub const EXTENSION_TAGS: &[Tag] = &[
     Tag {
         tag: "tw",
         id: "gui.libraryTags.tw",
-        default: "TurboWarp",
+        default: "RustWarp",
     },
 ];
 
@@ -710,7 +710,7 @@ pub fn builtin_extensions() -> Vec<Item> {
             incompatible_with_scratch: true,
             ..ext(
                 "tw.twExtension.name",
-                "TurboWarp Blocks",
+                "RustWarp Blocks",
                 "tw",
                 &TW_SVG,
                 None,
@@ -739,7 +739,7 @@ fn gallery_card(description_id: &'static str, description_default: &'static str)
         name: rw_i18n::t_args(
             "tw.extensionGallery.name",
             "{APP_NAME} Extension Gallery",
-            &[("APP_NAME", "TurboWarp")],
+            &[("APP_NAME", rw_i18n::APP_NAME)],
         ),
         description: rw_i18n::t(description_id, description_default),
         tags: vec!["tw".into()],
