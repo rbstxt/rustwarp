@@ -53,12 +53,17 @@
   ! Cache-Control
   Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 
-# Static unhashed icons / social card.
+# Static unhashed icons, the web app manifest and the splash icons.
 /favicon.ico
   ! Cache-Control
   Cache-Control: public, max-age=86400
 
-/og-card.png
+/manifest.webmanifest
+  ! Cache-Control
+  Content-Type: application/manifest+json
+  Cache-Control: public, max-age=86400
+
+/images/*
   ! Cache-Control
   Cache-Control: public, max-age=86400
 

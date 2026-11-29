@@ -36,7 +36,7 @@ const HASHED_ASSET_RE = /\/(?:(?:main|addons-entry|early-preload|external-assets
 // `SHELL_PATH_RE` also covers the router's page-type routes. Cloudflare Pages
 // answers `/10128407/editor` with `index.html`, so every route is the same app
 // shell and must be cached under its own URL.
-const SHELL_PATH_RE = /^\/(?:|index\.html|addons(?:\.html)?|embed(?:\.html)?|editor(?:\.html)?|fullscreen(?:\.html)?|player(?:\.html)?|favicon\.ico|og-card\.png|\d+(?:\/(?:embed|editor|fullscreen|player))?)\/?$/i;
+const SHELL_PATH_RE = /^\/(?:|index\.html|addons(?:\.html)?|embed(?:\.html)?|editor(?:\.html)?|fullscreen(?:\.html)?|player(?:\.html)?|favicon\.ico|\d+(?:\/(?:embed|editor|fullscreen|player))?)\/?$/i;
 const SCRATCH_MD5_ASSET_RE = /^https:\/\/assets\.scratch\.mit\.edu\/internalapi\/asset\/[0-9a-f]{32}\.[a-z0-9]+\/get\/$/i;
 
 self.addEventListener('install', event => {
