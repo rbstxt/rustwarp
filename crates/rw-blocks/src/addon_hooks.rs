@@ -270,10 +270,11 @@ impl Editor {
             let first_setup = self.flyout_settings.is_none();
             self.flyout_settings = Some(signature);
             if first_setup {
-                // End of the setup loop: `onmouseleave(null, 0); toggle = false;`
-                // (userscript.js:275-276) and then `autoLock()` (userscript.js:49-61), which sets
-                // `toggle = true` in "category click" mode and `flyoutLock = lockLoad` otherwise,
-                // removing `sa-flyoutClose` from both the flyout and its scrollbar.
+                // `onmouseleave(null, 0)` then `toggle = false` at the end of the setup loop
+                // (userscript.js:275-276) leaves the palette closed; `autoLock()` right after
+                // (userscript.js:49-61) sets `toggle = true` in "category click" mode and
+                // `flyoutLock = lockLoad` otherwise, removing `sa-flyoutClose` from both the flyout
+                // and its scrollbar. If neither applies the `onmouseleave` above already closed it.
                 self.flyout_category_toggle = lock_load && toggle == FlyoutToggle::Category;
                 self.flyout_lock = Some(lock_load && toggle.hover_mode());
                 self.set_flyout_open(now, lock_load, 0.0);
