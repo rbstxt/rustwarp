@@ -9,6 +9,40 @@ use crate::{
     metrics, typography,
 };
 
+/// CSS's default timing function, `ease` = `cubic-bezier(0.25, 0.1, 0.25, 1)`
+/// (<https://www.w3.org/TR/css-easing-1/#cubic-bezier-easing-functions>).
+///
+/// Every `transition` RustWarp keeps (the ones that exist in `reference/scratch-gui`) uses the
+/// default timing function: `components/library/library.css:43` (`transition: .2s`),
+/// `components/sprite-selector/sprite-selector.css:90` and
+/// `components/stage-selector/stage-selector.css:23` (`transition: all 0.25s ease`), and the
+/// `drag-drop` addon's `element.animate(..., {duration: 250, easing: "ease"})`
+/// (`addons/addons/drag-drop/userscript.js:22-31`). egui only ships polynomial easings
+/// (`emath::easing`), so solve the CSS curve directly. `x1 = 0.25, y1 = 0.1, x2 = 0.25, y2 = 1`.
+pub fn css_ease(t: f32) -> f32 {
+    const X1: f32 = 0.25;
+    const Y1: f32 = 0.1;
+    const X2: f32 = 0.25;
+    const Y2: f32 = 1.0;
+    let t = t.clamp(0.0, 1.0);
+    let bezier = |p1: f32, p2: f32, u: f32| {
+        // B(u) = 3(1-u)^2 u p1 + 3(1-u) u^2 p2 + u^3
+        let v = 1.0 - u;
+        3.0 * v * v * u * p1 + 3.0 * v * u * u * p2 + u * u * u
+    };
+    // Invert x(u) = t, then read y(u).
+    let (mut low, mut high) = (0.0_f32, 1.0_f32);
+    for _ in 0..18 {
+        let mid = (low + high) / 2.0;
+        if bezier(X1, X2, mid) < t {
+            low = mid;
+        } else {
+            high = mid;
+        }
+    }
+    bezier(Y1, Y2, (low + high) / 2.0)
+}
+
 impl Theme {
     /// Resolve the preferences the app uses on startup.
     pub fn detect(ctx: &Context) -> Self {
@@ -112,6 +146,20 @@ impl Theme {
         // scratch-gui css/units.css:4,19 ($space: 8px, $form-radius: 4px)
         style.spacing.menu_margin = egui::Margin::symmetric(metrics::SPACE as i8, metrics::FORM_RADIUS as i8);
         style.interaction.tooltip_delay = 0.4; // Standard browser title tooltip hover delay (400ms)
+        // TurboWarp has no default transition: menus, context menus, popups, modals, tooltips and
+        // tab switches appear on the frame they are opened, and hover/selected fills change
+        // instantly. Every `transition`/`animation` in scratch-gui is declared explicitly per
+        // component (see `reference/scratch-gui/src/components/**/*.css`), so egui's implicit
+        // 0.2 s fallback (`egui-0.37 src/style.rs:1550`) is always an extra animation. Code that
+        // mirrors one of those explicit declarations uses its own duration
+        // (`animate_*_with_time`), which is unaffected by this value.
+        style.animation_time = 0.0;
+        // `ui.scroll_to_rect` / `scroll_to_cursor` (e.g. the find bar, the language menu) animate
+        // the scroll position by default (`egui-0.37 src/style.rs:941-956`: 0.1-0.3 s). The
+        // reference jumps instantly: `addons/find-bar/userscript.js:466` calls
+        // `scrollIntoView({block: 'nearest'})` without `behavior`, and
+        // `components/menu-bar/language-menu.jsx:58` assigns `scrollTop` directly.
+        style.scroll_animation = egui::style::ScrollAnimation::none();
         style.visuals = visuals;
         let egui_mode = if dark {
             egui::Theme::Dark
@@ -154,6 +202,29 @@ mod tests {
             );
             assert_eq!(style.spacing.menu_margin, egui::Margin::symmetric(8, 4));
             assert_eq!(style.interaction.tooltip_delay, 0.4);
+            assert_eq!(style.animation_time, 0.0);
+            assert_eq!(style.scroll_animation, egui::style::ScrollAnimation::none());
         }
+    }
+
+    #[test]
+    fn css_ease_matches_the_css_cubic_bezier() {
+        // `ease` = cubic-bezier(0.25, 0.1, 0.25, 1), the default timing function used by every
+        // transition RustWarp keeps (scratch-gui components/library/library.css:43 etc.).
+        assert_eq!(css_ease(0.0), 0.0);
+        assert_eq!(css_ease(1.0), 1.0);
+        // Reference values computed from the curve; `ease` is steeper than linear at the start.
+        assert!((css_ease(0.25) - 0.4085).abs() < 0.002);
+        assert!((css_ease(0.5) - 0.8024).abs() < 0.002);
+        assert!((css_ease(0.75) - 0.9602).abs() < 0.002);
+        // Monotonic and clamped outside [0, 1].
+        let mut previous = 0.0;
+        for step in 0..=100 {
+            let value = css_ease(step as f32 / 100.0);
+            assert!(value >= previous - 1e-4, "not monotonic at {step}");
+            previous = value;
+        }
+        assert_eq!(css_ease(-1.0), 0.0);
+        assert_eq!(css_ease(2.0), 1.0);
     }
 }

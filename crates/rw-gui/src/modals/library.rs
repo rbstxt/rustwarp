@@ -467,20 +467,21 @@ fn filter_bar(
     let mut filter_changed = false;
     let rtl = rw_i18n::is_rtl();
 
-    // 検索フィールド (`library.css:42-43,48`: width 11.5rem = 184px -> 18.75rem = 300px, transition: .2s)
+    // 検索フィールド (`library.css:41-48`: width 11.5rem = 184px -> 18.75rem = 300px, `transition: .2s`)
     let focused = ui.memory(|m| m.has_focus(egui::Id::unique("library-search")));
-    let target_width = if focused || !lib.filter_query.is_empty() {
-        300.0
-    } else {
-        184.0
-    };
-    let width = ui
-        .ctx()
-        .animate_value_with_time(
-            egui::Id::unique("library-search-width"),
-            target_width,
-            0.2,
-        )
+    let expanded = focused || !lib.filter_query.is_empty();
+    // `.filter-input { width: 11.5rem; transition: .2s }` (default `ease` timing function) and
+    // `.filter-input:focus, .filter-input:not([value=""]) { width: 18.75rem }`
+    // (scratch-gui components/library/library.css:41-48). This transition exists in the reference,
+    // so its 0.2 s and CSS `ease` are kept; only the two CSS widths are interpolated.
+    let progress = rw_theme::css_ease(ui.ctx().animate_value_with_time(
+        egui::Id::unique("library-search-width"),
+        if expanded { 1.0 } else { 0.0 },
+        0.2,
+    ));
+    const FILTER_INPUT_WIDTH: f32 = 11.5 * rw_theme::REM;
+    const FILTER_INPUT_FOCUS_WIDTH: f32 = 18.75 * rw_theme::REM;
+    let width = egui::lerp(FILTER_INPUT_WIDTH..=FILTER_INPUT_FOCUS_WIDTH, progress)
         .min((body.width() - 32.0).max(80.0));
 
     // タグボタン（`library.css` `.filter-bar { font-size: .875rem; }` = 14px、`tag-button.css` `color: white`）

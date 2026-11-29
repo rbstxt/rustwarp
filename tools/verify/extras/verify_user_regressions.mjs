@@ -1158,6 +1158,89 @@ async function checkSelectedShapeScreenshot(browser, rwUrl) {
 }
 
 // ---------------------------------------------------------------------------
+// CHECK 10: no extra animation — an opened menu is already its final image next frame
+// ---------------------------------------------------------------------------
+
+async function checkNoExtraAnimations(browser, rwUrl) {
+    const id = 'vreg_10_no_extra_menu_animation';
+    const title = 'Menus and context menus paint their final image on the frame after they open (no egui fade)';
+    const { context, page, diag } = await openHost(browser, rwUrl);
+    // The File drop-down occupies x=100..286, y=48..; the sprite context menu opens at the cursor.
+    const FILE_MENU_RECT = { x: 100, y: 48, w: 190, h: 300 };
+    const CONTEXT_MENU_RECT = { x: 700, y: 500, w: 400, h: 240 };
+
+    // Capture after exactly `frames` rendered frames. Frame 1 is taken as early as Playwright can,
+    // which is well inside the 200 ms window egui's default `animation_time` would fade over, so a
+    // fade shows up as a difference between frame 1 and the settled frame.
+    const captureAfterFrames = async (frames, savePath) => {
+        await waitForFrames(page, frames);
+        return capturePngSafe(page, { savePath });
+    };
+
+    try {
+        // (A) Menu-bar drop-down: `File` at (116, 24) is present in every editor frame
+        // (verify_batches.mjs:4340 uses the same point). TurboWarp renders `.menu` fully on the
+        // click frame (`components/menu/menu.css:1-16` has no transition); egui would otherwise
+        // fade it in via `Style::animation_time` (`egui-0.37 src/style.rs:1550`).
+        const closed = await capturePngSafe(page, { savePath: shot('anim_closed') });
+        await page.mouse.click(116, 24);
+        const menuFrame1 = await captureAfterFrames(1, shot('anim_menu_frame1'));
+        const menuSettled = await captureAfterFrames(12, shot('anim_menu_settled'));
+        const menuAppeared = diffRegion(closed, menuFrame1, FILE_MENU_RECT, 18);
+        const menuShimmer = diffRegion(menuFrame1, menuSettled, FILE_MENU_RECT, 18);
+
+        // Hide the menu again (Escape, matching verify_batches.mjs:1983's dismissal).
+        await page.keyboard.press('Escape');
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(120);
+
+        // (B) Sprite context menu: right-click Sprite1 at (835, 600), the same tile
+        // bundle used by `vreg_4_cards_reference_colors`. `components/context-menu/context-menu.css`
+        // only transitions `opacity` when closing (`:16`), and the opening frame is opaque.
+        const beforeCtx = await capturePngSafe(page, { savePath: shot('anim_ctx_closed') });
+        await page.mouse.click(835, 600, { button: 'right' });
+        const ctxFrame1 = await captureAfterFrames(1, shot('anim_ctx_frame1'));
+        const ctxSettled = await captureAfterFrames(12, shot('anim_ctx_settled'));
+        const ctxAppeared = diffRegion(beforeCtx, ctxFrame1, CONTEXT_MENU_RECT, 18);
+        const ctxShimmer = diffRegion(ctxFrame1, ctxSettled, CONTEXT_MENU_RECT, 18);
+
+        // The menu must actually be painted (a stale/blank capture would trivially "match"), and
+        // the next frame must add no visible change: any run of >16/255 pixels in the region
+        // between frame 1 and frame 12 is the egui fade TurboWarp does not have.
+        const menuStable = menuAppeared.changed >= 200 && menuShimmer.changed <= 2;
+        const ctxStable = ctxAppeared.changed >= 200 && ctxShimmer.changed <= 2;
+        const pass = menuStable && ctxStable && diag.pageErrors.length === 0;
+
+        const reasons = [];
+        if (menuAppeared.changed < 200) {
+            reasons.push(`File menu did not paint on the first frame (changed=${menuAppeared.changed})`);
+        } else if (menuShimmer.changed > 2) {
+            reasons.push(`File menu still changing after it opened: ${menuShimmer.changed}px differ between frame 1 and frame 12`);
+        }
+        if (ctxAppeared.changed < 200) {
+            reasons.push(`sprite context menu did not paint on the first frame (changed=${ctxAppeared.changed})`);
+        } else if (ctxShimmer.changed > 2) {
+            reasons.push(`sprite context menu still changing after it opened: ${ctxShimmer.changed}px differ between frame 1 and frame 12`);
+        }
+        if (diag.pageErrors.length) reasons.push(`pageErrors=${diag.pageErrors.length}`);
+
+        return checkResult(
+            id,
+            title,
+            pass,
+            {
+                fileMenu: { appearedPx: menuAppeared.changed, shimmerPx: menuShimmer.changed, bbox: menuAppeared.bbox },
+                contextMenu: { appearedPx: ctxAppeared.changed, shimmerPx: ctxShimmer.changed, bbox: ctxAppeared.bbox },
+                pageErrors: diag.pageErrors,
+            },
+            reasons.join('; ') || null
+        );
+    } finally {
+        await context.close();
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
 
@@ -1208,6 +1291,7 @@ async function main() {
                     await run('vreg_7_ja_chrome_layout', () => checkJapanese(browser, rwUrl, refUrl));
                     await run('vreg_8_locale_live_switch', () => checkLocaleLiveSwitch(browser, rwUrl));
                     await run('vreg_9_selected_shape_screenshot', () => checkSelectedShapeScreenshot(browser, rwUrl));
+                    await run('vreg_10_no_extra_menu_animation', () => checkNoExtraAnimations(browser, rwUrl));
                 });
             } else {
                 await run('vreg_1_block_field_commit', () => checkBlockFieldInput(browser, rwUrl));
@@ -1216,6 +1300,7 @@ async function main() {
                 await run('vreg_6_find_bar_flag_green_min_height', () => checkFindBar(browser, rwUrl));
                 await run('vreg_8_locale_live_switch', () => checkLocaleLiveSwitch(browser, rwUrl));
                 await run('vreg_9_selected_shape_screenshot', () => checkSelectedShapeScreenshot(browser, rwUrl));
+                await run('vreg_10_no_extra_menu_animation', () => checkNoExtraAnimations(browser, rwUrl));
             }
         });
     } finally {

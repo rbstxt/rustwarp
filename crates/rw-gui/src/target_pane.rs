@@ -222,12 +222,18 @@ pub fn show(
     let full_info_h =
         sprite_info::height_with_addons(ui.ctx(), info_size, compact.active, sp.enabled)
             .min(inner.height());
+    // `sprite-properties` sets `transition-property: height, padding, transform` and
+    // `transition-duration: var(--spriteProperties-transitionDuration)`, whose options are
+    // `0s`/`0.15s`/`0.25s`/`0.5s` (scratch-gui addons/addons/sprite-properties/userstyle.css:5-6,
+    // _manifest_entry.js:26-39), with the default `ease` timing function. The drawer height
+    // therefore animates only while the addon is on and its duration is non-zero.
+    let linear = ui.ctx().animate_value_with_time(
+        egui::Id::unique("rw_sprite_props_anim"),
+        if props_open { 1.0 } else { 0.0 },
+        sp.transition_secs,
+    );
     let open_t = if sp.enabled {
-        ui.ctx().animate_bool_with_time(
-            egui::Id::unique("rw_sprite_props_anim"),
-            props_open,
-            sp.transition_secs,
-        )
+        rw_theme::css_ease(linear)
     } else {
         1.0
     };
