@@ -315,6 +315,22 @@ positions, and a costume result that appears only on the Costumes tab.
 checking monitor stacking and input routing. A failure to open the modal is reported
 at that step so interactions with the uncovered stage do not count as modal failures.
 
+## Batch 11 settings and block drag
+
+`b11x_addons_html_polish` gives the Motion swatch a unique fixture color and clicks
+the Import button in the rendered footer row with search focused. The hex test
+requires the valid edit to be saved and the invalid edit to leave that same
+value in storage. The import test requires the first click to open the chooser
+and the selected file to change an addon setting.
+
+`verify_drag_parity.mjs` opens `editor.html` in both builds, loads the same SB3
+fixture with serialized shadow inputs, and starts at the default zoom and
+zero pan. It checks the insertion marker and mid-drag pixels, the VM splice and
+post-drop pixels, deletion and cursor feedback over both palette areas, and
+clicking a child block to run its stack root. The workflow uploads `drag.json`
+even if editor setup fails. Failed visual or interaction checks also save the
+idle, mid-drag and post-drop frames.
+
 ## Past fixes and where they are checked
 
 | Fix commit | Bug | Check |
