@@ -27,6 +27,7 @@ import {
     DEFAULT_REF_BUILD_DIR,
     attachPageDiagnostics,
     chromium,
+    editorUrl,
     getChromiumLaunchOptions,
     waitForEditorReady,
     waitForFrames,
@@ -287,7 +288,7 @@ async function runScenario(browser, baseUrl, { isRef, settings, openMs, closeMs 
         addons: { 'hide-flyout': { enabled: true, ...settings } },
     });
     try {
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await page.goto(editorUrl(baseUrl), { waitUntil: 'domcontentloaded', timeout: 30000 });
         if (isRef) await waitForRefEditor(page);
         else await waitForRwEditor(page);
         const sampleMs = Math.max(openMs, closeMs) + 250;
