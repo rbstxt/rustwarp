@@ -3,6 +3,9 @@
 use egui::{Color32, Context, Id, LayerId, Order, Pos2, Rect, Stroke, StrokeKind};
 use rw_theme::Theme;
 
+/// `addons/addons/drag-drop/userscript.js:25-29` (`duration: 250`).
+const DROP_HIGHLIGHT_ANIM_SECS: f32 = 0.25;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DropZone {
     SpriteList,
@@ -86,6 +89,13 @@ impl DropZones {
     }
 
     /// 250ms animated highlight factor for a specific drop zone.
+    ///
+    /// The `drag-drop` addon animates the element it is hovering with
+    /// `element.animate([{}, {backgroundColor: "hsla(0, 100%, 77%, 1)"}], {duration: 250,
+    /// fill: "forwards", easing: "ease"})` (`addons/addons/drag-drop/userscript.js:16-33`), so this
+    /// is one of the few transitions TurboWarp really has. The duration and `ease` come from that
+    /// call; reversing the animation (dragleave) plays the same curve backwards
+    /// (`animation.playbackRate = -1` at line 35).
     pub fn zone_highlight_factor(ctx: &Context, zone: DropZone, hovered: bool) -> f32 {
         let key = match zone {
             DropZone::SpriteList => "sprite",
@@ -94,11 +104,12 @@ impl DropZones {
             DropZone::SoundsList => "sounds",
             DropZone::EditorRoot => "root",
         };
-        ctx.animate_value_with_time(
+        let linear = ctx.animate_value_with_time(
             Id::unique(("rw_drop_anim", key)),
             if hovered { 1.0 } else { 0.0 },
-            0.25,
-        )
+            DROP_HIGHLIGHT_ANIM_SECS,
+        );
+        rw_theme::css_ease(linear)
     }
 
     /// Paint animated 250ms drop highlight over any hovered specific drop zone.
@@ -113,13 +124,12 @@ impl DropZones {
         let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("rw_drop_overlay")));
         let base_highlight = theme.drop_highlight;
         let zones = [
-            (DropZone::StageSelector, "stage", self.stage_selector),
-            (DropZone::CostumesList, "costumes", self.costumes_list),
-            (DropZone::SoundsList, "sounds", self.sounds_list),
+            (DropZone::StageSelector, self.stage_selector),
+            (DropZone::CostumesList, self.costumes_list),
+            (DropZone::SoundsList, self.sounds_list),
         ];
-        for (zone, key, rect) in zones {
-            let target = if hovered_zone == Some(zone) { 1.0 } else { 0.0 };
-            let t = ctx.animate_value_with_time(Id::unique(("rw_drop_anim", key)), target, 0.25);
+        for (zone, rect) in zones {
+            let t = Self::zone_highlight_factor(ctx, zone, hovered_zone == Some(zone));
             if t > 0.005
                 && let Some(rect) = rect
             {
