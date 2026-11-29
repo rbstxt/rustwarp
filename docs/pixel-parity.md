@@ -185,7 +185,7 @@ If the local build is unavailable, set `REFERENCE_URL=https://turbowarp.org/edit
 
 ## Scenarios and output
 
-The scenario list defines 91 stable names, upstream browser steps, and overrides. The menu cases cover the menus exposed by this web build, including the conditional compiler-error menu. The April Fools Mode menu and the desktop About menu depend on special entry-point props. [Scenario list](../tools/pixeldiff/scenarios.json)
+The scenario list defines 92 stable names, upstream browser steps, and overrides. The menu cases cover the menus exposed by this web build, including the conditional compiler-error menu. The April Fools Mode menu and the desktop About menu depend on special entry-point props. [Scenario list](../tools/pixeldiff/scenarios.json)
 
 Every capture starts with a fresh browser context at 1280×720 CSS pixels. The canonical profile uses English and DPR 1. The `dpr2` profile uses English and DPR 2, and `ja` uses Japanese and DPR 1. All start in light mode with the red accent. The runner disables the pinned revision's enabled-by-default addons, with the override for `addon-pause` in the scenario list.
 
@@ -227,7 +227,7 @@ window.rustwarpTest.goto(
 
 The UI should register the hook only in test mode. Match the named scenario's project, locale, theme, addon settings, focus, and hover. Keep any canvas-drawn cursor or caret hidden and hold editor animations in the captured state. Resolve `true` after the target UI and stage have rendered and needed assets have loaded. Resolve `false` for an unimplemented state. A rejection fails capture. The runner skips an unavailable server or hook gracefully.
 
-The hook handles all 91 scenarios, including the 12 `sounds` / `sounds-*` scenarios and `context-sound` (which load the `Pixel tone.wav` fixture through the VM's `addSound` / `getSoundBuffer` bridge path) as well as `library-sound`. The browser context supplies the viewport and DPR, and the hook checks them against the selected profile. Subsequent calls on the same page reload the default project before applying the next scenario.
+The hook handles all 92 scenarios, including the 12 `sounds` / `sounds-*` scenarios and `context-sound` (which load the `Pixel tone.wav` fixture through the VM's `addSound` / `getSoundBuffer` bridge path) as well as `library-sound`. The browser context supplies the viewport and DPR, and the hook checks them against the selected profile. Subsequent calls on the same page reload the default project before applying the next scenario.
 
 
 ## GUI integration measurements
