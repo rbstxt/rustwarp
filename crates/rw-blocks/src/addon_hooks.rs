@@ -462,6 +462,16 @@ impl Editor {
         }
     }
 
+    /// Whether the block being dragged can be trashed — the condition scratch-blocks keys
+    /// `blocklyToolboxDelete` on (`core/block_dragger.js:183-188`, `core/block.js:617-620`).
+    fn dragged_is_deletable(&self) -> bool {
+        let Some(drag) = &self.drag else {
+            return false;
+        };
+        let workspace = drag.before.as_ref().unwrap_or(&drag.workspace);
+        self.can_delete_stack(workspace, &drag.root, false)
+    }
+
     /// `Blockly.Toolbox.prototype.setSelectedItem` wrapper — the "category click" mode's core
     /// (scratch-gui/src/addons/addons/hide-flyout/userscript.js:181-202).
     ///
