@@ -273,11 +273,11 @@ try {
     });
 
     /**
-     * The page below the stage scrolls inside an egui ScrollArea, so the featured
-     * panel sits below the 720px fold at 1280x720 (render-interface.jsx has the same
-     * order: input, description, blurb, featured). Wheel over the empty gutter to the
-     * left of the 480px column so nested scroll areas (the description box) do not
-     * swallow the scroll, then return the element's on-screen rect.
+     * The whole player document scrolls as one (menu bar, stage, sections and footer
+     * are all normal flow, exactly like turbowarp.org's `html, body` scroll), so the
+     * featured panel sits below the 720px fold at 1280x720. Wheel over the empty gutter
+     * to the left of the 480px column so the description box (which has its own
+     * `overflow: auto`) does not swallow the scroll, then return the on-screen rect.
      */
     // egui animates wheel scrolling, so a rect read right after `mouse.wheel` is still
     // moving and a click at its centre misses small targets. Wait until two reads agree.
@@ -458,6 +458,28 @@ try {
             footerTop > featured[1] + featured[3],
         {stageFrame, projectInput, intro, featured, footerTop},
         'render-interface.jsx:210-260 (.center width = max(480, stage) + 2)',
+    );
+
+    // The document scrolls as one: the menu bar is not sticky (`.menu` has no
+    // `position`, components/menu-bar/menu-bar.css:1-36), so it leaves the viewport
+    // together with the stage. One scroll area reaches both the menu bar and the footer.
+    const menuPhotos = [];
+    for (const target of [0, 1200]) {
+        await page.mouse.move(100, 600);
+        await page.mouse.wheel(0, target === 0 ? -2000 : 2000);
+        await page.waitForTimeout(400);
+        const p = await probeNow();
+        menuPhotos.push({scroll: target, stageFrame: p.stageFrame});
+    }
+    check(
+        'the whole document scrolls as one (stage moves with the page, menu bar is not sticky)',
+        // Scrolling down moves the stage up on screen by the same distance; there is no
+        // separate inner scroll area that would leave the stage pinned.
+        menuPhotos[0].stageFrame !== null &&
+            menuPhotos[1].stageFrame !== null &&
+            menuPhotos[0].stageFrame[1] - menuPhotos[1].stageFrame[1] > 400,
+        {menuPhotos},
+        'playground/interface.css:46-63 (no position: fixed/sticky on .menu or .center)',
     );
     const inputFonts = await page.evaluate(() => window.__rwVerify.measureTexts
         .filter(entry => entry.text.startsWith('https://scratch.mit.edu/projects/'))

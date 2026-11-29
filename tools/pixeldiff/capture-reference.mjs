@@ -135,7 +135,7 @@ async function capture(page, dir, editor, state, profile, provenance) {
         window.showOpenFilePicker = undefined;
     });
     // The homepage shows the live studio feed; pin it so both captures match.
-    if (state.name === 'homepage') await stubFeaturedProjects(page);
+    if (state.name.startsWith('homepage')) await stubFeaturedProjects(page);
     await page.goto(stateUrl(editor, state, locale), {waitUntil: 'domcontentloaded', timeout: 20000});
     if (state.page === 'addons') {
         await page.locator('[class*="settings_addon-header_"]').first().waitFor();

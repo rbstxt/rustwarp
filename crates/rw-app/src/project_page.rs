@@ -1472,6 +1472,24 @@ fn featured_projects(
                 args_json: serde_json::json!([FEATURED_STUDIO_ID, 0]).to_string(),
             });
         }
+        // 最初のフレームは JS ホストがまだ `window.rustwarpHost` を用意していないことが
+        // ある（コマンドが捨てられる）。`StudioView.loadNextPage` は一度だけ投げるが、
+        // ここでは応答が来ないまま 1 秒経ったら投げ直す（無限のプレースホルダを避ける）。
+        if !state.featured_projects_loaded && !state.featured_projects_done {
+            let retry_key = egui::Id::unique("tw_featured_projects_retry_at");
+            let now = ui.input(|i| i.time);
+            let sent_at = ui
+                .ctx()
+                .data(|d| d.get_temp::<f64>(retry_key))
+                .unwrap_or(now);
+            if now - sent_at > 1.0 {
+                ui.ctx().data_mut(|d| d.insert_temp(retry_key, now));
+                rt.send(Command::Raw {
+                    method: "tw.fetchFeaturedProjects".into(),
+                    args_json: serde_json::json!([FEATURED_STUDIO_ID, 0]).to_string(),
+                });
+            }
+        }
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(box_rect)

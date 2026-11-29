@@ -598,6 +598,12 @@
     "steps": []
   },
   {
+    "name": "homepage-dark",
+    "page": "player",
+    "storage": {"tw:theme": {"gui": "dark"}},
+    "steps": []
+  },
+  {
     "name": "stage-running",
     "masks": [{"selector": "[class*=\"stage_stage_\"] canvas", "reason": "The stage can change between frames while the VM runs."}],
     "steps": [

@@ -213,11 +213,12 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     let previous_size = state.custom_stage_size;
     state.custom_stage_size = StageSize::default();
     state.fullscreen = name == "stage-fullscreen";
-    // `stage-player` はページ本文を省略したキャプチャ専用モード、`homepage` は
-    // 既定プロジェクトのままプレイヤー画面（render-interface.jsx:216 の `isHomepage`）。
-    state.player_only = name == "stage-player" || name == "homepage";
+    // `stage-player` はページ本文を省略したキャプチャ専用モード、`homepage` /
+    // `homepage-dark` は既定プロジェクトのままプレイヤー画面
+    // （render-interface.jsx:216 の `isHomepage`）。
+    state.player_only = name == "stage-player" || name.startsWith("homepage");
     state.embedded = false;
-    state.has_started = name != "stage-player" && name != "homepage";
+    state.has_started = name != "stage-player" && !name.startsWith("homepage");
     state.tab =
         if name.starts_with("costumes-") || matches!(name, "library-costume" | "context-costume") {
             EditorTab::Costumes
@@ -302,7 +303,7 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     app.sound.test_state(name, state, app.rt.as_mut());
     app.addons.test_state(name == "addon-pause");
     let preferences = Preferences {
-        mode: if name == "theme-dark" {
+        mode: if matches!(name, "theme-dark" | "homepage-dark") {
             Mode::Dark
         } else {
             Mode::Light
@@ -345,7 +346,7 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
     );
     // ホームページは featured 一覧（スタジオ 27205657）を自動で開くので、フィードが
     // 届くまでキャプチャしない（`featuredProjectsLoaded`; rw-core lib.rs:660-676）。
-    let needs_featured = name == "homepage";
+    let needs_featured = name.startsWith("homepage");
     let ready = !ctx.has_pending_images()
         && (!needs_featured || app.state.featured_projects_loaded)
         && (!needs_costume || app.paint.test_ready())

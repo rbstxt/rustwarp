@@ -46,7 +46,7 @@ async function capture(address) {
             for (const {name} of states) {
                 try {
                     await withPage(browser, profile, async page => {
-                        if (name === 'homepage') await stubFeaturedProjects(page);
+                        if (name.startsWith('homepage')) await stubFeaturedProjects(page);
                         await page.goto(url.href, {waitUntil: 'domcontentloaded', timeout: 15000});
                         const hasHook = await page.waitForFunction(
                             () => typeof window.rustwarpTest?.goto === 'function', null, {timeout: 8000}

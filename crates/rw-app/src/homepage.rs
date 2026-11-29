@@ -204,6 +204,21 @@ fn footer_content(ui: &mut Ui, theme: &Theme, x: f32, width: f32, y: f32) -> f32
     // margin collapsing: 下 10px と次の上 5px は相殺して 10px。
     y += FOOTER_TEXT_MARGIN_BOTTOM;
 
+    // TurboWarp の免責に加えて、RustWarp は TurboWarp とも無関係であることを書く
+    // （upstream には無い文なので、ロケールごとに自前の文言を持つ）。
+    y += centered_paragraph(
+        ui,
+        &turbowarp_disclaimer(),
+        None,
+        content_x,
+        y,
+        content_w,
+        body_style,
+        color,
+        theme.link_color,
+    );
+    y += FOOTER_TEXT_MARGIN_BOTTOM;
+
     // `{scratchDotOrg}` は `https://scratch.org/` へのリンク（render-interface.jsx:106-129）。
     let scratch_url = "https://scratch.org/";
     let scratch = rw_i18n::t_args(
@@ -371,6 +386,20 @@ fn footer_columns(
     top - y
 }
 
+/// 「RustWarp は TurboWarp とも提携していません」の一文。
+///
+/// TurboWarp 自身の免責（`tw.footer.disclaimer`）には無い文なので、翻訳テーブルには
+/// 入れず、RustWarp 側で en / ja を持つ（他のロケールは英語にフォールバック）。
+fn turbowarp_disclaimer() -> String {
+    let locale = rw_i18n::locale_code();
+    let text = if locale.starts_with("ja") {
+        "{APP_NAME}は、TurboWarpとも提携していません。"
+    } else {
+        "{APP_NAME} is also not affiliated with TurboWarp."
+    };
+    text.replace("{APP_NAME}", rw_i18n::APP_NAME)
+}
+
 /// `render-interface.jsx:91-180` のリンク一覧（3 列、`justify-content: center`）。
 fn footer_links() -> [Vec<(String, &'static str)>; 3] {
     [
@@ -379,11 +408,15 @@ fn footer_links() -> [Vec<(String, &'static str)>; 3] {
             "https://turbowarp.org/credits.html",
         )],
         vec![
-            // `{/* Do not translate */}`（render-interface.jsx:135-140）
+            // RustWarp のブランド（upstream は `TurboWarp Desktop`）。リリース後は
+            // `/releases/latest` へ向ける。
             (
-                "TurboWarp Desktop".to_owned(),
-                "https://desktop.turbowarp.org/",
+                "RustWarp Desktop".to_owned(),
+                // TODO(release v0.1.0): switch to https://github.com/rbstxt/rustwarp/releases/latest
+                "https://github.com/rbstxt/rustwarp",
             ),
+            // Packager は TurboWarp のものなので、名前もリンクもそのまま
+            // （`{/* Do not translate */}`、render-interface.jsx:135-140）。
             (
                 "TurboWarp Packager".to_owned(),
                 "https://packager.turbowarp.org/",
