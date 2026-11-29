@@ -113,8 +113,8 @@ with `settingsOpened: true` and a 0px paint delta), `Verify Extras (b9)` is gree
 
 ## Measured results
 
-Final run: [46172204529](https://github.com/rbstxt/rustwarp/actions/runs/46172204529) on branch head
-`f5ce3a0` (merged `origin/integration` `14400ae2`). `Verify Extras (vreg)`: **8/9 passed, 1 failed**.
+Final run: [46231262783](https://github.com/rbstxt/rustwarp/actions/runs/46231262783) on integration
+head `f0bfc41`. `Verify Extras (vreg)`: **10/11 passed, 1 failed**.
 
 | Check | Result | Measured |
 | --- | --- | --- |

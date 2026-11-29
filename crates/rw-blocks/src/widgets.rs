@@ -52,8 +52,11 @@ fn variable_dialog_title(kind: &str, exists: bool, swap: bool, var_name: &str) -
             msg("NEW_BROADCAST_MESSAGE_TITLE", "New message name:"),
         ),
         ("list", true, true) => (
+            // swap-local-global only rewrites the modal header
+            // (src/addons/addons/swap-local-global/userscript.js:248-255); the prompt text is
+            // still scratch-blocks' `RENAME_LIST_TITLE` (core/variables.js:485-487).
             rw_i18n::addon_msg_or("swap-local-global/edit-list-header", "Edit List").to_owned(),
-            msg("NEW_LIST_TITLE", "New list name:"),
+            msg("RENAME_LIST_TITLE", "Rename all \"%1\" lists to:").replace("%1", var_name),
         ),
         ("list", true, false) => (
             msg("RENAME_LIST_MODAL_TITLE", "Rename List"),
@@ -66,7 +69,7 @@ fn variable_dialog_title(kind: &str, exists: bool, swap: bool, var_name: &str) -
         (_, true, true) => (
             rw_i18n::addon_msg_or("swap-local-global/edit-variable-header", "Edit Variable")
                 .to_owned(),
-            msg("NEW_VARIABLE_TITLE", "New variable name:"),
+            msg("RENAME_VARIABLE_TITLE", "Rename all \"%1\" variables to:").replace("%1", var_name),
         ),
         (_, true, false) => (
             msg("RENAME_VARIABLE_MODAL_TITLE", "Rename Variable"),
@@ -6096,11 +6099,17 @@ mod tests {
             )
         );
 
-        // The swap-local-global addon supplies its own before/after headers.
-        let (edit_list, _) = variable_dialog_title("list", true, true, "items");
-        let (edit_var, _) = variable_dialog_title("", true, true, "score");
+        // The swap-local-global addon overrides the modal header but keeps scratch-blocks'
+        // `RENAME_*_TITLE` prompt text (core/variables.js:485-487).
+        let (edit_list, edit_list_label) = variable_dialog_title("list", true, true, "items");
+        let (edit_var, edit_var_label) = variable_dialog_title("", true, true, "score");
         assert_eq!(edit_list, "リストを編集");
         assert_eq!(edit_var, "変数を編集");
+        assert_eq!(
+            edit_list_label,
+            "リスト\"items\"をすべて以下の名前に変える:"
+        );
+        assert_eq!(edit_var_label, "変数\"score\"をすべて以下の名前に変える:");
     }
 
     #[test]
