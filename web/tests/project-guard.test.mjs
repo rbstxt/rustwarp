@@ -6,6 +6,7 @@
 // Run with: node --test web/tests/project-guard.test.mjs
 import assert from 'node:assert/strict';
 import {describe, it} from 'node:test';
+import {encodeWorkspaceBinary} from '../workspace-binary.js';
 
 import {
     BLOCK_CYCLE_MESSAGE,
@@ -17,6 +18,24 @@ import {
     scanZipEntries,
     traverseBlockGraph,
 } from '../project-guard.js';
+
+describe('workspace root collection', () => {
+    it('encodes each script root once and includes top-level records absent from the script list', () => {
+        const blocks = {
+            _blocks: {
+                first: {id: 'first', opcode: 'motion_movesteps', topLevel: true},
+                second: {id: 'second', opcode: 'looks_say', topLevel: true},
+            },
+            _scripts: ['first', 'second'],
+        };
+        const target = {isStage: true, blocks};
+        const vm = {editingTarget: target, runtime: {getTargetForStage: () => target}};
+
+        const expected = encodeWorkspaceBinary(vm);
+        blocks._scripts = ['first', 'first'];
+        assert.deepEqual(encodeWorkspaceBinary(vm), expected);
+    });
+});
 
 /** Build a ZIP32 archive in memory with stored (uncompressed) entries. */
 function buildZip(entries) {

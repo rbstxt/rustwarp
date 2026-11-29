@@ -3105,15 +3105,14 @@ mod tests {
 
     #[test]
     fn analytic_edge_coverage_matches_skia_box_coverage() {
-        // Mirror of `edge_coverage` in blocks.wgsl: (distance px, half width px, extent px, mode).
-        fn coverage([d, half, extent, mode]: [f32; 4]) -> f32 {
+        // Mirror of `edge_coverage` in blocks.wgsl: (distance px, unused, extent px, mode).
+        // `extent` is `fwidth(aa.x)`, i.e. how many device pixels the pixel footprint spans along
+        // the edge normal; it is 1 for an axis-aligned edge in both the x and y direction.
+        // The stroke filter has its own test below.
+        fn coverage([d, _half, extent, mode]: [f32; 4]) -> f32 {
             let extent = extent.max(0.001);
             if mode > 1.5 {
                 return (0.5 - d / extent).clamp(0.0, 1.0);
-            }
-            if mode > 0.5 {
-                return ((half + 0.5 * extent - d.abs()) / extent)
-                    .clamp(0.0, (2.0 * half).min(extent) / extent);
             }
             1.0
         }
@@ -3126,38 +3125,51 @@ mod tests {
             assert!((got - want).abs() < 1e-5, "phase={edge}: {got} != {want}");
         }
 
-        // Stroke band: exact overlap of `[edge - h, edge + h]` with the unit pixel, which is what
-        // Skia's scan converter produces for a stroked `<path>`; total ink == stroke width.
-        for &stroke_px in &[0.3_f32, 0.675, 1.0, 2.0, 3.0] {
-            let half = stroke_px * 0.5;
-            for phase in 0..=8 {
-                let edge = phase as f32 / 8.0;
-                let got = coverage([edge - 0.5, half, 1.0, 1.0]);
-                let want = ((edge + half).min(1.0) - (edge - half).max(0.0)).max(0.0);
-                assert!(
-                    (got - want).abs() < 1e-5,
-                    "stroke={stroke_px} phase={edge}: {got} != {want}"
-                );
-            }
-            let mut total = 0.0;
-            for pixel in -8..=8 {
-                total += coverage([pixel as f32 + 0.5, half, 1.0, 1.0]);
-            }
-            assert!(
-                (total - stroke_px).abs() < 1e-4,
-                "stroke={stroke_px}: integrated ink {total}"
-            );
-        }
-
-        // A 45 degree edge spans sqrt(2) px along its normal, so a 1px stroke covers 1/sqrt(2) of
-        // the pixel it crosses and the fill edge ramps over sqrt(2) px instead of 1.
+        // A 45 degree edge spans sqrt(2) px along its normal, so its fill edge ramps over sqrt(2)
+        // px instead of 1.
         let diagonal = 2.0_f32.sqrt();
-        let stroke = coverage([0.0, 0.5, diagonal, 1.0]);
-        assert!((stroke - 1.0 / diagonal).abs() < 1e-5, "diagonal stroke {stroke}");
         let fill_inside = coverage([-diagonal * 0.5, 0.0, diagonal, 2.0]);
         assert!((fill_inside - 1.0).abs() < 1e-5, "diagonal fill {fill_inside}");
         let fill_edge = coverage([0.0, 0.0, diagonal, 2.0]);
         assert!((fill_edge - 0.5).abs() < 1e-5, "diagonal fill edge {fill_edge}");
+    }
+
+    #[test]
+    fn thin_axis_aligned_outline_resolves_stable_sample_hits() {
+        // Mirror blocks.wgsl's projection of the four Vulkan samples onto an axis.
+        fn coverage(distance: f32, width: f32) -> f32 {
+            let half = width * 0.5;
+            let core = (half - 0.5).max(0.0);
+            let ramp = width.min(1.0) * (1.0 + core - distance.abs()).clamp(0.0, 1.0);
+            let edges = [(-half - distance + 0.375) * 4.0, (half - distance + 0.375) * 4.0];
+            let [lo, hi] = edges.map(|edge| edge.ceil().clamp(0.0, 4.0));
+            let [a, b] = edges.map(|edge| (edge - edge.round()).abs());
+            let t = ((a.min(b) - 0.125) / 0.125).clamp(0.0, 1.0);
+            let stable = t * t * (3.0 - 2.0 * t);
+            let phase = (distance - distance.round()).abs();
+            let t = ((0.5 - half - phase) / 0.03125).clamp(0.0, 1.0);
+            let weight = stable * t * t * (3.0 - 2.0 * t);
+            ramp + weight * ((hi - lo) * 0.25 - ramp)
+        }
+
+        // At default zoom (scratch-gui src/lib/layout-constants.js:39), the path passes
+        // three samples in one row and none in the next, as in dark-colour-fields.
+        assert_eq!(coverage(-0.125, 0.675), 0.75);
+        assert_eq!(coverage(0.875, 0.675), 0.0);
+
+        // When the stroke crosses a row boundary, both rows use the hairline ramp,
+        // even if the edge is stable against the sample grid.
+        for distance in [0.1875, 0.375] {
+            let a = coverage(-distance, 0.675);
+            let b = coverage(1.0 - distance, 0.675);
+            assert!((a - 0.675 * (1.0 - distance)).abs() < 1e-6);
+            assert!((a + b - 0.675).abs() < 1e-6);
+        }
+
+        // A two-pixel stroke still has an opaque core and the original one-pixel ramp.
+        assert_eq!(coverage(0.5, 2.0), 1.0);
+        assert_eq!(coverage(1.0, 2.0), 0.5);
+        assert_eq!(coverage(1.5, 2.0), 0.0);
     }
 
     #[test]
