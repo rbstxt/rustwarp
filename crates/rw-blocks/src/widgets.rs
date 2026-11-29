@@ -1700,11 +1700,16 @@ impl Editor {
             self.report = None;
             if self.options.show_flyout && flyout.contains(pointer) {
                 let world = self.flyout_view(flyout).world(pointer);
-                let hit_var = self.flyout.layout.hit(world).and_then(|b| {
-                    let block = self.flyout.workspace.blocks.get(&b.id)?;
-                    matches!(block.opcode.as_str(), "data_variable" | "data_listcontents")
-                        .then(|| b.id.clone())
-                });
+                let flyout_viewport = self.viewport(flyout, self.flyout_view(flyout));
+                let hit_var = self
+                    .flyout
+                    .layout
+                    .hit_in(world, flyout_viewport)
+                    .and_then(|b| {
+                        let block = self.flyout.workspace.blocks.get(&b.id)?;
+                        matches!(block.opcode.as_str(), "data_variable" | "data_listcontents")
+                            .then(|| b.id.clone())
+                    });
                 if let Some(id) = hit_var {
                     self.context_at = world;
                     self.context_block = Some(id);
@@ -1716,9 +1721,13 @@ impl Editor {
                 }
             } else if workspace.contains(pointer) {
                 let world = self.view(workspace).world(pointer);
+                let workspace_viewport = self.viewport(workspace, self.view(workspace));
                 self.context_at = world;
                 self.context_from_flyout = false;
-                self.context_block = self.layout.hit(world).map(|b| b.id.clone());
+                self.context_block = self
+                    .layout
+                    .hit_in(world, workspace_viewport)
+                    .map(|b| b.id.clone());
                 if let Some(id) = &mut self.context_block {
                     let parents = self.workspace.parents();
                     let mut visited = BTreeSet::new();

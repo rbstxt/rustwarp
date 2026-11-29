@@ -167,7 +167,8 @@ impl Editor {
             return false;
         };
         let world = self.view(workspace).world(pointer);
-        if let Some(block_id) = self.layout.hit(world).map(|b| b.id.clone()) {
+        let viewport = self.viewport(workspace, self.view(workspace));
+        if let Some(block_id) = self.layout.hit_in(world, viewport).map(|b| b.id.clone()) {
             if settings.enabled("jump-to-def") && self.jump_to_definition_of(&block_id) {
                 self.press = None;
                 return true;
@@ -1080,7 +1081,8 @@ impl Editor {
                     delay,
                 ));
             }
-            let placed = self.layout.hit(world)?;
+            let viewport = self.viewport(canvas, view);
+            let placed = self.layout.hit_in(world, viewport)?;
             let block = self.workspace.blocks.get(&placed.id)?;
             let direct = self
                 .workspace

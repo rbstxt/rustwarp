@@ -61,9 +61,46 @@ pub(crate) struct Port {
 pub(crate) struct PlacedBlock {
     pub id: Id,
     pub at: Pos2,
+    /// Outline bounds in workspace units (includes the hat/notch overhang).
     pub bounds: Rect,
+    /// `bounds` widened for everything painted outside the outline (1wu stroke, glyph ink,
+    /// chevrons, icons), used by the per-frame viewport culling.
+    pub ink: Rect,
+    /// Solid index slice for this block inside [`SolidBatch`].
+    pub index_range: Range<u32>,
+    /// Text runs for this block inside [`TextScene`].
+    pub run_range: Range<usize>,
+    /// Fallback SVG icons for this block inside [`Layout::fallback_images`].
+    pub image_range: Range<usize>,
     pub measure: Arc<Measure>,
 }
+
+/// A contiguous run of placed blocks with their union bounds.
+///
+/// Stacks are frequently very tall (a hostile project can chain thousands of blocks), so painting,
+/// text rasterization and hit-testing walk chunks: only chunks whose ink intersects the viewport
+/// are touched, and the rest cost one rectangle test each.
+pub(crate) struct Chunk {
+    /// Union of the member blocks' outline bounds.
+    pub bounds: Rect,
+    /// Union of the member blocks' [`PlacedBlock::ink`].
+    pub ink: Rect,
+    /// Range into [`Script::blocks`].
+    pub blocks: Range<usize>,
+    /// Solid index range for the member blocks.
+    pub indices: Range<u32>,
+    /// Text run range for the member blocks.
+    pub runs: Range<usize>,
+    /// Fallback image range for the member blocks.
+    pub images: Range<usize>,
+}
+
+/// Blocks per [`Chunk`]: 32 keeps a tall stack at ~1 chunk per screenful at the default zoom while
+/// making the per-frame chunk scan negligible for normal scripts.
+pub(crate) const CHUNK_BLOCKS: usize = 32;
+/// Safety margin around a block's ink bounds: covers the outline stroke plus antialiasing at any
+/// zoom, dropdown chevrons and the custom-block-text shadow offset.
+pub(crate) const CULL_MARGIN: f32 = 4.0;
 
 #[derive(Clone)]
 pub(crate) struct Measure {
@@ -151,6 +188,82 @@ pub(crate) struct Script {
     pub blocks: Vec<PlacedBlock>,
     pub bounds: Rect,
     pub image_range: Range<usize>,
+    /// Contiguous block groups with precomputed bounds, used for per-frame viewport culling.
+    pub chunks: Vec<Chunk>,
+}
+
+/// Group a script's placed blocks into [`CHUNK_BLOCKS`]-sized runs with precomputed bounds.
+///
+/// The chunks let painting, text rasterization and hit-testing skip whole screenfuls of a very tall
+/// stack with one rectangle test instead of walking every block in it.
+fn build_chunks(script: &Script, index_start: u32, run_start: usize) -> Vec<Chunk> {
+    let mut chunks = Vec::with_capacity(script.blocks.len().div_ceil(CHUNK_BLOCKS));
+    for (chunk_idx, blocks) in script.blocks.chunks(CHUNK_BLOCKS).enumerate() {
+        let first = chunk_idx * CHUNK_BLOCKS;
+        let last = first + blocks.len();
+        let bounds = blocks
+            .iter()
+            .fold(Rect::NOTHING, |acc, block| acc.union(block.bounds));
+        let ink = blocks
+            .iter()
+            .fold(Rect::NOTHING, |acc, block| acc.union(block.ink));
+        let indices = blocks.first().map_or(index_start, |b| b.index_range.start)
+            ..blocks.last().map_or(index_start, |b| b.index_range.end);
+        let runs = blocks.first().map_or(run_start, |b| b.run_range.start)
+            ..blocks.last().map_or(run_start, |b| b.run_range.end);
+        let images = blocks.first().map_or(0, |b| b.image_range.start)
+            ..blocks.last().map_or(0, |b| b.image_range.end);
+        chunks.push(Chunk {
+            bounds,
+            ink,
+            blocks: first..last,
+            indices,
+            runs,
+            images,
+        });
+    }
+    chunks
+}
+
+impl Measure {
+    /// Bounds of everything this block paints, in workspace units.
+    ///
+    /// Fed into [`PlacedBlock::ink`] so culling cannot clip a glyph, chevron, icon or the 1wu
+    /// outline stroke. Text widths are over-estimated here on purpose: a too-wide box only culls
+    /// in a few more blocks at the viewport edge, a too-narrow one would clip text.
+    pub fn ink_bounds(&self, at: Pos2) -> Rect {
+        let mut ink = self.outline.bounds();
+        for decoration in &self.decorations {
+            match decoration {
+                Visual::Text { at: pos, size, text, .. } => {
+                    // `pos` is the left-anchored top row of the label, and `text` is painted from an
+                    // alphabetic baseline ~0.26em below it, so glyph ink extends both above and below
+                    // the box. Pad generously: an over-wide box only culls in a few more blocks, a
+                    // narrow one would clip a glyph.
+                    let width = (text.chars().count() as f32) * size + size;
+                    ink = ink.union(Rect::from_min_size(*pos, vec2(width, *size)).expand(*size));
+                }
+                Visual::Image { rect, .. }
+                | Visual::Separator { rect, .. }
+                | Visual::DropdownBox { rect, .. } => ink = ink.union(*rect),
+                Visual::Matrix { at: pos, .. } => {
+                    ink = ink.union(Rect::from_min_size(
+                        *pos,
+                        vec2(crate::special_fields::MATRIX_WIDTH, 26.0),
+                    ));
+                }
+            }
+        }
+        for (empty, offset) in &self.empty {
+            ink = ink.union(empty.bounds().translate(*offset));
+        }
+        for (_, offset) in &self.children {
+            // Only the origin of nested children extends this block's own ink; their own ink is part
+            // of their own chunk.
+            ink = ink.union(Rect::from_min_size(*offset, vec2(0.0, self.stack_height)));
+        }
+        ink.translate(at.to_vec2())
+    }
 }
 
 const SPATIAL_CELL_SIZE: f32 = 256.0;
@@ -379,6 +492,7 @@ impl Layout {
                 blocks: Vec::new(),
                 bounds: Rect::NOTHING,
                 image_range: img_start..img_start,
+                chunks: Vec::new(),
             };
 
             let mut placed_ids: FxHashSet<&str> = FxHashSet::default();
@@ -434,10 +548,18 @@ impl Layout {
                 if visual.colors[2] != stroke {
                     Arc::make_mut(&mut visual).colors[2] = stroke;
                 }
-                let item = PlacedBlock {
+                let bounds = measure.outline.bounds().translate(at.to_vec2());
+                let block_i_start = solid.indices.len() as u32;
+                let block_t_start = text_scene.runs.len();
+                let block_img_start = result.fallback_images.len();
+                let mut item = PlacedBlock {
                     id: id.to_owned(),
                     at,
-                    bounds: measure.outline.bounds().translate(at.to_vec2()),
+                    bounds,
+                    ink: bounds.expand(CULL_MARGIN).union(measure.ink_bounds(at)),
+                    index_range: block_i_start..block_i_start,
+                    run_range: block_t_start..block_t_start,
+                    image_range: block_img_start..block_img_start,
                     measure: visual,
                 };
                 script.bounds = script.bounds.union(item.bounds);
@@ -576,6 +698,9 @@ impl Layout {
                     };
                     (child.as_str(), at + *offset, Some(stroke), surround)
                 }));
+                item.index_range = block_i_start..solid.indices.len() as u32;
+                item.run_range = block_t_start..text_scene.runs.len();
+                item.image_range = block_img_start..result.fallback_images.len();
                 result
                     .block_index
                     .insert(item.id.clone(), (result.scripts.len(), script.blocks.len()));
@@ -597,6 +722,8 @@ impl Layout {
             let i_end = solid.indices.len() as u32;
             let t_end = text_scene.runs.len();
             script.image_range = img_start..result.fallback_images.len();
+            let chunks = build_chunks(&script, i_start, t_start);
+            script.chunks = chunks;
 
             solid.script_vertex_ranges.push(v_start..v_end);
             solid.script_index_ranges.push(i_start..i_end);
@@ -627,6 +754,11 @@ impl Layout {
         for block in &mut script.blocks {
             block.at += delta;
             block.bounds = block.bounds.translate(delta);
+            block.ink = block.ink.translate(delta);
+        }
+        for chunk in &mut script.chunks {
+            chunk.bounds = chunk.bounds.translate(delta);
+            chunk.ink = chunk.ink.translate(delta);
         }
         let img_range = script.image_range.clone();
         for img in &mut self.fallback_images[img_range] {
@@ -674,11 +806,28 @@ impl Layout {
         self.block_index.get(id).map(|&(script, _)| script)
     }
 
+    /// Hit-test in workspace coordinates, considering every stack.
     pub fn hit(&self, at: Pos2) -> Option<&PlacedBlock> {
+        self.hit_in(at, Rect::EVERYTHING)
+    }
+
+    /// Point hit-test restricted to `viewport` in workspace coordinates.
+    ///
+    /// A pointer can only select what it could have painted, so callers pass the visible viewport
+    /// (which they already clip to). Stacks and blocks outside it are skipped without touching
+    /// their geometry, keeping hit-testing O(visible).
+    pub fn hit_in(&self, at: Pos2, viewport: Rect) -> Option<&PlacedBlock> {
         let candidates = self.spatial.query_point(at)?;
         for &(si, bi) in candidates.iter().rev() {
-            let block = &self.scripts[si as usize].blocks[bi as usize];
-            if block.bounds.contains(at) && block.measure.outline.hit(at - block.at.to_vec2()) {
+            let script = &self.scripts[si as usize];
+            if !script.bounds.intersects(viewport) {
+                continue;
+            }
+            let block = &script.blocks[bi as usize];
+            if block.ink.intersects(viewport)
+                && block.bounds.contains(at)
+                && block.measure.outline.hit(at - block.at.to_vec2())
+            {
                 return Some(block);
             }
         }
@@ -687,6 +836,7 @@ impl Layout {
 
     /// O(1) spatial query returning `(root_id, &PlacedBlock)` for all blocks intersecting `bounds`.
     pub fn query_rect(&self, bounds: Rect) -> Vec<(&Id, &PlacedBlock)> {
+        let bounds = bounds.expand(CULL_MARGIN);
         let mut out = Vec::new();
         for (si, bi) in self.spatial.query_rect(bounds) {
             let script = &self.scripts[si];
@@ -696,6 +846,70 @@ impl Layout {
             }
         }
         out
+    }
+
+    /// Chunks whose ink intersects `viewport`, in painting order.
+    ///
+    /// One entry per [`CHUNK_BLOCKS`]-sized run, so a 2,000-block stack that fills the screen yields
+    /// a handful of entries per frame instead of 2,000.
+    pub fn visible_chunks<'a>(&'a self, viewport: Rect) -> Vec<(&'a Script, &'a Chunk)> {
+        let mut out = Vec::new();
+        for script in &self.scripts {
+            if !script.bounds.intersects(viewport) {
+                continue;
+            }
+            for chunk in &script.chunks {
+                if chunk.ink.intersects(viewport) {
+                    out.push((script, chunk));
+                }
+            }
+        }
+        out
+    }
+
+    /// `(script index, text run range)` for every chunk whose ink intersects `viewport`.
+    ///
+    /// This is how painting and text-atlas packing stay O(visible): an off-screen block never gets a
+    /// Canvas2D glyph rasterized for it.
+    pub fn visible_run_ranges(&self, viewport: Rect) -> Vec<(usize, Range<usize>)> {
+        let mut out = Vec::new();
+        for (index, script) in self.scripts.iter().enumerate() {
+            if !script.bounds.intersects(viewport) {
+                continue;
+            }
+            for chunk in &script.chunks {
+                if chunk.ink.intersects(viewport) && !chunk.runs.is_empty() {
+                    out.push((index, chunk.runs.clone()));
+                }
+            }
+        }
+        out
+    }
+
+    /// Image index ranges for the chunks whose ink intersects `viewport`.
+    pub fn visible_image_ranges(&self, viewport: Rect) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
+        for script in &self.scripts {
+            if !script.bounds.intersects(viewport) {
+                continue;
+            }
+            for chunk in &script.chunks {
+                if chunk.ink.intersects(viewport) && !chunk.images.is_empty() {
+                    out.push(chunk.images.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Script indices whose bounds intersect `viewport` (workspace coordinates).
+    pub fn visible_scripts(&self, viewport: Rect) -> Vec<usize> {
+        self.scripts
+            .iter()
+            .enumerate()
+            .filter(|(_, script)| script.bounds.intersects(viewport))
+            .map(|(index, _)| index)
+            .collect()
     }
 }
 
@@ -2089,5 +2303,104 @@ mod tests {
                 def.at.y + def.measure.outline.size.y
             );
         }
+    }
+
+    /// A linear `next` chain is the shape of the `#700594743` payload: thousands of statements
+    /// stacked in one script.
+    fn linear_chain_xml(blocks: usize) -> String {
+        let mut xml =
+            String::from("<xml><block id=\"b0\" type=\"event_whenflagclicked\" x=\"0\" y=\"0\">");
+        xml.push_str("<next>");
+        for index in 1..blocks {
+            xml.push_str(&format!("<block id=\"b{index}\" type=\"motion_movesteps\"><next>"));
+        }
+        for _ in 1..blocks {
+            xml.push_str("</block></next>");
+        }
+        xml.push_str("</block></xml>");
+        xml
+    }
+
+    #[test]
+    fn two_thousand_block_linear_chain_lays_out_without_stack_overflow() {
+        let xml = linear_chain_xml(2_000);
+        let workspace = Workspace::parse(&xml).expect("2,000-block chain parses");
+        assert_eq!(workspace.blocks.len(), 2_000);
+        assert_eq!(workspace.roots.len(), 1);
+
+        let layout = build_layout(&xml, Mode::Light, BlockTheme::Three);
+        let script = &layout.scripts[0];
+        assert_eq!(script.blocks.len(), 2_000);
+        assert_eq!(script.chunks.len(), 2_000usize.div_ceil(CHUNK_BLOCKS));
+        let last = &script.blocks[script.blocks.len() - 1];
+        assert!(script.bounds.contains_rect(last.bounds));
+        // The stack really is much taller than one block.
+        assert!(script.bounds.height() > 2_000.0);
+    }
+
+    #[test]
+    fn viewport_culling_skips_off_screen_chunks_but_never_visible_ones() {
+        let layout = build_layout(&linear_chain_xml(2_000), Mode::Light, BlockTheme::Three);
+        let script = &layout.scripts[0];
+        let head = script.blocks.first().expect("head block").bounds;
+        let tail = script.blocks.last().expect("tail block").bounds;
+        assert!(!head.intersects(tail), "the chain must span many viewports");
+
+        let at_top = layout.visible_chunks(head.expand(8.0));
+        assert!(!at_top.is_empty());
+        assert!(at_top.len() < script.chunks.len());
+        assert!(at_top.iter().all(|(_, chunk)| chunk.bounds.min.y <= head.max.y + 16.0));
+
+        let at_bottom = layout.visible_chunks(tail.expand(8.0));
+        assert!(!at_bottom.is_empty());
+        assert!(at_bottom.len() < script.chunks.len());
+        assert!(at_bottom.iter().all(|(_, chunk)| chunk.bounds.max.y >= tail.min.y - 16.0));
+
+        // Neither end touches more than a small fraction of the stack.
+        assert!(at_top.len() + at_bottom.len() < script.chunks.len() / 4);
+    }
+
+    #[test]
+    fn chunk_ranges_match_the_blocks_they_cover() {
+        let layout = build_layout(&linear_chain_xml(200), Mode::Light, BlockTheme::Three);
+        let script = &layout.scripts[0];
+        let text = &layout.text;
+        for chunk in &script.chunks {
+            let blocks = &script.blocks[chunk.blocks.clone()];
+            let expected_runs: usize = blocks
+                .iter()
+                .map(|block| block.run_range.end - block.run_range.start)
+                .sum();
+            assert_eq!(chunk.runs.end - chunk.runs.start, expected_runs);
+            // Every run in the chunk lies inside the chunk ink, so culling can never drop a glyph.
+            for run in &text.runs[chunk.runs.clone()] {
+                assert!(
+                    chunk.ink.expand(1.0).contains(run.world_pos),
+                    "run at {:?} escapes chunk ink {:?}",
+                    run.world_pos,
+                    chunk.ink
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn hit_testing_respects_the_viewport() {
+        let layout = build_layout(&linear_chain_xml(400), Mode::Light, BlockTheme::Three);
+        let script = &layout.scripts[0];
+        let tail = script.blocks.last().expect("tail block");
+        let inside = tail.bounds.center();
+        assert_eq!(
+            layout
+                .hit_in(inside, tail.bounds.expand(32.0))
+                .map(|b| b.id.as_str()),
+            Some(tail.id.as_str())
+        );
+        // A viewport that excludes the tail block (scrolled away) must not hit it.
+        assert!(
+            layout
+                .hit_in(inside, script.blocks[0].bounds.expand(32.0))
+                .is_none()
+        );
     }
 }

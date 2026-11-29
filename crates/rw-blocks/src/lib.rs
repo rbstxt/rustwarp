@@ -613,7 +613,14 @@ impl Editor {
                 self.monitors.clear();
             }
             Event::WorkspaceUpdate { target, xml } => {
-                if let Ok(workspace) = Workspace::parse(xml) {
+                if let Ok((workspace, report)) = Workspace::parse_reported(xml) {
+                    if let Some(notice) = report.notice() {
+                        // One alert per load, and only when the editor had to repair the payload
+                        // (hostile or corrupt scripts). A clean load stays silent.
+                        if !self.pending_alerts.contains(&notice) {
+                            self.pending_alerts.push(notice);
+                        }
+                    }
                     self.pending_binary.remove(target);
                     self.pending.insert(target.clone(), workspace);
                 }
@@ -1343,6 +1350,15 @@ impl Editor {
             origin: workspace.min + vec2(js_round(offset.x), js_round(offset.y)),
             zoom: self.zoom,
         }
+    }
+
+    /// World-space rectangle of the visible `rect` at `view`, widened by [`layout::CULL_MARGIN`].
+    ///
+    /// Painters and hit-tests both clip to the widget, so this is the only region that can be
+    /// visible; passing it to the culling helpers keeps per-frame work proportional to what the
+    /// user can see instead of to the whole workspace.
+    fn viewport(&self, rect: Rect, view: View) -> Rect {
+        Rect::from_min_max(view.world(rect.min), view.world(rect.max)).expand(layout::CULL_MARGIN)
     }
 
     fn flyout_view(&self, flyout: Rect) -> View {

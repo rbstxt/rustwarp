@@ -352,7 +352,10 @@ impl Editor {
                     self.toggle_flyout_checkbox(&id, &source, &displayed_id, rt);
                     return;
                 }
-                self.press = Some(if let Some(block) = self.flyout.layout.hit(at) {
+                let flyout_viewport = self.viewport(flyout, self.flyout_view(flyout));
+                self.press = Some(if let Some(block) =
+                    self.flyout.layout.hit_in(at, flyout_viewport)
+                {
                     let is_shadow = self
                         .flyout
                         .workspace
@@ -415,7 +418,9 @@ impl Editor {
                     self.editing_comment_before = Some(self.workspace.clone());
                     self.editing_comment = Some(id);
                     return;
-                } else if let Some(block) = self.layout.hit(at) {
+                } else if let Some(block) =
+                    self.layout.hit_in(at, self.viewport(workspace, self.view(workspace)))
+                {
                     self.press = Some(Press::Block {
                         id: block.id.clone(),
                         from_flyout: false,
@@ -742,7 +747,8 @@ impl Editor {
             {
                 return Some(egui::CursorIcon::PointingHand);
             }
-            if self.flyout.layout.hit(at).is_some() {
+            let flyout_viewport = self.viewport(flyout, self.flyout_view(flyout));
+            if self.flyout.layout.hit_in(at, flyout_viewport).is_some() {
                 return Some(egui::CursorIcon::Grab); // scratch-blocks/core/css.js:400 (.blocklyDraggable)
             }
             return None;
@@ -765,7 +771,8 @@ impl Editor {
             {
                 return Some(egui::CursorIcon::Grab);
             }
-            if let Some(block) = self.layout.hit(at) {
+            let workspace_viewport = self.viewport(workspace, self.view(workspace));
+            if let Some(block) = self.layout.hit_in(at, workspace_viewport) {
                 let local = at - block.at.to_vec2();
                 if block.measure.fields.iter().any(|f| {
                     f.rect.contains(local)
@@ -1072,17 +1079,27 @@ impl Editor {
         touch: bool,
         rt: &mut dyn Runtime,
     ) {
-        let (layout, model, view) = if from_flyout {
+        let (layout, model, view, viewport) = if from_flyout {
+            let view = self.flyout_view(flyout);
             (
                 &self.flyout.layout,
                 &self.flyout.workspace,
-                self.flyout_view(flyout),
+                view,
+                self.viewport(flyout, view),
             )
         } else {
-            (&self.layout, &self.workspace, self.view(workspace))
+            let view = self.view(workspace);
+            (
+                &self.layout,
+                &self.workspace,
+                view,
+                self.viewport(workspace, view),
+            )
         };
         let at = view.world(pointer);
-        let Some(block) = layout.hit(at) else { return };
+        let Some(block) = layout.hit_in(at, viewport) else {
+            return;
+        };
         let offset = at - block.at.to_vec2();
         if let Some(field) = block
             .measure
