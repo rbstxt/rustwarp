@@ -361,8 +361,8 @@
       "ceilingPct": 0.9
     },
     "stage-player": {
-      "measuredPct": 1.678,
-      "ceilingPct": 1.73
+      "measuredPct": 1.244,
+      "ceilingPct": 1.3
     },
     "stage-running": {
       "measuredPct": 1.167,
