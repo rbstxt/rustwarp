@@ -586,9 +586,6 @@
   {
     "name": "stage-player",
     "page": "player",
-    "masks": [
-      {"selector": "[class*=\"studioview\"]", "reason": "The featured-projects studio feed (tw-studioview/studioview.js, studio 27205657) is fetched live from the Scratch API, so its cards, thumbnails and titles differ between capture runs regardless of the build under test. RustWarp renders no feed here (docs/pixel-parity.md) and the two runs of this scenario differed only inside this band."}
-    ],
     "regions": [
       {"id": "stage", "bounds": [399, 100, 881, 462]},
       {"id": "green_flag_overlay", "bounds": [600, 241, 680, 321]}
