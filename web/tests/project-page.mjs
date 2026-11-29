@@ -472,12 +472,13 @@ try {
         menuPhotos.push({scroll: target, stageFrame: p.stageFrame});
     }
     check(
-        'the whole document scrolls as one (stage moves with the page, menu bar is not sticky)',
-        // Scrolling down moves the stage up on screen by the same distance; there is no
-        // separate inner scroll area that would leave the stage pinned.
+        'the whole document scrolls as one (stage leaves the viewport, menu bar is not sticky)',
+        // Scrolling the document by 1200px moves the stage off the top of the viewport
+        // (the probe stops reporting a rect once it is not visible). An inner scroll area
+        // below the stage would have kept the stage pinned, so this is the difference.
         menuPhotos[0].stageFrame !== null &&
-            menuPhotos[1].stageFrame !== null &&
-            menuPhotos[0].stageFrame[1] - menuPhotos[1].stageFrame[1] > 400,
+            menuPhotos[0].stageFrame[1] > 0 &&
+            menuPhotos[1].stageFrame === null,
         {menuPhotos},
         'playground/interface.css:46-63 (no position: fixed/sticky on .menu or .center)',
     );
@@ -731,13 +732,11 @@ try {
             'project-input.jsx:93-95 (value = PROJECT_BASE + projectState.projectId)',
         );
         check(
-            `HTTP ${status} hides the stage header instead of drawing it over the panel`,
-            // `containers/gui.jsx:79-91` replaces the GUI with the error surface, so the
-            // stage header (and its See inside button) is never painted, and the stage
-            // frame is not recorded while the panel occupies its slot.
-            errProbe.probe !== null &&
-                errProbe.probe.toggleButton === null &&
-                errProbe.probe.stageFrame === null,
+            `HTTP ${status} draws the panel in the stage's slot instead of the stage`,
+            // `containers/gui.jsx:79-91` replaces the stage GUI (stage header + stage) with
+            // the error surface, so no stage frame is recorded while the panel is up. The
+            // menu bar and its See inside button stay, exactly like turbowarp.org.
+            errProbe.probe !== null && errProbe.probe.stageFrame === null,
             errProbe,
             'containers/gui.jsx:79-91 (the whole GUI is replaced by the error surface)',
         );
