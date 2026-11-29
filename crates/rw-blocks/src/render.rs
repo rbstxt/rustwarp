@@ -15,7 +15,7 @@ use wgpu::util::DeviceExt;
 
 use crate::{
     geometry::SolidVertex,
-    layout::{CULL_MARGIN, Layout, SolidBatch, TextScene},
+    layout::{Layout, SolidBatch, TextScene},
 };
 
 /// Block label base font size in workspace units: `.blocklyText { font-size: 12pt; }` = 16px at 96dpi
@@ -425,6 +425,21 @@ impl GridCover {
     }
 }
 
+/// Append `range`, merging it into the previous one when they are contiguous (keeps the draw-call
+/// count at one when a whole script is visible).
+fn push_coalesced(ranges: &mut Vec<Range<u32>>, range: Range<u32>) {
+    if range.is_empty() {
+        return;
+    }
+    if let Some(last) = ranges.last_mut()
+        && last.end == range.start
+    {
+        last.end = range.end;
+        return;
+    }
+    ranges.push(range);
+}
+
 /// Draw the workspace or flyout (optional procedural grid + unified solid block geometry +
 /// GPU-batched world-space text atlas + rare fallback SVG icons).
 ///
@@ -511,13 +526,7 @@ pub(crate) fn draw(
                 continue;
             }
             any = true;
-            if let Some(last) = visible_ranges.last_mut()
-                && last.end == chunk.indices.start
-            {
-                last.end = chunk.indices.end;
-            } else {
-                visible_ranges.push(chunk.indices.clone());
-            }
+            push_coalesced(&mut visible_ranges, chunk.indices.clone());
         }
         if any {
             visible_scripts.push((idx, script.bounds));
@@ -548,18 +557,16 @@ pub(crate) fn draw(
             for scripts in layers {
                 let mut solid_ranges: Vec<Range<u32>> = Vec::new();
                 for &idx in &scripts {
-                    let Some(range) = layout.solid.script_index_ranges.get(idx).cloned() else {
+                    // Same per-chunk selection as the single-layer path, otherwise an overlapping
+                    // script would submit its off-screen chunks here and undo the culling.
+                    let Some(script) = layout.scripts.get(idx) else {
                         continue;
                     };
-                    if range.is_empty() {
-                        continue;
-                    }
-                    if let Some(last) = solid_ranges.last_mut()
-                        && last.end == range.start
-                    {
-                        last.end = range.end;
-                    } else {
-                        solid_ranges.push(range);
+                    for chunk in &script.chunks {
+                        if chunk.indices.is_empty() || !chunk.ink.intersects(world) {
+                            continue;
+                        }
+                        push_coalesced(&mut solid_ranges, chunk.indices.clone());
                     }
                 }
                 overlap_layers.push(DrawLayer {
@@ -665,24 +672,18 @@ pub(crate) fn draw(
     }
 
     // Rare non-dropdown-arrow SVG icons (green-flag.svg, repeat.svg, rotate-*, extension icons).
-    // Typically 0-30 items even in a 15,936-block sprite, and chunk culling keeps even a hostile
-    // workspace down to the icons of the stacks that are actually on screen.
+    // Typically 0-30 items even in a 15,936-block sprite!
     let skip_img = skip_script.and_then(|s| layout.scripts.get(s).map(|sc| sc.image_range.clone()));
-    for range in layout.visible_image_ranges(world.expand(CULL_MARGIN)) {
-        for idx in range {
-            let Some(img) = layout.fallback_images.get(idx) else {
-                continue;
-            };
-            if skip_img.as_ref().is_some_and(|r| r.contains(&idx)) || !img.rect.intersects(world) {
-                continue;
-            }
-            if img.opacity < 1.0 {
-                let mut p = painter.clone();
-                p.multiply_opacity(img.opacity);
-                paint_media_flipped(&p, &img.source, view.rect(img.rect), img.flip_x, true);
-            } else {
-                paint_media_flipped(&painter, &img.source, view.rect(img.rect), img.flip_x, true);
-            }
+    for (idx, img) in layout.fallback_images.iter().enumerate() {
+        if skip_img.as_ref().is_some_and(|r| r.contains(&idx)) || !img.rect.intersects(world) {
+            continue;
+        }
+        if img.opacity < 1.0 {
+            let mut p = painter.clone();
+            p.multiply_opacity(img.opacity);
+            paint_media_flipped(&p, &img.source, view.rect(img.rect), img.flip_x, true);
+        } else {
+            paint_media_flipped(&painter, &img.source, view.rect(img.rect), img.flip_x, true);
         }
     }
 }

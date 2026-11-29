@@ -862,21 +862,6 @@ impl Layout {
         out
     }
 
-    /// Image index ranges for the chunks whose ink intersects `viewport`.
-    pub fn visible_image_ranges(&self, viewport: Rect) -> Vec<Range<usize>> {
-        let mut out = Vec::new();
-        for script in &self.scripts {
-            if !script.bounds.intersects(viewport) {
-                continue;
-            }
-            for chunk in &script.chunks {
-                if chunk.ink.intersects(viewport) && !chunk.images.is_empty() {
-                    out.push(chunk.images.clone());
-                }
-            }
-        }
-        out
-    }
 }
 
 #[derive(Clone)]
