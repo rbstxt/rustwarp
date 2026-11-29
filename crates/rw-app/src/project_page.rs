@@ -601,9 +601,10 @@ fn tooltip(ui: &Ui, theme: &Theme, anchor: Rect, label: &str) {
     let style = TextStyle::gui(13.0);
     let text_size = text::measure(ui.ctx(), label, style);
     let size = vec2(text_size.x + 42.0 + 2.0, text_size.y + 16.0 + 2.0);
-    // box 下端は入力欄の上端 - 13px（実測 457 / input 470）。
+    // 参照画像の実測: box は y=425..457（border 1px + padding 8px 上下 + 13px の
+    // 行ボックス = 33px）、入力欄の上端 470 の 12px 上で終わる（457 = 470 - 12 - 1）。
     let rect = Rect::from_min_size(
-        pos2(anchor.center().x - size.x / 2.0, anchor.top() - 13.0 - size.y),
+        pos2(anchor.center().x - size.x / 2.0, anchor.top() - 12.0 - size.y),
         size,
     );
     // `.section` はステージ下のスクロール領域の中にあり、tooltip は入力欄の上
