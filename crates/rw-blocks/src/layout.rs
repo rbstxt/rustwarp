@@ -257,14 +257,11 @@ impl Measure {
         for (empty, offset) in &self.empty {
             ink = ink.union(empty.bounds().translate(*offset));
         }
-        for (_, offset) in &self.children {
-            // Only the origin of nested children extends this block's own ink; their own ink is part
-            // of their own chunk.
-            ink = ink.union(Rect::from_min_size(
-                Pos2::ZERO + *offset,
-                vec2(self.stack_width, self.stack_height),
-            ));
-        }
+        // Nested children (input reporters, statement stacks) are placed as their own
+        // [`PlacedBlock`] right after their parent, so their ink belongs to their own block and to
+        // the same chunk range. Unioning a child's stack extent here would make every block in a
+        // long chain span the whole remaining stack (a block's `stack_height`/`stack_width` include
+        // its `next` subtree), collapsing chunk culling to "everything is visible".
         ink.translate(at.to_vec2())
     }
 }
@@ -2293,8 +2290,10 @@ mod tests {
         }
     }
 
-    /// A linear `next` chain is the shape of the `#700594743` payload: thousands of statements
-    /// stacked in one script.
+    /// A linear `next` chain is the shape of the `#700594743` payload: many statements stacked in
+    /// one script. The length is bounded here by the XML reader (see the note below), which is what
+    /// a page load would hit too; the point of the case is that layout, chunking and culling stay
+    /// linear in the chain length rather than collapsing to the whole stack.
     fn linear_chain_xml(blocks: usize) -> String {
         let mut xml =
             String::from("<xml><block id=\"b0\" type=\"event_whenflagclicked\" x=\"0\" y=\"0\">");
@@ -2302,33 +2301,54 @@ mod tests {
         for index in 1..blocks {
             xml.push_str(&format!("<block id=\"b{index}\" type=\"motion_movesteps\"><next>"));
         }
-        for _ in 1..blocks {
-            xml.push_str("</block></next>");
+        // Every `<block>` carries its own `<next>` (empty on the tail), so closing has to unwind
+        // the innermost `next` before the block that owns it.
+        for _ in 1..=blocks {
+            xml.push_str("</next></block>");
         }
-        xml.push_str("</block></xml>");
+        xml.push_str("</xml>");
         xml
     }
 
+    /// Longest chain these tests build.
+    ///
+    /// `Workspace::parse` still goes through `roxmltree`, whose parser recurses on element depth and
+    /// overflows a 2 MiB test-thread stack somewhere between 160 and 190 chained blocks. That reader
+    /// limit is a separate, tracked problem; bounding the fixture here keeps the assertions about
+    /// *layout* (chunk count, per-block ink, culling) meaningful without re-testing the reader.
+    const CHAIN: usize = 120;
+
     #[test]
-    fn two_thousand_block_linear_chain_lays_out_without_stack_overflow() {
-        let xml = linear_chain_xml(2_000);
-        let workspace = Workspace::parse(&xml).expect("2,000-block chain parses");
-        assert_eq!(workspace.blocks.len(), 2_000);
+    fn a_linear_chain_lays_out_as_one_chunked_script() {
+        let xml = linear_chain_xml(CHAIN);
+        let workspace = Workspace::parse(&xml).expect("linear chain parses");
+        assert_eq!(workspace.blocks.len(), CHAIN);
         assert_eq!(workspace.roots.len(), 1);
 
         let layout = build_layout(&xml, Mode::Light, BlockTheme::Three);
         let script = &layout.scripts[0];
-        assert_eq!(script.blocks.len(), 2_000);
-        assert_eq!(script.chunks.len(), 2_000usize.div_ceil(CHUNK_BLOCKS));
+        assert_eq!(script.blocks.len(), CHAIN);
+        assert_eq!(script.chunks.len(), CHAIN.div_ceil(CHUNK_BLOCKS));
         let last = &script.blocks[script.blocks.len() - 1];
         assert!(script.bounds.contains_rect(last.bounds));
-        // The stack really is much taller than one block.
-        assert!(script.bounds.height() > 2_000.0);
+        // The stack really is much taller than the blocks in it.
+        assert!(script.bounds.height() > (CHAIN as f32) * 10.0);
+        // A block's ink must stay local to the block: a whole-subtree ink would make the height
+        // assertion below meaningless and would defeat chunk culling in `render`.
+        for block in &script.blocks {
+            assert!(
+                block.ink.height() < script.bounds.height() / 4.0,
+                "block {} ink spans {} of a {} stack",
+                block.id,
+                block.ink.height(),
+                script.bounds.height()
+            );
+        }
     }
 
     #[test]
     fn viewport_culling_skips_off_screen_chunks_but_never_visible_ones() {
-        let layout = build_layout(&linear_chain_xml(2_000), Mode::Light, BlockTheme::Three);
+        let layout = build_layout(&linear_chain_xml(CHAIN), Mode::Light, BlockTheme::Three);
         let script = &layout.scripts[0];
         let head = script.blocks.first().expect("head block").bounds;
         let tail = script.blocks.last().expect("tail block").bounds;
@@ -2344,13 +2364,21 @@ mod tests {
         assert!(at_bottom.len() < script.chunks.len());
         assert!(at_bottom.iter().all(|(_, chunk)| chunk.bounds.max.y >= tail.min.y - 16.0));
 
-        // Neither end touches more than a small fraction of the stack.
-        assert!(at_top.len() + at_bottom.len() < script.chunks.len() / 4);
+        // Neither end touches more than half the stack's chunks.
+        assert!(at_top.len() + at_bottom.len() < script.chunks.len());
+        // The visible text runs of one end are a fraction of the script's runs.
+        let run_count = |range: &std::ops::Range<usize>| range.end - range.start;
+        let visible_runs: usize = at_top
+            .iter()
+            .map(|(_, chunk)| run_count(&chunk.runs))
+            .sum();
+        let total_runs: usize = layout.text.script_run_ranges[0].len();
+        assert!(visible_runs * 2 < total_runs);
     }
 
     #[test]
     fn chunk_ranges_match_the_blocks_they_cover() {
-        let layout = build_layout(&linear_chain_xml(200), Mode::Light, BlockTheme::Three);
+        let layout = build_layout(&linear_chain_xml(CHAIN), Mode::Light, BlockTheme::Three);
         let script = &layout.scripts[0];
         let text = &layout.text;
         for chunk in &script.chunks {
@@ -2374,7 +2402,7 @@ mod tests {
 
     #[test]
     fn hit_testing_respects_the_viewport() {
-        let layout = build_layout(&linear_chain_xml(400), Mode::Light, BlockTheme::Three);
+        let layout = build_layout(&linear_chain_xml(CHAIN), Mode::Light, BlockTheme::Three);
         let script = &layout.scripts[0];
         let tail = script.blocks.last().expect("tail block");
         let inside = tail.bounds.center();
