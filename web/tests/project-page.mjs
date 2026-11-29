@@ -259,7 +259,18 @@ try {
     };
     const texts = () => page.evaluate(() => window.__rwVerify.fillTexts.map(entry => entry.text));
     const openedUrls = () => page.evaluate(() => window.__openedUrls.slice());
-    const probeNow = () => page.evaluate(() => JSON.parse(window.__rustwarpProjectPage()));
+    // A navigation (project input / featured card, `location.href = '/<id>'`) replaces
+    // the document and the new one installs `window.__rustwarpProjectPage` again, so
+    // probe reads just before that must not throw.
+    const probeNow = () => page.evaluate(async () => {
+        for (let attempt = 0; attempt < 200; attempt++) {
+            if (typeof window.__rustwarpProjectPage === 'function') {
+                return JSON.parse(window.__rustwarpProjectPage());
+            }
+            await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        throw new Error('window.__rustwarpProjectPage was never installed');
+    });
 
     /**
      * The page below the stage scrolls inside an egui ScrollArea, so the featured
@@ -495,13 +506,31 @@ try {
         before,
         {timeout: TIMEOUT},
     );
+    // The card navigates to `/7001` as a new document (TurboWarp's wildcard
+    // `location.href`), so wait for that document's player page.
+    let cardLoadedNewDocument = false;
+    try {
+        await page.waitForFunction(
+            () => typeof window.__rustwarpProjectPage === 'function' &&
+                location.pathname === '/7001',
+            null,
+            {timeout: TIMEOUT},
+        );
+        cardLoadedNewDocument = true;
+    } catch {
+        // fall back to the in-place load path below
+    }
     check(
-        'clicking a featured card loads its project',
-        (await page.evaluate(() => location.pathname)).includes('7001') ||
-            (await page.evaluate(() => window.vm?.runtime?.projectId)) === '7001',
-        {pathname: await page.evaluate(() => location.pathname)},
-        'studioview.js:147-160 + featured-projects.jsx:43-45',
+        'clicking a featured card opens /<id> as a new document',
+        cardLoadedNewDocument,
+        {
+            pathname: await page.evaluate(() => location.pathname),
+            projectId: await page.evaluate(() => window.vm?.runtime?.projectId ?? null),
+        },
+        'studioview.js:147-160 + featured-projects.jsx:43-45 + tw-navigation-utils.js:5-11',
     );
+    await page.waitForFunction(() => window.vm?.runtime?.targets?.length > 0, null, {timeout: TIMEOUT});
+    await waitForPage();
 
     // =================================================================================
     // 4. Project input: paste a URL and press Enter -> new document at `/<id>`
