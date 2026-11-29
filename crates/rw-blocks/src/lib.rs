@@ -265,10 +265,46 @@ pub struct Editor {
     base_options: RenderOptions,
     options: RenderOptions,
     addon_settings: Option<Arc<rw_addons::SettingsStore>>,
+    /// `flyoutLock`: the palette is pinned open until the lock button is clicked again
+    /// (scratch-gui/src/addons/addons/hide-flyout/userscript.js:9).
     flyout_lock: Option<bool>,
+    /// `sa-flyoutClose` is *not* on the flyout: the palette is logically open
+    /// (userscript.js:72-73 add/remove the class).
     flyout_visible: bool,
+    /// Animated fraction of the flyout's `margin` transition, `1` == fully open, `0` == the
+    /// closed `margin-left: calc(0px - var(--sa-flyout-width) - 10px)` position (style.css:38-45).
     flyout_progress: f32,
+    /// In-flight CSS `margin` transition (`transition-property: margin`, style.css:33-36).
+    flyout_slide: Option<addon_hooks::FlyoutSlide>,
+    /// `closeOnMouseUp`: the palette stays open while a block is being dragged and closes on
+    /// the mouseup that ends the drag (userscript.js:10, 84-87, 134-139).
     flyout_close_on_release: bool,
+    /// Previous-frame "pointer is over the toolbox / flyout / placeholder" state, so the
+    /// mouseenter/mouseleave handlers (userscript.js:281-296) fire once per crossing.
+    flyout_hover_inside: bool,
+    /// `toggle` setting of the previous frame along with `lockLoad` and the speed, so the addon's
+    /// settings-change handler can re-run its mode setup (userscript.js:155-179).
+    flyout_settings: Option<addon_hooks::FlyoutSettings>,
+    /// `toggle`: "category click" mode's open/closed flag (userscript.js:8, 181-202).
+    flyout_category_toggle: bool,
+    /// Mirrors `Blockly.Toolbox.Category.prototype.setSelected` — `false` removes the selected
+    /// category highlight (`item.setSelected(false)`, userscript.js:145, 149, 165, 195).
+    flyout_category_selected: bool,
+    /// `selectedItem_`: the last category the toolbox selected, deselected or not.
+    flyout_selected_category: Option<String>,
+    /// `scrollAnimation = false`: skip the flyout's scroll easing for the category-click open
+    /// (userscript.js:11, 198, 212-222).
+    flyout_skip_scroll_animation: bool,
+    /// Set when a new frame's tab is the code tab while the previous one was not — the
+    /// `scratch-gui/navigation/ACTIVATE_TAB` reducer action (userscript.js:115-127).
+    flyout_tab_activated: bool,
+    /// Whether the current frame is on the code tab; the previous value decides the transition.
+    flyout_tab_was_code: bool,
+    /// The last frame's `InputState::time`, so input handlers can continue an in-flight
+    /// CSS transition in the same clock domain (`refresh_addon_options` runs earlier in the frame).
+    flyout_clock: f64,
+    /// The flyout's fully open rectangle, for hit-testing and the "Palette area hover" area.
+    hide_flyout_open_rect: Rect,
     hide_flyout_active: bool,
     hide_flyout_origin_offset: Vec2,
     zoom_speed_multiplier: f32,
@@ -379,7 +415,18 @@ impl Editor {
             flyout_lock: None,
             flyout_visible: false,
             flyout_progress: 1.0,
+            flyout_slide: None,
             flyout_close_on_release: false,
+            flyout_hover_inside: false,
+            flyout_settings: None,
+            flyout_category_toggle: false,
+            flyout_category_selected: true,
+            flyout_selected_category: None,
+            flyout_skip_scroll_animation: false,
+            flyout_tab_activated: false,
+            flyout_tab_was_code: true,
+            flyout_clock: 0.0,
+            hide_flyout_open_rect: Rect::NOTHING,
             hide_flyout_active: false,
             hide_flyout_origin_offset: Vec2::ZERO,
             zoom_speed_multiplier: 1.0,
@@ -1062,6 +1109,16 @@ impl Editor {
                 self.last_added_category = None;
             }
         }
+        // `Blockly.Toolbox.prototype.selectCategoryById` is wrapped by the addon to ignore every
+        // programmatic re-selection while the palette is closed in "category click" mode
+        // (scratch-gui/src/addons/addons/hide-flyout/userscript.js:204-210).
+        if self.hide_flyout_active
+            && self.flyout_settings.map(|(toggle, _, _)| toggle)
+                == Some(addon_hooks::FlyoutToggle::Category)
+            && !self.flyout_category_toggle
+        {
+            self.flyout_category_selected = false;
+        }
     }
 
     /// Select the toolbox category, dialog, or context menu for a capture.
@@ -1252,17 +1309,23 @@ impl Editor {
             );
             (categories, flyout)
         };
-        self.refresh_addon_options(ui, categories, flyout_full);
-        let flyout = if hide_flyout_enabled {
-            let slide = (1.0 - self.flyout_progress) * flyout_full.width();
-            if rtl {
-                flyout_full.translate(vec2(slide, 0.0))
-            } else {
-                flyout_full.translate(vec2(-slide, 0.0))
-            }
-        } else {
-            flyout_full
-        };
+        // `[dir="ltr"] .blocklyFlyout.sa-flyoutClose { margin-left: calc(0px -
+        // var(--sa-flyout-width) - 10px) }` (hide-flyout/style.css:38-41): the closed flyout sits
+        // its own width *plus 10px* to the left, and the `transition-property: margin` declared on
+        // `.blocklyFlyout` / `.blocklyFlyoutScrollbar` (style.css:33-36) slides it there.
+        // `scratch-gui/navigation/ACTIVATE_TAB` for the code tab. The addon's reducer listener
+        // only fires while the addon is enabled (userscript.js:115-127).
+        let tab_is_code = state.tab == rw_core::EditorTab::Code;
+        self.flyout_tab_activated = tab_is_code && !self.flyout_tab_was_code;
+        self.flyout_tab_was_code = tab_is_code;
+        self.hide_flyout_open_rect = flyout_full;
+        // `mouseenter`/`mouseleave` fire on the element as the browser laid it out for the event,
+        // i.e. with the `margin` the previous frame's transition left in place.
+        let hit_flyout =
+            self.slid_flyout_frame(flyout_full, rtl, hide_flyout_enabled, self.flyout_progress);
+        self.refresh_addon_options(ui, categories, hit_flyout);
+        let flyout =
+            self.slid_flyout_frame(flyout_full, rtl, hide_flyout_enabled, self.flyout_progress);
         let workspace = if hide_flyout_enabled {
             // Keep workspace origin constant when hide-flyout is active so scripts never jump.
             if columns_enabled {
@@ -1362,6 +1425,20 @@ impl Editor {
     /// user can see instead of to the whole workspace.
     fn viewport(&self, rect: Rect, view: View) -> Rect {
         Rect::from_min_max(view.world(rect.min), view.world(rect.max)).expand(layout::CULL_MARGIN)
+    }
+
+    /// The flyout's rectangle after the addon's `margin` transition: `.sa-flyoutClose` moves it
+    /// by `calc(0px - var(--sa-flyout-width) - 10px)` (hide-flyout/style.css:38-46).
+    pub(crate) fn slid_flyout_frame(&self, flyout: Rect, rtl: bool, enabled: bool, progress: f32) -> Rect {
+        if !enabled {
+            return flyout;
+        }
+        let slide = (1.0 - progress) * (flyout.width() + addon_hooks::FLYOUT_HIDDEN_MARGIN);
+        if rtl {
+            flyout.translate(vec2(slide, 0.0))
+        } else {
+            flyout.translate(vec2(-slide, 0.0))
+        }
     }
 
     fn flyout_view(&self, flyout: Rect) -> View {
@@ -3314,6 +3391,431 @@ mod tests {
             (disabled_x - closed_x).abs() < 0.01,
             "workspace block jumped when disabling hide-flyout: closed_x={closed_x}, disabled_x={disabled_x}"
         );
+    }
+
+    /// A pointer event at `pointer`, advanced by `dt` seconds of frame time.
+    fn hide_flyout_frame(
+        ctx: &Context,
+        editor: &mut Editor,
+        state: &mut AppState,
+        rt: &mut rw_bridge::NullRuntime,
+        theme: &Theme,
+        screen: Rect,
+        time: f64,
+        pointer: Pos2,
+    ) {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(time),
+                predicted_dt: 1.0 / 60.0,
+                events: vec![egui::Event::PointerMoved(pointer)],
+                ..Default::default()
+            },
+            |ui| {
+                editor.show(ui, state, rt, theme);
+            },
+        )
+        .drop_without_applying_deltas();
+    }
+
+    /// `getSpeedValue()` — scratch-gui/src/addons/addons/hide-flyout/userscript.js:17-25 — drives
+    /// `transition-duration` (userscript.js:31-35) on the `transition-property: margin`
+    /// (style.css:33-36), so `margin` follows CSS `ease` = `cubic-bezier(0.25, 0.1, 0.25, 1)`
+    /// between `0px` and `calc(0px - var(--sa-flyout-width) - 10px)`.
+    #[test]
+    fn hide_flyout_slide_uses_the_addon_durations_and_css_ease() {
+        assert_eq!(crate::addon_hooks::css_ease_pub(0.0), 0.0);
+        assert_eq!(crate::addon_hooks::css_ease_pub(1.0), 1.0);
+        // CSS ease is asymmetric: 0.25 -> 0.4085…, 0.5 -> 0.8024…, 0.75 -> 0.9605…
+        // (cubic-bezier(0.25, 0.1, 0.25, 1) sampled like Chromium's `CubicBezier`).
+        let quarter = crate::addon_hooks::css_ease_pub(0.25);
+        let half = crate::addon_hooks::css_ease_pub(0.5);
+        let three_quarters = crate::addon_hooks::css_ease_pub(0.75);
+        assert!((quarter - 0.4085).abs() < 0.002, "ease(0.25) = {quarter}");
+        assert!((half - 0.8024).abs() < 0.002, "ease(0.5) = {half}");
+        assert!((three_quarters - 0.9605).abs() < 0.002, "ease(0.75) = {three_quarters}");
+        // Monotonic, and symmetric-ish flattening at the end (the curve ends flat).
+        assert!(quarter < half && half < three_quarters);
+        assert!(crate::addon_hooks::css_ease_pub(0.9) > three_quarters);
+    }
+
+    #[test]
+    fn hide_flyout_animates_the_margin_triggers_and_delays_from_the_reference() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        install_test_addons(
+            &ctx,
+            r#"{"hide-flyout":{"enabled":true,"toggle":"cathover","speed":"default","lockLoad":false}}"#,
+        );
+        let mut editor = Editor::default();
+        let mut rt = rw_bridge::NullRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite1".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite1".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(796.0, 628.0));
+
+        // Setup frame: `onmouseleave(null, 0)` leaves the palette closed and fully off-screen.
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.0, pos2(650.0, 350.0));
+        let flyout_full = editor.flyout_open_rect();
+        assert!(flyout_full.is_positive(), "the toolbox must report the open flyout rect");
+        let closed = editor.slid_flyout(flyout_full);
+        assert!(
+            (closed.right() - (flyout_full.left() - addon_hooks::FLYOUT_HIDDEN_MARGIN)).abs() < 0.01,
+            "closed flyout must sit one width + 10px left of the rail: closed={closed:?} open={flyout_full:?}"
+        );
+
+        // mouseenter on the category rail: the default 0.3s `margin` transition starts.
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.05, pos2(30.0, 160.0));
+        assert!(editor.flyout_visible(), "hovering the rail opens the palette");
+        let started = editor.flyout_progress();
+        assert!(started < 0.05, "the slide must start from the closed margin, got {started}");
+
+        // ~90ms into the 0.3s transition CSS `ease` has covered 0.5133 of the distance
+        // (cubic-bezier(0.25, 0.1, 0.25, 1) at x = 0.3).
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.14, pos2(30.0, 160.0));
+        let eased = editor.flyout_progress();
+        assert!(
+            (f64::from(eased) - crate::addon_hooks::css_ease_pub(0.3)).abs() < 0.02,
+            "open at t=90ms/300ms must follow CSS ease, got {eased}"
+        );
+
+        // The transition finishes at 0.3s exactly (getSpeedValue()["default"] = "0.3").
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.36, pos2(30.0, 160.0));
+        assert!((editor.flyout_progress() - 1.0).abs() < 1e-6, "palette must be fully open after 0.3s");
+
+        // mouseleave closes over the same 0.3s and starts from the open margin.
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.4, pos2(650.0, 350.0));
+        assert!(!editor.flyout_visible(), "leaving the palette closes it");
+        let closing = editor.flyout_progress();
+        assert!(closing > 0.95, "the closing slide starts at the open margin, got {closing}");
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.75, pos2(650.0, 350.0));
+        assert!(editor.flyout_progress() < 1e-6, "palette must be fully closed after 0.3s");
+    }
+
+    /// `speed: none` must not animate (`getSpeedValue()` returns `"0"`, userscript.js:19).
+    #[test]
+    fn hide_flyout_instant_speed_has_no_intermediate_frames() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        install_test_addons(
+            &ctx,
+            r#"{"hide-flyout":{"enabled":true,"toggle":"cathover","speed":"none","lockLoad":false}}"#,
+        );
+        let mut editor = Editor::default();
+        let mut rt = rw_bridge::NullRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite1".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite1".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(796.0, 628.0));
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.0, pos2(650.0, 350.0));
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.016, pos2(30.0, 160.0));
+        assert_eq!(editor.flyout_progress(), 1.0, "speed none jumps straight to the open margin");
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.032, pos2(650.0, 350.0));
+        assert_eq!(editor.flyout_progress(), 0.0, "speed none jumps straight to the closed margin");
+    }
+
+    /// A block drag out of the palette keeps it open until the mouseup that drops the block
+    /// (`closeOnMouseUp`; userscript.js:84-87, 134-139).
+    #[test]
+    fn hide_flyout_keeps_the_palette_open_while_dragging_and_closes_on_release() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        install_test_addons(
+            &ctx,
+            r#"{"hide-flyout":{"enabled":true,"toggle":"cathover","speed":"none","lockLoad":false}}"#,
+        );
+        let mut editor = Editor::default();
+        let mut rt = rw_bridge::NullRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite1".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite1".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(796.0, 628.0));
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.0, pos2(650.0, 350.0));
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.016, pos2(30.0, 160.0));
+        assert!(editor.flyout_visible());
+        let flyout = editor.slid_flyout(editor.flyout_open_rect());
+        let template = editor.flyout.layout.scripts.first().unwrap();
+        // scratch-blocks flyout layout: 12px block margin and the canvas' 2px scrollbar inset
+        // (scratch-blocks/core/flyout_vertical.js:497-500, `flyout_view`), at the flyout's own
+        // fixed 0.675 scale (`START_SCALE`).
+        let from = flyout.min
+            + vec2(0.0, 2.0)
+            + template.blocks[0].bounds.center().to_vec2() * START_SCALE;
+        let button = |at, pressed| egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        // Park over the palette first (already there), then press the flyout block. A press
+        // starts `Press::Block`; the drag begins once the pointer moves past the flyout's 10px
+        // threshold (`core/flyout_base.js:259`, `input.rs` `Press::Block` handling).
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.03),
+                predicted_dt: 1.0 / 60.0,
+                events: vec![button(from, true)],
+                ..Default::default()
+            },
+            |ui| {
+                editor.show(ui, &mut state, &mut rt, &theme);
+            },
+        )
+        .drop_without_applying_deltas();
+        assert!(editor.press.is_some(), "pressing a flyout block arms a press");
+        // Move well past the threshold and towards the workspace (out of the scroll cone).
+        let to = pos2(from.x + 220.0, from.y + 40.0);
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.045),
+                predicted_dt: 1.0 / 60.0,
+                events: vec![egui::Event::PointerMoved(to)],
+                ..Default::default()
+            },
+            |ui| {
+                editor.show(ui, &mut state, &mut rt, &theme);
+            },
+        )
+        .drop_without_applying_deltas();
+        assert!(editor.drag.is_some(), "moving past the threshold starts the drag");
+        let outside = pos2(600.0, 300.0);
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.05, outside);
+        assert!(
+            editor.flyout_visible(),
+            "the palette stays open while the block is being dragged"
+        );
+        // Release: `closeOnMouseUp` closes it with the setting's speed.
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.07),
+                predicted_dt: 1.0 / 60.0,
+                events: vec![button(outside, false)],
+                ..Default::default()
+            },
+            |ui| {
+                editor.show(ui, &mut state, &mut rt, &theme);
+            },
+        )
+        .drop_without_applying_deltas();
+        assert!(
+            !editor.flyout_visible(),
+            "releasing the drag outside the palette closes it"
+        );
+    }
+
+    /// The lock button pins the palette open in both hover modes and is hidden in
+    /// "category click" (`--hideFlyout-lockDisplay`, addon.json customCssVariables).
+    #[test]
+    fn hide_flyout_lock_button_pins_the_palette_in_the_hover_modes() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        install_test_addons(
+            &ctx,
+            r#"{"hide-flyout":{"enabled":true,"toggle":"cathover","speed":"none","lockLoad":false}}"#,
+        );
+        let mut editor = Editor::default();
+        let mut rt = rw_bridge::NullRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite1".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite1".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(796.0, 628.0));
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.0, pos2(30.0, 160.0));
+        assert!(editor.flyout_visible());
+        // Click the 32x32 lock: `translate(calc(250px - 15px - 32px), 3px)` (style.css:63-68).
+        let flyout = editor.slid_flyout(editor.flyout_open_rect());
+        let lock = Rect::from_min_size(flyout.right_top() + vec2(-47.0, 3.0), vec2(32.0, 32.0));
+        let at = lock.center();
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.016),
+                predicted_dt: 1.0 / 60.0,
+                events: vec![egui::Event::PointerMoved(at), button(true)],
+                ..Default::default()
+            },
+            |ui| {
+                editor.show(ui, &mut state, &mut rt, &theme);
+            },
+        )
+        .drop_without_applying_deltas();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                time: Some(0.032),
+                predicted_dt: 1.0 / 60.0,
+                events: vec![button(false)],
+                ..Default::default()
+            },
+            |ui| {
+                editor.show(ui, &mut state, &mut rt, &theme);
+            },
+        )
+        .drop_without_applying_deltas();
+        assert!(editor.flyout_locked(), "clicking the lock pins the palette");
+        // Locked: leaving the palette keeps it open (userscript.js:83).
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.05, pos2(650.0, 350.0));
+        assert!(editor.flyout_visible(), "a locked palette stays open after mouseleave");
+
+        // `lockLoad: true` starts locked (`autoLock()`, userscript.js:49-61).
+        install_test_addons(
+            &ctx,
+            r#"{"hide-flyout":{"enabled":true,"toggle":"hover","speed":"none","lockLoad":true}}"#,
+        );
+        let mut editor = Editor::default();
+        // Point at the workspace so the initial setup (not a rail hover) decides the state.
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.1, pos2(650.0, 350.0));
+        assert!(editor.flyout_locked(), "lockLoad starts the palette locked");
+        assert!(editor.flyout_visible(), "a locked palette starts open");
+    }
+
+    /// Category-click mode: the first click opens on a category, a second click on the same
+    /// category closes it, and the highlight is dropped when it closes
+    /// (userscript.js:181-202).
+    #[test]
+    fn hide_flyout_category_click_toggles_on_the_same_category() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        install_test_addons(
+            &ctx,
+            r#"{"hide-flyout":{"enabled":true,"toggle":"category","speed":"none","lockLoad":false}}"#,
+        );
+        let mut editor = Editor::default();
+        let mut rt = rw_bridge::NullRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite1".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite1".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(796.0, 628.0));
+        // The addon clears the selected item's highlight on setup (userscript.js:141-143).
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.0, pos2(650.0, 350.0));
+        assert!(!editor.flyout_visible(), "category-click starts closed");
+        assert!(!editor.category_highlighted(), "the initial category is deselected");
+
+        assert!(!editor.flyout_category_click("motion", true));
+        assert!(editor.flyout_visible(), "the first category click opens the palette");
+        assert!(editor.category_highlighted());
+
+        assert!(editor.flyout_category_click("motion", true), "the second click closes it");
+        assert!(!editor.flyout_visible());
+        assert!(!editor.category_highlighted(), "closing deselects the category");
+
+        // A different category reopens it.
+        assert!(!editor.flyout_category_click("looks", true));
+        assert!(editor.flyout_visible());
+        assert!(editor.category_highlighted());
+    }
+
+    /// Switching tabs back to Code closes the palette in the hover modes
+    /// (`ACTIVATE_TAB`, userscript.js:115-127).
+    #[test]
+    fn hide_flyout_closes_when_the_code_tab_is_activated() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        install_test_addons(
+            &ctx,
+            r#"{"hide-flyout":{"enabled":true,"toggle":"cathover","speed":"none","lockLoad":false}}"#,
+        );
+        let mut editor = Editor::default();
+        let mut rt = rw_bridge::NullRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite1".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite1".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(796.0, 628.0));
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.0, pos2(30.0, 160.0));
+        assert!(editor.flyout_visible());
+        state.tab = rw_core::EditorTab::Costumes;
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.016, pos2(30.0, 160.0));
+        // Leaving the Code tab does not close by itself; re-activating it does.
+        assert!(editor.flyout_visible(), "the addon only reacts to ACTIVATE_TAB on the code tab");
+        state.tab = rw_core::EditorTab::Code;
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.032, pos2(30.0, 160.0));
+        assert!(!editor.flyout_visible(), "activating the code tab closes the palette");
+        // A locked palette survives the tab switch (`onmouseleave` returns early, userscript.js:83).
+        // Park the pointer in the workspace first so the next rail hover is a real mouseenter.
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.05, pos2(650.0, 350.0));
+        editor.set_flyout_lock_for_test(true);
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.06, pos2(30.0, 160.0));
+        assert!(editor.flyout_visible(), "the locked palette opens on rail hover");
+        state.tab = rw_core::EditorTab::Sounds;
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.07, pos2(30.0, 160.0));
+        state.tab = rw_core::EditorTab::Code;
+        hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.08, pos2(30.0, 160.0));
+        assert!(editor.flyout_visible(), "a locked palette stays open across tab switches");
     }
 
     #[test]

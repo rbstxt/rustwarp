@@ -1329,6 +1329,11 @@ impl Editor {
             .iter()
             .rposition(|c| c.y * START_SCALE <= effective_scroll + 1.0)
             .unwrap_or(0);
+        // hide-flyout "category click" deselects the category when it closes the palette
+        // (`item.setSelected(false)`, scratch-gui/src/addons/addons/hide-flyout/
+        // userscript.js:145, 149, 165, 195); `Blockly.Toolbox.Category.prototype.setSelected`
+        // only swaps the `categorySelected` class (scratch-blocks/core/toolbox.js:740-742).
+        let show_selected = !self.hide_flyout_active || self.flyout_category_selected;
         let pointer = ui.ctx().pointer_hover_pos();
         let rtl = rw_i18n::is_rtl();
         let bubble = if compact.active {
@@ -1351,7 +1356,7 @@ impl Editor {
                 // scratch-blocks/core/css.js:1332 (.scratchCategoryMenuItem { cursor: pointer })
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
-            if i == selected {
+            if i == selected && show_selected {
                 inner.rect_filled(
                     row,
                     if columns { input::COLUMNS_ITEM_RADIUS } else { 0.0 },
