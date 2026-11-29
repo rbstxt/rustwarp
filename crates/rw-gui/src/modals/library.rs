@@ -40,13 +40,13 @@ const TAG_GAP_X: f32 = 12.0;
 const TAG_GAP_Y: f32 = 8.0;
 // scratch-gui css/colors.css:42 ($sound-primary: hsla(300, 53%, 60%, 1) = #CF63CF)
 const SOUND_PRIMARY: Color32 = Color32::from_rgb(0xCF, 0x63, 0xCF);
-// scratch-gui components/library-item/library-item.css:12 (border-width: 2px)
+// scratch-gui components/library-item/library-item.css:18-20 (border-width: 2px)
 const ITEM_BORDER_WIDTH: f32 = 2.0;
-// scratch-gui components/play-button/play-button.css:11-13 (width/height: 2.5rem = 40px)
+// scratch-gui components/play-button/play-button.css:11-12 (width/height: 2.5rem = 40px)
 const PLAY_BUTTON_SIZE: f32 = 40.0;
-// scratch-gui components/play-button/play-button.css:24,33,37 (top / right: .5rem = 8px)
+// scratch-gui components/play-button/play-button.css:24,36-37 (top / right: .5rem = 8px)
 const PLAY_BUTTON_INSET: f32 = 8.0;
-// scratch-gui components/play-button/play-button.css:33-35 (`.play-icon { width: 50% }` = 20px)
+// scratch-gui components/play-button/play-button.css:32-34 (`.play-icon { width: 50% }` = 20px)
 // with the icon's own 49×52 viewBox (components/play-button/icon--play.svg:2), so the
 // flex-centred image box is 20 × 21.224px.
 const PLAY_ICON_WIDTH: f32 = PLAY_BUTTON_SIZE * 0.5;
@@ -1157,7 +1157,7 @@ fn ordinary_item(
     let name = text::cached_gui_layout(
         ui.ctx(), &item.name, TextStyle::gui(16.0), Overflow::Ellipsis(name_rect.width()),
     );
-    // `.library-item-name` is HTML text inside a `$ui-white` card (library-item.css:5,81-91), so
+    // `.library-item-name` is HTML text inside a `$ui-white` card (library-item.css:17,91-104), so
     // Chromium paints it with LCD (subpixel) coverage. The reference capture shows the coloured
     // glyph fringes (`max chroma 110`); the grayscale painter only reaches 30.
     paint_text_on_card(
@@ -1286,14 +1286,14 @@ fn ordinary_item(
 
 /// Paint a label that sits on an opaque `$ui-white` library card through Blink's LCD rasterizer.
 ///
-/// `.library-item` fills `$ui-white` (scratch-gui components/library-item/library-item.css:5,13) and
-/// `.library-item-name` (library-item.css:81-91) is HTML text on top of it, so Chromium paints it
+/// `.library-item` fills `$ui-white` (scratch-gui components/library-item/library-item.css:17) and
+/// `.library-item-name` (library-item.css:91-104) is HTML text on top of it, so Chromium paints it
 /// with subpixel coverage: the reference capture of `library-sound` reaches `max chroma 110` on the
 /// tile name, while the grayscale painter (`text::TextLayout::paint`) only reaches 30.
 ///
-/// The library modal is `.modal-content.full-screen` (modal.css:30-46), i.e. outside the blocks
-/// workspace, so the workspace zoom never drops Chromium to grayscale here — unlike the target-pane
-/// labels, this deliberately skips [`text::lcd_text_enabled`].
+/// The library modal is `.modal-content.full-screen` (`components/modal/modal.css:30-46`), i.e.
+/// outside the blocks workspace, so the workspace zoom never drops Chromium to grayscale here —
+/// unlike the target-pane labels, this deliberately skips [`text::lcd_text_enabled`].
 fn paint_text_on_card(
     ui: &Ui,
     position: egui::Pos2,
@@ -1320,8 +1320,8 @@ fn paint_text_on_card(
 
 /// The `PlayButton` circle inside a sound-library card.
 ///
-/// `components/library-item/library-item.jsx:230-236` renders `<PlayButton>` as the last child of the
-/// card, and `components/play-button/play-button.css:23-27,36-38` positions it absolutely at
+/// `components/library-item/library-item.jsx:238-245` renders `<PlayButton>` as the card's last
+/// child, and `components/play-button/play-button.css:22-26,32-38` positions it absolutely at
 /// `top: .5rem` / `right: .5rem` (LTR). `.library-item` is `box-sizing: border-box` (inherited from
 /// `.modal-content *`, `components/modal/modal.css:17`) with a 2px border
 /// (`library-item.css:11-12`), so those offsets are measured from the *padding* box: for a card
