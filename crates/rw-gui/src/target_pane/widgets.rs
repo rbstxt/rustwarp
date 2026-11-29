@@ -8,8 +8,8 @@ use std::borrow::Cow;
 use egui::emath::GuiRounding;
 use egui::load::Bytes;
 use egui::{
-    Align2, Color32, CornerRadius, ImageSource, Key, Margin, Painter, Pos2, Rect, Sense, Stroke,
-    StrokeKind, Ui, Vec2,
+    Align2, Color32, CornerRadius, ImageSource, Key, Margin, Painter, Pos2, Rect, Sense, Shape,
+    Stroke, StrokeKind, Ui, Vec2,
 };
 use rw_bridge::Runtime;
 use rw_core::Command;
@@ -733,6 +733,80 @@ pub fn show_context_menu_ext(
     show_context_menu_inner(ui, id, theme, Some(rt))
 }
 
+/// Error function used by the Gaussian CSS shadow falloff.
+///
+/// Abramowitz & Stegun 7.1.26: `erf(x) ≈ 1 - 1 / (1 + a1|x| + ... + a6|x|^6)^16`, with
+/// |error| < 1.5e-7, far below one 8-bit alpha step. `core` has no `erf`, and this only feeds five
+/// shadow bands.
+fn erf(x: f32) -> f32 {
+    const A: [f32; 6] = [
+        0.070_523_076,  // Abramowitz & Stegun 7.1.26 a1 = 0.0705230784
+        0.042_282_01,   // a2 = 0.0422820123
+        0.009_270_527,  // a3 = 0.0092705272
+        0.000_152_014_3, // a4 = 0.0001520143
+        0.000_276_567_2, // a5 = 0.0002765672
+        0.000_043_063_8, // a6 = 0.0000430638
+    ];
+    let ax = x.abs();
+    let poly = 1.0
+        + ax * (A[0] + ax * (A[1] + ax * (A[2] + ax * (A[3] + ax * (A[4] + ax * A[5])))));
+    let value = 1.0 - 1.0 / poly.powi(16);
+    if x < 0.0 { -value } else { value }
+}
+
+/// The layer Chromium composites beneath `.context-menu` (context-menu.css:5-14): the CSS
+/// `box-shadow` and the `$ui-white` background, both of which the frame's own shape paints wrong.
+///
+/// CSS Gaussian blurring uses a standard deviation of half the blur radius (CSS Backgrounds 3 §7.1:
+/// the blur radius is "twice the standard deviation"), so the composite alpha at a distance `t`
+/// beyond the spread-inflated border box is `A * Phi(-t / sigma)`. `epaint::Shadow` cannot express
+/// that: it paints the blur beneath the whole widget rect, darkening the interior and the border.
+///
+/// The background must also be painted here, over the *whole* border box: `background-clip`
+/// defaults to `border-box`, so CSS puts the translucent `$ui-black-transparent` border on top of
+/// the menu's own white. egui insets a rect's fill behind an `Inside` stroke instead
+/// (epaint `tessellator.rs`: `stroke_and_fill_path` shifts the path in by half the stroke width
+/// before both filling and stroking), leaving the 1px ring over whatever is behind the menu — the
+/// asset tiles, which made the border `rgb(197,197,197)`/`rgb(185,185,185)` instead of 217.
+///
+/// The shadow bands come first so the opaque background covers any inward antialiasing they shed.
+fn context_menu_underlay(border_box: Rect, corner: f32, theme: &Theme) -> Shape {
+    // scratch-gui components/context-menu/context-menu.css:14 (box-shadow: 0px 0px 5px 1px $shadow)
+    const BLUR: f32 = 5.0;
+    const SPREAD: f32 = 1.0;
+    let sigma = BLUR / 2.0;
+    let alpha = f32::from(theme.shadow.a()) / 255.0;
+    // At 15% alpha the falloff rounds to nothing five px past the spread edge.
+    let bands = 5;
+    let mut shapes = Vec::with_capacity(bands + 1);
+    for k in (1..=bands).rev() {
+        // Pixel `k` beyond the border box spans `[edge + k - 1, edge + k]`, so its centre sits
+        // `k - 0.5` px out and `k - 0.5 - SPREAD` px beyond the spread-inflated shadow edge.
+        let d = k as f32 - 0.5 - SPREAD;
+        // `Phi(-d / sigma) = 0.5 * (1 + erf(-d / (sigma * sqrt 2)))`.
+        let a = (alpha * 0.5 * (1.0 - erf(d / (sigma * std::f32::consts::SQRT_2))) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        if a == 0 {
+            continue;
+        }
+        // An `Inside` 1px stroke on `expand(k)` occupies exactly pixel band `k`.
+        shapes.push(Shape::rect_stroke(
+            border_box.expand(k as f32),
+            CornerRadius::same((corner + k as f32).round() as u8),
+            Stroke::new(1.0, Color32::from_black_alpha(a)),
+            StrokeKind::Inside,
+        ));
+    }
+    // `background-color: $ui-white` (context-menu.css:12) over the whole border box.
+    shapes.push(Shape::rect_filled(
+        border_box,
+        CornerRadius::same(corner.round() as u8),
+        theme.ui_white,
+    ));
+    Shape::Vec(shapes)
+}
+
 fn show_context_menu_inner(
     ui: &Ui,
     id: egui::Id,
@@ -775,20 +849,21 @@ fn show_context_menu_inner(
     } else {
         menu.pos.y.max(screen.top())
     };
+    // `.context-menu` (context-menu.css:5-14) is `min-width: 130px; padding: 5px 0;
+    // border: 1px solid $ui-black-transparent; border-radius: 4px; box-shadow: 0 0 5px 1px $shadow`.
+    // The `Frame` below draws its 1px `Inside` stroke around the content box, so its widget rect is
+    // the reference's border box (`[76,143,130,109]`, with the first item at `[77,149,128,32]`).
     let area = egui::Area::new(id.with("area"))
         .order(egui::Order::Foreground)
         .fixed_pos(Pos2::new(clamped_x.round(), clamped_y.round()))
         .show(&ctx, |ui| {
             ui.set_min_width(width);
-            egui::Frame::NONE
+            // Reserve the slot *before* the frame so the shadow and the background land beneath
+            // the frame's border and beneath the items.
+            let underlay = ui.painter().add(Shape::Noop);
+            let menu = egui::Frame::NONE
                 .fill(theme.ui_white)
                 .stroke(Stroke::new(1.0, black_transparent(theme)))
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 0],
-                    blur: 5,
-                    spread: 1,
-                    color: theme.shadow,
-                })
                 .corner_radius(4.0)
                 .inner_margin(Margin {
                     left: 0,
@@ -837,6 +912,11 @@ fn show_context_menu_inner(
                         }
                     }
                 });
+            // `response.rect` is the frame's widget rect, i.e. the outside of the 1px stroke.
+            ui.painter().set(
+                underlay,
+                context_menu_underlay(menu.response.rect, 4.0, theme),
+            );
         });
     let menu_rect = area.response.rect;
     let pass = ctx.cumulative_pass_nr();
@@ -1351,6 +1431,70 @@ mod tests {
             icon_pixel_rect(hidpi, 2.0),
             Rect::from_min_max(Pos2::new(10.0, 20.0), Pos2::new(26.0, 36.0))
         );
+    }
+
+    #[test]
+    fn context_menu_underlay_matches_css_box_shadow() {
+        // `box-shadow: 0px 0px 5px 1px $shadow` (context-menu.css:14) over
+        // `background-color: $ui-white` (context-menu.css:12), with
+        // `$shadow = hsla(0, 0%, 0%, 0.15)` (lib/themes/gui/light.js:68). Outside the
+        // spread-inflated border box the composite alpha is `0.15 * Phi(-(d - 1) / 2.5)`, which the
+        // reference paints over white as 233, 239, 245, 249, 252 in the bands 1..=5 px out
+        // (`tools/pixeldiff/reference/context-sound/reference.png`, y=170, x=206..210).
+        let theme = Theme::default();
+        // The reference's border box for `context-sound` is `[76,143,130,109]`
+        // (tools/pixeldiff/reference/context-sound/layout.json, `.context-menu`).
+        let border_box = Rect::from_min_size(Pos2::new(76.0, 143.0), Vec2::new(130.0, 109.0));
+        let shapes = match context_menu_underlay(border_box, 4.0, &theme) {
+            Shape::Vec(shapes) => shapes,
+            _ => panic!("the underlay must be a shape list"),
+        };
+        assert_eq!(shapes.len(), 6, "five falloff bands and the background");
+
+        // The background is opaque white over the *whole* border box, so the translucent 1px
+        // border composites over it and lands on 217 like the reference. CSS gets there from the
+        // default `background-clip: border-box`; egui alone would leave the border ring unfilled.
+        let Shape::Rect(background) = shapes.last().expect("the background") else {
+            panic!("the last shape must be the background");
+        };
+        assert_eq!(background.rect, border_box);
+        assert_eq!(background.fill, theme.ui_white);
+        assert_eq!(background.fill.a(), 255);
+        assert!(background.stroke.is_empty());
+
+        // The translucent border over that white is what the reference shows as 217.
+        // Bands are emitted outermost first, each covering only the ring *outside* the border box.
+        let sigma = 5.0 / 2.0;
+        let alpha = 0.15_f32;
+        let over_white = [233.0_f32, 239.0, 245.0, 249.0, 252.0];
+        for (index, shape) in shapes[..5].iter().enumerate() {
+            let k = 5 - index;
+            let Shape::Rect(band) = shape else {
+                panic!("band {k} must be a rect");
+            };
+            assert_eq!(
+                band.rect,
+                border_box.expand(k as f32),
+                "band {k} must start at the border box edge and cover exactly one px"
+            );
+            assert_eq!(band.stroke.width, 1.0);
+            assert_eq!(band.stroke_kind, StrokeKind::Inside);
+            let d = k as f32 - 0.5 - 1.0;
+            let a = (alpha * 0.5 * (1.0 - erf(d / (sigma * std::f32::consts::SQRT_2))) * 255.0)
+                .round();
+            assert_eq!(band.stroke.color, Color32::from_black_alpha(a as u8));
+            let want = over_white[k - 1];
+            assert!(
+                (255.0 - a - want).abs() <= 1.0,
+                "band {k}px out: alpha {a} -> {}, reference {want}",
+                255.0 - a
+            );
+        }
+
+        // `erf` must be an odd function and saturate at the tails.
+        assert_eq!(erf(0.0), 0.0);
+        assert!((erf(0.5) + erf(-0.5)).abs() < 1e-6);
+        assert!((erf(6.0) - 1.0).abs() < 1e-6);
     }
 
     #[test]

@@ -277,6 +277,9 @@ jobs:
           - id: paint-text
             needs_ref: true
             cmd: node tools/verify/extras/verify_paint_text.mjs --out=tools/verify/out/extras/paint-text.json --shots-dir=tools/verify/out/extras/paint-text-shots
+          - id: crash
+            needs_ref: true
+            cmd: node tools/verify/extras/verify_crash_screens.mjs --out=tools/verify/out/extras/crash.json
           - id: glow
             needs_ref: true
             cmd: node tools/verify/extras/verify_glow_parity.mjs --out=tools/verify/out/extras/glow.json
@@ -286,6 +289,9 @@ jobs:
           - id: drag
             needs_ref: true
             cmd: node tools/verify/extras/verify_drag_parity.mjs --out tools/verify/out/extras/drag.json
+          - id: hf
+            needs_ref: true
+            cmd: node tools/verify/extras/verify_hide_flyout.mjs --build=web/dist --ref-build=tools/pixeldiff/out/scratch-gui/build --out=tools/verify/out/extras/hf.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

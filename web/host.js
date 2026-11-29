@@ -13,6 +13,12 @@ import {connectEvents} from './events.js';
 import {extractProjectJson, tryFastLoadSb3} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
 import {
+    guardProjectInput,
+    guardProjectJson,
+    ProjectRejected,
+    yieldToBrowser,
+} from './project-guard.js';
+import {
     createStorage,
     defaultProject,
     extractProjectIdFromLocation,
@@ -241,6 +247,15 @@ export function createHost(editorCanvas) {
         console.error('[RustWarp]', operation, error);
     }
 
+    /**
+     * Surface a rejected block graph through TurboWarp's invalid-project dialog
+     * (`tw.invalidProject.error` → `rw-gui/src/modals/dialogs.rs`), the same surface a failed
+     * `vm.loadProject` uses, instead of a generic toast.
+     */
+    function reportProjectRejected(message) {
+        emit('projectLoadError', {kind: 'invalid', message: String(message)});
+    }
+
     function enqueue(operation, name) {
         operations = operations.then(operation).catch(error => reportError(error, name));
         return operations;
@@ -368,14 +383,46 @@ export function createHost(editorCanvas) {
     vm.initialized = true;
     renderer.draw();
 
+    const urlParams = new URLSearchParams(location.search);
+    const isPixelTest = urlParams.get('pixeltest') === '1';
+    // The route comes from `web/routing.js` (port of scratch-gui's `WildcardRouter`),
+    // so the pathname/query/hash rules live in one place for the preloader, the host
+    // and the tests. `/addons` is a separate document upstream (`playground/addons`),
+    // and `main.js` never boots the VM there.
+    const route = isPixelTest
+        ? {embedded: false, fullscreen: false, playerOnly: false, projectId: null, addons: false}
+        : resolveRoute({
+            pathname: location.pathname,
+            search: location.search,
+            hash: location.hash,
+            protocol: location.protocol,
+        });
+    const truthyParam = name => urlParams.has(name) && !['0', 'false', 'no', 'off'].includes((urlParams.get(name) || '').toLowerCase());
+    const isEmbedded = route.embedded;
+    const isFullscreenRoute = route.fullscreen;
+    const isPlayerOnly = route.playerOnly;
+    const isFullscreenInit = isFullscreenRoute;
+    const urlProjectTitle = !isPixelTest && urlParams.get('project_title') ? urlParams.get('project_title') : null;
+    const forcedWarpTimer = !isPixelTest && (urlParams.has('stuck') || urlParams.has('warp_timer'));
+    let awaitingFullscreenExit = isFullscreenInit;
+    let playerOnly = isPlayerOnly;
+    let inEditor = !isPlayerOnly;
+    let isFullscreenState = isFullscreenInit;
+
     const stage = connectStage(vm, editorCanvas, emit, reportError);
+    // The editor is the only mode that materializes a block workspace; the player / fullscreen /
+    // embed modes skip it, exactly like TurboWarp's player (web/project-guard.js).
+    const workspaceMode = {
+        inEditor: () => inEditor,
+        onWorkspaceRejected: message => reportProjectRejected(message),
+    };
     const {
         updateToolbox,
         invalidateWorkspaceCache,
         respondUnknownPlatform,
         invalidateBlocksJson,
         evaluateExtensionMenu,
-    } = connectEvents(vm, stage, emit, reportError, emitBinary);
+    } = connectEvents(vm, stage, emit, reportError, emitBinary, workspaceMode);
     vm.on('PROJECT_RUN_START', () => {
         renderer._rwPrioritizeRunSkins?.(vm, 0);
     });
@@ -423,31 +470,6 @@ export function createHost(editorCanvas) {
         }
     });
 
-    const urlParams = new URLSearchParams(location.search);
-    const isPixelTest = urlParams.get('pixeltest') === '1';
-    // The route comes from `web/routing.js` (port of scratch-gui's `WildcardRouter`),
-    // so the pathname/query/hash rules live in one place for the preloader, the host
-    // and the tests. `/addons` is a separate document upstream (`playground/addons`),
-    // and `main.js` never boots the VM there.
-    const route = isPixelTest
-        ? {embedded: false, fullscreen: false, playerOnly: false, projectId: null, addons: false}
-        : resolveRoute({
-            pathname: location.pathname,
-            search: location.search,
-            hash: location.hash,
-            protocol: location.protocol,
-        });
-    const truthyParam = name => urlParams.has(name) && !['0', 'false', 'no', 'off'].includes((urlParams.get(name) || '').toLowerCase());
-    const isEmbedded = route.embedded;
-    const isFullscreenRoute = route.fullscreen;
-    const isPlayerOnly = route.playerOnly;
-    const isFullscreenInit = isFullscreenRoute;
-    const urlProjectTitle = !isPixelTest && urlParams.get('project_title') ? urlParams.get('project_title') : null;
-    const forcedWarpTimer = !isPixelTest && (urlParams.has('stuck') || urlParams.has('warp_timer'));
-    let awaitingFullscreenExit = isFullscreenInit;
-    let playerOnly = isPlayerOnly;
-    let inEditor = !isPlayerOnly;
-    let isFullscreenState = isFullscreenInit;
 
     /**
      * `WildcardRouter.generateURL` + the `history.pushState` in
@@ -663,9 +685,61 @@ export function createHost(editorCanvas) {
         loadEndRetryHandle = scheduleNext(tick);
     };
 
+    /**
+     * Build and send the workspace once, when entering the editor.
+     *
+     * In the player / fullscreen / embed the workspace is never materialized
+     * (web/project-guard.js documents #700594743); "See inside" and a direct editor URL are the
+     * only paths that do it. `invalidateWorkspaceCache` drops any frame cached for another mode.
+     */
+    function emitWorkspaceForEditor() {
+        invalidateWorkspaceCache();
+        try {
+            vm.emitWorkspaceUpdate();
+        } catch (error) {
+            if (error instanceof ProjectRejected) {
+                reportProjectRejected(error.message);
+                return;
+            }
+            reportError(error, 'workspaceUpdate');
+        }
+    }
+
     async function loadProject(data, nextTitle = 'Project', nextId = null, opts = {}) {
         const creating = data === defaultProject;
-        const preJson = creating ? null : await extractProjectJson(data);
+        // Pre-work ceilings (web/project-guard.js): cheap header-only checks that must run before
+        // `extractProjectJson`, `tryFastLoadSb3` or `vm.loadProject` touch the bytes. A rejected
+        // archive never reaches JSZip, whose inflation of a bomb is exactly the stall to avoid.
+        try {
+            if (!creating) guardProjectInput(data);
+        } catch (error) {
+            if (!(error instanceof ProjectRejected)) throw error;
+            reportProjectRejected(error.message);
+            return;
+        }
+        const preJson = creating ? null : await extractProjectJson(data).catch(error => {
+            if (error instanceof ProjectRejected) {
+                reportProjectRejected(error.message);
+                return undefined;
+            }
+            throw error;
+        });
+        // `undefined` means the streaming inflate guard refused the archive; the dialog is open.
+        if (preJson === undefined) return;
+        // Editor mode only: the block-graph walk rejects a shared-suffix DAG such as #700594743
+        // before the workspace is built. The player never builds a workspace, so it keeps loading
+        // every project TurboWarp's player loads.
+        if (preJson && !creating) {
+            try {
+                guardProjectJson(preJson, undefined, {validateBlocks: inEditor});
+            } catch (error) {
+                if (!(error instanceof ProjectRejected)) throw error;
+                reportProjectRejected(error.message);
+                return;
+            }
+            // Let the loading overlay paint before the (potentially multi-second) asset work.
+            await yieldToBrowser();
+        }
         if (preJson) {
             const allowed = await security.precheckProjectJson(preJson);
             if (!allowed) {
@@ -761,7 +835,19 @@ export function createHost(editorCanvas) {
                 projectChanged = false;
                 emitProjectMetadata(true);
             }
-            emit('projectLoadError', {message: String(error?.message || error)});
+            // `containers/gui.jsx:79-91` only renders the friendly page for the two known load
+            // errors and rethrows everything else into `containers/error-boundary.jsx`, which shows
+            // the crash screen. A rejected *file upload* has its own dialog instead
+            // (`lib/sb-file-uploader-hoc.jsx:335-344` → `tw-invalid-project-modal`), so the two
+            // paths must not merge; callers that load a document pass `origin: 'document'`.
+            if (opts.origin === 'document') {
+                emit('error', {
+                    message: String(error?.message || error),
+                    operation: 'Load project document',
+                });
+            } else {
+                emit('projectLoadError', {message: String(error?.message || error)});
+            }
         } finally {
             if (emittedLoadStart) {
                 projectLoading = false;
@@ -938,6 +1024,7 @@ export function createHost(editorCanvas) {
             window.rustwarpHost?.addons?.setEditorMode?.(ed);
             if (ed) {
                 editor.markEnteredEditor();
+                if (changedMode) emitWorkspaceForEditor();
             }
             if (changedMode) {
                 // Rust owns the mode; `routeChanged` keeps its `player_only` /
@@ -954,6 +1041,11 @@ export function createHost(editorCanvas) {
             playerOnly = nextPlayer;
             inEditor = !nextPlayer;
             isFullscreenState = nextFs;
+            if (changed && inEditor) {
+                // Entering the editor from the player: build the workspace now, once. A rejected
+                // graph fails here (`reportProjectRejected`) instead of on an endless VM tick.
+                emitWorkspaceForEditor();
+            }
             if (changed) {
                 syncHistoryUrl();
                 emitRouteChanged();
@@ -1013,6 +1105,7 @@ export function createHost(editorCanvas) {
                 vm.setCompilerOptions({warpTimer: true});
                 window.rustwarpHost?.addons?.setEditorMode?.(true);
                 editor.markEnteredEditor();
+                emitWorkspaceForEditor();
             }
         },
         highlightTarget: id => stage.highlightTarget(id),
@@ -1287,7 +1380,7 @@ export function createHost(editorCanvas) {
         loadProjectUrl: async ({url}) => {
             clearFileHandle();
             try {
-                return await loadProject(await loadProjectUrl(url));
+                return await loadProject(await loadProjectUrl(url), 'Project', null, {origin: 'document'});
             } catch (error) {
                 if (handleStructuredProjectError(error)) return;
                 throw error;
@@ -1311,7 +1404,7 @@ export function createHost(editorCanvas) {
             };
             try {
                 const data = await loadProjectId(id, onMeta);
-                await loadProject(data, 'Project', normalizedId, {meta: fetchedMeta});
+                await loadProject(data, 'Project', normalizedId, {meta: fetchedMeta, origin: 'document'});
                 loadFinished = true;
                 syncHistoryUrl();
             } catch (error) {
@@ -1555,7 +1648,7 @@ export function createHost(editorCanvas) {
                     }
                 };
                 const data = await loadProjectId(rawInput, onMeta);
-                await loadProject(data, 'Project', nextId, {meta: fetchedMeta});
+                await loadProject(data, 'Project', nextId, {meta: fetchedMeta, origin: 'document'});
                 loadFinished = true;
                 if (updateHistory) syncHistoryUrl();
             };
@@ -1577,7 +1670,7 @@ export function createHost(editorCanvas) {
                 };
                 try {
                     const data = await initialProject(onMeta);
-                    await loadProject(data, 'Project', initialId, {meta: fetchedMeta});
+                    await loadProject(data, 'Project', initialId, {meta: fetchedMeta, origin: 'document'});
                     loadFinished = true;
                     if (isEmbedded && truthyParam('autoplay')) {
                         vm.greenFlag();
@@ -1594,13 +1687,19 @@ export function createHost(editorCanvas) {
             const applyBrowserRoute = () => {
                 if (isEmbedded || isPixelTest) return;
                 const route = parseRouteFromLocation();
+                const wasEditor = inEditor;
                 playerOnly = route.playerOnly;
                 inEditor = !route.playerOnly;
                 isFullscreenState = route.fullscreen;
                 vm.setInEditor(inEditor);
                 vm.setCompilerOptions({warpTimer: inEditor || forcedWarpTimer});
                 window.rustwarpHost?.addons?.setEditorMode?.(inEditor);
-                if (inEditor) editor.markEnteredEditor();
+                if (inEditor) {
+                    editor.markEnteredEditor();
+                    // Back/forward from the player into the editor: materialize the workspace once,
+                    // the same way "See inside" does.
+                    if (!wasEditor) emitWorkspaceForEditor();
+                }
                 emitRouteChanged();
                 if (route.projectId && route.projectId !== projectId) {
                     const hashQuery = location.hash.includes('?') ? location.hash.slice(location.hash.indexOf('?')) : '';

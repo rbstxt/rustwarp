@@ -4,8 +4,157 @@ use rw_addons::{
     blocks::{BlockAddons, BlockChoice, ChoicePart, FindItem, FindKind, Location, Procedure},
 };
 
+/// `hide-flyout/style.css:40` — the closed flyout's `margin-left` is
+/// `calc(0px - var(--sa-flyout-width) - 10px)`; line 45 is the RTL `+ 10px` mirror.
+pub(crate) const FLYOUT_HIDDEN_MARGIN: f32 = 10.0;
+
+/// `hide-flyout` setting `toggle` — "Toggle on..."
+/// scratch-gui/src/addons/addons/hide-flyout/addon.json:settings[0].potentialValues.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum FlyoutToggle {
+    /// `"hover"` — "Palette area hover".
+    Hover,
+    /// `"cathover"` — "Category hover" (the addon's default, addon.json:settings[0].default).
+    CatHover,
+    /// `"category"` — "Category click".
+    Category,
+}
+
+impl FlyoutToggle {
+    pub(crate) fn from_setting(value: &str) -> Self {
+        match value {
+            "hover" => Self::Hover,
+            "category" => Self::Category,
+            _ => Self::CatHover,
+        }
+    }
+
+    /// `mouseenter`/`mouseleave` only do anything in these modes
+    /// (scratch-gui/src/addons/addons/hide-flyout/userscript.js:284, 288).
+    pub(crate) fn hover_mode(self) -> bool {
+        matches!(self, Self::Hover | Self::CatHover)
+    }
+
+    /// `.sa-lock-object` is `display: flex` for `hover` and `cathover`, `none` for `category`
+    /// (addon.json:customCssVariables `lockDisplay`).
+    pub(crate) fn shows_lock(self) -> bool {
+        self.hover_mode()
+    }
+}
+
+/// Everything the addon's `settings` "change" handler reacts to (userscript.js:155-179).
+pub(crate) type FlyoutSettings = (FlyoutToggle, bool, u64);
+
+/// One CSS `transition: margin` on `.blocklyFlyout` / `.blocklyFlyoutScrollbar`
+/// (scratch-gui/src/addons/addons/hide-flyout/style.css:33-36; `transition-duration` is set
+/// inline by userscript.js:31-35).
+pub(crate) struct FlyoutSlide {
+    from: f32,
+    to: f32,
+    start: f64,
+    duration: f64,
+}
+
+impl FlyoutSlide {
+    fn end(&self) -> f64 {
+        self.start + self.duration
+    }
+
+    fn value(&self, now: f64) -> f32 {
+        if self.duration <= 0.0 {
+            return self.to;
+        }
+        let x = ((now - self.start) / self.duration).clamp(0.0, 1.0);
+        self.from + (self.to - self.from) * css_ease(x) as f32
+    }
+}
+
+/// `getSpeedValue()` — scratch-gui/src/addons/addons/hide-flyout/userscript.js:17-25.
+fn flyout_speed(settings: &SettingsStore) -> f64 {
+    match settings.string_setting("hide-flyout", "speed") {
+        "none" => 0.0,
+        "short" => 0.2,
+        "long" => 0.5,
+        _ => 0.3,
+    }
+}
+
+/// Test-visible wrapper around [`css_ease`].
+#[cfg(test)]
+pub(crate) fn css_ease_pub(x: f64) -> f64 {
+    css_ease(x)
+}
+
+/// The userstyle only sets `transition-property: margin` (style.css:33-36), so the timing
+/// function stays at its initial value: CSS `ease` = `cubic-bezier(0.25, 0.1, 0.25, 1)`
+/// (CSS Transitions Level 1 §2.3 / CSS Easing Level 1 §3.1).
+fn css_ease(x: f64) -> f64 {
+    cubic_bezier(0.25, 0.1, 0.25, 1.0, x)
+}
+
+/// Evaluate a CSS `cubic-bezier(x1, y1, x2, y2)` timing function at progress `x` by solving for
+/// the curve parameter with Newton-Raphson and bisection, the way Chromium's
+/// `gfx::CubicBezier::SolveWithEpsilon` does.
+fn cubic_bezier(x1: f64, y1: f64, x2: f64, y2: f64, x: f64) -> f64 {
+    fn sample(t: f64, p1: f64, p2: f64) -> f64 {
+        let a = 3.0 * p1 - 3.0 * p2 + 1.0;
+        let b = 3.0 * p2 - 6.0 * p1;
+        let c = 3.0 * p1;
+        ((a * t + b) * t + c) * t
+    }
+    fn slope(t: f64, p1: f64, p2: f64) -> f64 {
+        let a = 3.0 * p1 - 3.0 * p2 + 1.0;
+        let b = 3.0 * p2 - 6.0 * p1;
+        let c = 3.0 * p1;
+        (3.0 * a * t + 2.0 * b) * t + c
+    }
+    if x <= 0.0 {
+        return 0.0;
+    }
+    if x >= 1.0 {
+        return 1.0;
+    }
+    let mut t = x;
+    let mut solved = None;
+    for _ in 0..8 {
+        let error = sample(t, x1, x2) - x;
+        if error.abs() < 1e-7 {
+            solved = Some(t);
+            break;
+        }
+        let slope = slope(t, x1, x2);
+        if slope.abs() < 1e-7 {
+            break;
+        }
+        t -= error / slope;
+    }
+    let t = solved.unwrap_or_else(|| {
+        let (mut lo, mut hi) = (0.0, 1.0);
+        let mut t = x;
+        for _ in 0..48 {
+            let xt = sample(t, x1, x2);
+            if (xt - x).abs() < 1e-7 {
+                break;
+            }
+            if xt < x {
+                lo = t;
+            } else {
+                hi = t;
+            }
+            t = (lo + hi) * 0.5;
+        }
+        t
+    });
+    sample(t, y1, y2)
+}
+
 impl Editor {
-    pub(crate) fn refresh_addon_options(&mut self, ui: &egui::Ui, categories: Rect, flyout: Rect) {
+    pub(crate) fn refresh_addon_options(
+        &mut self,
+        ui: &egui::Ui,
+        categories: Rect,
+        flyout_slid: Rect,
+    ) {
         let settings = Addons::settings_for(ui.ctx());
         let changed = match (&self.addon_settings, &settings) {
             (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
@@ -18,17 +167,11 @@ impl Editor {
         }
         self.addon_settings = settings;
         self.options.clone_from(&self.base_options);
-        let Some(settings) = self.addon_settings.as_deref() else {
-            self.zoom_speed_multiplier = 1.0;
-            self.zoom_controls_alpha = 1.0;
-            self.flyout_progress = 1.0;
-            self.hide_flyout_active = false;
-            return;
-        };
+        let settings = self.addon_settings.clone();
         let rtl = rw_i18n::is_rtl();
         let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
 
-        if let Some(zoom) = settings.custom_zoom() {
+        if let Some(zoom) = settings.as_deref().and_then(SettingsStore::custom_zoom) {
             // scratch-gui/src/addons/addons/custom-zoom/userscript.js:21-24
             self.options.min_zoom = zoom.min;
             self.options.max_zoom = zoom.max;
@@ -75,74 +218,360 @@ impl Editor {
         }
         self.zoom = self.zoom.clamp(self.min_zoom(), self.max_zoom());
 
+        let Some(settings) = settings else {
+            self.zoom_speed_multiplier = 1.0;
+            self.zoom_controls_alpha = 1.0;
+            self.reset_hide_flyout();
+            self.publish_debug_flyout();
+            return;
+        };
         if !settings.enabled("hide-flyout") {
-            self.hide_flyout_active = false;
-            self.flyout_lock = None;
-            self.flyout_progress = 1.0;
-            self.flyout_close_on_release = false;
+            self.reset_hide_flyout();
+            self.publish_debug_flyout();
             return;
         }
         self.hide_flyout_active = true;
-        let mode = settings.string_setting("hide-flyout", "toggle");
-        let mut locked = *self
-            .flyout_lock
-            .get_or_insert_with(|| settings.bool_setting("hide-flyout", "lockLoad"));
-        let pointer = ui.ctx().pointer_hover_pos();
-        let over_categories = pointer.is_some_and(|point| categories.contains(point));
-        let over_flyout = pointer.is_some_and(|point| flyout.contains(point));
-        let was_visible = self.flyout_visible;
-        let in_categories = over_categories
-            && pointer.is_some_and(|point| point.y < categories.bottom() - input::EXTENSION_HEIGHT);
-        let desired_open = if self.drag.is_some() {
-            if !locked && !over_flyout {
+        self.update_hide_flyout(ui, &settings, categories, flyout_slid);
+    }
+
+    fn reset_hide_flyout(&mut self) {
+        self.hide_flyout_active = false;
+        self.flyout_lock = None;
+        self.flyout_progress = 1.0;
+        self.flyout_slide = None;
+        self.flyout_close_on_release = false;
+        self.flyout_settings = None;
+        self.flyout_category_toggle = false;
+        self.flyout_category_selected = true;
+        self.flyout_selected_category = None;
+        self.flyout_skip_scroll_animation = false;
+    }
+
+    /// Port of `hide-flyout/userscript.js`'s `onmouseenter` / `onmouseleave` / `autoLock` /
+    /// `ACTIVATE_TAB` / `mouseup` / settings-change handlers.
+    fn update_hide_flyout(
+        &mut self,
+        ui: &egui::Ui,
+        settings: &SettingsStore,
+        categories: Rect,
+        flyout_slid: Rect,
+    ) {
+        let now = ui.input(|input| input.time);
+        self.flyout_clock = now;
+        let toggle = FlyoutToggle::from_setting(settings.string_setting("hide-flyout", "toggle"));
+        let lock_load = settings.bool_setting("hide-flyout", "lockLoad");
+        let speed = flyout_speed(settings);
+
+        // The addon's `settings` "change" listener re-runs its whole mode setup for any setting
+        // change (userscript.js:155-179), so every setting it reads is part of the signature:
+        // `toggle`/`speed` here and `lockLoad` (userscript.js:50, 141, 148, 171).
+        let signature = (toggle, lock_load, speed.to_bits());
+        if self.flyout_settings != Some(signature) {
+            let first_setup = self.flyout_settings.is_none();
+            self.flyout_settings = Some(signature);
+            if first_setup {
+                // `onmouseleave(null, 0)` then `toggle = false` at the end of the setup loop
+                // (userscript.js:275-276) leaves the palette closed; `autoLock()` right after
+                // (userscript.js:49-61) sets `toggle = true` in "category click" mode and
+                // `flyoutLock = lockLoad` otherwise, removing `sa-flyoutClose` from both the flyout
+                // and its scrollbar. If neither applies the `onmouseleave` above already closed it.
+                self.flyout_category_toggle = lock_load && toggle == FlyoutToggle::Category;
+                self.flyout_lock = Some(lock_load && toggle.hover_mode());
+                // `enabledLate` setup: with "category click" and no "open by default", the addon
+                // deselects the toolbox's current item (userscript.js:141-143).
+                if toggle == FlyoutToggle::Category && !lock_load {
+                    self.flyout_category_selected = false;
+                }
+                self.set_flyout_open(now, lock_load, 0.0);
+            } else if toggle == FlyoutToggle::Category {
+                // Switching *to* "category click": keep the palette when it is locked, otherwise
+                // deselect the category and close it (userscript.js:157-168).
+                if self.flyout_lock.take().unwrap_or(false) {
+                    self.flyout_category_toggle = true;
+                    self.flyout_lock = Some(false);
+                } else {
+                    self.flyout_category_selected = false;
+                    self.set_flyout_open(now, false, 0.0);
+                    self.flyout_category_toggle = false;
+                }
+            } else {
+                // Switching away from "category click" sets `flyoutLock = lockLoad` and re-selects
+                // the category (userscript.js:169-178); this does not re-run `autoLock`, so a
+                // locked palette survives `lockLoad: false`.
+                self.flyout_category_selected = true;
+                self.flyout_lock = Some(lock_load);
+            }
+        }
+
+        // `scratch-gui/navigation/ACTIVATE_TAB` with index 0 (`Code`): close the palette with
+        // `onmouseleave(null, 0)` and reset `toggle` (userscript.js:115-127).
+        if std::mem::take(&mut self.flyout_tab_activated) && toggle.hover_mode() {
+            if !self.flyout_lock.unwrap_or(false) {
+                self.set_flyout_open(now, false, 0.0);
+            }
+            self.flyout_category_toggle = false;
+        }
+
+        // `document.body` "mouseup": `if (closeOnMouseUp) { onmouseleave(); closeOnMouseUp =
+        // false; }` — note `onmouseleave` here uses its default `getSpeedValue()` timing
+        // (userscript.js:134-139, 82).
+        if self.flyout_close_on_release && ui.input(|input| input.pointer.any_released()) {
+            self.flyout_close_on_release = false;
+            if !self.flyout_lock.unwrap_or(false) {
+                self.set_flyout_open(now, false, speed);
+            }
+        }
+
+        if toggle.hover_mode() {
+            // `mouseenter`/`mouseleave` are assigned to `.blocklyToolboxDiv`, the "add extension"
+            // button, `.blocklyFlyout` and `.blocklyFlyoutScrollbar` (userscript.js:281-290), and
+            // — in "Palette area hover" only — to the `.sa-flyout-placeHolder` div that occupies
+            // the open flyout's rectangle (userscript.js:291-296; style.css:48-62).
+            let pointer = ui.ctx().pointer_hover_pos();
+            let over_categories = pointer.is_some_and(|point| categories.contains(point));
+            // `.blocklyFlyout` is a sibling SVG that overlays the workspace
+            // (scratch-blocks/core/toolbox.js:177-179); the addon's `margin` transition moves that
+            // whole element, so the live hit area is the slid rectangle.
+            let over_flyout = pointer.is_some_and(|point| flyout_slid.contains(point));
+            // `.sa-flyout-placeHolder` (`display: var(--hideFlyout-placeholderDisplay)`, i.e.
+            // `block` for "hover" and `none` for "cathover"; addon.json customCssVariables) is the
+            // invisible stand-in for the open flyout, so only "hover" reacts to that area.
+            let over_placeholder = toggle == FlyoutToggle::Hover
+                && pointer.is_some_and(|point| self.hide_flyout_open_rect.contains(point));
+            // `MouseEvent.buttons !== 0`: a button is held, i.e. the same condition upstream
+            // reads as `e.buttons` in `onmouseleave`.
+            let held = ui.input(|input| input.pointer.any_down());
+            let inside = over_categories || over_flyout || over_placeholder;
+            let entered = inside && !self.flyout_hover_inside;
+            let left = !inside && self.flyout_hover_inside;
+            self.flyout_hover_inside = inside;
+
+            if entered {
+                // `if (!e || e.buttons === 0 || toolbox has blocklyToolboxDelete)` — open
+                // (userscript.js:63-78). scratch-blocks adds `blocklyToolboxDelete` to the toolbox
+                // for the whole drag of a deletable block (core/block_dragger.js:183-188).
+                let dragging = self.drag.is_some();
+                let toolbox_delete = dragging && over_categories && self.dragged_is_deletable();
+                if !dragging || toolbox_delete {
+                    self.set_flyout_open(now, true, speed);
+                }
+                // `closeOnMouseUp = false` — only close if the mouseup happens outside
+                // (userscript.js:79).
+                self.flyout_close_on_release = false;
+            } else if left {
+                if self.flyout_lock.unwrap_or(false) {
+                    // userscript.js:83
+                } else if held || self.drag.is_some() {
+                    // `if (e && e.buttons) { closeOnMouseUp = true; return; }` — "dragging a block
+                    // or scrollbar" closes on the next mouseup and must NOT close now
+                    // (userscript.js:84-87).
+                    //
+                    // The upstream test is the *event's* `buttons`, not the drag state: a real
+                    // `mouseleave` carries the buttons that are down when it fires. Reading
+                    // `self.drag` here is one frame too early, because `start_drag` runs later in
+                    // the same frame (`input.rs`), so a press-and-move-off-the-palette frame saw
+                    // `drag == None` and closed the palette before the drag even began.
+                    self.flyout_close_on_release = true;
+                } else {
+                    self.set_flyout_open(now, false, speed);
+                }
+            } else if (held || self.drag.is_some())
+                && !inside
+                && !self.flyout_lock.unwrap_or(false)
+            {
+                // A drag that left the palette without a leaving event still arms the deferred
+                // close, which is what userscript.js:84-87 does for the scrollbar case.
                 self.flyout_close_on_release = true;
             }
-            was_visible
-        } else {
-            let closing_from_drag = std::mem::take(&mut self.flyout_close_on_release);
-            if mode == "category" {
-                if in_categories && ui.input(|input| input.pointer.primary_pressed()) {
-                    let clicked_cat = self.category_index_at(categories, pointer.unwrap());
-                    let different_cat = clicked_cat.is_some_and(|idx| {
-                        self.flyout
-                            .categories
-                            .get(idx)
-                            .is_some_and(|cat| (cat.y * START_SCALE - self.flyout_scroll).abs() > 1.0)
-                    });
-                    locked = !locked || different_cat;
-                }
-                locked
-            } else if closing_from_drag && !locked && !over_categories && !over_flyout {
-                false
-            } else {
-                locked
-                    || over_categories
-                    || (over_flyout && (mode == "hover" || was_visible))
-            }
-        };
-        self.flyout_lock = Some(locked);
-        let speed_secs = match settings.string_setting("hide-flyout", "speed") {
-            "none" => 0.0,
-            "short" => 0.2,
-            "long" => 0.5,
-            _ => 0.35,
-        };
-        let target_progress = if desired_open { 1.0 } else { 0.0 };
-        if speed_secs <= 0.001 {
-            self.flyout_progress = target_progress;
-        } else if (self.flyout_progress - target_progress).abs() > 0.005 {
-            let step = dt / speed_secs;
-            if self.flyout_progress < target_progress {
-                self.flyout_progress = (self.flyout_progress + step).min(target_progress);
-            } else {
-                self.flyout_progress = (self.flyout_progress - step).max(target_progress);
-            }
-            ui.ctx().request_repaint();
-        } else {
-            self.flyout_progress = target_progress;
         }
-        self.flyout_visible = desired_open;
-        self.options.show_flyout &= self.flyout_progress > 0.01;
+        self.options.show_flyout = self.flyout_progress > 0.0;
+        self.advance_flyout_slide(now);
+        if self.flyout_slide.is_some() {
+            // Drive the CSS `transition: margin` frames (userscript.js:31-35, style.css:33-36).
+            ui.ctx().request_repaint();
+        }
+        self.publish_debug_flyout();
+    }
+
+    /// Add or remove `sa-flyoutClose`; the userstyle animates the resulting `margin` change
+    /// (style.css:33-45) over the duration `setTransition` writes inline (userscript.js:31-35).
+    /// Interrupting a running transition restarts from the current interpolated `margin`
+    /// (CSS Transitions Level 1 §4.2), which `flyout_progress` already holds.
+    fn set_flyout_open(&mut self, now: f64, open: bool, duration: f64) {
+        self.flyout_visible = open;
+        let to = if open { 1.0 } else { 0.0 };
+        let from = self.flyout_progress;
+        if duration <= 0.0 || (from - to).abs() < f32::EPSILON {
+            self.flyout_progress = to;
+            self.flyout_slide = None;
+            return;
+        }
+        self.flyout_slide = Some(FlyoutSlide {
+            from,
+            to,
+            start: now,
+            duration,
+        });
+    }
+
+    fn advance_flyout_slide(&mut self, now: f64) {
+        let Some(slide) = self.flyout_slide.as_ref() else {
+            return;
+        };
+        if now >= slide.end() {
+            self.flyout_progress = slide.to;
+            self.flyout_slide = None;
+            return;
+        }
+        self.flyout_progress = slide.value(now);
+    }
+
+    /// Publishes the palette state for the Verify suite
+    /// (`tools/verify/extras/verify_hide_flyout.mjs`). Only runs when the page defines a
+    /// `window.__rwBlocksDebug` object, so it never allocates in normal use.
+    fn publish_debug_flyout(&self) {
+        #[cfg(target_arch = "wasm32")]
+        self.publish_debug_flyout_wasm();
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn publish_debug_flyout_wasm(&self) {
+        use js_sys::wasm_bindgen::{JsCast as _, JsValue};
+        let global = js_sys::global();
+        let Ok(target) = js_sys::Reflect::get(&global, &JsValue::from_str("__rwBlocksDebug"))
+        else {
+            return;
+        };
+        let Some(target) = target.dyn_ref::<js_sys::Object>() else {
+            return;
+        };
+        let open = self.hide_flyout_open_rect;
+        let slid = self.slid_flyout_frame(
+            open,
+            rw_i18n::is_rtl(),
+            self.hide_flyout_active,
+            self.flyout_progress,
+        );
+        let rect = |r: Rect| {
+            let array = js_sys::Array::new();
+            for value in [r.left(), r.top(), r.width(), r.height()] {
+                array.push(&JsValue::from(f64::from(value)));
+            }
+            JsValue::from(array)
+        };
+        let set = |key: &str, value: JsValue| {
+            let _ = js_sys::Reflect::set(target, &JsValue::from_str(key), &value);
+        };
+        set("flyoutOpen", rect(open));
+        set("flyout", rect(slid));
+        set("progress", JsValue::from(f64::from(self.flyout_progress)));
+        set("open", JsValue::from(self.flyout_visible));
+        set("locked", JsValue::from(self.flyout_lock.unwrap_or(false)));
+        set("categorySelected", JsValue::from(self.flyout_category_selected));
+        if self.hide_flyout_active && self.flyout_settings.is_some_and(|(t, _, _)| t.shows_lock()) {
+            // `.sa-lock-object { transform: translate(calc(var(--sa-flyout-width) - 15px - 32px),
+            // 3px) }` with `--sa-flyout-width: 250px` (hide-flyout/style.css:3-4, 63-68).
+            let lock = if rw_i18n::is_rtl() {
+                Rect::from_min_size(slid.left_top() + vec2(15.0, 3.0), vec2(32.0, 32.0))
+            } else {
+                Rect::from_min_size(slid.right_top() + vec2(-47.0, 3.0), vec2(32.0, 32.0))
+            };
+            set("lock", rect(lock));
+        }
+    }
+
+    /// Whether the block being dragged can be trashed — the condition scratch-blocks keys
+    /// `blocklyToolboxDelete` on (`core/block_dragger.js:183-188`, `core/block.js:617-620`).
+    fn dragged_is_deletable(&self) -> bool {
+        let Some(drag) = &self.drag else {
+            return false;
+        };
+        let workspace = drag.before.as_ref().unwrap_or(&drag.workspace);
+        self.can_delete_stack(workspace, &drag.root, false)
+    }
+
+    /// `Blockly.Toolbox.prototype.setSelectedItem` wrapper — the "category click" mode's core
+    /// (scratch-gui/src/addons/addons/hide-flyout/userscript.js:181-202).
+    ///
+    /// `should_scroll` mirrors scratch-blocks' second parameter (`core/toolbox.js:443-460`);
+    /// `false` marks the initial selection, which the addon ignores (userscript.js:187-189).
+    ///
+    /// Returns `true` when the palette was open on this category and the click closed it, so the
+    /// caller can drop the category's selected highlight (userscript.js:195).
+    pub(crate) fn flyout_category_click(&mut self, category: &str, should_scroll: bool) -> bool {
+        let Some(settings) = self.addon_settings.clone() else {
+            return false;
+        };
+        if !settings.enabled("hide-flyout")
+            || self.flyout_settings.map(|(toggle, _, _)| toggle) != Some(FlyoutToggle::Category)
+        {
+            return false;
+        }
+        let previous = self.flyout_selected_category.clone();
+        self.flyout_selected_category = Some(category.to_owned());
+        if !should_scroll && !self.flyout_category_toggle {
+            self.flyout_category_selected = false;
+            return false;
+        }
+        self.flyout_category_selected = true;
+        let now = self.flyout_clock;
+        let speed = flyout_speed(&settings);
+        if previous.as_deref() == Some(category) {
+            // Clicking the open category again toggles the palette (userscript.js:190-196).
+            self.flyout_category_toggle = !self.flyout_category_toggle;
+            if self.flyout_category_toggle {
+                self.set_flyout_open(now, true, speed);
+                return false;
+            }
+            self.set_flyout_open(now, false, speed);
+            self.flyout_category_selected = false;
+            return true;
+        }
+        if !self.flyout_category_toggle {
+            // The first click opens without animating the flyout's scroll to the category
+            // (`scrollAnimation = false`, userscript.js:197-201, 212-222).
+            self.flyout_skip_scroll_animation = true;
+            self.flyout_category_toggle = true;
+            self.set_flyout_open(now, true, speed);
+        }
+        false
+    }
+
+    // --- Test accessors for the hide-flyout state machine -------------------------------
+
+    #[cfg(test)]
+    pub(crate) fn flyout_visible(&self) -> bool {
+        self.flyout_visible
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flyout_locked(&self) -> bool {
+        self.flyout_lock.unwrap_or(false)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flyout_progress(&self) -> f32 {
+        self.flyout_progress
+    }
+
+    #[cfg(test)]
+    pub(crate) fn flyout_open_rect(&self) -> Rect {
+        self.hide_flyout_open_rect
+    }
+
+    #[cfg(test)]
+    pub(crate) fn category_highlighted(&self) -> bool {
+        self.flyout_category_selected
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_flyout_lock_for_test(&mut self, locked: bool) {
+        self.flyout_lock = Some(locked);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn slid_flyout(&self, flyout: Rect) -> Rect {
+        self.slid_flyout_frame(flyout, rw_i18n::is_rtl(), self.hide_flyout_active, self.flyout_progress)
     }
 
     pub(crate) fn block_gesture(
@@ -1007,18 +1436,28 @@ impl Editor {
 }
 
 impl Editor {
+    /// `.sa-lock-object` / `.sa-lock-button` — scratch-gui/src/addons/addons/hide-flyout/
+    /// style.css:63-99.
     pub(crate) fn draw_flyout_lock(&mut self, ui: &egui::Ui, flyout: Rect, theme: &Theme) {
         let Some(settings) = self.addon_settings.as_deref() else {
             return;
         };
-        if !settings.enabled("hide-flyout")
-            || settings.string_setting("hide-flyout", "toggle") == "category"
-        {
+        if !settings.enabled("hide-flyout") {
+            return;
+        }
+        let toggle = FlyoutToggle::from_setting(settings.string_setting("hide-flyout", "toggle"));
+        // `--hideFlyout-lockDisplay` is `none` in "category click" mode (addon.json
+        // customCssVariables).
+        if !toggle.shows_lock() {
             return;
         }
         let Some(locked) = self.flyout_lock.as_mut() else {
             return;
         };
+        // `.sa-lock-object { transform: translate(calc(var(--sa-flyout-width) - 15px - 32px), 3px) }`
+        // with `--sa-flyout-width: 250px` (style.css:3-4, 63-68); RTL mirrors the inset
+        // (`translate(15px, 3px)`, style.css:70-72). The flyout is positioned at the open
+        // `margin`, so the lock follows the sliding palette.
         let rect = if rw_i18n::is_rtl() {
             Rect::from_min_size(flyout.left_top() + vec2(15.0, 3.0), vec2(32.0, 32.0))
         } else {
@@ -1032,10 +1471,15 @@ impl Editor {
             } else {
                 rw_i18n::addon_msg_or("hide-flyout/lock", "Lock Palette")
             });
+        // `.sa-lock-button { background-color: var(--editorDarkMode-accent); border: 1px solid
+        // var(--editorDarkMode-border); border-radius: 4px }` (style.css:74-82); the locked state
+        // swaps to `var(--editorDarkMode-primary)` / `var(--editorDarkMode-primary-variant)`
+        // (style.css:84-87). Both variables resolve to `$ui-modal-background`, `$ui-black-transparent`,
+        // `$looks-secondary` and `$looks-secondary-dark` (scratch-gui/src/lib/themes/global-styles.css:26-33).
         let (fill, stroke) = if *locked {
-            (theme.looks_secondary, theme.looks_secondary_dark)
+            (theme.editor_dark_mode.primary, theme.editor_dark_mode.primary_variant)
         } else {
-            (theme.ui_white, theme.ui_black_transparent)
+            (theme.editor_dark_mode.accent, theme.editor_dark_mode.border)
         };
         ui.painter().rect(
             rect,
@@ -1044,9 +1488,13 @@ impl Editor {
             egui::Stroke::new(1.0, stroke),
             egui::StrokeKind::Inside,
         );
+        // `.sa-lock-button img { width: 20px }` (style.css:92-94).
         rw_addons::blocks::flyout_lock_icon(*locked)
             .paint_at(ui, Rect::from_center_size(rect.center(), vec2(20.0, 20.0)));
         if button.clicked() {
+            // `lockButton.onclick = () => { flyoutLock = !flyoutLock; updateLockDisplay(); }`
+            // (userscript.js:267-270). Locking pins the palette open, so the pointer leaving the
+            // flyout (it is already outside the 32×32 lock button) cannot close it again.
             *locked = !*locked;
             ui.ctx().request_repaint();
         }
