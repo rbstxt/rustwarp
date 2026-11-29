@@ -69,6 +69,11 @@ const FONT_SIZE_PICKER_HEADER: f32 = 10.4; // scratch-paint components/color-pic
 const FONT_SIZE_INPUT: f32 = 12.0; // scratch-paint components/forms/input.css:17, components/paint-editor/paint-editor.css:179 (0.75rem)
 const FONT_SIZE_DROPDOWN: f32 = 12.8; // scratch-paint components/font-dropdown/font-dropdown.css:33 (.8rem)
 const FONT_SIZE_MENU_ITEM: f32 = 16.0; // scratch-paint components/font-dropdown/font-dropdown.css:42 (1rem)
+// scratch-paint components/forms/label.css:10-25, components/labeled-icon-button/labeled-icon-button.css:19-33
+// set no `color`, so toolbar titles inherit the UA default black. Chromium's computed style for every
+// label/title span in the reference capture is `rgb(0, 0, 0)`; `$text-primary` is only used by the
+// inputs/dropdowns that opt into it.
+const CHROME_LABEL: Color32 = Color32::BLACK;
 pub(crate) const FORMAT_ROW_DELTA: f32 = LABELED_HEIGHT - (SMALL_BUTTON + 1.0);
 const CARET: Icon = asset!("dropdown/dropdown-caret.svg");
 const UNDO: Icon = asset!("fixed-tools/icons/undo.svg");
@@ -554,7 +559,7 @@ fn labeled_fitted(
     let rect = Rect::from_min_size(start, vec2(width, LABELED_HEIGHT));
     let response = button(ui, rect, spec, theme).on_hover_text(&spec.label);
     let alpha = if spec.enabled { 255 } else { 128 };
-    let text_color = theme.text_primary.gamma_multiply(f32::from(alpha) / 255.0);
+    let text_color = CHROME_LABEL.gamma_multiply(f32::from(alpha) / 255.0);
     if max_width.is_some() && natural > width + 0.5 {
         // Fit multi-word non-English labels onto up to 2 compact centered lines without clipping.
         let inner_w = (width - 4.0).max(20.0);
@@ -632,7 +637,7 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
         let title = t("paint.paintEditor.costume", "Costume");
         let w = text::measure(ui.ctx(), &title, TextStyle::gui(FONT_SIZE_LABEL).bold()).x;
         let x = cur.take(w);
-        bold_label(ui, pos2(x, row.center().y), &title, theme, FONT_SIZE_LABEL);
+        chrome_bold_label(ui, pos2(x, row.center().y), &title, FONT_SIZE_LABEL);
         cur.skip(2.0 * GRID_UNIT); // scratch-paint components/forms/label.css:16,20 (calc(2 * $grid-unit))
     }
     let name_x = cur.take(COSTUME_INPUT_WIDTH);
@@ -1086,7 +1091,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 let title = t("paint.modeTools.thickness", "Thickness");
                 let w = text::measure(ui.ctx(), &title, TextStyle::gui(10.0)).x;
                 let lx = cur.take(w);
-                label(ui, pos2(lx, row.center().y), &title, theme, 10.0);
+                chrome_label(ui, pos2(lx, row.center().y), &title, 10.0);
                 cur.skip(8.0);
                 let nx = cur.take(64.0);
                 if let Some(next) = number(
@@ -1118,6 +1123,8 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 button_style,
                 theme,
                 rtl,
+                // scratch-paint components/font-dropdown/font-dropdown.css:37 (color: $text-primary)
+                theme.text_primary,
             );
             let mut dropdown_bounds = dd_rect;
             let mut hovered_font: Option<String> = None;
@@ -1476,6 +1483,12 @@ fn color_indicator(
     rtl: bool,
 ) {
     let enabled = color_enabled(editor, field);
+    let opacity = if enabled {
+        1.0
+    } else {
+        DISABLED_INPUT_GROUP_OPACITY
+    };
+    let label_color = CHROME_LABEL.gamma_multiply(opacity);
     let outline = field == ColorField::Stroke;
     let title = if outline {
         t("paint.paintEditor.stroke", "Outline")
@@ -1484,15 +1497,15 @@ fn color_indicator(
     };
     let y = field_y(row, wide);
     let label_style = if !outline || wide {
-        TextStyle::gui(FONT_SIZE_LABEL).bold()
+        TextStyle::gui(FONT_SIZE_LABEL).line_height(12.0).bold()
     } else {
-        TextStyle::gui(FONT_SIZE_LABEL)
+        TextStyle::gui(FONT_SIZE_LABEL).line_height(12.0)
     };
     let label_w = text::measure(ui.ctx(), &title, label_style).x;
     let group_start = cur.x;
     let rect = if wide {
         let lx = cur.take(label_w);
-        paint_label(ui, pos2(lx, row.center().y), &title, theme, label_style);
+        paint_label_color(ui, pos2(lx, row.center().y), &title, label_style, label_color);
         cur.skip(2.0 * GRID_UNIT); // scratch-paint components/forms/label.css:16,20
         let sx = cur.take(COLOR_BUTTON_WIDTH);
         Rect::from_min_size(pos2(sx, y), vec2(COLOR_BUTTON_WIDTH, INPUT_HEIGHT))
@@ -1504,7 +1517,13 @@ fn color_indicator(
         } else {
             rect.left()
         };
-        paint_label(ui, pos2(lx, y - 2.0 * GRID_UNIT), &title, theme, label_style);
+        paint_label_color(
+            ui,
+            pos2(lx, y - 2.0 * GRID_UNIT),
+            &title,
+            label_style,
+            label_color,
+        );
         rect
     };
     let group_center_x = (group_start + cur.x) / 2.0;
@@ -1522,11 +1541,6 @@ fn color_indicator(
         editor.stroke_mixed
     } else {
         editor.fill_mixed
-    };
-    let opacity = if enabled {
-        1.0
-    } else {
-        DISABLED_INPUT_GROUP_OPACITY
     };
     let id = ui.scope_id().with(if outline {
         "paint-stroke"
@@ -1565,13 +1579,17 @@ fn color_indicator(
     if !mixed {
         swatch_paint(ui, swatch, paint, swatch_radius, opacity);
     }
-    if outline && (mixed || paint.colors[0].is_some()) {
-        // scratch-paint components/color-button/color-button.css:65-75 (0.75rem = 12px inner + 1px*2 border = 14px, background: white, border: 1px solid rgba(0, 0, 0, 0.25))
+    if outline && !mixed {
+        // scratch-paint components/color-button/color-button.css:65-75 (0.75rem = 12px inner + 1px*2 border = 14px, background: white, border: 1px solid rgba(0, 0, 0, 0.25)); the
+        // :after box is shown whenever the outline swatch is not MIXED, including a null stroke.
         ui.painter().rect(
             Rect::from_center_size(swatch.center(), Vec2::splat(14.0)),
             0.0,
-            Color32::WHITE,
-            Stroke::new(1.0, Color32::from_black_alpha(64)),
+            Color32::WHITE.gamma_multiply(opacity),
+            Stroke::new(
+                1.0,
+                Color32::from_black_alpha((64.0 * opacity) as u8),
+            ),
             StrokeKind::Inside,
         );
     }
@@ -1604,14 +1622,19 @@ fn color_indicator(
         ],
         Stroke::new(1.0, theme.ui_black_transparent.gamma_multiply(opacity)),
     );
-    let tri_x = if rtl {
+    // scratch-paint components/color-button/color-button.css:38-54 (.color-button-arrow is a centered
+    // 1rem box with `font-size: .75rem` showing the "▾" glyph, not a drawn triangle).
+    let arrow_x = if rtl {
         rect.left() + 8.0
     } else {
         rect.right() - 8.0
     };
-    triangle(
-        ui,
-        pos2(tri_x, rect.center().y),
+    text::paint_aligned(
+        ui.painter(),
+        pos2(arrow_x, rect.center().y),
+        Align2::CENTER_CENTER,
+        "▾",
+        TextStyle::gui(12.0),
         theme.text_primary.gamma_multiply(opacity),
     );
     if enabled {
@@ -2478,9 +2501,12 @@ fn number(
     theme: &Theme,
 ) -> Option<f64> {
     let id = ui.scope_id().with(key);
+    // scratch-paint components/forms/input.css:13-22 (padding 0 12px) + Chrome's number spinner: at a 64px
+    // wide input the reference's "4" ink centers 25.77px from the left edge (render at x=347.734, ink
+    // 371..376), i.e. text-align:center over the content box minus the spinner.
     let text_rect = Rect::from_min_max(
         pos2(rect.left() + 8.0, rect.top()),
-        pos2((rect.right() - 18.0).max(rect.left() + 12.0), rect.bottom()),
+        pos2((rect.right() - 20.5).max(rect.left() + 12.0), rect.bottom()),
     );
     if !enabled {
         ui.painter().rect(
@@ -2576,14 +2602,45 @@ fn bold_label(ui: &Ui, center_left: Pos2, text: &str, theme: &Theme, size: f32) 
     paint_label(ui, center_left, text, theme, TextStyle::gui(size).bold())
 }
 
+/// Paint a fixed-tools / mode-tools title; the reference inherits the UA default black here.
+fn chrome_label(ui: &Ui, center_left: Pos2, text: &str, size: f32) -> f32 {
+    paint_label_color(
+        ui,
+        center_left,
+        text,
+        TextStyle::gui(size).line_height(12.0),
+        CHROME_LABEL,
+    )
+}
+
+fn chrome_bold_label(ui: &Ui, center_left: Pos2, text: &str, size: f32) -> f32 {
+    paint_label_color(
+        ui,
+        center_left,
+        text,
+        TextStyle::gui(size).line_height(12.0).bold(),
+        CHROME_LABEL,
+    )
+}
+
 fn paint_label(ui: &Ui, center_left: Pos2, value: &str, theme: &Theme, style: TextStyle) -> f32 {
+    paint_label_color(ui, center_left, value, style, theme.text_primary)
+}
+
+fn paint_label_color(
+    ui: &Ui,
+    center_left: Pos2,
+    value: &str,
+    style: TextStyle,
+    color: Color32,
+) -> f32 {
     text::paint_aligned(
         ui.painter(),
         center_left,
         Align2::LEFT_CENTER,
         value,
         style,
-        theme.text_primary,
+        color,
     );
     text::measure(ui.ctx(), value, style).x
 }
@@ -2591,10 +2648,14 @@ fn paint_label(ui: &Ui, center_left: Pos2, value: &str, theme: &Theme, style: Te
 fn divider_cur(ui: &Ui, row: Rect, cur: &mut RowCursor, theme: &Theme) {
     // scratch-paint components/fixed-tools/fixed-tools.css:15-16 (8px padding + 1px dashed) + components/input-group/input-group.css:10 (8px margin) = 17px
     let x = cur.take(17.0);
+    // Chromium snaps the 1px border to one device pixel: the reference line sits at
+    // `ceil(group_right) - 0.5` (e.g. x=538 for the Group/Ungroup group), not at the
+    // fractional CSS edge. The border also spans the full 46px row height.
+    let line_x = if cur.rtl { x + 8.5 } else { x.ceil() + 8.5 };
     dashed(
         ui.painter(),
-        pos2(x + 8.5, row.top() + 1.2),
-        pos2(x + 8.5, row.bottom() - 1.2),
+        pos2(line_x, row.top()),
+        pos2(line_x, row.top() + LABELED_HEIGHT),
         theme,
     );
 }
@@ -2602,11 +2663,14 @@ fn divider_cur(ui: &Ui, row: Rect, cur: &mut RowCursor, theme: &Theme) {
 fn mode_divider_cur(ui: &Ui, row: Rect, cur: &mut RowCursor, theme: &Theme) {
     // scratch-paint components/mode-tools/mode-tools.css:19-20 (12px padding + 1px dashed) + components/input-group/input-group.css:10 (8px margin) = 21px
     let x = cur.take(21.0);
-    let line_x = if cur.rtl { x + 8.5 } else { x + 12.5 };
+    let line_x = if cur.rtl { x + 8.5 } else { x.ceil() + 12.5 };
+    // .mod-labeled-icon-height is 2.85rem (46px) and starts 1px below the 48px row; Chromium
+    // snaps the fractional top (159.0 or 146.1875, plus 1px) onto the first device pixel.
+    let top = (row.top() + 1.0).round();
     dashed(
         ui.painter(),
-        pos2(line_x, row.top() + 1.2),
-        pos2(line_x, row.bottom() - 1.2),
+        pos2(line_x, top),
+        pos2(line_x, top + LABELED_HEIGHT),
         theme,
     );
 }
@@ -2659,6 +2723,8 @@ fn dropdown(ui: &Ui, rect: Rect, key: &str, title: &str, theme: &Theme, rtl: boo
         TextStyle::gui(FONT_SIZE_DROPDOWN),
         theme,
         rtl,
+        // scratch-paint components/dropdown/dropdown.css:10 (color: $looks-secondary)
+        theme.looks_secondary,
     )
 }
 
@@ -2670,6 +2736,7 @@ fn dropdown_styled(
     style: TextStyle,
     theme: &Theme,
     rtl: bool,
+    label_color: Color32,
 ) -> Response {
     let mut response = ui
         .interact(rect, ui.scope_id().with(key), Sense::click())
@@ -2695,7 +2762,7 @@ fn dropdown_styled(
             rect.right() - 9.0 - layout.size.x,
             rect.center().y - layout.size.y / 2.0,
         );
-        layout.paint(&ui.painter().with_clip_rect(label_clip), pos, theme.text_primary);
+        layout.paint(&ui.painter().with_clip_rect(label_clip), pos, label_color);
         CARET.paint(
             ui,
             Rect::from_center_size(
@@ -2711,7 +2778,7 @@ fn dropdown_styled(
             pos2(rect.right() - 20.0, rect.bottom()),
         );
         let pos = pos2(rect.left() + 9.0, rect.center().y - layout.size.y / 2.0);
-        layout.paint(&ui.painter().with_clip_rect(label_clip), pos, theme.text_primary);
+        layout.paint(&ui.painter().with_clip_rect(label_clip), pos, label_color);
         CARET.paint(
             ui,
             Rect::from_center_size(
@@ -2769,18 +2836,6 @@ fn font_menu_row(
         response.on_hover_cursor(CursorIcon::PointingHand).clicked(),
         hovered,
     )
-}
-
-fn triangle(ui: &Ui, pos: Pos2, color: Color32) {
-    ui.painter().add(egui::Shape::convex_polygon(
-        vec![
-            pos + vec2(-3.0, -0.5),
-            pos + vec2(3.0, -0.5),
-            pos + vec2(0.0, 3.0),
-        ],
-        color,
-        Stroke::NONE,
-    ));
 }
 
 fn popup<'a>(response: &Response, theme: &Theme, keep_open: bool) -> egui::Popup<'a> {

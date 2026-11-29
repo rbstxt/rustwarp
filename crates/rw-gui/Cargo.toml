@@ -28,6 +28,10 @@ js-sys.workspace = true
 web-sys = { workspace = true, features = [
     "Window",
     "Document",
+    "CanvasRenderingContext2d",
+    "ContextAttributes2d",
+    "HtmlCanvasElement",
+    "ImageData",
     "HtmlElement",
     "HtmlInputElement",
     "Element",

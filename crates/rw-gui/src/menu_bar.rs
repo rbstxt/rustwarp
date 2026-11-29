@@ -15,6 +15,7 @@
 //! Runtime commands are documented in docs/bridge.md.
 
 mod assets;
+mod browser_icon;
 mod dropdown;
 mod file_load;
 mod label_text;
@@ -1797,6 +1798,15 @@ fn draw_community(
         Stroke::new(1.0, theme.ui_black_transparent),
         StrokeKind::Outside,
     );
+    // 参照実装の `.community-button` ラベルだけは、ワークスペースのズームが 2.0 以上に
+    // なると LCD サブピクセル被覆を失ってグレースケールになる（同じ撮影の
+    // `light_en_z2.0` / `dark_ja_z2.0` で、このボタンのグリフ端は G==B になり、他の
+    // メニューバーラベルは色フリンジが残る。インク量は 407→343 に落ちる）。
+    // `rw_theme::text::lcd_text_enabled` がその閾値（ズーム < 2.0）を持つ。
+    let label_surface = rw_theme::text::lcd_text_enabled(ui.ctx())
+        .then_some(bar_surface(theme))
+        .flatten()
+        .map(|bar| label_text::Surface::new(theme.menu_bar_foreground, bar, rect));
     if rtl {
         Icon::Community.paint(
             ui,
@@ -1819,9 +1829,7 @@ fn draw_community(
             label,
             bar_font(),
             theme.menu_bar_foreground,
-            bar_surface(theme).map(|bar| {
-                label_text::Surface::new(theme.menu_bar_foreground, bar, rect)
-            }),
+            label_surface,
         );
     } else {
         Icon::Community.paint(
@@ -1845,9 +1853,7 @@ fn draw_community(
             label,
             bar_font(),
             theme.menu_bar_foreground,
-            bar_surface(theme).map(|bar| {
-                label_text::Surface::new(theme.menu_bar_foreground, bar, rect)
-            }),
+            label_surface,
         );
     }
     let response = ui.interact(
@@ -1903,67 +1909,100 @@ fn draw_feedback(ui: &mut egui::Ui, rect: Rect, label: &str, theme: &Theme) {
 }
 
 /// CSS の `border: 1px dashed` を角丸のパスに沿って描く。
+///
+/// Blink は dashed の角丸ボーダーを「角丸矩形の中央線パスを 2.2px 幅でストロークし、
+/// ボーダーのリングでクリップする」形で描く（box_border_painter.cc:1805-1835
+/// `DrawCurvedDashedDottedBoxSide`）。ダッシュ配列は styled_stroke_data.cc:26-42
+/// `SelectBestDashGap` が dash 3px / gap 2px を閉パスの長さに合わせて調整して決める。
+/// Skia のストロークは butt cap なので、egui の round cap 付きポリストロークではなく
+/// 1 本ずつ塗りつぶした四角形で描く（round cap だと 3px のダッシュが 4px に見える）。
 fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: Color32) {
     use std::f32::consts::{FRAC_PI_2, PI};
 
     let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
     const ARC_SEGMENTS: u32 = 8;
-    let mut points = Vec::with_capacity(1 + 4 * (ARC_SEGMENTS as usize + 1));
-    // SkPathBuilder::addRRect starts at the lower-left tangent and winds clockwise.
-    points.push(Pos2::new(rect.left(), rect.bottom() - radius));
-    points.push(Pos2::new(rect.left(), rect.top() + radius));
-    let corners = [
-        (Pos2::new(rect.left() + radius, rect.top() + radius), PI),
-        (
-            Pos2::new(rect.right() - radius, rect.top() + radius),
-            -FRAC_PI_2,
-        ),
-        (
-            Pos2::new(rect.right() - radius, rect.bottom() - radius),
-            0.0,
-        ),
-        (
-            Pos2::new(rect.left() + radius, rect.bottom() - radius),
-            FRAC_PI_2,
-        ),
-    ];
-    let next_tangents = [
-        Pos2::new(rect.right() - radius, rect.top()),
-        Pos2::new(rect.right(), rect.bottom() - radius),
-        Pos2::new(rect.left() + radius, rect.bottom()),
-    ];
-    for (index, (center, start)) in corners.iter().enumerate() {
+    let arc = |points: &mut Vec<Pos2>, center: Pos2, from: f32, to: f32| {
         for step in 1..=ARC_SEGMENTS {
-            let angle = start + (step as f32 / ARC_SEGMENTS as f32) * FRAC_PI_2;
+            let angle = from + (to - from) * (step as f32 / ARC_SEGMENTS as f32);
             points.push(Pos2::new(
                 center.x + radius * angle.cos(),
                 center.y + radius * angle.sin(),
             ));
         }
-        points.extend(next_tangents.get(index).copied());
-    }
-    // scratch-gui components/menu-bar/project-title-input.css:12-13.
-    // Blink box_border_painter.cc and styled_stroke_data.cc use a 3px dash and
-    // fit the gaps closest to 2px around the closed path for a 1px dashed border.
-    let path_length = points.windows(2).map(|edge| edge[0].distance(edge[1])).sum::<f32>();
+    };
+    // Blink の中央線パスは左上の接点から時計回りに始まる。この始点がダッシュの位相を
+    // 決める（リファレンスでは上辺のダッシュが x=494 の接点から 3px 間隔で並ぶ）。
+    let mut points = Vec::with_capacity(4 * (ARC_SEGMENTS as usize + 2));
+    points.push(Pos2::new(rect.left() + radius, rect.top()));
+    points.push(Pos2::new(rect.right() - radius, rect.top()));
+    arc(
+        &mut points,
+        Pos2::new(rect.right() - radius, rect.top() + radius),
+        -FRAC_PI_2,
+        0.0,
+    );
+    points.push(Pos2::new(rect.right(), rect.bottom() - radius));
+    arc(
+        &mut points,
+        Pos2::new(rect.right() - radius, rect.bottom() - radius),
+        0.0,
+        FRAC_PI_2,
+    );
+    points.push(Pos2::new(rect.left() + radius, rect.bottom()));
+    arc(
+        &mut points,
+        Pos2::new(rect.left() + radius, rect.bottom() - radius),
+        FRAC_PI_2,
+        PI,
+    );
+    points.push(Pos2::new(rect.left(), rect.top() + radius));
+    arc(
+        &mut points,
+        Pos2::new(rect.left() + radius, rect.top() + radius),
+        PI,
+        PI + FRAC_PI_2,
+    );
+    // scratch-gui components/menu-bar/project-title-input.css:12-13 (`1px dashed`).
+    // styled_stroke_data.cc:37-50: DashLengthRatio(1) = 3, DashGapRatio(1) = 2.
     let dash_length = 3.0;
     let preferred_gap = 2.0;
-    let fewer_dashes = (path_length / (dash_length + preferred_gap)).floor();
-    let wider_gap = path_length / fewer_dashes - dash_length;
-    let narrower_gap = path_length / (fewer_dashes + 1.0) - dash_length;
+    // styled_stroke_data.cc:26-42 `SelectBestDashGap(..., closed_path = true)` with
+    // `path_length = static_cast<int>(centerline_path.length())`.
+    let path_length = points
+        .windows(2)
+        .map(|edge| edge[0].distance(edge[1]))
+        .sum::<f32>()
+        .trunc()
+        .max(dash_length + preferred_gap);
+    let fewer_dashes = (path_length / (dash_length + preferred_gap)).floor().max(1.0);
+    let wider_gap = (path_length - fewer_dashes * dash_length) / fewer_dashes;
+    let narrower_gap = (path_length - (fewer_dashes + 1.0) * dash_length) / (fewer_dashes + 1.0);
     let gap = if (wider_gap - preferred_gap).abs() < (narrower_gap - preferred_gap).abs() {
         wider_gap
     } else {
         narrower_gap
     };
-    let stroke = Stroke::new(1.0, color);
-    let dashes = egui::Shape::dashed_line(&points, stroke, dash_length, gap);
-    // LineSegment snaps both caps to whole pixels. Paths preserve the dash
-    // positions along the border so fractional gaps accumulate correctly.
-    painter.extend(dashes.into_iter().map(|dash| match dash {
-        egui::Shape::LineSegment { points, stroke } => egui::Shape::line(points.to_vec(), stroke),
-        shape => shape,
-    }));
+    // Blink strokes the path with a `SkDashPathEffect` (phase 0) and butt caps
+    // (styled_stroke_data.cc:149-160). `Shape::dashed_line` starts a dash at the
+    // path start and carries the phase across segments, so emit each dash as a
+    // filled quad instead of a round-capped stroke.
+    let mut quads = Vec::new();
+    for shape in egui::Shape::dashed_line(&points, Stroke::new(1.0, color), dash_length, gap) {
+        let egui::Shape::LineSegment { points: [a, b], .. } = shape else {
+            continue;
+        };
+        let direction = (b - a).normalized();
+        if !direction.is_finite() {
+            continue;
+        }
+        let normal = Vec2::new(-direction.y, direction.x) * 0.5;
+        quads.push(egui::Shape::convex_polygon(
+            vec![a + normal, b + normal, b - normal, a - normal],
+            color,
+            Stroke::NONE,
+        ));
+    }
+    painter.extend(quads);
 }
 
 pub(crate) fn test_menu(ctx: &egui::Context, name: &str) {

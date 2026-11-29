@@ -157,10 +157,12 @@ jobs:
           name: web-dist
           path: web/dist
           retention-days: 7
-      # Browsers are ~170 MB per job; keying on the pinned Playwright version lets every PR
-      # restore the copy integration saved instead of downloading it again.
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
+      # Browsers are ~170 MB per job. Restore from the copy integration saved (same lockfile hash)
+      # and only let integration/main write, so ~20 parallel PR branches cannot each burn 170 MB of
+      # the repository's 10 GB cache budget.
+      - name: Restore Playwright browsers
+        id: playwright
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
@@ -171,6 +173,12 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
+      - name: Save Playwright browsers
+        if: steps.playwright.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main')
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright.outputs.cache-primary-key }}
       - name: URL routing + asset resolution (Cloudflare Pages rules)
         env:
           ROUTING_TIMEOUT_MS: "120000"

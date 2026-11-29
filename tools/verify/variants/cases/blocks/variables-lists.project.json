@@ -1,0 +1,480 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {
+        "var-global": [
+          "global score",
+          0
+        ]
+      },
+      "lists": {
+        "list-global": [
+          "global list",
+          [
+            "one",
+            "two"
+          ]
+        ]
+      },
+      "broadcasts": {},
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "off",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {
+        "var-score": [
+          "score",
+          42
+        ],
+        "var-name": [
+          "player name",
+          "Scratch"
+        ],
+        "var-stagelocal": [
+          "stage only",
+          7
+        ]
+      },
+      "lists": {
+        "list-items": [
+          "items",
+          [
+            "alpha",
+            "beta",
+            "gamma"
+          ]
+        ],
+        "list-empty": [
+          "empty list",
+          []
+        ]
+      },
+      "broadcasts": {},
+      "blocks": {
+        "flag": {
+          "opcode": "event_whenflagclicked",
+          "next": "set",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 48
+        },
+        "set": {
+          "opcode": "data_setvariableto",
+          "next": "change",
+          "parent": "flag",
+          "inputs": {
+            "VALUE": [
+              3,
+              "add",
+              [
+                4,
+                "0"
+              ]
+            ]
+          },
+          "fields": {
+            "VARIABLE": [
+              "score",
+              "var-score"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "add": {
+          "opcode": "operator_add",
+          "next": null,
+          "parent": "set",
+          "inputs": {
+            "NUM1": [
+              3,
+              "score-rep",
+              [
+                4,
+                "0"
+              ]
+            ],
+            "NUM2": [
+              1,
+              [
+                4,
+                "1"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "score-rep": {
+          "opcode": "data_variable",
+          "next": null,
+          "parent": "add",
+          "inputs": {},
+          "fields": {
+            "VARIABLE": [
+              "score",
+              "var-score"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "change": {
+          "opcode": "data_changevariableby",
+          "next": "show",
+          "parent": "set",
+          "inputs": {
+            "VALUE": [
+              1,
+              [
+                4,
+                "5"
+              ]
+            ]
+          },
+          "fields": {
+            "VARIABLE": [
+              "global score",
+              "var-global"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "show": {
+          "opcode": "data_showvariable",
+          "next": "add-item",
+          "parent": "change",
+          "inputs": {},
+          "fields": {
+            "VARIABLE": [
+              "global score",
+              "var-global"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "add-item": {
+          "opcode": "data_addtolist",
+          "next": "insert",
+          "parent": "show",
+          "inputs": {
+            "ITEM": [
+              1,
+              [
+                10,
+                "delta"
+              ]
+            ]
+          },
+          "fields": {
+            "LIST": [
+              "items",
+              "list-items"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "insert": {
+          "opcode": "data_insertatlist",
+          "next": "replace",
+          "parent": "add-item",
+          "inputs": {
+            "ITEM": [
+              1,
+              [
+                10,
+                "first"
+              ]
+            ],
+            "INDEX": [
+              1,
+              [
+                4,
+                "1"
+              ]
+            ]
+          },
+          "fields": {
+            "LIST": [
+              "items",
+              "list-items"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "replace": {
+          "opcode": "data_replaceitemoflist",
+          "next": "delete",
+          "parent": "insert",
+          "inputs": {
+            "INDEX": [
+              1,
+              [
+                4,
+                "2"
+              ]
+            ],
+            "ITEM": [
+              1,
+              [
+                10,
+                "replaced"
+              ]
+            ]
+          },
+          "fields": {
+            "LIST": [
+              "items",
+              "list-items"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "delete": {
+          "opcode": "data_deleteoflist",
+          "next": "say-item",
+          "parent": "replace",
+          "inputs": {
+            "INDEX": [
+              1,
+              [
+                4,
+                "3"
+              ]
+            ]
+          },
+          "fields": {
+            "LIST": [
+              "items",
+              "list-items"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "say-item": {
+          "opcode": "looks_say",
+          "next": "say-sublist",
+          "parent": "delete",
+          "inputs": {
+            "MESSAGE": [
+              3,
+              "item",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "item": {
+          "opcode": "data_itemoflist",
+          "next": null,
+          "parent": "say-item",
+          "inputs": {
+            "INDEX": [
+              1,
+              [
+                4,
+                "1"
+              ]
+            ]
+          },
+          "fields": {
+            "LIST": [
+              "items",
+              "list-items"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "say-sublist": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "say-item",
+          "inputs": {
+            "MESSAGE": [
+              3,
+              "listcontents",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "listcontents": {
+          "opcode": "data_listcontents",
+          "next": null,
+          "parent": "say-sublist",
+          "inputs": {},
+          "fields": {
+            "LIST": [
+              "items",
+              "list-items"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "standalone-global": {
+          "opcode": "data_listcontents",
+          "next": null,
+          "parent": null,
+          "inputs": {},
+          "fields": {
+            "LIST": [
+              "global list",
+              "list-global"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 430
+        },
+        "standalone-name": {
+          "opcode": "data_variable",
+          "next": null,
+          "parent": null,
+          "inputs": {},
+          "fields": {
+            "VARIABLE": [
+              "player name",
+              "var-name"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 490
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [
+    {
+      "id": "mon-score",
+      "mode": "default",
+      "opcode": "data_variable",
+      "params": {
+        "VARIABLE": "score"
+      },
+      "spriteName": "Sprite1",
+      "value": 42,
+      "width": 0,
+      "height": 0,
+      "x": 5,
+      "y": 5,
+      "visible": true,
+      "sliderMin": 0,
+      "sliderMax": 100,
+      "isDiscrete": true
+    },
+    {
+      "id": "mon-global score",
+      "mode": "default",
+      "opcode": "data_variable",
+      "params": {
+        "VARIABLE": "global score"
+      },
+      "spriteName": null,
+      "value": 0,
+      "width": 0,
+      "height": 0,
+      "x": 5,
+      "y": 32,
+      "visible": true,
+      "sliderMin": 0,
+      "sliderMax": 100,
+      "isDiscrete": true
+    },
+    {
+      "id": "mon-items",
+      "mode": "list",
+      "opcode": "data_listcontents",
+      "params": {
+        "LIST": "items"
+      },
+      "spriteName": "Sprite1",
+      "value": [
+        "alpha",
+        "beta",
+        "gamma"
+      ],
+      "width": 100,
+      "height": 200,
+      "x": 5,
+      "y": 80,
+      "visible": true
+    }
+  ],
+  "extensions": [],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}

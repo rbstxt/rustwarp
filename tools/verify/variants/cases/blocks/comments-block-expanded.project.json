@@ -1,0 +1,175 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "off",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {
+        "flag": {
+          "opcode": "event_whenflagclicked",
+          "next": "repeat",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 48,
+          "comment": "c-hat"
+        },
+        "repeat": {
+          "opcode": "control_repeat",
+          "next": null,
+          "parent": "flag",
+          "inputs": {
+            "TIMES": [
+              1,
+              [
+                6,
+                "10"
+              ]
+            ],
+            "SUBSTACK": [
+              2,
+              "say"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false,
+          "comment": "c-repeat"
+        },
+        "say": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "repeat",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "inside"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false,
+          "comment": "c-say"
+        },
+        "flag2": {
+          "opcode": "event_whenkeypressed",
+          "next": null,
+          "parent": null,
+          "inputs": {},
+          "fields": {
+            "KEY_OPTION": [
+              "a"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 500,
+          "comment": "c-key"
+        }
+      },
+      "comments": {
+        "c-hat": {
+          "blockId": "flag",
+          "x": 330,
+          "y": 48,
+          "width": 240,
+          "height": 120,
+          "minimized": false,
+          "text": "Hat comment: this bubble is expanded, ${variable} free text, and it should wrap across several lines exactly like the reference editor."
+        },
+        "c-repeat": {
+          "blockId": "repeat",
+          "x": 330,
+          "y": 180,
+          "width": 300,
+          "height": 180,
+          "minimized": false,
+          "text": "Longer expanded comment with a\nmanual newline, a URL https://turbowarp.org/ and enough text to need scrolling inside the bubble body."
+        },
+        "c-say": {
+          "blockId": "say",
+          "x": 330,
+          "y": 380,
+          "width": 200,
+          "height": 90,
+          "minimized": false,
+          "text": "short"
+        },
+        "c-key": {
+          "blockId": "flag2",
+          "x": 330,
+          "y": 520,
+          "width": 260,
+          "height": 140,
+          "minimized": false,
+          "text": "Comment attached to a hat: wrapping text with words of various lengths mmmmmmmmmmmmmmmmmmmmmmmmmmmmm and a final sentence."
+        }
+      },
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}

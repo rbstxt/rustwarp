@@ -1,3 +1,28 @@
+//! Browser text rasterization.
+//!
+//! Runs are shaped, measured and rasterized by Chromium's Canvas2D text stack — the same Skia
+//! glyph pipeline that paints the reference TurboWarp DOM/SVG text — and then composited by
+//! egui. The invariants that keep the result pixel-comparable with the reference:
+//!
+//! - Coverage comes from a **CPU-backed** canvas (`willReadFrequently`), so masks are generated
+//!   by the rasterizer the reference's raster tiles use, and every run is rasterized by the same
+//!   pipeline (see [`Canvas::new`]).
+//! - Runs are rasterized at the **device** size: [`super::paint`] keeps the CSS font size and
+//!   applies `set_transform(scale)` with `scale = pixels_per_point`; the atlas callers
+//!   (`super::rasterize_atlas_batch`) multiply zoom × DPR into the font size and pass
+//!   `AtlasDraw::scale = 1`.
+//! - The baseline is snapped to a **whole device row** (`pixel_phase_y`): Blink pixel-snaps
+//!   horizontal text vertically, so a fractional baseline would smear every glyph.
+//! - Horizontal position keeps a **quarter device-pixel** phase (`X_PHASES`), the granularity
+//!   `rw-blocks` uses for SVG text (`reference/scratch-blocks/core/field.js:243-254`); the tile
+//!   itself is blitted on whole device pixels.
+//! - Tiles hold **premultiplied sRGB** texels (`ColorImage::from_rgba_unmultiplied`) and are
+//!   sampled with `TextureOptions::NEAREST` 1:1 at device scale, so egui's gamma-space
+//!   `src + dst * (1 - alpha)` blend reproduces Skia's 8-bit sRGB coverage blend: no
+//!   linear-space blending and no bilinear softness.
+//! - Text on an opaque surface uses [`super::paint_opaque`] instead, which lets Chromium add LCD
+//!   subpixel coverage (see `opaque.rs`).
+
 use std::{cell::RefCell, collections::HashMap};
 
 use egui::{
@@ -110,9 +135,17 @@ impl Canvas {
             .dyn_into::<HtmlCanvasElement>()
             .ok()?;
         let attributes = ContextAttributes2d::new();
-        // Read each cached run once. An explicit false keeps Chromium from switching
-        // rasterizers mid-frame after repeated readbacks, which changes fringe colors.
-        attributes.set_will_read_frequently(false);
+        // Rasterize on Chromium's CPU Skia pipeline, which is the one that paints the
+        // reference's HTML/SVG text (`reference/scratch-gui/src/css/typography.css:1-3`) into
+        // its raster tiles. A GPU-backed 2D canvas instead draws runs through Skia's GPU text
+        // path (glyph atlas with its own coverage rounding), and because every run is read
+        // back with `getImageData`, Chromium would also switch a GPU canvas to CPU mid-session
+        // anyway, leaving the first cached textures rasterized differently from later ones.
+        // Pinning `willReadFrequently` keeps all runs on the reference's rasterizer and makes
+        // the switch impossible. Every other text rasterizer in RustWarp already pins CPU
+        // readback (`text/opaque.rs:110`, `rw-gui` menu-bar/backpack label tiles,
+        // `rw-blocks` `browser_text`, `rw-paint` `text_raster`).
+        attributes.set_will_read_frequently(true);
         let ctx = element
             .get_context_with_context_options("2d", &attributes)
             .ok()??

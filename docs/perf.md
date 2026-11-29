@@ -581,3 +581,75 @@ The remaining cold cost is the Wasm body, its compilation and the one-time GPU
 work in the first present; the remaining warm cost is the two animation frames
 the editor and the harness each wait for on a software GPU. Production timings
 are re-measured by the scheduled benchmark after merge.
+
+## 10. Static loading splash (FCP moves to the shell paint)
+
+The shell had no contentful paint before the editor's canvas, so FCP equalled
+Editor Ready: 1378.0 ms cold / 737.6 ms warm for the deployed build on the
+runner that measured TurboWarp's 767.1 / 408.5 (run 46200016319, production
+phase). TurboWarp paints its splash straight from the HTML, so its FCP is the
+shell paint.
+
+### What changed
+
+`web/index.html` inlines TurboWarp's splash from
+`reference/scratch-gui/src/playground/index.ejs:14-49`: the viewport filled with
+the accent colour, the 64px / 6px / 1.2s spinner, `gap: 1rem`, the Helvetica
+stack, and `#333` for dark mode. The accent comes from the same `tw:theme`
+value the editor reads (`#ff4c4c`, or `#855cd6` / `#4c97ff` when the stored
+preference is `purple` / `blue`), resolved by the inline theme script that
+already ran before the first paint. The CSS and markup are part of the
+document, so the splash adds no request to the critical path.
+
+TurboWarp's splash is spinner-only, and Chromium does not count a background or
+a CSS border as contentful: a copy of the splash without text reported
+`first-paint` and no `first-contentful-paint` in a Playwright probe. That is why
+the editor's FCP had been its canvas. The splash therefore also shows the
+RustWarp wordmark in the loader title style
+(`src/components/loader/loader.css:222-226`); the text is the contentful paint.
+TurboWarp gets its earlier FCP from the post-bundle loader, whose block images
+and "Loading Project" text are contentful.
+
+Removal uses the end of the Wasm's first egui pass, reported through
+`window.__rustwarpStartupMark`, which the page now installs on every load (the
+`?perf=1` marks and measures inside it stay gated). That point is after egui has
+recorded the first editor frame and before eframe submits it, so the DOM
+removal and the first frame are composited in the same browser commit: no frame
+shows the editor under the splash, and no extra frame has to rasterize a canvas
+the splash was covering. Removing it one animation frame later instead measured
+894.0 ms warm Editor Ready on the same runner (run 46198931566), ~170 ms slower
+than this shape, so the synchronous removal stayed.
+
+The addons page has no first-pass mark and drops the splash two frames after
+`start_addons`. A 15 s fallback and the startup-failure path remove it as well,
+so it can never stay over the editor. `?pixeltest=1` sets `data-splash="off"`
+before the first paint, so `tools/pixeldiff` and `tools/verify` captures cannot
+contain it.
+
+### Measured result
+
+The PR-mode benchmark (run
+[46200016319](https://github.com/rbstxt/rustwarp/actions/runs/46200016319), head
+`c62ed3c`) measures the CI build on loopback against live TurboWarp with the
+same eight interleaved cold/warm pairs as §7.
+
+| Target | Cache | Editor Ready (ms) | FCP (ms) | Transfer (KiB) |
+| --- | --- | ---: | ---: | ---: |
+| RustWarp loopback | cold | **1289.7** [1256.3, 1341.0] | 336.0 | 6647.4 |
+| RustWarp loopback | warm | **721.8** [716.5, 841.5] | 53.7 | 0.0 |
+| TurboWarp production | cold | 1350.3 [1315.2, 1391.5] | 784.8 | 2115.5 |
+| TurboWarp production | warm | 724.8 [713.8, 777.4] | 403.5 | 2.2 |
+
+- **FCP cold 336.0 ms**, down from 1378.0 ms for the deployed build measured in
+  the same run's production phase. Integration's last production run
+  ([46192100496](https://github.com/rbstxt/rustwarp/actions/runs/46192100496))
+  reported 1959.9 ms, but its runner was slower (TurboWarp's cold FCP was
+  1223.7 ms there and 767.1 ms here), so the within-run comparison is the one to
+  trust. FCP is now the shell's first paint instead of Editor Ready.
+- **FCP warm 53.7 ms**, down from 737.6 ms in the same run (1141.0 ms in
+  46192100496).
+- **Editor Ready cold −60.6 ms and warm −3.0 ms** against TurboWarp on the same
+  runner, i.e. unchanged within the runner's spread (§9 measured −122.6 /
+  −29.6 on a faster runner). `first-pass-total` (196.9 / 45.8 ms) and
+  `navigation-to-bundle` (263.8 / 89.7 ms) stay in their usual range, so the
+  splash costs nothing measurable before the first frame.

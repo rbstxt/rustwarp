@@ -1,0 +1,11 @@
+{
+  "title": "Maximum zoom at 3x: hat, say and move with an expanded comment (only ~157 workspace units fit the window)",
+  "zoom": 3.0,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": null,
+  "locale": "en",
+  "theme": "light",
+  "actions": [],
+  "ceiling": 1.68
+}

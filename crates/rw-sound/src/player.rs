@@ -13,7 +13,6 @@ use crate::audio::AudioBuffer;
 type NativePreview = dyn Fn(&[f32], u32) -> Option<Box<dyn FnOnce()>>;
 
 struct Playback {
-    started_at: f64,
     wall_started_at: f64,
     buffer_duration: f64,
     trim_start: f64,
@@ -90,7 +89,6 @@ impl Player {
         };
 
         self.playback = Some(Playback {
-            started_at: self.current_time(),
             wall_started_at: wall_time(),
             buffer_duration,
             trim_start,
@@ -126,9 +124,10 @@ impl Player {
 
     /// 現在の再生位置（サウンド全体に対する 0..1）。終端に達したら `None`。
     ///
-    /// JS は `requestAnimationFrame` ごとに `percentage + trimStart` を通知し、
-    /// `trimEnd` に達すると停止する。AudioContext が `suspended` のまま動かない環境でも
-    /// 壁時計フォールバックと `onended` で終端停止を保証する。
+    /// `AudioBufferPlayer.update`（scratch-gui lib/audio/audio-buffer-player.js:42-52）は
+    /// `Date.now() - startTime` から位置を求める。AudioContext の時計ではなく壁時計を
+    /// 使うことで、context が suspended でも音声デバイスが止まっていても TurboWarp と
+    /// 同じ速度・位置・終端になる。
     pub fn poll(&mut self) -> Option<f64> {
         let playback = self.playback.as_ref()?;
         #[cfg(target_arch = "wasm32")]
@@ -136,23 +135,9 @@ impl Player {
             self.stop();
             return None;
         }
-        let wall_elapsed = (wall_time() - playback.wall_started_at).max(0.0);
-        let audio_elapsed = (self.current_time() - playback.started_at).max(0.0);
-        #[cfg(target_arch = "wasm32")]
-        let audio_running = self
-            .context
-            .as_ref()
-            .is_some_and(|ctx| ctx.state() == web_sys::AudioContextState::Running);
-        #[cfg(not(target_arch = "wasm32"))]
-        let audio_running = true;
-
-        let elapsed = if audio_running && audio_elapsed > 0.0 {
-            audio_elapsed
-        } else {
-            wall_elapsed
-        };
+        let elapsed = (wall_time() - playback.wall_started_at).max(0.0);
         let play_duration = playback.buffer_duration * (playback.trim_end - playback.trim_start);
-        if wall_elapsed > play_duration + 0.25 {
+        if elapsed > play_duration + 0.25 {
             self.stop();
             return None;
         }
@@ -163,19 +148,6 @@ impl Player {
         } else {
             self.stop();
             None
-        }
-    }
-
-    fn current_time(&self) -> f64 {
-        #[cfg(target_arch = "wasm32")]
-        {
-            self.context
-                .as_ref()
-                .map_or(0.0, |context| context.current_time())
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            wall_time()
         }
     }
 }
@@ -264,4 +236,32 @@ fn start_webaudio(
         .start_with_when_and_grain_offset_and_grain_duration(0.0, offset, play_duration)
         .ok()?;
     Some((source, ended, Some(onended)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn playhead_follows_wall_clock_and_stops_at_trim_end() {
+        // scratch-gui lib/audio/audio-buffer-player.js:42-52 uses
+        // `(Date.now() - startTime) / buffer.duration + trimStart`.
+        let long = AudioBuffer::new(vec![0.0; 10_000], 1000);
+        let mut player = Player::default();
+        player.play(&long, 0.0, 1.0);
+        let first = player.poll().expect("playback should start");
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let second = player.poll().expect("playback should still be running");
+        assert!(first < 0.05, "first playhead {first}");
+        assert!(second > first, "playhead must advance: {first} -> {second}");
+        assert!(second < 0.3, "playhead must follow wall time: {second}");
+        player.stop();
+
+        let short = AudioBuffer::new(vec![0.0; 50], 1000); // 50 ms
+        player.play(&short, 0.0, 1.0);
+        assert!(player.poll().is_some());
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        assert!(player.poll().is_none(), "playhead must stop at trimEnd");
+        assert!(!player.is_playing());
+    }
 }

@@ -1,0 +1,570 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {
+        "bcast-message1": "message1"
+      },
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "off",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {
+        "h-flag": {
+          "opcode": "event_whenflagclicked",
+          "next": "h-flag-body",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 48
+        },
+        "h-flag-body": {
+          "opcode": "motion_movesteps",
+          "next": null,
+          "parent": "h-flag",
+          "inputs": {
+            "STEPS": [
+              1,
+              [
+                4,
+                "10"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "h-key": {
+          "opcode": "event_whenkeypressed",
+          "next": "h-key-body",
+          "parent": null,
+          "inputs": {},
+          "fields": {
+            "KEY_OPTION": [
+              "space"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 300,
+          "y": 48
+        },
+        "h-key-body": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "h-key",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "key"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "h-click": {
+          "opcode": "event_whenthisspriteclicked",
+          "next": "h-click-body",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 166
+        },
+        "h-click-body": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "h-click",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "clicked"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "h-stage": {
+          "opcode": "event_whenstageclicked",
+          "next": "h-stage-body",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 300,
+          "y": 166
+        },
+        "h-stage-body": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "h-stage",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "stage"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "h-bcast": {
+          "opcode": "event_whenbroadcastreceived",
+          "next": "h-bcast-body",
+          "parent": null,
+          "inputs": {},
+          "fields": {
+            "BROADCAST_OPTION": [
+              "message1",
+              "bcast-message1"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 284
+        },
+        "h-bcast-body": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "h-bcast",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "received"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "h-backdrop": {
+          "opcode": "event_whenbackdropswitchesto",
+          "next": "h-backdrop-body",
+          "parent": null,
+          "inputs": {},
+          "fields": {
+            "BACKDROP": [
+              "backdrop1"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 300,
+          "y": 284
+        },
+        "h-backdrop-body": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "h-backdrop",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "backdrop"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "h-loud": {
+          "opcode": "event_whengreaterthan",
+          "next": "h-loud-body",
+          "parent": null,
+          "inputs": {
+            "VALUE": [
+              1,
+              [
+                4,
+                "10"
+              ]
+            ]
+          },
+          "fields": {
+            "WHENGREATERTHANMENU": [
+              "LOUDNESS"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 402
+        },
+        "h-loud-body": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "h-loud",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "loud"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "h-timer": {
+          "opcode": "event_whengreaterthan",
+          "next": "h-timer-body",
+          "parent": null,
+          "inputs": {
+            "VALUE": [
+              1,
+              [
+                4,
+                "5"
+              ]
+            ]
+          },
+          "fields": {
+            "WHENGREATERTHANMENU": [
+              "TIMER"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 300,
+          "y": 402
+        },
+        "h-timer-body": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "h-timer",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "timer"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "h-touch": {
+          "opcode": "event_whentouchingobject",
+          "next": "h-touch-body",
+          "parent": null,
+          "inputs": {
+            "TOUCHINGOBJECTMENU": [
+              1,
+              "h-touch-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 520
+        },
+        "h-touch-body": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "h-touch",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "touching"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "h-touch-menu": {
+          "opcode": "sensing_touchingobjectmenu",
+          "next": null,
+          "parent": "h-touch",
+          "inputs": {},
+          "fields": {
+            "TOUCHINGOBJECTMENU": [
+              "_mouse_"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "h-clone": {
+          "opcode": "control_start_as_clone",
+          "next": "h-clone-body",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 300,
+          "y": 520
+        },
+        "h-clone-body": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "h-clone",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "clone"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "h-key2": {
+          "opcode": "event_whenkeypressed",
+          "next": "h-key2-body",
+          "parent": null,
+          "inputs": {},
+          "fields": {
+            "KEY_OPTION": [
+              "up arrow"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 638
+        },
+        "h-key2-body": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "h-key2",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "up"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "proc-def": {
+          "opcode": "procedures_definition",
+          "next": "proc-if",
+          "parent": null,
+          "inputs": {
+            "custom_block": [
+              1,
+              "proc-proto"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 300,
+          "y": 638
+        },
+        "proc-proto": {
+          "opcode": "procedures_prototype",
+          "next": null,
+          "parent": "proc-def",
+          "inputs": {
+            "argA": [
+              2,
+              "proc-arg1"
+            ],
+            "argB": [
+              2,
+              "proc-arg2"
+            ]
+          },
+          "fields": {},
+          "shadow": true,
+          "topLevel": false,
+          "mutation": {
+            "tagName": "mutation",
+            "children": [],
+            "proccode": "my block %s %b",
+            "argumentids": "[\"argA\",\"argB\"]",
+            "argumentnames": "[\"text\",\"flag\"]",
+            "argumentdefaults": "[\"\",\"false\"]",
+            "warp": "false"
+          }
+        },
+        "proc-arg1": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "proc-proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "text"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "proc-arg2": {
+          "opcode": "argument_reporter_boolean",
+          "next": null,
+          "parent": "proc-proto",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "flag"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "proc-if": {
+          "opcode": "control_if",
+          "next": null,
+          "parent": "proc-def",
+          "inputs": {
+            "CONDITION": [
+              2,
+              "proc-body-cond"
+            ],
+            "SUBSTACK": [
+              2,
+              "proc-say"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "proc-say": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "proc-if",
+          "inputs": {
+            "MESSAGE": [
+              3,
+              "proc-body-arg",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "proc-body-arg": {
+          "opcode": "argument_reporter_string_number",
+          "next": null,
+          "parent": "proc-say",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "text"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "proc-body-cond": {
+          "opcode": "argument_reporter_boolean",
+          "next": null,
+          "parent": "proc-if",
+          "inputs": {},
+          "fields": {
+            "VALUE": [
+              "flag"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}

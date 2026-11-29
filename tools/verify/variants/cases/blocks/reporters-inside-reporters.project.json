@@ -1,0 +1,612 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "off",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {
+        "var-score": [
+          "score",
+          0
+        ]
+      },
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {
+        "flag": {
+          "opcode": "event_whenflagclicked",
+          "next": "say",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 48
+        },
+        "j1": {
+          "opcode": "operator_join",
+          "next": null,
+          "parent": "j2",
+          "inputs": {
+            "STRING1": [
+              1,
+              [
+                10,
+                "a"
+              ]
+            ],
+            "STRING2": [
+              1,
+              [
+                10,
+                "b"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "j2": {
+          "opcode": "operator_join",
+          "next": null,
+          "parent": "j5",
+          "inputs": {
+            "STRING1": [
+              3,
+              "j1",
+              [
+                10,
+                "a"
+              ]
+            ],
+            "STRING2": [
+              3,
+              "j3",
+              [
+                10,
+                "e"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "j3": {
+          "opcode": "operator_join",
+          "next": null,
+          "parent": "j2",
+          "inputs": {
+            "STRING1": [
+              1,
+              [
+                10,
+                "cd"
+              ]
+            ],
+            "STRING2": [
+              1,
+              [
+                10,
+                "d"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "lo1": {
+          "opcode": "operator_letter_of",
+          "next": null,
+          "parent": "j5",
+          "inputs": {
+            "LETTER": [
+              1,
+              [
+                4,
+                "2"
+              ]
+            ],
+            "STRING": [
+              3,
+              "j4",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "lo2": {
+          "opcode": "operator_letter_of",
+          "next": null,
+          "parent": "j4",
+          "inputs": {
+            "LETTER": [
+              1,
+              [
+                4,
+                "3"
+              ]
+            ],
+            "STRING": [
+              1,
+              [
+                10,
+                "abc"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "j4": {
+          "opcode": "operator_join",
+          "next": null,
+          "parent": "lo1",
+          "inputs": {
+            "STRING1": [
+              1,
+              [
+                10,
+                "xy"
+              ]
+            ],
+            "STRING2": [
+              3,
+              "lo2",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "j5": {
+          "opcode": "operator_join",
+          "next": null,
+          "parent": "say",
+          "inputs": {
+            "STRING1": [
+              3,
+              "j2",
+              [
+                10,
+                ""
+              ]
+            ],
+            "STRING2": [
+              3,
+              "lo1",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "say": {
+          "opcode": "looks_say",
+          "next": "setvar",
+          "parent": "flag",
+          "inputs": {
+            "MESSAGE": [
+              3,
+              "j5",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "setvar": {
+          "opcode": "data_setvariableto",
+          "next": "say-num",
+          "parent": "say",
+          "inputs": {
+            "VALUE": [
+              3,
+              "len",
+              [
+                4,
+                "10"
+              ]
+            ]
+          },
+          "fields": {
+            "VARIABLE": [
+              "score",
+              "var-score"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "len": {
+          "opcode": "operator_length",
+          "next": null,
+          "parent": "setvar",
+          "inputs": {
+            "STRING": [
+              3,
+              "lo3",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "lo3": {
+          "opcode": "operator_letter_of",
+          "next": null,
+          "parent": "len",
+          "inputs": {
+            "LETTER": [
+              1,
+              [
+                4,
+                "1"
+              ]
+            ],
+            "STRING": [
+              3,
+              "j6",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "j6": {
+          "opcode": "operator_join",
+          "next": null,
+          "parent": "lo3",
+          "inputs": {
+            "STRING1": [
+              1,
+              [
+                10,
+                "abc"
+              ]
+            ],
+            "STRING2": [
+              1,
+              [
+                10,
+                "de"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "say-num": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "setvar",
+          "inputs": {
+            "MESSAGE": [
+              3,
+              "rnd",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "rnd": {
+          "opcode": "operator_round",
+          "next": null,
+          "parent": "say-num",
+          "inputs": {
+            "NUM": [
+              3,
+              "mul",
+              [
+                4,
+                "1"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "mul": {
+          "opcode": "operator_multiply",
+          "next": null,
+          "parent": "rnd",
+          "inputs": {
+            "NUM1": [
+              3,
+              "add",
+              [
+                4,
+                "1"
+              ]
+            ],
+            "NUM2": [
+              3,
+              "div",
+              [
+                4,
+                "6"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "add": {
+          "opcode": "operator_add",
+          "next": null,
+          "parent": "mul",
+          "inputs": {
+            "NUM1": [
+              1,
+              [
+                4,
+                "1"
+              ]
+            ],
+            "NUM2": [
+              1,
+              [
+                4,
+                "2"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "div": {
+          "opcode": "operator_divide",
+          "next": null,
+          "parent": "mul",
+          "inputs": {
+            "NUM1": [
+              1,
+              [
+                4,
+                "6"
+              ]
+            ],
+            "NUM2": [
+              1,
+              [
+                4,
+                "3"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "standalone-var": {
+          "opcode": "data_variable",
+          "next": null,
+          "parent": null,
+          "inputs": {},
+          "fields": {
+            "VARIABLE": [
+              "score",
+              "var-score"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 380
+        },
+        "standalone-join": {
+          "opcode": "operator_join",
+          "next": null,
+          "parent": null,
+          "inputs": {
+            "STRING1": [
+              1,
+              [
+                10,
+                "left"
+              ]
+            ],
+            "STRING2": [
+              1,
+              [
+                10,
+                "right"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 430
+        },
+        "flag2": {
+          "opcode": "event_whenflagclicked",
+          "next": "glide",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 500
+        },
+        "glide": {
+          "opcode": "motion_glidesecstoxy",
+          "next": null,
+          "parent": "flag2",
+          "inputs": {
+            "SECS": [
+              1,
+              [
+                4,
+                "1"
+              ]
+            ],
+            "X": [
+              3,
+              "glide-x",
+              [
+                4,
+                "0"
+              ]
+            ],
+            "Y": [
+              3,
+              "glide-y",
+              [
+                4,
+                "0"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "glide-x": {
+          "opcode": "operator_subtract",
+          "next": null,
+          "parent": "glide",
+          "inputs": {
+            "NUM1": [
+              1,
+              [
+                4,
+                "100"
+              ]
+            ],
+            "NUM2": [
+              1,
+              [
+                4,
+                "50"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "glide-y": {
+          "opcode": "operator_mod",
+          "next": null,
+          "parent": "glide",
+          "inputs": {
+            "NUM1": [
+              1,
+              [
+                4,
+                "17"
+              ]
+            ],
+            "NUM2": [
+              1,
+              [
+                4,
+                "5"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}
