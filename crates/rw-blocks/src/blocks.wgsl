@@ -80,9 +80,12 @@ struct VertexOutput {
             // analytic band clamp in the fragment measured worse for sub-pixel outlines
             // (dark theme at zoom 0.3 and 0.675) while being identical to this for `2h >= 1`.
             let stroke_px = abs(extrude.x) * px_per_wu;
-            let core_half_px = max(0.0, 0.5 - 0.5 / max(stroke_px, 0.0001));
-            let offset_px = sign(extrude.x) * core_half_px + extrude.y;
-            world_pos = position + normal * (offset_px / px_per_wu);
+            // Half-width of the fully opaque core in world units: the band minus the 0.5 device px
+            // that each alpha ramp takes, i.e. `h - 0.5 px`. It only becomes positive from one
+            // device pixel of outline up; below that the whole band is the two ramps.
+            let world_half = max(0.0, 0.5 - 0.5 / max(stroke_px, 0.0001));
+            let core_px = extrude.x * world_half * px_per_wu;
+            world_pos = position + normal * ((core_px + extrude.y) / px_per_wu);
             out_color = color * clamp(stroke_px, 0.0, 1.0);
         } else if extrude.x < -150.0 {
             // Fill fringe vertex (geometry.rs `AA_FILL_FRINGE`) `extrude.y` device pixels from the
