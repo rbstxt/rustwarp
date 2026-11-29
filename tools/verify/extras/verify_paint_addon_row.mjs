@@ -115,15 +115,103 @@ function contextScript({ addons, theme, locale }) {
     };
 }
 
-async function openCostumeTab(page) {
+const center = rect => ({ x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 });
+
+// RustWarp's editor chrome (tabs, the paint editor row, the addon buttons and their popovers) is
+// an egui canvas (`web/index.html` `#rustwarp-canvas`), so none of it is a DOM node. Both editors
+// are laid out from the same scratch-gui/scratch-paint CSS, and `tools/verify/region_diff.mjs`
+// asserts that layout pixel for pixel, so every RustWarp click uses the geometry the reference DOM
+// reports for the same theme/locale. The constants below are the fallback when `--no-ref` removed
+// the reference build: at 1280x720 the tab bar sits at y = 72 with Costumes centred at x = 125
+// (`tools/verify/extras/verify_b11_extras.mjs:1940`).
+const RW_COSTUMES_TAB = { x: 125, y: 72 };
+// `crates/rw-addons/src/paint.rs:33-40` records the live measurements the addon row is built
+// from: each `.button-group` is 65.375 x 33.1875 (33.1875 first button + 32.1875 second,
+// scratch-paint components/paint-editor/paint-editor.css:51-106), the onion-skinning group starts
+// at x = 548.875 and paint-snap at x = 622.25, and the row's top is y = 636.5
+// (scratch-paint components/paint-editor/paint-editor.css:168-170).
+const ADDON_GROUP_W = 65.375;
+const ADDON_GROUP_H = 33.1875;
+const ADDON_BUTTON_FIRST = 33.1875;
+const ADDON_GROUP_ORIGIN = {
+    'sa-onion': { x: 548.875, y: 636.5 },
+    'sa-paint-snap': { x: 622.25, y: 636.5 },
+};
+
+/** The settings half of an addon group (`ui.js:74-78` appends it after the toggle). */
+function addonSettingsButton(origin) {
+    return {
+        x: origin.x + ADDON_BUTTON_FIRST + (ADDON_GROUP_W - ADDON_BUTTON_FIRST) / 2,
+        y: origin.y + ADDON_GROUP_H / 2,
+    };
+}
+
+/**
+ * Reference TurboWarp (`scratch-gui`) mounts the menu bar, sprite pane and the paint editor
+ * lazily; `[class*="sprite-selector-item_sprite-name_"]` appears once the default project is up
+ * (`tools/verify/extras/verify_paint_text.mjs:153` uses the same selector) and the full-screen
+ * loader is gone by then.
+ */
+async function waitForReferenceReady(page, timeout = 30000) {
+    await page.locator('[class*="sprite-selector-item_sprite-name_"]').first().waitFor({ timeout });
+    await page
+        .locator('[class*="loader_background_"]')
+        .first()
+        .waitFor({ state: 'hidden', timeout })
+        .catch(() => {});
+}
+
+/**
+ * Selects the Costumes tab in the reference build and waits for the paint editor. The costume
+ * editor only mounts once its tab is active (`scratch-gui containers/costume-tab.jsx` renders
+ * inside the active tab panel), so `[class*="paint-editor_canvas-controls"]` cannot resolve
+ * before the click.
+ */
+async function openReferenceCostumes(page) {
     await page.evaluate(() => {
         const tab = [...document.querySelectorAll('[class*="gui_tab_"]')].find(el =>
             /^(Costumes|コスチューム)$/.test(el.textContent.trim())
         );
-        if (tab) tab.click();
+        if (!tab) throw new Error('reference Costumes tab not found');
+        tab.click();
     });
+    await page.locator('[class*="paint-editor_canvas-controls"]').waitFor({ timeout: 30000 });
+}
+
+/** Adds a click on RustWarp's canvas at a CSS-px point, then lets the new tab settle. */
+async function clickRustWarp(page, point) {
+    await page.mouse.click(point.x, point.y);
     await waitForFrames(page, 12);
     await page.waitForTimeout(400);
+}
+
+/**
+ * The tab bar and the two addon `.button-group`s as the reference DOM lays them out (CSS px at
+ * 1280x720, DPR 1). `addonGroups` keeps each group's button rects in DOM order (toggle, then
+ * settings — `addons/paint-snap/ui.js:56-78`, `addons/onion-skinning/userscript.js:582-606`).
+ */
+async function referenceChrome(page, addons = []) {
+    for (const name of addons) {
+        await page.locator(`.sa-${name}-group`).first().waitFor({ timeout: 15000 });
+    }
+    return page.evaluate(names => {
+        const rectOf = el => {
+            const r = el.getBoundingClientRect();
+            return { x: r.x, y: r.y, w: r.width, h: r.height };
+        };
+        const tab = [...document.querySelectorAll('[class*="gui_tab_"]')].find(el =>
+            /^(Costumes|コスチューム)$/.test(el.textContent.trim())
+        );
+        const addonGroups = {};
+        for (const name of names) {
+            const group = document.querySelector(`.sa-${name}-group`);
+            if (!group) continue;
+            addonGroups[name] = [...group.children]
+                .filter(el => el.classList.contains(`sa-${name}-button`))
+                .map(rectOf);
+        }
+        return { costumesTab: tab ? rectOf(tab) : null, addonGroups };
+    }, addons);
 }
 
 async function captureRow(page, savePath) {
@@ -166,7 +254,27 @@ async function checkRowParity(baseUrl, refUrl, browser, { theme, locale }) {
         // every check here drives the RustWarp editor document.
         await page.goto(new URL('editor.html', baseUrl).href, { waitUntil: 'domcontentloaded', timeout: 30000 });
         await waitForEditorReady(page);
-        await openCostumeTab(page);
+
+        // The reference page is opened first so its DOM supplies the Costumes-tab centre for the
+        // RustWarp canvas click (see `referenceChrome`). `refContext` stays open for the capture.
+        let refContext = null;
+        let refPage = null;
+        let chrome = null;
+        if (refUrl) {
+            refContext = await browser.newContext({
+                viewport: VIEWPORT,
+                deviceScaleFactor: 1,
+                locale: locale === 'ja' ? 'ja-JP' : 'en-US',
+            });
+            await refContext.addInitScript(contextScript({ addons: BOTH_ADDONS, theme, locale }));
+            refPage = await refContext.newPage();
+            await refPage.goto(refUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+            await waitForReferenceReady(refPage);
+            await openReferenceCostumes(refPage);
+            chrome = await referenceChrome(refPage, []);
+        }
+
+        await clickRustWarp(page, chrome?.costumesTab ? center(chrome.costumesTab) : RW_COSTUMES_TAB);
         const rwPng = await captureRow(
             page,
             OPTS.shots ? join(SHOTS_DIR, `${label}-rw.png`) : null
@@ -194,18 +302,8 @@ async function checkRowParity(baseUrl, refUrl, browser, { theme, locale }) {
             );
         }
 
-        const refContext = await browser.newContext({
-            viewport: VIEWPORT,
-            deviceScaleFactor: 1,
-            locale: locale === 'ja' ? 'ja-JP' : 'en-US',
-        });
         let refPng;
         try {
-            await refContext.addInitScript(contextScript({ addons: BOTH_ADDONS, theme, locale }));
-            const refPage = await refContext.newPage();
-            await refPage.goto(refUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-            await refPage.waitForSelector('[class*="paint-editor_canvas-controls"]', { timeout: 30000 });
-            await openCostumeTab(refPage);
             refPng = await captureRow(
                 refPage,
                 OPTS.shots ? join(SHOTS_DIR, `${label}-ref.png`) : null
@@ -260,16 +358,13 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
     const id = `paint_addon_popover_${label}`;
     if (!wanted(id)) return null;
     const rect = { x: 340, y: 160, w: 420, h: 460 };
-    const open = async page => {
-        await page.evaluate(name => {
-            const group = document.querySelector(`.sa-${name}-group`);
-            if (!group) return;
-            const buttons = [...group.children].filter(el =>
-                el.classList.contains(`sa-${name}-button`)
-            );
-            const settings = buttons[1];
-            if (settings && settings.dataset.enabled !== 'true') settings.click();
-        }, addon === 'paint-snap' ? 'paint-snap' : 'onion');
+    const addonId = addon === 'paint-snap' ? 'sa-paint-snap' : 'sa-onion';
+    // Reference-side opener: the addon userscript's settings half is a real DOM button.
+    const openReference = async (refPage, chrome) => {
+        const settings = (chrome?.addonGroups?.[addon] ?? [])[1];
+        if (!settings) throw new Error(`reference ${addonId} settings button not found`);
+        const point = center(settings);
+        await refPage.mouse.click(point.x, point.y);
     };
 
     const context = await browser.newContext({
@@ -284,8 +379,32 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
         // every check here drives the RustWarp editor document.
         await page.goto(new URL('editor.html', baseUrl).href, { waitUntil: 'domcontentloaded', timeout: 30000 });
         await waitForEditorReady(page);
-        await openCostumeTab(page);
-        await open(page);
+
+        // Reference first: its DOM gives the addon settings button, which RustWarp draws in the
+        // egui canvas and therefore has to be clicked by coordinate.
+        let refContext = null;
+        let refPage = null;
+        let chrome = null;
+        if (refUrl) {
+            refContext = await browser.newContext({
+                viewport: VIEWPORT,
+                deviceScaleFactor: 1,
+                locale: locale === 'ja' ? 'ja-JP' : 'en-US',
+            });
+            await refContext.addInitScript(contextScript({ addons: BOTH_ADDONS, theme, locale }));
+            refPage = await refContext.newPage();
+            await refPage.goto(refUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+            await waitForReferenceReady(refPage);
+            await openReferenceCostumes(refPage);
+            chrome = await referenceChrome(refPage, [addon]);
+        }
+
+        await clickRustWarp(page, chrome?.costumesTab ? center(chrome.costumesTab) : RW_COSTUMES_TAB);
+        const rwSettings = (chrome?.addonGroups?.[addon] ?? [])[1];
+        await clickRustWarp(
+            page,
+            rwSettings ? center(rwSettings) : addonSettingsButton(ADDON_GROUP_ORIGIN[addonId])
+        );
         await waitForFrames(page, 10);
         await page.waitForTimeout(600);
         const rwPng = await capturePngSafe(page, {
@@ -316,19 +435,9 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
                 `structural fallback failed: borderPx=${details.rwBorderPx} bgPx=${details.rwBackgroundPx}`
             );
         }
-        const refContext = await browser.newContext({
-            viewport: VIEWPORT,
-            deviceScaleFactor: 1,
-            locale: locale === 'ja' ? 'ja-JP' : 'en-US',
-        });
         let refPng;
         try {
-            await refContext.addInitScript(contextScript({ addons: BOTH_ADDONS, theme, locale }));
-            const refPage = await refContext.newPage();
-            await refPage.goto(refUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
-            await refPage.waitForSelector('[class*="paint-editor_canvas-controls"]', { timeout: 30000 });
-            await openCostumeTab(refPage);
-            await open(refPage);
+            await openReference(refPage, chrome);
             await refPage.waitForTimeout(900);
             refPng = await capturePngSafe(refPage, {
                 savePath: OPTS.shots ? join(SHOTS_DIR, `popover-${label}-ref.png`) : null,
@@ -373,32 +482,21 @@ async function checkPopoverOpensFromSettingsButton(baseUrl, browser) {
         // every check here drives the RustWarp editor document.
         await page.goto(new URL('editor.html', baseUrl).href, { waitUntil: 'domcontentloaded', timeout: 30000 });
         await waitForEditorReady(page);
-        await openCostumeTab(page);
+        await clickRustWarp(page, RW_COSTUMES_TAB);
         // Click the settings half of each addon group and confirm a popover paints above the row.
+        // RustWarp draws both the row and the popover in the egui canvas, so the button is hit by
+        // coordinate (`ADDON_GROUP_ORIGIN`, `crates/rw-addons/src/paint.rs:33-40`).
         const results = {};
         for (const name of ['sa-paint-snap', 'sa-onion']) {
-            const box = await page.evaluate(n => {
-                const group = document.querySelector(`.${n}-group`);
-                if (!group) return null;
-                const buttons = [...group.children].filter(el =>
-                    el.classList.contains(`${n}-button`)
-                );
-                if (buttons.length < 2) return null;
-                const r = buttons[1].getBoundingClientRect();
-                return { x: r.x + r.width / 2, y: r.y + r.height / 2 };
-            }, name);
-            if (!box) {
-                results[name] = { found: false };
-                continue;
-            }
-            await page.mouse.click(box.x, box.y);
+            const at = addonSettingsButton(ADDON_GROUP_ORIGIN[name]);
+            await page.mouse.click(at.x, at.y);
             await waitForFrames(page, 8);
             await page.waitForTimeout(700);
             const before = await capturePngSafe(page, { clip: { x: ROW_RECT.x, y: 200, w: 470, h: 420 } });
             const lightPx = scanRegion(before, { x: 0, y: 0, w: 470, h: 420 }, (r, g, b) =>
                 r >= 250 && g >= 250 && b >= 250
             ).matches;
-            results[name] = { found: true, lightPx };
+            results[name] = { found: true, at, lightPx };
         }
         const pass =
             (results['sa-paint-snap']?.lightPx ?? 0) > 8000 &&

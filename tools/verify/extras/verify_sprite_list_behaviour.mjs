@@ -229,6 +229,37 @@ async function waitForRefReady(page, timeout = 30000) {
     await page.waitForTimeout(300);
 }
 
+/**
+ * The *open* reference context menu. `react-contextmenu` mounts one `<ContextMenu>` per sprite
+ * tile (`sprite-list.jsx:80` renders one item per sprite) and hides every menu that is not showing
+ * with inline `opacity: 0; pointer-events: none`
+ * (`react-contextmenu@2.14 ContextMenu.componentDidUpdate`), so the elements stay laid out and a
+ * document-wide `[class*="context-menu_menu-item"]` query returns three rows per sprite (12 for
+ * four sprites) instead of the three rows of the opened menu.
+ */
+async function readReferenceMenu(page) {
+    return page.evaluate(() => {
+        const rectOf = el => {
+            const r = el.getBoundingClientRect();
+            return { x: r.x, y: r.y, w: r.width, h: r.height };
+        };
+        const all = [...document.querySelectorAll('[class*="context-menu_context-menu"]')];
+        const visible = all.filter(el => getComputedStyle(el).pointerEvents !== 'none');
+        const menu = visible[visible.length - 1] || null;
+        const items = menu
+            ? [...menu.querySelectorAll('[class*="context-menu_menu-item"]')].map(el => ({
+                rect: rectOf(el),
+                label: (el.textContent || '').trim(),
+            }))
+            : [];
+        return {
+            menu: menu ? rectOf(menu) : null,
+            items,
+            menusInDom: all.length,
+        };
+    });
+}
+
 // ---------------------------------------------------------------------------
 // VM / DOM helpers
 // ---------------------------------------------------------------------------
@@ -611,36 +642,39 @@ async function checkActionMenu(browser, urls) {
 
         // Leave the button: nothing may change during CLOSE_DELAY (300ms), then 1s max-height
         // collapse (`action-menu.css:76-80`); fully hidden at 300ms + 1s.
-        for (const editor of [rw, ref]) {
-            if (!editor) continue;
+        //
+        // Measured one editor at a time: both animations are wall-clock, while a SwiftShader
+        // screenshot of the 1280x720 page costs about a second. Leaving both editors and then
+        // shooting them in sequence pushed the second capture past `CLOSE_DELAY` + the 1s
+        // collapse, so the reference always measured 0px while RustWarp's earlier capture still
+        // saw the open drawer.
+        const closeTiming = async (editor, tag) => {
             await editor.page.mouse.move(400, 300);
+            await editor.page.waitForTimeout(220);
+            const delayPng = await shot(editor.page, `spl_3_delay_${tag}`);
+            const afterDelay = drawerHeight(delayPng, button);
+            await editor.page.waitForTimeout(1200);
+            const closedPng = await shot(editor.page, `spl_3_closed_again_${tag}`);
+            return { afterDelay, closedAgain: drawerHeight(closedPng, button) };
+        };
+        const rwClose = await closeTiming(rw, 'rw');
+        details.heights.afterDelay = { rw: rwClose.afterDelay };
+        details.heights.closedAgain = { rw: rwClose.closedAgain };
+        if (rwClose.afterDelay < expected - 6) {
+            failures.push(`RustWarp: drawer started closing before CLOSE_DELAY (220ms: ${rwClose.afterDelay}px)`);
         }
-        await rw.page.waitForTimeout(220);
-        if (ref) await ref.page.waitForTimeout(220);
-        const rwDelay = await shot(rw.page, 'spl_3_delay_rw');
-        details.heights.afterDelay = { rw: drawerHeight(rwDelay, button) };
-        if (details.heights.afterDelay.rw < expected - 6) {
-            failures.push(`RustWarp: drawer started closing before CLOSE_DELAY (220ms: ${details.heights.afterDelay.rw}px)`);
+        if (rwClose.closedAgain > 4) {
+            failures.push(`RustWarp: drawer still ${rwClose.closedAgain}px tall 1.4s after leaving`);
         }
         if (ref) {
-            const refDelay = await shot(ref.page, 'spl_3_delay_ref');
-            details.heights.afterDelay.ref = drawerHeight(refDelay, button);
-            if (details.heights.afterDelay.ref < expected - 6) {
-                failures.push(`reference drawer closed before CLOSE_DELAY (${details.heights.afterDelay.ref}px)`);
+            const refClose = await closeTiming(ref, 'ref');
+            details.heights.afterDelay.ref = refClose.afterDelay;
+            details.heights.closedAgain.ref = refClose.closedAgain;
+            if (refClose.afterDelay < expected - 6) {
+                failures.push(`reference drawer closed before CLOSE_DELAY (${refClose.afterDelay}px)`);
             }
-        }
-        await rw.page.waitForTimeout(1200);
-        if (ref) await ref.page.waitForTimeout(1200);
-        const rwClosedAgain = await shot(rw.page, 'spl_3_closed_again_rw');
-        details.heights.closedAgain = { rw: drawerHeight(rwClosedAgain, button) };
-        if (details.heights.closedAgain.rw > 4) {
-            failures.push(`RustWarp: drawer still ${details.heights.closedAgain.rw}px tall 1.4s after leaving`);
-        }
-        if (ref) {
-            const refClosedAgain = await shot(ref.page, 'spl_3_closed_again_ref');
-            details.heights.closedAgain.ref = drawerHeight(refClosedAgain, button);
-            if (details.heights.closedAgain.ref > 4) {
-                failures.push(`reference drawer still ${details.heights.closedAgain.ref}px tall 1.4s after leaving`);
+            if (refClose.closedAgain > 4) {
+                failures.push(`reference drawer still ${refClose.closedAgain}px tall 1.4s after leaving`);
             }
         }
         failures.push(...rw.diag.pageErrors.map(e => `rw pageError: ${e}`));
@@ -690,20 +724,9 @@ async function checkContextMenu(browser, urls) {
         if (!ref) {
             return skippedResult(id, title, 'menu row geometry requires the reference build');
         }
-        const refMenu = await ref.page.evaluate(() => {
-            const rectOf = el => {
-                const r = el.getBoundingClientRect();
-                return { x: r.x, y: r.y, w: r.width, h: r.height };
-            };
-            const menu = document.querySelector('[class*="context-menu_context-menu"]');
-            const items = [...document.querySelectorAll('[class*="context-menu_menu-item"]')];
-            return {
-                menu: menu ? rectOf(menu) : null,
-                items: items.map(el => ({ rect: rectOf(el), label: (el.textContent || '').trim() })),
-            };
-        });
+        const refMenu = await readReferenceMenu(ref.page);
         details.refMenu = refMenu;
-        if (refMenu.items.length === 3) {
+        if (refMenu.menu && refMenu.items.length === 3) {
             const labels = refMenu.items.map(item => item.label);
             details.labels = labels;
             const expected = ['duplicate', 'export', 'delete'];
@@ -711,10 +734,10 @@ async function checkContextMenu(browser, urls) {
                 failures.push(`reference menu labels are ${labels.join(',')}, expected ${expected.join(',')}`);
             }
         }
-        if (!refMenu.menu || refMenu.items.length < 3) {
+        if (!refMenu.menu || refMenu.items.length !== 3) {
             failures.push(
                 refMenu.menu
-                    ? `reference menu has ${refMenu.items.length} rows, expected 3`
+                    ? `reference menu has ${refMenu.items.length} rows, expected 3 (${refMenu.menusInDom} menus in DOM)`
                     : 'reference context menu did not open',
             );
             return checkResult(id, title, false, details, failures.join('; '));
@@ -769,14 +792,8 @@ async function checkContextMenu(browser, urls) {
                 await waitForFrames(editor.page, 4);
                 await editor.page.waitForTimeout(350);
             }
-            const refMenu2 = await ref.page.evaluate(() => {
-                const rectOf = el => {
-                    const r = el.getBoundingClientRect();
-                    return { x: r.x, y: r.y, w: r.width, h: r.height };
-                };
-                return [...document.querySelectorAll('[class*="context-menu_menu-item"]')].map(rectOf);
-            });
-            details.deleteRow = refMenu2[refMenu2.length - 1] || null;
+            const refMenu2 = (await readReferenceMenu(ref.page)).items;
+            details.deleteRow = refMenu2[2] || null;
             if (refMenu2.length !== 3) {
                 failures.push(`re-opened reference menu has ${refMenu2.length} rows, expected 3`);
             } else {
