@@ -2,7 +2,6 @@
 // Pre-launch environment probes and pure-DOM fallback screens ported from TurboWarp scratch-gui:
 // tw-environment-support-prober.js, browser-modal, webgl-modal, crash-message, tw-invalid-embed.
 
-import Renderer from 'scratch-render';
 import unsupportedBrowserIcon from '../assets/gui/components/browser-modal/unsupported-browser.svg?url';
 import unsupportedWebGlImage from '../assets/gui/components/webgl-modal/unsupported.png?url';
 import reloadIcon from '../assets/gui/components/crash-message/reload.svg?url';
@@ -217,9 +216,9 @@ export function isNewFunctionSupported() {
     }
 }
 
-export function isRendererSupported() {
+function isRendererSupported(checkRenderer) {
     try {
-        return Boolean(Renderer.isSupported());
+        return Boolean(checkRenderer());
     } catch {
         return false;
     }
@@ -256,9 +255,9 @@ export function findIncompatibleUserscripts() {
     return errors;
 }
 
-export function probeEnvironment({requireRenderer = true} = {}) {
+export function probeEnvironment({checkRenderer} = {}) {
     const newFunctionOk = isNewFunctionSupported();
-    const rendererOk = requireRenderer ? isRendererSupported() : true;
+    const rendererOk = !checkRenderer || isRendererSupported(checkRenderer);
     const wasmUiOk = isWasmUiSupported();
     const incompatibleUserscripts = findIncompatibleUserscripts();
     const ok = newFunctionOk && rendererOk && wasmUiOk && incompatibleUserscripts.length === 0;

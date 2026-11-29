@@ -4,6 +4,7 @@
 //! SPDX-License-Identifier: GPL-3.0-only
 
 use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
 
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Rect, Response, Sense,
@@ -18,6 +19,7 @@ use unicode_normalization::UnicodeNormalization;
 
 use crate::catalog::{CATALOG, Manifest, Setting, SettingKind, manifest};
 use crate::locales::{Locale, display_value};
+use crate::perf::span;
 use crate::platform::Platform;
 use crate::settings::SettingsStore;
 
@@ -87,6 +89,10 @@ macro_rules! icon_tinted {
 pub struct SettingsPage {
     locale: Locale,
     search: String,
+    search_cache: SearchCache,
+    card_heights: HashMap<&'static str, f32>,
+    card_text: HashMap<&'static str, CardText>,
+    text_scale: f32,
     closed_groups: BTreeSet<&'static str>,
     open_danger: bool,
     debug: bool,
@@ -102,6 +108,20 @@ pub struct SettingsPage {
     error: Option<String>,
     json: String,
     viewport_width: f32,
+}
+
+#[derive(Default)]
+struct SearchCache {
+    query: String,
+    fields: Vec<(&'static Manifest, SearchFields)>,
+    results: Arc<[&'static Manifest]>,
+}
+
+#[derive(Default)]
+struct CardText {
+    title: Option<text::TextLayout>,
+    debug_id: Option<text::TextLayout>,
+    description: Option<(f32, text::TextLayout)>,
 }
 
 enum Dialog {
@@ -175,7 +195,18 @@ impl SettingsPage {
         theme: &Theme,
         locale: &str,
     ) -> PageOutcome {
-        self.locale.set(locale);
+        let _layout = (!self.first_frame).then(|| span("addons-first-layout"));
+        let locale_changed = {
+            let _locale = (!self.first_frame).then(|| span("addons-locale"));
+            self.locale.set(locale)
+        };
+        if locale_changed {
+            self.search_cache = SearchCache::default();
+        }
+        if locale_changed || self.text_scale != ui.pixels_per_point() {
+            self.card_text.clear();
+            self.text_scale = ui.pixels_per_point();
+        }
         self.escape_consumed = false;
         let modal_open_before = self.dialog.is_some() || self.error.is_some();
         let had_focus_before = ui.ctx().text_edit_focused();
@@ -424,8 +455,9 @@ impl SettingsPage {
         } else {
             (icon_tinted!("clear", colors.icon), 18.0) // icons/clear.svg is 18x18
         };
-        icon.paint_at(
+        paint_icon(
             ui,
+            icon,
             Rect::from_center_size(button.center(), vec2(size, size)),
         );
         if clear.clicked() {
@@ -493,14 +525,7 @@ impl SettingsPage {
         colors: &Colors<'_>,
     ) {
         if !self.search.is_empty() {
-            let terms = words(&self.search);
-            let mut matches: Vec<_> = CATALOG
-                .addons
-                .iter()
-                .filter(|addon| store.supported(addon))
-                .filter_map(|addon| rank(addon, &terms, &self.locale).map(|score| (addon, score)))
-                .collect();
-            matches.sort_by(|a, b| b.1.total_cmp(&a.1));
+            let matches = self.search_cache.results(&self.search, &self.locale, store);
             if matches.is_empty() {
                 // settings.css:551-554 (`.no-results { text-align: center; font-style: italic; }`).
                 // `rw_theme::text` has no italic face for this stack, so only the centring and the
@@ -515,9 +540,8 @@ impl SettingsPage {
             } else {
                 // `.addon { margin: 10px 0 }`; the first card's margin collapses to the section top.
                 ui.add_space(CARD_GAP);
-                for (addon, _) in matches.into_iter().take(20) {
-                    self.card(ui, addon, store, dirty, colors);
-                    ui.add_space(CARD_GAP);
+                for &addon in matches.iter() {
+                    self.visible_card(ui, addon, store, dirty, colors);
                 }
             }
             return;
@@ -549,8 +573,7 @@ impl SettingsPage {
             ui.add_space(CARD_GAP);
             if open {
                 for addon in group {
-                    self.card(ui, addon, store, dirty, colors);
-                    ui.add_space(CARD_GAP);
+                    self.visible_card(ui, addon, store, dirty, colors);
                 }
             }
         }
@@ -569,6 +592,9 @@ impl SettingsPage {
         // rule starts 16px after the label and ends at the button content edge)
         let width = ui.available_width();
         let (rect, response) = ui.allocate_exact_size(vec2(width, GROUP_HEIGHT), Sense::click());
+        if !ui.is_rect_visible(rect) {
+            return false;
+        }
         let icon = Rect::from_min_size(rect.min + vec2(6.0, 1.0), vec2(GROUP_ICON, GROUP_ICON));
         if response.hovered() {
             ui.painter()
@@ -609,15 +635,50 @@ impl SettingsPage {
         response.clicked()
     }
 
-    fn card(
+    fn visible_card(
         &mut self,
         ui: &mut Ui,
-        addon: &Manifest,
+        addon: &'static Manifest,
         store: &mut SettingsStore,
         dirty: &BTreeSet<String>,
         colors: &Colors<'_>,
     ) {
-        ui.push_id(&addon.id, |ui| {
+        const CLOSED_HEIGHT: f32 = CARD_HEADER + 2.0 * CARD_BORDER;
+        let enabled = store.enabled_manifest(addon);
+        let height = if enabled {
+            self.card_heights
+                .get(addon.id.as_str())
+                .copied()
+                .unwrap_or(CLOSED_HEIGHT)
+        } else {
+            CLOSED_HEIGHT
+        };
+        let top = ui.cursor().top();
+        let shadow = f32::from(colors.shadow.blur) + f32::from(colors.shadow.offset[1].abs());
+        let clip = ui.clip_rect();
+        if top > clip.bottom() + shadow || top + height < clip.top() - shadow {
+            ui.add_space(height);
+        } else {
+            self.card(ui, addon, enabled, store, dirty, colors);
+            if enabled {
+                self.card_heights.insert(&addon.id, ui.cursor().top() - top);
+            }
+        }
+        ui.add_space(CARD_GAP);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn card(
+        &mut self,
+        ui: &mut Ui,
+        addon: &'static Manifest,
+        enabled: bool,
+        store: &mut SettingsStore,
+        dirty: &BTreeSet<String>,
+        colors: &Colors<'_>,
+    ) {
+        let card_id = ui.scope_id().with(&addon.id);
+        ui.scope_builder(UiBuilder::new().scope_id(card_id), |ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             let width = ui.available_width();
             let origin = ui.cursor().min;
@@ -632,7 +693,6 @@ impl SettingsPage {
                 vec2(content_width, CARD_HEADER),
             );
             let cy = header.center().y;
-            let enabled = store.enabled(&addon.id);
 
             // settings.css:280-316 (switch 40x22, border 1px, radius 12, knob 12px)
             let switch = Rect::from_min_size(
@@ -649,34 +709,10 @@ impl SettingsPage {
             } else {
                 icon_tinted!("extension", colors.icon)
             };
-            glyph.paint_at(ui, glyph_rect);
+            paint_icon(ui, glyph, glyph_rect);
 
-            let name = self.locale.addon(&addon.id, "name", &addon.name).to_owned();
-            let title_style = TextStyle::gui(14.0);
             let title_left = glyph_rect.right() + 8.0;
-            text::paint_aligned(
-                ui.painter(),
-                pos2(title_left, cy),
-                Align2::LEFT_CENTER,
-                &name,
-                title_style,
-                colors.text,
-            );
-            let mut title_right = title_left + text::measure_width(ui.ctx(), &name, title_style);
-            if self.debug {
-                // settings.css:240-242 (`.addon-id { margin-left: 10px; }`)
-                let id_text = format!("({})", addon.id);
-                let id_left = title_right + 10.0;
-                text::paint_aligned(
-                    ui.painter(),
-                    pos2(id_left, cy),
-                    Align2::LEFT_CENTER,
-                    &id_text,
-                    title_style,
-                    colors.text,
-                );
-                title_right = id_left + text::measure_width(ui.ctx(), &id_text, title_style);
-            }
+            let title_right = self.paint_card_title(ui, addon, title_left, cy, colors.text);
 
             // settings.css:252-278 (`.addon-operations` right-aligned; reset icon 16x18, radius 4)
             let ops_left = if enabled && !addon.settings.is_empty() {
@@ -691,8 +727,11 @@ impl SettingsPage {
                     ui.painter()
                         .rect_filled(reset, 4, colors.theme.ui_black_transparent);
                 }
-                icon_tinted!("undo", colors.icon)
-                    .paint_at(ui, Rect::from_center_size(reset.center(), vec2(16.0, 16.0)));
+                paint_icon(
+                    ui,
+                    icon_tinted!("undo", colors.icon),
+                    Rect::from_center_size(reset.center(), vec2(16.0, 16.0)),
+                );
                 if reset_response.clicked() {
                     let _ = store.reset_addon(&addon.id, false);
                     self.drafts.clear();
@@ -707,16 +746,7 @@ impl SettingsPage {
             if !enabled {
                 let desc_left = tag_end + 10.0;
                 if desc_left < ops_left {
-                    let description = self
-                        .locale
-                        .addon(&addon.id, "description", &addon.description)
-                        .to_owned();
-                    let layout = text::layout(
-                        ui.ctx(),
-                        &description,
-                        TextStyle::gui(14.0),
-                        Overflow::Ellipsis(ops_left - desc_left),
-                    );
+                    let layout = self.card_description(ui, addon, ops_left - desc_left);
                     layout.paint(
                         ui.painter(),
                         pos2(desc_left, cy - layout.size.y * 0.5),
@@ -775,6 +805,66 @@ impl SettingsPage {
             );
             ui.advance_cursor_after_rect(card);
         });
+    }
+
+    fn paint_card_title(
+        &mut self,
+        ui: &Ui,
+        addon: &'static Manifest,
+        left: f32,
+        cy: f32,
+        color: Color32,
+    ) -> f32 {
+        let entry = self.card_text.entry(&addon.id).or_default();
+        let style = TextStyle::gui(14.0);
+        let title = entry.title.get_or_insert_with(|| {
+            let name = self.locale.addon(&addon.id, "name", &addon.name);
+            text::layout(ui.ctx(), name, style, Overflow::Visible)
+        });
+        let paint = |layout: &text::TextLayout, x| {
+            layout.paint(
+                ui.painter(),
+                pos2(x, (cy - layout.size.y * 0.5).round()),
+                color,
+            );
+            x + layout.size.x
+        };
+        let title_right = paint(title, left);
+        if self.debug {
+            // settings.css:240-242 (`.addon-id { margin-left: 10px; }`)
+            let id = entry.debug_id.get_or_insert_with(|| {
+                text::layout(ui.ctx(), &format!("({})", addon.id), style, Overflow::Visible)
+            });
+            paint(id, title_right + 10.0)
+        } else {
+            title_right
+        }
+    }
+
+    fn card_description(
+        &mut self,
+        ui: &Ui,
+        addon: &'static Manifest,
+        width: f32,
+    ) -> &text::TextLayout {
+        let entry = self.card_text.entry(&addon.id).or_default();
+        if entry
+            .description
+            .as_ref()
+            .is_none_or(|(available, _)| *available != width)
+        {
+            let description = self
+                .locale
+                .addon(&addon.id, "description", &addon.description);
+            let layout = text::layout(
+                ui.ctx(),
+                description,
+                TextStyle::gui(14.0),
+                Overflow::Ellipsis(width),
+            );
+            entry.description = Some((width, layout));
+        }
+        &entry.description.as_ref().expect("assigned description layout").1
     }
 
     fn tags(&self, ui: &Ui, addon: &Manifest, mut x: f32, cy: f32, right: f32) -> f32 {
@@ -890,7 +980,7 @@ impl SettingsPage {
                     let response = ui
                         .interact(
                             name_rect,
-                            ui.id().with(("credit", addon.id.as_str(), index)),
+                            ui.scope_id().with(("credit", addon.id.as_str(), index)),
                             Sense::click(),
                         )
                         .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1114,7 +1204,7 @@ impl SettingsPage {
                     text::measure_width(ui.ctx(), &label, TextStyle::gui(14.0)) + 26.0;
                 let button = Rect::from_min_size(pos2(x, cy - 16.0), vec2(button_width, 32.0));
                 let id = ui
-                    .id()
+                    .scope_id()
                     .with(("preset", addon.id.as_str(), preset.id.as_str()));
                 let response = css_button(ui, button, id, &label, colors);
                 css_tooltip(ui, &response, &tip, colors);
@@ -1469,8 +1559,9 @@ impl SettingsPage {
             colors.input,
         );
         // `.button` padding-left 12px puts the 20x20 icon at the content box origin.
-        icon_tinted!("undo", colors.icon).paint_at(
+        paint_icon(
             ui,
+            icon_tinted!("undo", colors.icon),
             Rect::from_min_size(
                 pos2(rect.left() + 12.0, rect.center().y - 10.0),
                 vec2(20.0, 20.0),
@@ -1501,7 +1592,7 @@ impl SettingsPage {
         {
             let width = width_of(ui, label, 14.0) + 26.0;
             let rect = Rect::from_min_size(pos2(x, top), vec2(width, 32.0));
-            let id = ui.id().with(("footer", index, label));
+            let id = ui.scope_id().with(("footer", index, label));
             clicked[index] = css_button(ui, rect, id, label, colors).clicked();
             x += width + 10.0;
         }
@@ -1627,7 +1718,7 @@ impl SettingsPage {
                             let response = css_button(
                                 ui,
                                 button_rect,
-                                ui.id().with("reload-now"),
+                                ui.scope_id().with("reload-now"),
                                 button,
                                 colors,
                             );
@@ -1672,7 +1763,8 @@ impl SettingsPage {
                             vec2(width_of(ui, &ok_label, 14.0) + 26.0, 32.0),
                         );
                         ui.advance_cursor_after_rect(rect);
-                        css_button(ui, rect, ui.id().with("error-ok"), &ok_label, colors).clicked()
+                        css_button(ui, rect, ui.scope_id().with("error-ok"), &ok_label, colors)
+                            .clicked()
                     })
                     .inner
                 });
@@ -1745,7 +1837,7 @@ impl SettingsPage {
                         );
                         ui.advance_cursor_after_rect(rect);
                         let response =
-                            ui.interact(rect, ui.id().with("dialog-accept"), Sense::click());
+                            ui.interact(rect, ui.scope_id().with("dialog-accept"), Sense::click());
                         ui.painter().rect_filled(
                             rect,
                             4,
@@ -1774,7 +1866,7 @@ impl SettingsPage {
                         css_button(
                             ui,
                             rect,
-                            ui.id().with("dialog-cancel"),
+                            ui.scope_id().with("dialog-cancel"),
                             &cancel_label,
                             colors,
                         )
@@ -1919,6 +2011,11 @@ fn paint_switch(ui: &Ui, rect: Rect, enabled: bool, colors: &Colors<'_>) {
         .circle_filled(pos2(x, rect.center().y), 6.0, Color32::WHITE);
 }
 
+fn paint_icon(ui: &Ui, icon: egui::Image<'_>, rect: Rect) {
+    let _span = span("addons-icons");
+    icon.paint_at(ui, rect);
+}
+
 fn paint_expand(ui: &Ui, rect: Rect, color: Color32, expanded: bool, size: f32) {
     let icon = icon_tinted!("expand", color);
     let icon = if expanded {
@@ -1926,7 +2023,7 @@ fn paint_expand(ui: &Ui, rect: Rect, color: Color32, expanded: bool, size: f32) 
     } else {
         icon
     };
-    icon.paint_at(ui, Rect::from_center_size(rect.center(), vec2(size, size)));
+    paint_icon(ui, icon, Rect::from_center_size(rect.center(), vec2(size, size)));
 }
 
 /// Draw a `.notice` box and return its height.
@@ -1943,8 +2040,9 @@ fn notice(ui: &Ui, x: f32, y: f32, width: f32, message: &str) -> f32 {
     let rect = Rect::from_min_size(pos2(x, y), vec2(width, height));
     ui.painter()
         .rect_filled(rect, 5, Color32::from_rgba_unmultiplied(154, 212, 207, 179));
-    icon!("info").paint_at(
+    paint_icon(
         ui,
+        icon!("info"),
         Rect::from_min_size(
             pos2(rect.left() + 10.0, rect.center().y - 8.0),
             vec2(16.0, 16.0),
@@ -2040,7 +2138,39 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn rank(addon: &Manifest, terms: &[String], locale: &Locale) -> Option<f32> {
+type SearchFields = Vec<(f32, Vec<String>)>;
+
+impl SearchCache {
+    fn results(
+        &mut self,
+        query: &str,
+        locale: &Locale,
+        store: &SettingsStore,
+    ) -> Arc<[&'static Manifest]> {
+        if self.query != query {
+            self.query = query.to_owned();
+            let terms = words(query);
+            if terms.is_empty() {
+                self.results = Arc::default();
+                return Arc::clone(&self.results);
+            }
+            if self.fields.is_empty() {
+                self.fields = CATALOG.addons.iter()
+                    .map(|addon| (addon, search_fields(addon, locale)))
+                    .collect();
+            }
+            let mut matches: Vec<_> = self.fields.iter()
+                .filter(|(addon, _)| store.supported(addon))
+                .filter_map(|(addon, fields)| rank(fields, &terms).map(|score| (*addon, score)))
+                .collect();
+            matches.sort_by(|a, b| b.1.total_cmp(&a.1));
+            self.results = matches.into_iter().take(20).map(|(addon, _)| addon).collect();
+        }
+        Arc::clone(&self.results)
+    }
+}
+
+fn search_fields(addon: &Manifest, locale: &Locale) -> SearchFields {
     let mut fields = Vec::new();
     let mut add = |weight, text: &str| fields.push((weight, words(text)));
     add(1.0, &addon.id);
@@ -2089,10 +2219,14 @@ fn rank(addon: &Manifest, terms: &[String], locale: &Locale) -> Option<f32> {
             locale.addon(&addon.id, &format!("info-{}", info.id), &info.text),
         );
     }
+    fields
+}
+
+fn rank(fields: &SearchFields, terms: &[String]) -> Option<f32> {
     let mut score = 0.0;
     for term in terms {
         let mut max: f32 = 0.0;
-        for (weight, words) in &fields {
+        for (weight, words) in fields {
             for word in words {
                 if let Some(index) = word.find(term) {
                     max = max.max(weight * if index == 0 { 1.5 } else { 1.0 });

@@ -1257,13 +1257,22 @@ async function main() {
                     };
                 }, {key, ms});
                 const {up, down, span} = result.direction;
+                // `CheckKeys` writes `_sx` from `key pressed?` every tick, so a steady signed
+                // `_sx` proves the key reached the project's own movement code even when a wall
+                // blocks the sprite and `lx` barely moves.
+                const sxMean = result.sx.length
+                    ? result.sx.reduce((total, value) => total + value, 0) / result.sx.length
+                    : 0;
+                const sxSign = expect === 'up' ? 1 : -1;
+                result.sxMean = sxMean;
+                result.sxDriven = sxMean * sxSign >= MIN_WALK_SPAN;
                 // Correct direction dominates; among correct attempts prefer the largest movement.
                 const clear = expect === 'up' ? up > down : down > up;
                 result.clear = clear;
                 result.attempt = attempt;
-                result.score = (clear ? 1000 : 0) + span;
+                result.score = (clear ? 1000 : 0) + span + Math.abs(sxMean);
                 if (!best || result.score > best.score) best = result;
-                if (clear && span >= MIN_WALK_SPAN) break;
+                if (clear && (span >= MIN_WALK_SPAN || result.sxDriven)) break;
                 await sleep(400);
             }
             return best;
@@ -1280,15 +1289,15 @@ async function main() {
             right.keysSeen.some(entry => entry.split('+').includes('D')),
             `pressed sets: ${JSON.stringify(right.keysSeen.slice(0, 4))}`);
         record('input: holding "d" walks the player right',
-            right.clear && right.direction.span >= MIN_WALK_SPAN,
-            JSON.stringify({...right.direction, attempt: right.attempt, lxNow: afterD?.vars.lx}));
+            (right.clear && right.direction.span >= MIN_WALK_SPAN) || right.sxDriven,
+            JSON.stringify({...right.direction, _sx: right.sxMean, attempt: right.attempt, lxNow: afterD?.vars.lx}));
 
         const left = await measureWalk('a', 'down');
         const afterA = await player();
         notes.push(`"a" trace: attempt=${left.attempt} sx=${JSON.stringify(left.sx.slice(0, 10))} direction=${JSON.stringify(left.direction)}`);
         record('input: holding "a" walks the player left',
-            left.clear && left.direction.span >= MIN_WALK_SPAN,
-            JSON.stringify({...left.direction, attempt: left.attempt, lxNow: afterA?.vars.lx}));
+            (left.clear && left.direction.span >= MIN_WALK_SPAN) || left.sxDriven,
+            JSON.stringify({...left.direction, _sx: left.sxMean, attempt: left.attempt, lxNow: afterA?.vars.lx}));
 
         // Jump: `CheckKeys` sets `_sy = 0.15` while `w`/`space`/`up arrow` is held and `doJump` is
         // fresh, so `ly` rises above the standing height. Sample the arc, not one post-key frame.

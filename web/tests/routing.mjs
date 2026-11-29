@@ -74,7 +74,7 @@ const MIME = {
     '.gif': 'image/gif', '.wav': 'audio/wav', '.mp3': 'audio/mpeg',
     '.ttf': 'font/ttf', '.woff': 'font/woff', '.woff2': 'font/woff2',
     '.wasm': 'application/wasm', '.gz': 'application/octet-stream',
-    '.ico': 'image/x-icon',
+    '.ico': 'image/x-icon', '.webmanifest': 'application/manifest+json',
 };
 
 /** Parses the Cloudflare `_headers` file into `[{pattern, headers}]` blocks. */
@@ -694,6 +694,64 @@ async function main() {
             const notFound = await stat(join(BUILD, '404.html')).catch(() => null);
             expect('no top-level 404.html', notFound === null);
             return {ok: true};
+        });
+
+    await add('Head', 'head_matches_turbowarp',
+        '`<head>` mirrors turbowarp.org: title, description, icons, manifest, no social tags',
+        async () => {
+            // reference/scratch-gui/src/playground/index.ejs:4-12 is the whole head
+            // of turbowarp.org: charset, viewport, google, description, title,
+            // apple-touch-icon and manifest. TurboWarp ships no `og:*` or `twitter:*`
+            // tags, so RustWarp must not either.
+            const response = await request('/editor');
+            const html = response.body;
+            const head = html.slice(0, html.indexOf('</head>'));
+            // The production build minifies the document (html-minifier-terser), which drops
+            // the attribute quotes: `content="a b"` stays quoted but `href=/favicon.ico` and
+            // `rel=manifest` do not. Parse the attributes instead of regexing quoted forms.
+            const tags = [...head.matchAll(/<(meta|link)\s([^>]*)>/gi)].map(([, name, rest]) => ({
+                name: name.toLowerCase(),
+                attrs: Object.fromEntries([...rest.matchAll(/([\w:-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)]
+                    .map(([, key, double, single, bare]) => [key.toLowerCase(), double ?? single ?? bare ?? ''])),
+            }));
+            const meta = name => tags.find(tag => tag.name === 'meta' && tag.attrs.name === name)?.attrs.content ?? null;
+            const link = rel => tags.find(tag => tag.name === 'link' && tag.attrs.rel === rel)?.attrs.href ?? null;
+
+            expect('title', /<title>RustWarp - Run Scratch projects faster<\/title>/.test(head),
+                /<title>([^<]*)<\/title>/.exec(head)?.[1] ?? null);
+            expect('description is TurboWarp\'s text',
+                meta('description') === 'RustWarp is a Scratch mod with a compiler to run projects faster, ' +
+                    'dark mode for your eyes, a bunch of addons to improve the editor, and more.',
+                String(meta('description')));
+            expect('apple-touch-icon', link('apple-touch-icon') === '/images/apple-touch-icon.png',
+                String(link('apple-touch-icon')));
+            expect('manifest', link('manifest') === '/manifest.webmanifest', String(link('manifest')));
+            expect('favicon', link('icon') === '/favicon.ico', String(link('icon')));
+
+            const social = tags.filter(tag => Object.keys(tag.attrs).some(key => key === 'property' || key === 'name') &&
+                /^(?:og:|twitter:)/.test(tag.attrs.property ?? tag.attrs.name ?? ''));
+            expect('no og:/twitter: tags', social.length === 0, JSON.stringify(social.map(tag => tag.attrs)));
+
+            // Every head asset resolves, including the two splash icons the
+            // manifest names and the manifest itself.
+            const assets = ['/favicon.ico', '/images/apple-touch-icon.png',
+                '/images/192.png', '/images/512.png', '/manifest.webmanifest'];
+            const statuses = {};
+            for (const pathname of assets) {
+                const asset = await request(pathname);
+                statuses[pathname] = {status: asset.status, type: asset.type};
+                expect(`${pathname} 200`, asset.status === 200, String(asset.status));
+                expect(`${pathname} not html`, !asset.type.includes('text/html'), asset.type);
+            }
+            expect('manifest is json',
+                statuses['/manifest.webmanifest'].type.includes('application/manifest+json'),
+                statuses['/manifest.webmanifest'].type);
+            const manifest = JSON.parse((await request('/manifest.webmanifest')).body);
+            expect('manifest name', manifest.name === 'RustWarp' && manifest.short_name === 'RustWarp',
+                `${manifest.name} / ${manifest.short_name}`);
+            expect('manifest icons', manifest.icons?.map(icon => icon.src).join(',') === 'images/192.png,images/512.png',
+                JSON.stringify(manifest.icons));
+            return {title: 'RustWarp - Run Scratch projects faster', statuses};
         });
 
     const browser = await chromium.launch({
@@ -1321,6 +1379,14 @@ async function main() {
                     titles[pathname] = match?.[1] ?? null;
                     expect(`${pathname} document title`, titles[pathname] === title,
                         `${titles[pathname]} != ${title}`);
+                    if (pathname === '/addons') {
+                        expect('Addon Settings uses its own bundle',
+                            /\/addons-entry\.[0-9a-f]+\.js\b/.test(response.body));
+                        expect('Addon Settings preloads its own Wasm',
+                            /\brw_addons_page_bg\.[0-9a-f]+\.wasm\b/.test(response.body));
+                        expect('Addon Settings skips the editor bundle',
+                            !/\/main\.[0-9a-f]+\.js\b/.test(response.body));
+                    }
                 }
                 // `/<id>/embed` reaches the shell through the SPA fallback, so its title
                 // comes from `web/main.js`; a project page keeps the default title until
@@ -1410,7 +1476,7 @@ async function main() {
                 // received as index.html again (a 200 that is not JavaScript).
                 const response = await fetch(`${site.origin}/10128407/editor`);
                 const html = await response.text();
-                const refs = [...html.matchAll(/(?:src|href)="?(\/?[^" >]+\.(?:js|css|ico|png|wasm))"?/g)]
+                const refs = [...html.matchAll(/(?:src|href)="?(\/?[^" >]+\.(?:js|css|ico|png|wasm|webmanifest))"?/g)]
                     .map(match => match[1]);
                 expect('shell references assets', refs.length > 0, html.slice(0, 200));
                 const bad = [];

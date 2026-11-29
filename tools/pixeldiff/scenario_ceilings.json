@@ -29,8 +29,8 @@
       "ceilingPct": 0.88
     },
     "addon-settings": {
-      "measuredPct": 18.448,
-      "ceilingPct": 18.5
+      "measuredPct": 4.233,
+      "ceilingPct": 4.29
     },
     "alert-importing": {
       "measuredPct": 0.996,
@@ -357,8 +357,8 @@
       "ceilingPct": 0.9
     },
     "stage-player": {
-      "measuredPct": 6.838,
-      "ceilingPct": 6.89
+      "measuredPct": 1.678,
+      "ceilingPct": 1.73
     },
     "stage-running": {
       "measuredPct": 1.167,

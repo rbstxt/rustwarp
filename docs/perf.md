@@ -654,6 +654,68 @@ same eight interleaved cold/warm pairs as §7.
   `navigation-to-bundle` (263.8 / 89.7 ms) stay in their usual range, so the
   splash costs nothing measurable before the first frame.
 
+## 11. Addon Settings startup and scrolling
+
+The deployed settings page used to download the editor's JavaScript and Wasm,
+then build every card's layout on its first pass. The new `/addons` entry point
+ships only the Wasm and JavaScript needed for settings. Web and desktop use the
+same Rust settings view. Cargo generates the catalog index and sorted locale
+tables from the existing JSON sources. The store reads manifest details on
+demand. The view lays out only visible cards, retains expanded heights once
+measured, and reuses title, description and search layouts across frames.
+
+The [Addon Settings Benchmark](../.github/workflows/perf-addons.yml) builds the
+current PR and its integration base on the same GitHub Actions runner. A manual
+run accepts an optional baseline revision. It rotates the two loopback builds and
+live `turbowarp.org/addons` through five cold Chromium contexts each at 1280×720,
+DPR 1, light theme and en-US. The job summary contains the before/after table
+and the `addon-settings-benchmark` artifact contains the raw samples.
+
+- **First paint** is the browser's `first-paint` entry. **Settings first frame**
+  records when the first card reaches a frame. **First toggle** records when
+  enabling the first card persists to local storage. The check separately
+  types a search query and verifies that the rendered list changes.
+- **Scroll p50 and p95** use frame intervals during 25 wheel events of 120 px,
+  spaced at least 32 ms apart. The benchmark verifies that the list moved.
+  The RustWarp sample also counts GPU submissions during a separate 400 ms
+  idle window.
+- **Startup phases** use `?perf=1`. The Wasm fetch and compile/instantiate spans
+  overlap. `addons-catalog` covers catalog initialization and
+  `addons-manifest` covers the details parsed before first paint.
+  `addons-locale-pack` covers the wait for the external locale pack and
+  `addons-locale` covers selecting the Addon Settings translations.
+  `addons-first-layout` includes the visible card layout and
+  `addons-icons` measures the SVG loading and paint calls within it.
+
+### Measured before and after
+
+The first CI benchmark built integration base `3d23446` and PR head `516e47a`.
+This run predates the merge of #110. Both RustWarp builds ran on loopback
+with Chromium's SwiftShader on the same Linux runner. [CI run 46205530318](https://github.com/rbstxt/rustwarp/actions/runs/46205530318)
+
+| Target | First paint (ms) | Settings first frame (ms) | First toggle (ms) | Scroll p50 (ms) | Scroll p95 (ms) | Idle submits (per 400 ms) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| RustWarp before | 292.9 | 567.0 | 597.5 | 216.7 | 433.3 | 0 |
+| RustWarp after | 112.0 | 347.9 | 376.6 | 216.7 | 433.3 | 0 |
+| TurboWarp live | 251.7 | 198.3 | 282.8 | 16.7 | 16.7 | n/a |
+
+The first working toggle was 37% faster than the RustWarp baseline and 94 ms
+slower than TurboWarp. The RustWarp p95 scroll interval was unchanged on this
+runner and exceeded the 16.7 ms target. In a separate five-sample Mac run,
+deployed RustWarp and TurboWarp both measured 16.7 ms at p95.
+
+| Phase | Before (ms) | After (ms) |
+| --- | ---: | ---: |
+| Wasm fetch | 308.8 | 114.8 |
+| Wasm compile and instantiate | 135.4 | 109.5 |
+| Addon UI initialization | n/a | 44.8 |
+| Catalog initialization | n/a | <0.1 |
+| Manifest details before first paint | n/a | 1.0 |
+| Locale pack wait | n/a | <0.1 |
+| Addon locale lookup | n/a | 0.1 |
+| SVG loading and painting | n/a | 17.8 |
+| First layout | n/a | 91.6 |
+
 ## Library and asset-list scrolling
 
 The [baseline CI run](https://github.com/rbstxt/rustwarp/actions/runs/46204491906)
