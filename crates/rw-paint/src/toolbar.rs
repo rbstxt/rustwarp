@@ -282,7 +282,20 @@ fn show_inner(
         vec2(editor_rect.width(), OPTIONS_HEIGHT),
     );
     // scratch-paint components/paint-editor/paint-editor.css:20-21 (padding-bottom: 8px + 1px dashed border)
-    let rule_y = second.bottom() + 2.0 * GRID_UNIT + 0.5;
+    //
+    // The reference's editor content starts half a pixel above the integer CSS box (its rows, input
+    // borders and canvas all land on the lower device pixel), and Chromium snaps the 1px border to the
+    // row containing its top edge. In vector mode that puts the dashed border on row 214 and the canvas
+    // container on rows 235..633 (`tools/pixeldiff/reference/costumes-vector/reference.png`); painting
+    // it a pixel lower shifted the whole tool column down 1px and shortened the paper view from the
+    // reference's 465x395 to 465x394, which moved the fitted zoom off 1.11839 (the reference's 8.9471px
+    // checkerboard tile) to 1.11556. Bitmap mode's first row is 33.1875 tall, so its border already
+    // lands on row 202 (`reference/costumes-bitmap-brush/reference.png`) and must stay put.
+    let rule_y = if editor.document.is_bitmap() {
+        second.bottom() + 2.0 * GRID_UNIT + 0.5
+    } else {
+        second.bottom() + 2.0 * GRID_UNIT - 0.5
+    };
     fixed(editor, &mut body, first, theme, wide_fixed, rtl);
     options(editor, &mut body, second, theme, wide_modes, rtl);
     dashed(

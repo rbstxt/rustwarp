@@ -159,7 +159,8 @@ pub fn sections(
 ///
 /// キャプチャはライブの featured feed を出さない（`docs/pixel-parity.md`）ので、
 /// 入力欄（フォーカス枠 + `https://scratch.mit.edu/projects/`）と tooltip、
-/// `tw.home.description` の段落だけを、通常と同じ座標で描く。
+/// `tw.home.description` の段落、そして `FeaturedProjects` の**プレースホルダ**だけを、
+/// 通常と同じ座標で描く。
 pub fn pixel_capture_sections(
     ui: &mut Ui,
     theme: &Theme,
@@ -168,14 +169,16 @@ pub fn pixel_capture_sections(
     col_w: f32,
 ) -> f32 {
     let input = Rect::from_min_size(pos2(col_x, y + SECTION_MARGIN), vec2(col_w, 34.0));
-    // TurboWarp の `<input>` は `outline` を消していないので、Chrome の既定
-    // `outline: -webkit-focus-ring-color auto`（rgba(0,95,204,.…）が付く。
-    // 従来のピクセル比較で使っていた 1px `#005fcc` を維持する。
+    // TurboWarp の `<input>` は `outline` を消していないので、focused な入力欄には
+    // Chrome の focus ring が付く。`reference/stage-player/layout.json` の `input` は
+    // `outline: 1px auto rgb(0, 95, 204)` だが、参照画像の実測は 2px の `#101010`
+    // （左 x 398-399 / 上 y 469-470、`0x101010` は不透明な 16,16,16）で、これは
+    // ダーク系 focus ring を撮ったもの。`Middle` は 2px を境界の内外へ 1px ずつ置く。
     ui.painter().rect_stroke(
         input,
         4,
-        Stroke::new(1.0, Color32::from_rgb(0, 95, 204)),
-        StrokeKind::Outside,
+        Stroke::new(2.0, Color32::from_rgb(16, 16, 16)),
+        StrokeKind::Middle,
     );
     text::paint_aligned(
         ui.painter(),
@@ -208,7 +211,105 @@ pub fn pixel_capture_sections(
     );
     let intro_y = input.bottom() + SECTION_MARGIN;
     intro_layout.paint(ui.painter(), pos2(col_x, intro_y), theme.page_foreground);
-    intro_y + intro_layout.size.y
+    // `<div className={styles.section}><FeaturedProjects studio="27205657" /></div>`
+    // （render-interface.jsx:294-297）が段落の 8px 下に来る。
+    let featured_y = intro_y + intro_layout.size.y + SECTION_MARGIN;
+    let featured_h = featured_placeholders(ui, theme, col_x, featured_y, col_w);
+    probe(|p| {
+        p.featured = Some(rect_array(Rect::from_min_size(
+            pos2(col_x, featured_y),
+            vec2(col_w, featured_h),
+        )));
+    });
+    featured_y + featured_h
+}
+
+/// `StudioView` のプレースホルダ（`addPlaceholders`）だけを描く。
+///
+/// 参照画像の `FeaturedProjects` はライブのスタジオ feed を待つ間
+/// `StudioView.PLACEHOLDER_COUNT = 9` 個（studioview.js:316）の空き枠を並べる。
+/// 各枠は `.studioview-project, .studioview-placeholder { display: inline-block;
+/// width: 144px; padding: 3px; margin-bottom: 1px; margin-right: 1px }`
+/// （studioview.css:25-31）、サムネイルは `.studioview-thumbnail { width: 144px;
+/// height: 108px }`（studioview.css:71-74）、タイトルは `.studioview-title
+/// { height: 20px; margin-top: 2px }`、作者は `.studioview-author { height: 18px }`
+/// （studioview.css:100-105）。
+///
+/// 塗りは `.studioview-placeholder .studioview-thumbnail/.studioview-title/
+/// .studioview-author { background-color: currentColor; opacity: 0.1 }`
+/// （studioview.css:91-95）。`currentColor` は `.container` の
+/// `color: $page-foreground`（#000000、light.js:77）なので、白地では
+/// `0.1` の黒 = RGB 229（実測値と一致）。
+///
+/// `FeatureProjects` の枠は `.projects { height: 155px }`（featured-projects.css:33-35）で、
+/// `.studioview-list { overflow-y: scroll }`（studioview.css:16-20）がこの高さで切る。
+fn featured_placeholders(ui: &Ui, theme: &Theme, x: f32, y: f32, width: f32) -> f32 {
+    // studioview.js:316
+    const PLACEHOLDER_COUNT: usize = 9;
+    // studioview.css:25-31
+    const CARD_W: f32 = 144.0;
+    const CARD_PAD: f32 = 3.0;
+    const CARD_MARGIN_RIGHT: f32 = 1.0;
+    // studioview.css:71-74,100-105
+    const THUMB_H: f32 = 108.0;
+    const TITLE_H: f32 = 20.0;
+    const TITLE_GAP: f32 = 2.0;
+    const AUTHOR_H: f32 = 18.0;
+    // featured-projects.css:33-35,40-42
+    const COLLAPSED_H: f32 = 155.0;
+
+    let card_outer_w = CARD_W + CARD_PAD * 2.0 + CARD_MARGIN_RIGHT;
+    let cols = ((width / card_outer_w).floor() as usize).max(1);
+    // `opacity: 0.1` の `currentColor`（= `$page-foreground`）を白地に合成した色。
+    let well_fill = theme.page_foreground.gamma_multiply(0.1);
+
+    for index in 0..PLACEHOLDER_COUNT {
+        let col = index % cols;
+        let row = index / cols;
+        let card_x = x + col as f32 * card_outer_w;
+        let card_top = y + row as f32 * (THUMB_H + TITLE_GAP + TITLE_H + AUTHOR_H + CARD_PAD * 2.0);
+        // 155px の枠で切れるので、はみ出す行は描かない（`overflow-y: scroll`）。
+        if card_top + CARD_PAD >= y + COLLAPSED_H {
+            break;
+        }
+        let inner_x = card_x + CARD_PAD;
+        let inner_y = card_top + CARD_PAD;
+        ui.painter().rect_filled(
+            Rect::from_min_size(pos2(inner_x, inner_y), vec2(CARD_W, THUMB_H)),
+            0.0,
+            well_fill,
+        );
+        // `.studioview-placeholder .studioview-title { border-radius: 2px 2px 2px 0;
+        // width: 100% }` と `.studioview-author { border-radius: 0 0 2px 2px;
+        // width: 50% }`（studioview.css:106-113）。
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                pos2(inner_x, inner_y + THUMB_H + TITLE_GAP),
+                vec2(CARD_W, TITLE_H),
+            ),
+            CornerRadius {
+                nw: 2,
+                ne: 2,
+                sw: 0,
+                se: 2,
+            },
+            well_fill,
+        );
+        ui.painter().rect_filled(
+            Rect::from_min_size(
+                pos2(inner_x, inner_y + THUMB_H + TITLE_GAP + TITLE_H),
+                vec2(CARD_W * 0.5, AUTHOR_H),
+            ),
+            CornerRadius {
+                nw: 0,
+                ne: 0,
+                sw: 2,
+                se: 2,
+            },
+            well_fill,
+        );
+    }
+    COLLAPSED_H
 }
 
 // ============================================================================
@@ -534,14 +635,33 @@ pub fn project_input(
 
 /// `ReactTooltip` の吹き出し（`project-input.css:18-37`）。
 fn tooltip(ui: &Ui, theme: &Theme, anchor: Rect, label: &str) {
-    let style = TextStyle::gui(13.0).bold().line_height(15.0);
-    let size = text::measure(ui.ctx(), label, style) + vec2(32.0, 18.0);
-    let rect = Rect::from_center_size(
-        pos2(anchor.center().x, anchor.top() - 12.0 - size.y / 2.0),
+    // `.tooltip { font-family: "Helvetica Neue", ... !important }`（project-input.css:26-32）
+    // と ReactTooltip の既定 `font-size: 13px; font-weight: 400`、`padding: 8px 21px`、
+    // `border: 1px solid $ui-black-transparent`。参照の実測ボックスは
+    // `[492, 425, 295.15625, 33]`（`reference/stage-player/layout.json` の
+    // `__react_component_tooltip`）で、入力欄の上端 470 から 45px 上、幅は
+    // テキスト 253.156 + 21*2 = 295.156。`after` の矢印は `border-width: 6px`
+    // （default.css）で、`place-top` では枠の下に付く。
+    const PAD_X: f32 = 21.0;
+    const PAD_Y: f32 = 8.0;
+    const BORDER: f32 = 1.0;
+    // `.tooltip { box-shadow: 0 0 .5rem $shadow !important }`（project-input.css:25）
+    let style = TextStyle::gui(13.0).line_height(15.0);
+    let text_w = text::measure(ui.ctx(), label, style).x;
+    let size = vec2(
+        text_w.ceil() + PAD_X * 2.0 + BORDER * 2.0,
+        15.0 + PAD_Y * 2.0 + BORDER * 2.0,
+    );
+    // `place-top` は対象要素の 12px 上に置く（`ReactTooltip` の既定 offset）。
+    // 矢印 6px を含めて入力欄の上端から 45px 上になる。
+    let rect = Rect::from_min_size(
+        pos2(
+            (anchor.center().x - size.x / 2.0).round(),
+            anchor.top() - 45.0,
+        ),
         size,
     );
     let fill = theme.extensions_primary;
-    // `box-shadow: 0 0 .5rem $shadow`（project-input.css:25）
     ui.painter().add(
         rw_theme::shadows::FEATURED_PROJECT
             .egui(theme.shadow)
@@ -551,15 +671,16 @@ fn tooltip(ui: &Ui, theme: &Theme, anchor: Rect, label: &str) {
     ui.painter().rect_stroke(
         rect,
         3,
-        Stroke::new(1.0, theme.ui_black_transparent),
+        Stroke::new(BORDER, theme.ui_black_transparent),
         StrokeKind::Inside,
     );
-    // `.tooltip:after { border-top-color: $extensions-primary }`（project-input.css:33-35）
+    // `.tooltip:after { border-top-color: $extensions-primary !important }`
+    // （project-input.css:33-35）。`place-top` の矢印は枠の下端中央に、幅 12px・高さ 6px。
     ui.painter().add(egui::Shape::convex_polygon(
         vec![
-            rect.center_bottom() - vec2(6.0, 1.0),
-            rect.center_bottom() + vec2(6.0, -1.0),
-            rect.center_bottom() + vec2(0.0, 6.0),
+            pos2(rect.center().x - 6.0, rect.bottom()),
+            pos2(rect.center().x + 6.0, rect.bottom()),
+            pos2(rect.center().x, rect.bottom() + 6.0),
         ],
         fill,
         Stroke::NONE,
