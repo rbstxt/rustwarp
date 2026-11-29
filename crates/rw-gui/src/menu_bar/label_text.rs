@@ -274,7 +274,7 @@ pub(super) fn paint_opaque_at(
                 call(&context, "fillRect", tile_rect)?;
                 if let Some(veil) = backdrop.veil {
                     set(&context, "fillStyle", css_color(veil))?;
-                    call(&context, "fillRect", tile_rect)?;
+                    call(&context, "fillRect", tile_rect.clone())?;
                 }
             }
             set(&context, "font", font)?;
