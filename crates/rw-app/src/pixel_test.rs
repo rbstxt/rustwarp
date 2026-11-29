@@ -138,7 +138,12 @@ impl Driver {
         let pending = Closure::<dyn FnMut() -> f64>::new(move || {
             rw_gui::pending_thumbnail_count(&pending_ctx) as f64
         });
-        Reflect::set(&hook, &JsString::from("thumbnailsPending"), pending.as_ref()).ok()?;
+        Reflect::set(
+            &hook,
+            &JsString::from("thumbnailsPending"),
+            pending.as_ref(),
+        )
+        .ok()?;
         Reflect::set(window.as_ref(), &JsString::from("rustwarpTest"), &hook).ok()?;
         Some(Self {
             queue,
@@ -221,7 +226,13 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     });
 
     let state = &mut app.state;
+    // ランタイム設定を保持する（`web/host.js:546-549` は起動時に
+    // `setCompilerOptions({enabled: true, warpTimer: !isPlayerOnly})` を呼ぶので、
+    // エディタのキャプチャでは Warp Timer が既定でオンになる）。`Default::default()` で
+    // 丸ごと戻すとその値まで消えてしまう。
+    let runtime_settings = state.modals.settings.clone();
     state.modals = Default::default();
+    state.modals.settings = runtime_settings;
     state.stage_size = StageSizeMode::Full;
     let previous_size = state.custom_stage_size;
     state.custom_stage_size = StageSize::default();
