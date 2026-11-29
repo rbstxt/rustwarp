@@ -35,9 +35,11 @@ import {
     DEFAULT_BUILD_DIR,
     DEFAULT_OUT_DIR,
     DEFAULT_REF_BUILD_DIR,
+    PNG,
     capturePngSafe,
     chromium,
     diffRegion,
+    editorUrl,
     getChromiumLaunchOptions,
     waitForFrames,
 } from '../helpers.mjs';
@@ -72,6 +74,7 @@ function parseCli(argv) {
         const a = argv[i];
         if (a.startsWith('--build-dir=')) opts.build = resolve(a.slice('--build-dir='.length));
         else if (a.startsWith('--ref-build-dir=')) opts.refBuild = resolve(a.slice('--ref-build-dir='.length));
+        else if (a === '--out') opts.out = resolve(argv[++i]);
         else if (a.startsWith('--out=')) opts.out = resolve(a.slice('--out='.length));
         else if (a === '--shots') opts.shots = true;
     }
@@ -79,7 +82,7 @@ function parseCli(argv) {
 }
 
 const OPTS = parseCli(process.argv);
-const SHOTS_DIR = join(dirname(OPTS.out), 'shots');
+const SHOTS_DIR = OPTS.out.replace(/\.json$/, '') + '-shots';
 
 // ---------------------------------------------------------------------------
 // Minimal deterministic ZIP / SB3 fixture (zero external deps)
@@ -188,21 +191,21 @@ function numShadow(id, parent, value = '10') {
             next: null,
             parent,
             inputs: {},
-            fields: { NUM: { name: 'NUM', value } },
+            fields: { NUM: [value] },
             shadow: true,
             topLevel: false,
         },
     };
 }
 
-function textShadow(id, parent, name, value) {
+function textShadow(id, parent, value) {
     return {
         [id]: {
             opcode: 'text',
             next: null,
             parent,
             inputs: {},
-            fields: { TEXT: { name: 'TEXT', value } },
+            fields: { TEXT: [value] },
             shadow: true,
             topLevel: false,
         },
@@ -211,13 +214,15 @@ function textShadow(id, parent, name, value) {
 
 function fixtureSb3() {
     const blank = costume();
+    // SB3 inputs/fields are arrays. Type 1 packs a block and its unobscured shadow as one
+    // reference (scratch-vm/src/serialization/sb3.js:41,939-991).
     const blocks = {
         // Dragged block: a normal statement block with a next connection.
         dragA: {
             opcode: 'motion_movesteps',
             next: null,
             parent: null,
-            inputs: { STEPS: { name: 'STEPS', block: 'dragA_num', shadow: 'dragA_num' } },
+            inputs: { STEPS: [1, 'dragA_num'] },
             fields: {},
             shadow: false,
             topLevel: true,
@@ -242,20 +247,20 @@ function fixtureSb3() {
             next: 'wait',
             parent: 'hat',
             inputs: {
-                MESSAGE: { name: 'MESSAGE', block: 'say_msg', shadow: 'say_msg' },
-                SECS: { name: 'SECS', block: 'say_secs', shadow: 'say_secs' },
+                MESSAGE: [1, 'say_msg'],
+                SECS: [1, 'say_secs'],
             },
             fields: {},
             shadow: false,
             topLevel: false,
         },
-        ...textShadow('say_msg', 'say', 'TEXT', 'Hello!'),
+        ...textShadow('say_msg', 'say', 'Hello!'),
         ...numShadow('say_secs', 'say', '2'),
         wait: {
             opcode: 'control_wait',
             next: null,
             parent: 'say',
-            inputs: { DURATION: { name: 'DURATION', block: 'wait_secs', shadow: 'wait_secs' } },
+            inputs: { DURATION: [1, 'wait_secs'] },
             fields: {},
             shadow: false,
             topLevel: false,
@@ -266,7 +271,7 @@ function fixtureSb3() {
             opcode: 'motion_turnright',
             next: null,
             parent: null,
-            inputs: { DEGREES: { name: 'DEGREES', block: 'delB_deg', shadow: 'delB_deg' } },
+            inputs: { DEGREES: [1, 'delB_deg'] },
             fields: {},
             shadow: false,
             topLevel: true,
@@ -279,7 +284,7 @@ function fixtureSb3() {
             opcode: 'motion_turnleft',
             next: null,
             parent: null,
-            inputs: { DEGREES: { name: 'DEGREES', block: 'railB_deg', shadow: 'railB_deg' } },
+            inputs: { DEGREES: [1, 'railB_deg'] },
             fields: {},
             shadow: false,
             topLevel: true,
@@ -304,7 +309,7 @@ function fixtureSb3() {
             next: 'clickWait',
             parent: 'clickHat',
             inputs: {
-                STEPS: { name: 'STEPS', block: 'clickMove_num', shadow: 'clickMove_num' },
+                STEPS: [1, 'clickMove_num'],
             },
             fields: {},
             shadow: false,
@@ -316,7 +321,7 @@ function fixtureSb3() {
             next: null,
             parent: 'clickMove',
             inputs: {
-                DURATION: { name: 'DURATION', block: 'clickWait_secs', shadow: 'clickWait_secs' },
+                DURATION: [1, 'clickWait_secs'],
             },
             fields: {},
             shadow: false,
@@ -388,13 +393,15 @@ const screen = (wx, wy) => ({
 async function waitForEditor(page, kind, timeout = 25000) {
     if (kind === 'reference') {
         await page.waitForFunction(() => Boolean(
-            document.querySelector('.blocklyWorkspace') &&
-            document.querySelector('.blocklyToolboxDiv')
+            window.ScratchBlocks?.getMainWorkspace?.() &&
+            document.querySelector('.scratchCategoryMenuItem') &&
+            !document.querySelector('[class*="loader_background_"]')
         ), null, { timeout });
     } else {
         await page.waitForFunction(() => Boolean(
             window.vm &&
             window.rustwarpHost &&
+            window.vm.runtime?.targets?.length >= 2 &&
             document.getElementById('rustwarp-canvas')?.width > 0
         ), null, { timeout });
     }
@@ -437,10 +444,27 @@ async function loadFixture(page, url) {
         await document.fonts.ready;
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     }, { bytes, kind: page.__dragKind });
-    await page.waitForFunction(() => {
+    await page.waitForFunction(kind => {
+        const ids = ['dragA', 'hat', 'delB', 'railB', 'clickHat', 'clickMove'];
         const blocks = window.__dragVm?.editingTarget?.blocks;
-        return Boolean(blocks?.getBlock('dragA') && blocks?.getBlock('hat') && blocks?.getBlock('delB'));
-    }, null, { timeout: 20000 });
+        if (!ids.every(id => blocks?.getBlock(id))) return false;
+        if (kind === 'rustwarp') return true;
+        const ws = window.ScratchBlocks.getMainWorkspace();
+        return ids.every(id => ws.getBlockById(id)?.getSvgRoot());
+    }, page.__dragKind, { timeout: 20000 });
+    if (page.__dragKind === 'reference') {
+        // Match RustWarp's default scale and zero pan, like verify_glow_parity.mjs.
+        await page.evaluate(scale => {
+            const ws = window.ScratchBlocks.getMainWorkspace();
+            ws.setScale(scale);
+            const metrics = ws.getMetrics();
+            ws.scrollbar?.set(-metrics.contentLeft, -metrics.contentTop);
+            ws.scrollX = 0;
+            ws.scrollY = 0;
+            ws.translate(metrics.absoluteLeft, metrics.absoluteTop);
+            ws.grid_?.moveTo(metrics.absoluteLeft, metrics.absoluteTop);
+        }, SCALE);
+    }
     // Make sure the code tab/workspace and the motion category flyout are settled.
     await waitForFrames(page, 10);
     await page.waitForTimeout(350);
@@ -496,12 +520,13 @@ function vmSnapshot(page) {
     });
 }
 
-async function save(page, name) {
-    if (!OPTS.shots) return null;
-    const path = join(SHOTS_DIR, `${name}.png`);
+async function saveFrames(...runs) {
     await mkdir(SHOTS_DIR, { recursive: true });
-    await capturePngSafe(page, { savePath: path });
-    return path;
+    for (const { kind, idlePng, midPng, finalPng } of runs) {
+        for (const [frame, png] of Object.entries({ idle: idlePng, mid: midPng, final: finalPng })) {
+            await writeFile(join(SHOTS_DIR, `${kind}-${frame}.png`), PNG.sync.write(png));
+        }
+    }
 }
 
 async function runScenario(page, kind, url) {
@@ -509,7 +534,6 @@ async function runScenario(page, kind, url) {
     await loadFixture(page, url);
     const before = await vmSnapshot(page);
     const idle = await capturePngSafe(page);
-    await save(page, `${kind}-idle`);
 
     // ---- deterministic drag: motion_movesteps (80,60) -> seam between hat and say ----
     // Click offset 20,20 workspace units; target root position (310,78), i.e. the local previous
@@ -526,7 +550,6 @@ async function runScenario(page, kind, url) {
     await waitForFrames(page, 4);
     await page.waitForTimeout(60);
     const midPng = await capturePngSafe(page);
-    await save(page, `${kind}-mid`);
     const markerMid = countGrey(midPng, REGION_MARKER);
 
     await page.mouse.up();
@@ -539,7 +562,6 @@ async function runScenario(page, kind, url) {
     await page.waitForTimeout(250);
     const after = await vmSnapshot(page);
     const finalPng = await capturePngSafe(page);
-    await save(page, `${kind}-final`);
 
     // ---- drag to delete over the flyout ----
     const delStart = screen(80 + 20, 260 + 20);
@@ -673,7 +695,7 @@ async function main() {
     await mkdir(dirname(OPTS.out), { recursive: true });
     const browser = await chromium.launch(getChromiumLaunchOptions());
 
-    const runOne = async (build, kind, url) => {
+    const runOne = async (kind, url) => {
         const context = await browser.newContext({
             viewport: VIEWPORT,
             deviceScaleFactor: 1,
@@ -689,6 +711,11 @@ async function main() {
             const result = await runScenario(page, kind, url);
             result.pageErrors = errors;
             return result;
+        } catch (error) {
+            report.checks.push(passLine(`${kind} drag scenario`, false, {
+                url, error: String(error), pageErrors: errors,
+            }));
+            return null;
         } finally {
             await context.close();
         }
@@ -697,8 +724,9 @@ async function main() {
     try {
         await withStaticSite(OPTS.build, async rwUrl => {
             await withStaticSite(OPTS.refBuild, async refUrl => {
-                const reference = await runOne(OPTS.refBuild, 'reference', refUrl);
-                const rustwarp = await runOne(OPTS.build, 'rustwarp', rwUrl);
+                const reference = await runOne('reference', editorUrl(refUrl, 'lang=en'));
+                const rustwarp = await runOne('rustwarp', editorUrl(rwUrl));
+                if (!reference || !rustwarp) return;
 
                 const midDiff = diffRegion(reference.midPng, rustwarp.midPng, REGION_MID, 16);
                 const midDiff64 = diffRegion(reference.midPng, rustwarp.midPng, REGION_MID, 64);
@@ -811,9 +839,14 @@ async function main() {
                     reference: reference.markerMid,
                     rustwarp: rustwarp.markerMid,
                 };
-                report.shotsDir = OPTS.shots ? SHOTS_DIR : null;
+                if (OPTS.shots || report.checks.some(check => !check.ok)) {
+                    await saveFrames(reference, rustwarp);
+                    report.shotsDir = SHOTS_DIR;
+                }
             });
         });
+    } catch (error) {
+        report.checks.push(passLine('drag report setup', false, String(error)));
     } finally {
         await browser.close();
     }
@@ -823,7 +856,7 @@ async function main() {
     await writeFile(OPTS.out, JSON.stringify(report, null, 2));
     console.log(`drag parity: ${report.pass ? 'PASS' : 'FAIL'} (${report.checks.length} checks) -> ${OPTS.out}`);
     for (const check of report.checks) {
-        console.log(`  ${check.ok ? 'ok  ' : 'FAIL'} ${check.label}: ${check.detail}`);
+        console.log(`  ${check.ok ? 'ok  ' : 'FAIL'} ${check.label}: ${typeof check.detail === 'string' ? check.detail : JSON.stringify(check.detail)}`);
     }
     if (!report.pass) process.exitCode = 1;
 }
