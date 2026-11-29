@@ -2477,13 +2477,15 @@ mod tests {
                 other => panic!("expected rect bands, got {other:?}"),
             })
             .collect();
-        // Bands j = -3..=5 for the 2px offset; the innermost three only cover the strip between the
-        // border box and the shadow box, which the card's own background hides.
-        assert_eq!(alphas, vec![35, 32, 28, 22, 16, 10, 6, 3, 1]);
-        // Bands j = -1..=5 are the ones outside the border box (rows 152..158).
+        // Bands are emitted outermost first (j = 5 down to -3) so each nearer ring composites over
+        // the farther one's feather; the innermost three only cover the strip between the border box
+        // and the shadow box, which the card's own background hides.
+        assert_eq!(alphas, vec![1, 3, 6, 10, 16, 22, 28, 32, 35]);
+        // The first seven rings are the ones outside the border box (rows 152..158), nearest last.
         assert_eq!(
-            alphas[2..]
+            alphas[..7]
                 .iter()
+                .rev()
                 .map(|a| 255 - i32::from(*a))
                 .collect::<Vec<_>>(),
             vec![227, 233, 239, 245, 249, 252, 254]
