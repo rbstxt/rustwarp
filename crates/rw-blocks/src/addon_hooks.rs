@@ -1064,6 +1064,8 @@ impl Editor {
             .ctx()
             .pointer_hover_pos()
             .filter(|point| canvas.contains(*point) && self.drag.is_none());
+        // Computed before the closure so it does not capture `self` immutably for the whole body.
+        let viewport = self.viewport(canvas, view);
         let found = pointer.and_then(|point| {
             let world = view.world(point);
             if let Some((id, comment)) = self.workspace.comments.iter().find(|(_, comment)| {
@@ -1081,7 +1083,6 @@ impl Editor {
                     delay,
                 ));
             }
-            let viewport = self.viewport(canvas, view);
             let placed = self.layout.hit_in(world, viewport)?;
             let block = self.workspace.blocks.get(&placed.id)?;
             let direct = self

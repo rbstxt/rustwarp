@@ -242,7 +242,7 @@ impl Xml {
         // Iterative pre-order serialization: `<mutation>` nesting is untrusted input and must not
         // recurse on the wasm stack.
         enum Step<'a> {
-            Open(&'a Self),
+            Open(&'a Xml),
             Close(&'a str),
         }
         let mut stack = vec![Step::Open(self)];

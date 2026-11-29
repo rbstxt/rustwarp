@@ -260,7 +260,10 @@ impl Measure {
         for (_, offset) in &self.children {
             // Only the origin of nested children extends this block's own ink; their own ink is part
             // of their own chunk.
-            ink = ink.union(Rect::from_min_size(*offset, vec2(0.0, self.stack_height)));
+            ink = ink.union(Rect::from_min_size(
+                Pos2::ZERO + *offset,
+                vec2(self.stack_width, self.stack_height),
+            ));
         }
         ink.translate(at.to_vec2())
     }
