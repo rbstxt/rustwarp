@@ -1532,10 +1532,12 @@ async function checkBlockCountLabel(browser, rwUrl, refUrl) {
                 // (components/menu-bar/menu-bar.css:5-11). The reference span's DOM x sits 8px after
                 // the feedback *link* box, which is the 34px button box, so the painted ink starts
                 // `8px + the glyph's left side bearing` after the button's right edge. Both builds
-                // are measured the same way, so the assertion is "same gap as the reference"; the
-                // 1px measured spread comes from where each button's rounded corner stops reading
-                // as a full-height white column, and any real misplacement (the P0 pinned the label
-                // ~250px to the right) is far outside it.
+                // are measured the same way, so the assertion is "same gap as the reference". The
+                // 1px measured spread is the sub-pixel phase of the two button edges: the
+                // reference's feedback-link box ends on a fractional x (its span starts at
+                // x=1000.47 in the DOM, 8px after the link), while RustWarp lays its button rect
+                // out on whole device pixels. Any real misplacement (the P0 pinned the label
+                // ~250px to the right) is far outside that.
                 if (Math.abs(measurement.rwGap - measurement.refGap) > GAP_TOLERANCE) {
                     failures.push(`${key}: label ink starts ${measurement.rwGap}px after the Feedback button, reference ${measurement.refGap}px (one 8px bar gap plus side bearing)`);
                 }
