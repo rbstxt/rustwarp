@@ -54,7 +54,6 @@ import {
     getChromiumLaunchOptions,
     installTelemetryScript,
     scanRegion,
-    waitForEditorReady,
     waitForFrames,
 } from '../helpers.mjs';
 
@@ -103,6 +102,15 @@ const CHANGE_THRESHOLD = 18;
 // A screen that should be identical must not differ in more than this share of its region. The
 // residual is font hinting and the icon's edge antialiasing.
 const PARITY_CEILING = 0.02;
+// The crash screen keeps one documented residual: Reference TurboWarp renders
+// `formatErrorMessage` (`containers/error-boundary.jsx:54-73`), which appends the React
+// `Component stack:` continuation, and RustWarp has no React tree to report, so its
+// `.error-message` paragraph is shorter and every centred box moves. The canonical
+// `crash-message` pixeldiff measures exactly this pair of screens at 3.17 % with a 3.22 % ceiling
+// (`tools/pixeldiff/scenario_ceilings.json`), the pixel source of truth for this scenario; use the
+// same ceiling rather than inventing a second, tighter number here. The friendly load-error pages
+// carry no such residual and keep `PARITY_CEILING`.
+const CRASH_PARITY_CEILING = 0.0322;
 
 const results = [];
 
@@ -130,19 +138,22 @@ async function openHost(browser, { locale = 'en' } = {}) {
         colorScheme: 'light',
         serviceWorkers: 'block',
     });
-    await context.addInitScript(
-        installTelemetryScript({
-            localStorageInit: {
-                'tw:language': locale,
-                'tw:addons': DISABLED_ADDONS,
-                'tw:theme': { gui: 'light', blocks: 'three', accent: 'red' },
-            },
-        }),
-    );
+    // `installTelemetryScript` returns the init function; its options are the second
+    // `addInitScript` argument, never the factory's (helpers.mjs:88-196 `createConfiguredContext`
+    // does the same). Passing them to the factory made the returned function destructure an
+    // undefined argument on every page, so no telemetry installed and Reference TurboWarp raised
+    // `TypeError: Cannot destructure property 'disableWebGPU' of 'undefined'`.
+    await context.addInitScript(installTelemetryScript(), {
+        disableWebGPU: false,
+        localStorageInit: {
+            'tw:language': locale,
+            'tw:addons': DISABLED_ADDONS,
+            'tw:theme': { gui: 'light', blocks: 'three', accent: 'red' },
+        },
+    });
     const page = await context.newPage();
-    const diag = attachPageDiagnostics(page);
-    page.on('pageerror', error => diag.pageErrors.push(String(error?.message || error)));
-    return { context, page, diag };
+    // `attachPageDiagnostics` already records `pageerror` (helpers.mjs:216-226).
+    return { context, page, diag: attachPageDiagnostics(page) };
 }
 
 /** A project URL whose body is not a project, in both hosts. */
@@ -177,6 +188,22 @@ async function routeProjectStatus(page, status) {
             headers: { 'Access-Control-Allow-Origin': '*' },
             body: '[]',
         }));
+}
+
+/**
+ * The editor document for a project id, in both hosts.
+ *
+ * turbowarp.org serves `/<id>/editor` through its SPA fallback, but the static servers these
+ * harnesses use (`tools/pixeldiff/static-site.mjs`) only answer real files, so that path is an HTTP
+ * 404 and `page.goto` throws `ERR_HTTP_RESPONSE_CODE_FAILURE` before either app runs. Both apps
+ * accept the project id in the hash instead — `lib/tw-state-manager-hoc.jsx:80-96`
+ * (`HashRouter.onhashchange`, used because the pinned build's `ROUTING_STYLE` defaults to
+ * `filehash`, `webpack.config.js:186`) — and the page type still comes from `editor.html`
+ * (`FileHashRouter.onpathchange`, `tw-state-manager-hoc.jsx:105-118`). That is the same editor
+ * surface the path route renders, so the pixel comparison is unaffected.
+ */
+function projectEditorUrl(baseUrl, projectId) {
+    return new URL(`editor.html#${projectId}`, baseUrl).href;
 }
 
 // The expected build hashes class names and keeps the `.css` local as-is
@@ -303,8 +330,8 @@ async function checkCrashParity(browser, rwBase, refBase) {
     const { refShot, refDom, rwShot, rwGeometry, refErrors, rwErrors } = await captureCrash(browser, rwBase, refBase);
     const diff = diffRegion(refShot, rwShot, FULL, CHANGE_THRESHOLD);
     const failures = [];
-    if (diff.ratio > PARITY_CEILING) {
-        failures.push(`crash screen differs by ${(diff.ratio * 100).toFixed(2)}% > ${PARITY_CEILING * 100}% (${diff.changed}px)`);
+    if (diff.ratio > CRASH_PARITY_CEILING) {
+        failures.push(`crash screen differs by ${(diff.ratio * 100).toFixed(2)}% > ${CRASH_PARITY_CEILING * 100}% (${diff.changed}px)`);
     }
     if (!refDom) failures.push('reference crash screen did not render');
     else {
@@ -454,10 +481,12 @@ async function checkLoadError(browser, rwBase, refBase, { kind, status, projectI
     let refDom;
     try {
         await routeProjectStatus(ref.page, status);
-        // `WildcardRouter` maps `/<id>/editor` to the editor. The player document (`/<id>`) sizes
-        // `.wrapper` inside `.center` instead; that layout belongs to the homepage work, so this
-        // check pins the editor surface: `.wrapper` 1280x720, `.body` 576x283 at (352,218.5).
-        await ref.page.goto(`${refBase}${projectId}/editor`, {
+        // `WildcardRouter.parseURL` maps `/<id>/editor` to the editor; the static build answers
+        // that path with 404, so the same editor document is opened with the id in the hash
+        // (`projectEditorUrl`). The player document (`/<id>`) sizes `.wrapper` inside `.center`
+        // instead; that layout belongs to the homepage work, so this check pins the editor
+        // surface: `.wrapper` 1280x720, `.body` 576x283 at (352,218.5).
+        await ref.page.goto(projectEditorUrl(refBase, projectId), {
             waitUntil: 'domcontentloaded',
             timeout: 30000,
         });
@@ -475,12 +504,18 @@ async function checkLoadError(browser, rwBase, refBase, { kind, status, projectI
     let strings = [];
     try {
         await routeProjectStatus(rw.page, status);
-        await rw.page.goto(`${rwBase}${projectId}/editor`, {
+        await rw.page.goto(projectEditorUrl(rwBase, projectId), {
             waitUntil: 'domcontentloaded',
             timeout: 25000,
         });
-        await waitForEditorReady(rw.page, { timeout: 25000 }).catch(() => {});
-        await rw.page.waitForTimeout(1200);
+        // The friendly page is painted on the egui canvas, so readiness is its headline arriving in
+        // `__rwVerify.fillTexts`, not an editor target count (a failed project never loads targets).
+        const headline = kind === 'unshared' ? 'unshared' : 'copyright';
+        await rw.page.waitForFunction(
+            text => (window.__rwVerify?.fillTexts ?? []).some(t => String(t.text ?? '').includes(text)),
+            headline,
+            { timeout: 25000 },
+        ).catch(() => {});
         await waitForFrames(rw.page, 8);
         rwShot = await capturePng(rw.page);
         strings = await rw.page.evaluate(() =>
@@ -555,8 +590,9 @@ async function checkNotConfused(browser, refBase) {
     let friendly = {};
     try {
         await routeProjectStatus(known.page, 404);
-        await known.page.goto(`${refBase}999999404/editor`, { waitUntil: 'domcontentloaded', timeout: 30000 });
-        await known.page.waitForTimeout(4000);
+        await known.page.goto(projectEditorUrl(refBase, '999999404'), { waitUntil: 'domcontentloaded', timeout: 30000 });
+        await known.page.locator(REF_LOAD_ERROR).waitFor({ timeout: 25000 });
+        await waitForFrames(known.page, 4);
         friendly = await known.page.evaluate(selectors => ({
             crash: Boolean(document.querySelector(selectors.crash)),
             friendly: Boolean(document.querySelector(selectors.loadError)),
