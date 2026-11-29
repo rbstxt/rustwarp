@@ -36,6 +36,7 @@ source location written next to the assertion.
 | | `tools/verify/extras/verify_b12_extras.mjs` :: `b12_extra_5_...` | Arabic RTL question input layout | — | — |
 | | `tools/verify/extras/verify_b8_extras.mjs` :: `b8_extra_6_multilocale_labels_and_rtl_duration` | Sound editor multi-locale labels and RTL duration order | — | — |
 | (g) Zoom rendering — scale with zoom, crisp at max | `tools/verify/verify_zoom_pixeldiff.mjs` (all cases) | 20-case matrix `zmin 0.3 / zdefault 0.675 / z1.0 / z2.0 / zmax 3.0` × light/dark × en/ja against Reference TurboWarp, `>16/255` workspace ceilings 0.72–3.13%, 11-region breakdown | Covered; no gap | — (this file also probes the selected-shape paint stall that broke the b4 extras screenshots) |
+| (h) Extra animations — RustWarp fading/animating chrome that TurboWarp switches instantly | — | Nothing asserted timing: menu/context-menu/popup/modal open, tab switch, hover fill and wheel scroll were never compared across frames | egui's `Style::animation_time` (0.2 s) faded every area, window, popup, collapsing header and scroll bar; `ScrollAnimation` animated `scroll_to_rect`; `unprocessed_wheel_delta` spread a mouse-wheel notch over ~0.2 s; the stage-header toggle icons ran an invented `scale(0.92)` press animation | `vreg_11_no_extra_menu_animation` |
 | Screenshot reliability (Part 2) | `tools/verify/verify_batches.mjs` :: `b9_settings_modal_dark_and_uploads` | Dark Advanced Settings + sprite uploads | Timed out at `page.screenshot` on `dde28c3` | harness fix in `helpers.mjs` + `vreg_9_selected_shape_screenshot` |
 
 ## What the new checks assert
@@ -64,6 +65,16 @@ source location written next to the assertion.
 - **`vreg_9_selected_shape_screenshot`** — reproduces the b4 check-3a stall (Costumes tab, selected
   shape, select all): the rAF loop must stay ≥5fps with max gap ≤1s, and a clipped 540×540 capture
   must complete in 8s. Full-surface timing and frame/canvas diagnostics are reported in `details`.
+- **`vreg_11_no_extra_menu_animation`** — opens the menu-bar `File` drop-down and the Sprite1 context
+  menu and captures the frame right after the opening click plus a settled frame 12 frames later.
+  Both menus must have painted (`changed ≥ 200` px versus the closed state) and the settled frame
+  must be identical within 2 px (`>16/255`), i.e. no fade. TurboWarp has no transition on either
+  surface: `components/menu/menu.css:1-16` and `components/context-menu/context-menu.css:5-18`
+  (the latter only transitions `opacity` while *closing*), while egui fades a new area over
+  `Style::animation_time`. The unit tests in `crates/rw-theme/src/style.rs` assert that the
+  installed style sets `animation_time == 0.0` and `scroll_animation == ScrollAnimation::none()`,
+  and `crates/rw-app/src/lib.rs` asserts that a wheel notch is delivered to egui as sub-8-point
+  pieces so it is applied on the frame it arrives.
 
 ## Screenshot timeout (integration `dde28c3`, run 46147554222)
 

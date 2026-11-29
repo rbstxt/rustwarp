@@ -37,9 +37,14 @@ const RADIUS: u8 = metrics::FORM_RADIUS as u8;
 /// `border: 1px solid $ui-black-transparent`.
 // scratch-gui components/stage-header/stage-header.css:66, components/toggle-buttons/toggle-buttons.css:13
 const BORDER_WIDTH: f32 = 1.0;
-/// `.button > img { transition: transform 0.1s; }`
-// scratch-gui components/toggle-buttons/toggle-buttons.css:28
-const TOGGLE_PRESS_ANIM_SECS: f32 = 0.1;
+// `.button > img` declares `transition: transform 0.1s`
+// (scratch-gui components/toggle-buttons/toggle-buttons.css:28), but no rule in TurboWarp ever
+// changes that transform on press or hover: the only `transform` on a toggle icon is the RTL
+// mirror `[dir="rtl"] .stage-button-icon { transform: scaleX(-1) }`
+// (components/stage-header/stage-header.css:87), which is a layout flip, not an animation. The
+// pressed state is only `.button:active { background-color: $looks-transparent }`
+// (components/toggle-buttons/toggle-buttons.css:79-81). Painting the icon at its full content box
+// on every frame is therefore what the reference shows.
 
 /// ステージヘッダーを描くための矩形と状態。
 #[derive(Clone, Copy, Debug)]
@@ -491,7 +496,6 @@ fn show_editor_buttons(
 
     let count = buttons.len();
     let dark = theme.mode == rw_theme::Mode::Dark;
-    let anim_time = ui.style().animation_time;
     let mut focused_button: Option<(Rect, CornerRadius)> = None;
     for (index, item) in buttons.iter().enumerate() {
         // `editor-buttons-reverse-order` moves the toggle group as a unit without reversing
@@ -559,16 +563,6 @@ fn show_editor_buttons(
         } else {
             Filter::IconGray { dark }
         };
-        let press_t = if anim_time > 0.0 {
-            ui.ctx().animate_bool_with_time(
-                id.with("press"),
-                pressed,
-                TOGGLE_PRESS_ANIM_SECS,
-            )
-        } else {
-            0.0
-        };
-        let icon_scale = egui::lerp(1.0..=0.92, press_t);
         // `.button { padding: 0.25rem; border: 1px solid $ui-black-transparent; }` に
         // `[dir="ltr"] .button:not(:last-child) { border-right: none; }`（RTL では
         // `[dir="rtl"] .button:not(:last-child) { border-left: none; border-right: 1px solid }`）が
@@ -597,10 +591,7 @@ fn show_editor_buttons(
         );
         let icon_rect = Rect::from_center_size(
             content.center(),
-            vec2(
-                (content.width() * icon_scale).max(12.0),
-                (content.height() * icon_scale).max(12.0),
-            ),
+            vec2(content.width().max(12.0), content.height().max(12.0)),
         );
         if flip_toggle_icons {
             icons::paint_flipped(ui, icon, filter, theme.looks_secondary, icon_rect);

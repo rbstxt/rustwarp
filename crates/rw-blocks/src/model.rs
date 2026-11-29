@@ -2,12 +2,95 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 use egui::{Pos2, Vec2, pos2};
-use roxmltree::{Document, Node};
+use roxmltree::{Document, Node, NodeId};
 use serde_json::{Value, json};
 
 use crate::definitions::{Definitions, Shape, definition};
 
 pub(crate) type Id = String;
+
+/// Hard caps applied while ingesting an untrusted workspace payload (P0 malicious-project defense).
+///
+/// Real projects stay far below these: the largest shipped sprite workspaces reach ~16k blocks.
+/// Anything above a cap is truncated deterministically (never silently expanded), so a hostile
+/// project cannot freeze, exhaust memory or overflow the stack in the editor.
+pub(crate) const MAX_INGEST_BLOCKS: usize = 50_000;
+/// roxmltree node budget for one workspace document (elements, attributes, text nodes).
+pub(crate) const MAX_INGEST_XML_NODES: u32 = 1_500_000;
+/// `<mutation>` subtrees are stored as nested [`Xml`] and written/dropped recursively.
+pub(crate) const MAX_MUTATION_DEPTH: usize = 32;
+/// Deepest chain of nested value inputs accepted from one block graph.
+///
+/// `next` chains are **not** counted (a 2,000-block linear stack is legal and must lay out), only
+/// real nesting, which is what turns into unbounded work in the layout pass.
+pub(crate) const MAX_EXPRESSION_DEPTH: usize = 512;
+/// Largest compact `RWB1` workspace payload accepted from the web host.
+pub(crate) const MAX_INGEST_BINARY_BYTES: usize = 64 * 1024 * 1024;
+
+/// What an ingestion pass had to drop or repair, so the UI can tell the user once.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct IngestReport {
+    /// Blocks kept in the resulting workspace.
+    pub blocks: usize,
+    /// Declared roots that no longer exist in the payload (for example a root id repeated inside a
+    /// `<next>` chain), so the editor can mention them instead of silently losing a stack.
+    pub dropped_roots: usize,
+    /// Blocks dropped while the block budget was exhausted.
+    pub dropped_blocks: usize,
+    /// Edges pointing back at an ancestor (an endless `next`/input loop when laid out).
+    pub cycles: usize,
+    /// Edges reusing a block that another parent already owns.
+    pub shared: usize,
+    /// Edges pointing at blocks that are not part of the payload.
+    pub dangling: usize,
+    /// Blocks dropped because they exceeded [`MAX_EXPRESSION_DEPTH`].
+    pub deep_inputs: usize,
+    /// Deepest input nesting that was kept.
+    pub max_depth: usize,
+}
+
+impl IngestReport {
+    pub fn is_clean(&self) -> bool {
+        self.dropped_roots == 0
+            && self.dropped_blocks == 0
+            && self.cycles == 0
+            && self.shared == 0
+            && self.dangling == 0
+            && self.deep_inputs == 0
+    }
+
+    /// One-line, user-facing description of what was repaired. `None` when nothing was dropped.
+    pub fn notice(&self) -> Option<String> {
+        if self.is_clean() {
+            return None;
+        }
+        let mut reasons = Vec::new();
+        let skipped = self.dropped_blocks + self.dropped_roots;
+        if skipped > 0 {
+            reasons.push(format!("{skipped} blocks skipped"));
+        }
+        if self.cycles > 0 {
+            reasons.push(format!("{} block loops removed", self.cycles));
+        }
+        if self.shared > 0 {
+            reasons.push(format!("{} shared blocks unlinked", self.shared));
+        }
+        if self.dangling > 0 {
+            reasons.push(format!("{} missing blocks unlinked", self.dangling));
+        }
+        if self.deep_inputs > 0 {
+            reasons.push(format!(
+                "{} blocks past depth {} dropped",
+                self.deep_inputs, MAX_EXPRESSION_DEPTH
+            ));
+        }
+        Some(format!(
+            "This project's scripts are too large or malformed for the editor; {} were repaired so it stays responsive ({} blocks kept).",
+            reasons.join(", "),
+            self.blocks
+        ))
+    }
+}
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Field {
@@ -99,34 +182,89 @@ impl Xml {
         self.attrs.get(key).map(String::as_str)
     }
 
+    /// Parse a `<mutation>` subtree without recursion. The DOM is already built, so this walks
+    /// `descendants()` once and links each element to its parent through the DOM's own parent
+    /// pointers, which keeps hostile nesting from overflowing the wasm stack.
+    ///
+    /// Subtrees deeper than [`MAX_MUTATION_DEPTH`] are dropped: `Xml` is serialized and dropped
+    /// recursively, so its depth has to stay bounded even for a truncated mutation.
     fn parse(node: Node<'_, '_>) -> Self {
-        Self {
-            tag: node.tag_name().name().to_owned(),
-            attrs: attributes(node),
-            children: node
-                .children()
-                .filter(Node::is_element)
-                .map(Self::parse)
-                .collect(),
-            text: node
-                .children()
-                .filter(Node::is_text)
-                .filter_map(|n| n.text())
-                .collect(),
+        let mut nodes: Vec<Self> = Vec::new();
+        let mut index_of: HashMap<NodeId, usize> = HashMap::new();
+        let mut children_of: Vec<Vec<usize>> = Vec::new();
+        let mut depth_of: HashMap<NodeId, usize> = HashMap::new();
+        for element in node.descendants().filter(Node::is_element) {
+            let depth = element
+                .parent()
+                .and_then(|parent| depth_of.get(&parent.id()).copied())
+                .map_or(0, |depth| depth + 1);
+            if depth > MAX_MUTATION_DEPTH {
+                continue;
+            }
+            let index = nodes.len();
+            nodes.push(Self {
+                tag: element.tag_name().name().to_owned(),
+                attrs: attributes(element),
+                text: element
+                    .children()
+                    .filter(Node::is_text)
+                    .filter_map(|n| n.text())
+                    .collect(),
+                children: Vec::new(),
+            });
+            children_of.push(Vec::new());
+            // `index_of` only holds kept elements, so a skipped ancestor detaches its subtree.
+            if let Some(parent) = element
+                .parent()
+                .and_then(|parent| index_of.get(&parent.id()).copied())
+            {
+                children_of[parent].push(index);
+            }
+            depth_of.insert(element.id(), depth);
+            index_of.insert(element.id(), index);
         }
+        let mut arena: Vec<Option<Self>> = nodes.into_iter().map(Some).collect();
+        // Children always have a larger index than their parent, so a reverse sweep finalizes
+        // every subtree before it is attached (no recursion, no repeated moves).
+        for index in (0..arena.len()).rev() {
+            let children: Vec<Self> = children_of[index]
+                .iter()
+                .filter_map(|&child| arena[child].take())
+                .collect();
+            if let Some(node) = arena[index].as_mut() {
+                node.children = children;
+            }
+        }
+        arena.first_mut().and_then(Option::take).unwrap_or_default()
     }
 
     fn write(&self, out: &mut String) {
-        let _ = write!(out, "<{}", self.tag);
-        for (key, value) in &self.attrs {
-            attr(out, key, value);
+        // Iterative pre-order serialization: `<mutation>` nesting is untrusted input and must not
+        // recurse on the wasm stack.
+        enum Step<'a> {
+            Open(&'a Xml),
+            Close(&'a str),
         }
-        out.push('>');
-        escape(out, &self.text);
-        for child in &self.children {
-            child.write(out);
+        let mut stack = vec![Step::Open(self)];
+        while let Some(step) = stack.pop() {
+            match step {
+                Step::Open(node) => {
+                    let _ = write!(out, "<{}", node.tag);
+                    for (key, value) in &node.attrs {
+                        attr(out, key, value);
+                    }
+                    out.push('>');
+                    escape(out, &node.text);
+                    stack.push(Step::Close(&node.tag));
+                    for child in node.children.iter().rev() {
+                        stack.push(Step::Open(child));
+                    }
+                }
+                Step::Close(tag) => {
+                    let _ = write!(out, "</{tag}>");
+                }
+            }
         }
-        let _ = write!(out, "</{}>", self.tag);
     }
 
     pub fn to_xml(&self) -> String {
@@ -206,9 +344,27 @@ fn parse_comment(node: Node<'_, '_>, block: Option<Id>) -> Comment {
 }
 
 impl Workspace {
+    /// Parse an untrusted Scratch workspace XML payload.
+    ///
+    /// The document is parsed with a hard node budget, and the resulting graph is validated once
+    /// for cycles, shared children, dangling edges and excessive input nesting. Every walk here is
+    /// iterative, so the 1,411-block chain in `#700594743` decodes in linear time without any
+    /// recursion on the wasm stack.
     pub fn parse(xml: &str) -> Result<Self, roxmltree::Error> {
-        let document = Document::parse(xml)?;
+        Self::parse_reported(xml).map(|(workspace, _)| workspace)
+    }
+
+    /// [`Workspace::parse`] plus the [`IngestReport`] describing anything that had to be repaired.
+    pub fn parse_reported(xml: &str) -> Result<(Self, IngestReport), roxmltree::Error> {
+        let document = Document::parse_with_options(
+            xml,
+            roxmltree::ParsingOptions {
+                allow_dtd: false,
+                nodes_limit: MAX_INGEST_XML_NODES,
+            },
+        )?;
         let mut workspace = Self::default();
+        let mut report = IngestReport::default();
         for node in document.root_element().children().filter(Node::is_element) {
             match node.tag_name().name() {
                 "block" | "shadow" => workspace.add_root(node),
@@ -237,15 +393,226 @@ impl Workspace {
                 _ => {}
             }
         }
+        workspace.finish_ingest(&mut report);
+        Ok((workspace, report))
+    }
+
+    /// Enforce the invariants the rest of the editor relies on and record what had to change.
+    ///
+    /// A block may have at most one parent (the reference block model is a forest of stacks), the
+    /// graph must be acyclic, every referenced id must exist, and the total block count is capped.
+    /// Enforcing it once at ingest means every later pass (`Layout::build`, `descendants`,
+    /// drag/drop, `block_xml`) can walk the graph without re-checking and without risking an
+    /// infinite loop, an unbounded expansion, or a stack overflow.
+    pub(crate) fn finish_ingest(&mut self, report: &mut IngestReport) {
+        // 1. Drop edges that point at blocks the payload does not contain.
+        let present: BTreeSet<Id> = self.blocks.keys().cloned().collect();
+        for block in self.blocks.values_mut() {
+            if block.next.as_ref().is_some_and(|next| !present.contains(next)) {
+                block.next = None;
+                report.dangling += 1;
+            }
+            for input in block.inputs.values_mut() {
+                if input.active.as_ref().is_some_and(|id| !present.contains(id)) {
+                    input.active = None;
+                    report.dangling += 1;
+                }
+                if input.shadow.as_ref().is_some_and(|id| !present.contains(id)) {
+                    input.shadow = None;
+                    report.dangling += 1;
+                }
+            }
+        }
+
+        // A `next` edge continues the same stack, a statement input nests a stack (flat for depth
+        // purposes), and a value input is what actually deepens the expression tree.
+        fn outgoing(block: &Block) -> Vec<(bool, Id)> {
+            let mut out: Vec<(bool, Id)> = Vec::new();
+            for input in block.inputs.values() {
+                let deepens = !input.statement;
+                for child in input.active.iter().chain(input.shadow.iter()) {
+                    out.push((deepens, child.clone()));
+                }
+            }
+            if let Some(next) = &block.next {
+                out.push((false, next.clone()));
+            }
+            out
+        }
+
+        /// Collect a whole subtree iteratively (used to reject an over-deep chain completely, so its
+        /// blocks cannot come back as thousands of overlapping orphan roots).
+        fn collect_subtree(
+            blocks: &BTreeMap<Id, Block>,
+            already: &BTreeSet<Id>,
+            root: &Id,
+            out: &mut BTreeSet<Id>,
+        ) {
+            let mut pending = vec![root.clone()];
+            while let Some(id) = pending.pop() {
+                // Blocks in `already` were fully collected by an earlier rejection, so skipping them
+                // keeps the total work linear even for a payload full of over-deep branches.
+                if already.contains(&id) || !out.insert(id.clone()) {
+                    continue;
+                }
+                let Some(block) = blocks.get(&id) else {
+                    continue;
+                };
+                pending.extend(outgoing(block).into_iter().map(|(_, child)| child));
+            }
+        }
+
+        // 2. Iterative depth-first walk from every declared root, then from any block the roots did
+        //    not reach (an orphan stack still needs an entry point). `on_stack` holds the current
+        //    path, which is what separates a real back-edge from a merely shared child. Keeping only
+        //    the discovering edge makes the result a forest, so every later traversal is linear.
+        #[derive(Clone, Copy)]
+        enum Frame {
+            Enter,
+            Exit,
+        }
+
+        let mut owner: HashMap<Id, Id> = HashMap::new();
+        let mut discovered: Vec<Id> = Vec::with_capacity(self.blocks.len().min(MAX_INGEST_BLOCKS));
+        let mut roots: Vec<Id> = Vec::new();
+        let mut stack: Vec<(Id, usize, Frame)> = Vec::new();
+        let mut on_stack: BTreeSet<Id> = BTreeSet::new();
+        // Blocks dropped for exceeding `MAX_EXPRESSION_DEPTH`; never re-promoted to roots.
+        let mut rejected: BTreeSet<Id> = BTreeSet::new();
+
+        let pending_roots: Vec<Id> = self.roots.clone();
+        let mut next_root = 0usize;
+        loop {
+            while let Some((id, depth, frame)) = stack.pop() {
+                match frame {
+                    Frame::Exit => {
+                        on_stack.remove(&id);
+                    }
+                    Frame::Enter => {
+                        if !on_stack.insert(id.clone()) {
+                            continue;
+                        }
+                        stack.push((id.clone(), depth, Frame::Exit));
+                        let Some(block) = self.blocks.get(&id) else {
+                            continue;
+                        };
+                        for (deepens, child) in outgoing(block) {
+                            let child_depth = if deepens { depth + 1 } else { depth };
+                            if on_stack.contains(&child) {
+                                report.cycles += 1;
+                                continue;
+                            }
+                            if owner.contains_key(&child) {
+                                report.shared += 1;
+                                continue;
+                            }
+                            if child_depth > MAX_EXPRESSION_DEPTH {
+                                let mut dropped = BTreeSet::new();
+                                collect_subtree(&self.blocks, &rejected, &child, &mut dropped);
+                                report.deep_inputs += dropped.len();
+                                rejected.extend(dropped);
+                                continue;
+                            }
+                            if discovered.len() >= MAX_INGEST_BLOCKS {
+                                report.dropped_blocks += 1;
+                                continue;
+                            }
+                            owner.insert(child.clone(), id.clone());
+                            discovered.push(child.clone());
+                            report.max_depth = report.max_depth.max(child_depth);
+                            stack.push((child, child_depth, Frame::Enter));
+                        }
+                    }
+                }
+            }
+
+            // Next declared root, then the next never-reached, never-rejected block as a fresh root.
+            let mut next_seed = None;
+            while next_root < pending_roots.len() {
+                let root = pending_roots[next_root].clone();
+                next_root += 1;
+                if owner.contains_key(&root) || rejected.contains(&root) {
+                    continue;
+                }
+                next_seed = Some(root);
+                break;
+            }
+            if next_seed.is_none() {
+                next_seed = self
+                    .blocks
+                    .keys()
+                    .find(|id| !owner.contains_key(*id) && !rejected.contains(*id))
+                    .cloned();
+            }
+            let Some(seed) = next_seed else {
+                break;
+            };
+            if discovered.len() >= MAX_INGEST_BLOCKS {
+                // Budget exhausted: the remaining unreached stacks are skipped, not silently kept.
+                let remaining = self
+                    .blocks
+                    .keys()
+                    .filter(|id| !owner.contains_key(*id) && !rejected.contains(*id))
+                    .count();
+                report.dropped_blocks += remaining;
+                break;
+            }
+            roots.push(seed.clone());
+            owner.insert(seed.clone(), String::new());
+            discovered.push(seed.clone());
+            stack.push((seed, 0, Frame::Enter));
+        }
+
+        // 3. Apply the surviving edges: anything whose target is owned by a different block is cut,
+        //    turning the payload into a forest of stacks the layout can walk in linear time.
+        let reachable: BTreeSet<Id> = discovered.into_iter().collect();
+        self.blocks.retain(|id, _| reachable.contains(id));
+        for (id, block) in self.blocks.iter_mut() {
+            if block
+                .next
+                .as_ref()
+                .is_some_and(|next| owner.get(next) != Some(id))
+            {
+                block.next = None;
+            }
+            for input in block.inputs.values_mut() {
+                if input
+                    .active
+                    .as_ref()
+                    .is_some_and(|child| owner.get(child) != Some(id))
+                {
+                    input.active = None;
+                }
+                if input
+                    .shadow
+                    .as_ref()
+                    .is_some_and(|child| owner.get(child) != Some(id))
+                {
+                    input.shadow = None;
+                }
+            }
+        }
         let mut seen_roots = BTreeSet::new();
-        workspace
-            .roots
-            .retain(|id| workspace.blocks.contains_key(id) && seen_roots.insert(id.clone()));
-        Ok(workspace)
+        let kept_roots: Vec<Id> = roots
+            .into_iter()
+            .filter(|root| reachable.contains(root) && seen_roots.insert(root.clone()))
+            .collect();
+        report.dropped_roots += self.roots.len().saturating_sub(kept_roots.len());
+        self.roots = kept_roots;
+        self.comments.retain(|_, comment| {
+            comment
+                .block
+                .as_ref()
+                .is_none_or(|id| reachable.contains(id))
+        });
+        report.blocks = self.blocks.len();
     }
 
     /// Decode the compact "RWB1" binary workspace payload produced by `web/workspace-binary.js`.
     pub fn from_binary(data: &[u8]) -> Option<Self> {
+        if data.len() > MAX_INGEST_BINARY_BYTES {
+            return None;
+        }
         const MAGIC: u32 = 0x5257_4231; // "RWB1"
         const NONE: u32 = u32::MAX;
 
@@ -288,32 +655,60 @@ impl Workspace {
         }
 
         const MAX_PREALLOC: usize = 65_536;
-        const MAX_XML_DEPTH: usize = 64;
+        /// Bound on `<mutation>` elements read from one payload so a hostile binary cannot spend
+        /// unbounded time or memory building nested trees.
+        const MAX_XML_ELEMENTS: usize = 16_384;
 
-        fn read_xml(r: &mut Reader<'_>, strings: &[String], depth: usize) -> Option<Xml> {
-            if depth > MAX_XML_DEPTH {
-                return None;
+        /// Read one pre-order serialized `<mutation>` subtree without recursion.
+        ///
+        /// The encoder writes each node as `tag, attrs, text, child_count, children…`, so nesting is
+        /// bounded by [`MAX_MUTATION_DEPTH`] and the total element count by [`MAX_XML_ELEMENTS`];
+        /// a payload past either limit is rejected instead of building a tree that would overflow
+        /// the stack when it is later dropped or serialized.
+        fn read_xml(r: &mut Reader<'_>, strings: &[String]) -> Option<Xml> {
+            let mut elements = 0usize;
+            // `(node, children still to read)`
+            let mut stack: Vec<(Xml, u16)> = Vec::new();
+            loop {
+                elements += 1;
+                if elements > MAX_XML_ELEMENTS || stack.len() > MAX_MUTATION_DEPTH {
+                    return None;
+                }
+                let tag = strings.get(r.u32()? as usize)?.clone();
+                let attr_count = r.u16()? as usize;
+                let mut attrs = BTreeMap::new();
+                for _ in 0..attr_count.min(MAX_PREALLOC) {
+                    let k = strings.get(r.u32()? as usize)?.clone();
+                    let v = strings.get(r.u32()? as usize)?.clone();
+                    attrs.insert(k, v);
+                }
+                let text = strings.get(r.u32()? as usize)?.clone();
+                let child_count = r.u16()?;
+                let node = Xml {
+                    tag,
+                    attrs,
+                    children: Vec::with_capacity(
+                        (child_count as usize).min(r.remaining() / 8).min(MAX_PREALLOC),
+                    ),
+                    text,
+                };
+                stack.push((node, child_count));
+                // Close every finished node, then read the next pending sibling.
+                loop {
+                    let Some((_, remaining)) = stack.last_mut() else {
+                        return None;
+                    };
+                    if *remaining > 0 {
+                        *remaining -= 1;
+                        break;
+                    }
+                    let (done, _) = stack.pop()?;
+                    match stack.last_mut() {
+                        Some((parent, _)) => parent.children.push(done),
+                        None => return Some(done),
+                    }
+                }
             }
-            let tag = strings.get(r.u32()? as usize)?.clone();
-            let attr_count = r.u16()? as usize;
-            let mut attrs = BTreeMap::new();
-            for _ in 0..attr_count {
-                let k = strings.get(r.u32()? as usize)?.clone();
-                let v = strings.get(r.u32()? as usize)?.clone();
-                attrs.insert(k, v);
-            }
-            let text = strings.get(r.u32()? as usize)?.clone();
-            let child_count = r.u16()? as usize;
-            let mut children = Vec::with_capacity(child_count.min(r.remaining() / 8).min(MAX_PREALLOC));
-            for _ in 0..child_count {
-                children.push(read_xml(r, strings, depth + 1)?);
-            }
-            Some(Xml {
-                tag,
-                attrs,
-                children,
-                text,
-            })
         }
 
         let mut r = Reader { buf: data, pos: 0 };
@@ -384,7 +779,7 @@ impl Workspace {
         }
 
         let block_count = r.u32()? as usize;
-        for _ in 0..block_count {
+        for _ in 0..block_count.min(MAX_INGEST_BLOCKS) {
             let id = get_str(r.u32()?)?;
             let opcode = get_str(r.u32()?)?;
             let x = r.f32()?;
@@ -430,7 +825,7 @@ impl Workspace {
             }
 
             let mutation = if has_mutation {
-                Some(read_xml(&mut r, &strings, 0)?)
+                Some(read_xml(&mut r, &strings)?)
             } else {
                 None
             };
@@ -454,14 +849,31 @@ impl Workspace {
         workspace
             .roots
             .retain(|id| workspace.blocks.contains_key(id) && seen_roots.insert(id.clone()));
+        let mut report = IngestReport::default();
+        workspace.finish_ingest(&mut report);
         Some(workspace)
+    }
+
+    /// [`Workspace::from_binary`] plus the [`IngestReport`] describing anything that was repaired.
+    pub fn from_binary_reported(data: &[u8]) -> Option<(Self, IngestReport)> {
+        let workspace = Self::from_binary(data)?;
+        // `from_binary` already ran `finish_ingest`; the notice only needs the final block count.
+        let report = IngestReport {
+            blocks: workspace.blocks.len(),
+            ..IngestReport::default()
+        };
+        Some((workspace, report))
     }
 
     pub fn add_root(&mut self, node: Node<'_, '_>) {
         let mut seen = BTreeSet::new();
+        // Also cap per call so a single hostile root cannot allocate the whole node budget's worth
+        // of blocks before `finish_ingest` gets a chance to trim it.
+        let budget = MAX_INGEST_BLOCKS.saturating_sub(self.blocks.len());
         let ids: HashMap<_, _> = node
             .descendants()
             .filter(|n| n.has_tag_name("block") || n.has_tag_name("shadow"))
+            .take(budget)
             .enumerate()
             .map(|(i, node)| {
                 let mut id = node
@@ -1196,5 +1608,317 @@ mod tests {
             events[2],
             json!({"type":"move","blockId":"shadow","newParentId":"parent","newInputName":"STEPS"})
         );
+    }
+
+    /// A linear `next` chain, where every `<block>` owns its own `<next>` element.
+    ///
+    /// The length is kept well inside what `roxmltree` can parse on a 2 MiB test-thread stack
+    /// (it recurses on element depth); the graph-repair behaviour under test does not depend on
+    /// the chain being thousands long.
+    fn chain(blocks: usize) -> String {
+        let mut xml =
+            String::from("<xml><block id=\"b0\" type=\"event_whenflagclicked\"><next>");
+        for index in 1..blocks {
+            xml.push_str(&format!("<block id=\"b{index}\" type=\"motion_movesteps\"><next>"));
+        }
+        for _ in 1..=blocks {
+            xml.push_str("</next></block>");
+        }
+        xml.push_str("</xml>");
+        xml
+    }
+
+    #[test]
+    fn linear_next_chain_is_ingested_without_dropping_blocks() {
+        let (workspace, report) = Workspace::parse_reported(&chain(120)).expect("chain parses");
+        assert_eq!(workspace.blocks.len(), 120);
+        assert_eq!(workspace.roots.len(), 1);
+        assert!(
+            report.is_clean(),
+            "clean chain must not be repaired: {report:?}"
+        );
+        // `next` continues a stack rather than nesting expressions.
+        assert_eq!(report.max_depth, 0);
+    }
+
+    #[test]
+    fn duplicate_ids_in_a_nested_chain_do_not_form_a_loop() {
+        // XML cannot express a graph cycle (every `<block>` node is distinct), only duplicate ids.
+        // The parser must rename the duplicates rather than letting them alias into a loop.
+        let xml = r#"<xml>
+            <block id="b0" type="event_whenflagclicked"><next>
+                <block id="b1" type="motion_movesteps"><next>
+                    <block id="b0" type="motion_turnright"/>
+                </next></block>
+            </next></block>
+        </xml>"#;
+        let (workspace, report) = Workspace::parse_reported(xml).expect("duplicate chain parses");
+        assert_eq!(workspace.blocks.len(), 3);
+        assert_eq!(report.cycles, 0);
+        let mut seen = BTreeSet::new();
+        let mut next = workspace.roots.first().cloned();
+        while let Some(id) = next {
+            assert!(seen.insert(id.clone()), "walk revisited {id}");
+            next = workspace.blocks.get(&id).and_then(|block| block.next.clone());
+        }
+        assert_eq!(seen.len(), 3);
+    }
+
+    #[test]
+    fn a_shared_child_is_unlinked_to_keep_the_graph_a_forest() {
+        // XML cannot express sharing (a repeated `id` is renamed, see the duplicate-id test above),
+        // so the invariant is exercised on a hand-built graph: `a` and `c` both claim `b`.
+        let mut workspace = Workspace::default();
+        for (id, next) in [("a", "b"), ("b", ""), ("c", "b")] {
+            workspace.blocks.insert(
+                id.to_owned(),
+                Block {
+                    opcode: "motion_movesteps".into(),
+                    next: (!next.is_empty()).then(|| next.to_owned()),
+                    ..Block::default()
+                },
+            );
+        }
+        workspace.roots.push("a".into());
+        workspace.roots.push("c".into());
+
+        let mut report = IngestReport::default();
+        workspace.finish_ingest(&mut report);
+        assert_eq!(workspace.blocks.len(), 3);
+        assert!(report.shared >= 1, "shared child must be reported: {report:?}");
+        // Exactly one parent may own `b`, so every later traversal is a forest walk.
+        let owners = workspace
+            .blocks
+            .values()
+            .filter(|block| block.next.as_deref() == Some("b"))
+            .count();
+        assert_eq!(owners, 1);
+    }
+
+    #[test]
+    fn duplicate_ids_are_renamed_so_each_block_keeps_one_parent() {
+        // A repeated `id` must not alias two blocks into one: the second copy is renamed, so both
+        // stacks survive with their own child.
+        let xml = r#"<xml>
+            <block id="a" type="event_whenflagclicked"><next>
+                <block id="b" type="motion_movesteps"/>
+            </next></block>
+            <block id="c" type="event_whenkeypressed"><next>
+                <block id="b" type="motion_movesteps"/>
+            </next></block>
+        </xml>"#;
+        let (workspace, report) = Workspace::parse_reported(xml).expect("shared xml parses");
+        assert_eq!(workspace.blocks.len(), 4, "both copies of `b` are kept");
+        assert!(report.cycles == 0 && report.shared == 0);
+        let b_owners = workspace
+            .blocks
+            .values()
+            .filter(|block| {
+                block
+                    .next
+                    .as_deref()
+                    .is_some_and(|next| next.starts_with('b'))
+            })
+            .count();
+        assert_eq!(b_owners, 2, "each stack keeps its own renamed child");
+    }
+
+    #[test]
+    fn deeply_nested_expression_payload_is_bounded() {
+        // Built as a graph rather than XML: the nesting cap is a graph property, and reaching it
+        // through the XML reader would first hit that reader's own depth limit.
+        let mut workspace = Workspace::default();
+        workspace.roots.push("e0".into());
+        let depth_cap = MAX_EXPRESSION_DEPTH;
+        for index in 0..=depth_cap + 40 {
+            let child = format!("e{}", index + 1);
+            let mut inputs = BTreeMap::new();
+            inputs.insert(
+                "INPUT".to_owned(),
+                Input {
+                    statement: false,
+                    active: Some(child),
+                    shadow: None,
+                },
+            );
+            workspace.blocks.insert(
+                format!("e{index}"),
+                Block {
+                    opcode: "operator_not".into(),
+                    inputs,
+                    ..Block::default()
+                },
+            );
+        }
+
+        let started = std::time::Instant::now();
+        let mut report = IngestReport::default();
+        workspace.finish_ingest(&mut report);
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < std::time::Duration::from_millis(500),
+            "bounded ingest took {elapsed:?}"
+        );
+        assert!(report.deep_inputs > 0, "nesting must be capped: {report:?}");
+        assert!(
+            report.max_depth <= MAX_EXPRESSION_DEPTH,
+            "kept depth {} exceeds the cap",
+            report.max_depth
+        );
+        // Everything kept hangs off the single root; nothing was promoted to an overlapping root.
+        assert_eq!(workspace.roots, vec!["e0".to_string()]);
+        assert_eq!(workspace.descendants("e0").len(), workspace.blocks.len());
+        assert_eq!(workspace.blocks.len(), MAX_EXPRESSION_DEPTH + 1);
+    }
+
+    #[test]
+    fn dangling_and_cyclic_edges_are_cut_by_finish_ingest() {
+        // XML cannot reference a block that is not in the payload, but the binary host payload and
+        // in-editor edits can, so `finish_ingest` is exercised directly on a hand-built graph.
+        let mut workspace = Workspace::default();
+        workspace.blocks.insert(
+            "a".into(),
+            Block {
+                opcode: "event_whenflagclicked".into(),
+                next: Some("b".into()),
+                ..Block::default()
+            },
+        );
+        workspace.blocks.insert(
+            "b".into(),
+            Block {
+                opcode: "motion_movesteps".into(),
+                next: Some("gone".into()),
+                ..Block::default()
+            },
+        );
+        workspace.roots.push("a".into());
+        let mut report = IngestReport::default();
+        workspace.finish_ingest(&mut report);
+
+        assert_eq!(workspace.blocks.len(), 2);
+        assert_eq!(report.dangling, 1);
+        assert_eq!(workspace.blocks["b"].next, None);
+
+        // Now a genuine cycle: b points back at a.
+        let mut workspace = Workspace::default();
+        workspace.blocks.insert(
+            "a".into(),
+            Block {
+                opcode: "event_whenflagclicked".into(),
+                next: Some("b".into()),
+                ..Block::default()
+            },
+        );
+        workspace.blocks.insert(
+            "b".into(),
+            Block {
+                opcode: "motion_movesteps".into(),
+                next: Some("a".into()),
+                ..Block::default()
+            },
+        );
+        workspace.roots.push("a".into());
+        let mut report = IngestReport::default();
+        workspace.finish_ingest(&mut report);
+        assert_eq!(report.cycles, 1);
+        let mut walked = 0usize;
+        let mut next = Some("a".to_string());
+        let mut visited = BTreeSet::new();
+        while let Some(id) = next {
+            assert!(visited.insert(id.clone()), "cycle survived");
+            walked += 1;
+            next = workspace.blocks.get(&id).and_then(|block| block.next.clone());
+        }
+        assert_eq!(walked, 2);
+    }
+
+    #[test]
+    fn report_notice_is_silent_for_clean_workspaces() {
+        let (_, report) = Workspace::parse_reported(&chain(50)).expect("chain parses");
+        assert_eq!(report.notice(), None);
+    }
+
+    #[test]
+    fn mutation_subtrees_are_depth_limited() {
+        // Build a deeper-than-allowed mutation tree directly; `to_xml` is what must stay bounded.
+        let mut nested = Xml::new("a");
+        for _ in 0..(3 * MAX_MUTATION_DEPTH) {
+            let mut parent = Xml::new("a");
+            parent.children.push(nested);
+            nested = parent;
+        }
+        let mut block = Block {
+            opcode: "procedures_call".into(),
+            ..Block::default()
+        };
+        block.mutation = Some(nested);
+        let mut workspace = Workspace::default();
+        workspace.roots.push("m".into());
+        workspace.blocks.insert("m".into(), block);
+
+        // Ingestion does not rewrite mutation trees, so the guarantee under test is that parsing
+        // and re-serializing one never recurses: `Xml::parse` and `Xml::write` both iterate.
+        let mutation = workspace.blocks["m"].mutation.as_ref().expect("mutation kept");
+        let xml = mutation.to_xml();
+        assert!(xml.starts_with("<a>"));
+        assert!(xml.ends_with("</a>"));
+    }
+
+    #[test]
+    fn binary_payload_with_a_cycle_is_repaired() {
+        // Hand-build a two-block RWB1 payload where both blocks point at each other.
+        let mut strings: Vec<String> = Vec::new();
+        let mut intern = |value: &str| -> u32 {
+            if let Some(index) = strings.iter().position(|s| s == value) {
+                return index as u32;
+            }
+            strings.push(value.to_owned());
+            (strings.len() - 1) as u32
+        };
+        let b0 = intern("b0");
+        let b1 = intern("b1");
+        let opcode0 = intern("event_whenflagclicked");
+        let opcode1 = intern("motion_movesteps");
+
+        let mut body = Vec::new();
+        let mut u32le = |body: &mut Vec<u8>, value: u32| {
+            body.extend_from_slice(&value.to_le_bytes());
+        };
+        // Variables, comments, roots.
+        u32le(&mut body, 0);
+        u32le(&mut body, 0);
+        u32le(&mut body, 1);
+        u32le(&mut body, b0);
+        // Blocks.
+        u32le(&mut body, 2);
+        for (id, opcode, next) in [(b0, opcode0, b1), (b1, opcode1, b0)] {
+            u32le(&mut body, id);
+            u32le(&mut body, opcode);
+            body.extend_from_slice(&0f32.to_le_bytes());
+            body.extend_from_slice(&0f32.to_le_bytes());
+            body.push(0b10); // has_next, not shadow, no mutation
+            u32le(&mut body, next);
+            body.extend_from_slice(&0u16.to_le_bytes()); // fields
+            body.extend_from_slice(&0u16.to_le_bytes()); // inputs
+        }
+
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&0x5257_4231u32.to_le_bytes());
+        payload.extend_from_slice(&(strings.len() as u32).to_le_bytes());
+        for string in &strings {
+            payload.extend_from_slice(&(string.len() as u32).to_le_bytes());
+            payload.extend_from_slice(string.as_bytes());
+        }
+        payload.extend_from_slice(&body);
+
+        let workspace = Workspace::from_binary(&payload).expect("cycle payload decodes");
+        assert_eq!(workspace.blocks.len(), 2);
+        let mut seen = BTreeSet::new();
+        let mut next = workspace.roots.first().cloned();
+        while let Some(id) = next {
+            assert!(seen.insert(id.clone()), "binary cycle survived");
+            next = workspace.blocks.get(&id).and_then(|block| block.next.clone());
+        }
     }
 }

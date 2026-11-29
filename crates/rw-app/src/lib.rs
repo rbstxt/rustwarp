@@ -753,9 +753,66 @@ fn fullscreen_stage_dimensions(viewport: Rect, custom: StageSize) -> (f32, f32) 
     (width.round(), height.round())
 }
 
-impl eframe::App for RustWarpApp {
-    #[cfg(target_arch = "wasm32")]
-    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+/// egui low-pass filters a discrete mouse-wheel notch over roughly 0.2 s: a `Point` wheel event
+/// whose length is >= 8 goes to `unprocessed_wheel_delta` and only ~32 % of the remainder is
+/// applied per 60 Hz frame (`egui-0.37 src/input_state/wheel_state.rs:154-180,187-211`). TurboWarp
+/// scrolls on the frame the notch arrives: `scratch-blocks core/flyout_horizontal.js:275-302`
+/// assigns the scrollbar position straight from the wheel delta, and every browser scroll
+/// container under scratch-gui (sprite list, asset list, library grid, menu submenus) applies the
+/// notch immediately. egui applies a sub-8-point `Point` delta in full on the current frame
+/// (`wheel_state.rs:169-178`), so split each larger notch into pieces below that threshold.
+fn split_wheel_events(events: &mut Vec<egui::Event>) {
+    // `wheel_state.rs:170` (`delta.length() < 8.0`).
+    const EGUI_SMOOTH_POINT_THRESHOLD: f32 = 8.0;
+    // Half the threshold, so float rounding can never push a piece back over the limit.
+    const PIECE_MAX: f32 = EGUI_SMOOTH_POINT_THRESHOLD / 2.0;
+    // Real wheels send at most a few hundred points per notch; this only guards against a
+    // pathological delta (a trackpad fling) blowing up the event list.
+    const MAX_PIECES: f32 = 64.0;
+
+    if !events.iter().any(|event| {
+        matches!(
+            event,
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                ..
+            } if delta.length() >= EGUI_SMOOTH_POINT_THRESHOLD
+        )
+    }) {
+        return;
+    }
+    let mut split = Vec::with_capacity(events.len());
+    for event in events.drain(..) {
+        match event {
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta,
+                phase,
+                source,
+                modifiers,
+            } if delta.length() >= EGUI_SMOOTH_POINT_THRESHOLD => {
+                let pieces = (delta.length() / PIECE_MAX).ceil().clamp(1.0, MAX_PIECES);
+                let piece = delta / pieces;
+                for _ in 0..pieces as usize {
+                    split.push(egui::Event::MouseWheel {
+                        unit: egui::MouseWheelUnit::Point,
+                        delta: piece,
+                        phase,
+                        source,
+                        modifiers,
+                    });
+                }
+            }
+            other => split.push(other),
+        }
+    }
+    *events = split;
+}
+
+#[cfg(target_arch = "wasm32")]
+impl RustWarpApp {
+    fn web_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         let (Some(canvas), Some(window)) = (&self.canvas, web_sys::window()) else {
             return;
         };
@@ -800,6 +857,16 @@ impl eframe::App for RustWarpApp {
                 }
             }
         }
+    }
+}
+
+impl eframe::App for RustWarpApp {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        split_wheel_events(&mut input.events);
+        #[cfg(target_arch = "wasm32")]
+        self.web_input_hook(ctx, input);
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = ctx;
     }
 
     fn persist_egui_memory(&self) -> bool {
@@ -2307,6 +2374,75 @@ mod tests {
             false,
         );
         assert!(clipped.is_none());
+    }
+
+    fn wheel(delta: egui::Vec2) -> egui::Event {
+        egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    #[test]
+    fn wheel_notch_scrolls_in_one_frame_instead_of_being_smoothed() {
+        // egui only applies a `Point` wheel delta in full on the current frame when its length is
+        // below 8 (`egui-0.37 src/input_state/wheel_state.rs:169-178`); larger notches are spread
+        // over ~0.2 s. TurboWarp applies the notch immediately, so every piece must be < 8.
+        let mut events = vec![wheel(vec2(0.0, -53.0))];
+        split_wheel_events(&mut events);
+        assert!(events.len() > 1, "a 53 px notch must be split, got {events:?}");
+        let total: f32 = events
+            .iter()
+            .map(|event| match event {
+                egui::Event::MouseWheel { delta, .. } => delta.y.abs(),
+                _ => 0.0,
+            })
+            .sum();
+        assert_close(total, 53.0);
+        for event in &events {
+            match event {
+                egui::Event::MouseWheel { delta, .. } => assert!(
+                    delta.length() < 8.0,
+                    "piece {delta:?} would still be smoothed by egui"
+                ),
+                other => panic!("unexpected event {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn small_and_gesture_wheel_events_are_left_alone() {
+        // Trackpads already deliver small deltas that egui applies immediately, and Line/Page
+        // units are converted and applied in full (`wheel_state.rs:139-150,169-178`), so nothing
+        // may be split there.
+        let small = wheel(vec2(0.0, -1.5));
+        let mut events = vec![
+            small.clone(),
+            egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Line,
+                delta: vec2(0.0, -3.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Wheel,
+                modifiers: egui::Modifiers::NONE,
+            },
+            egui::Event::Key {
+                key: egui::Key::A,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            },
+        ];
+        let before = events.len();
+        split_wheel_events(&mut events);
+        assert_eq!(events.len(), before, "no event may be split or dropped");
+        match &events[0] {
+            egui::Event::MouseWheel { delta, .. } => assert_eq!(*delta, vec2(0.0, -1.5)),
+            other => panic!("unexpected event {other:?}"),
+        }
     }
 
     /// `components/gui/gui.jsx:428-434` renders `<Backpack>` under `<Tabs>`, so the costume

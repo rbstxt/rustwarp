@@ -425,6 +425,21 @@ impl GridCover {
     }
 }
 
+/// Append `range`, merging it into the previous one when they are contiguous (keeps the draw-call
+/// count at one when a whole script is visible).
+fn push_coalesced(ranges: &mut Vec<Range<u32>>, range: Range<u32>) {
+    if range.is_empty() {
+        return;
+    }
+    if let Some(last) = ranges.last_mut()
+        && last.end == range.start
+    {
+        last.end = range.end;
+        return;
+    }
+    ranges.push(range);
+}
+
 /// Draw the workspace or flyout (optional procedural grid + unified solid block geometry +
 /// GPU-batched world-space text atlas + rare fallback SVG icons).
 ///
@@ -502,19 +517,19 @@ pub(crate) fn draw(
         if !script.bounds.intersects(world) {
             continue;
         }
-        let Some(range) = layout.solid.script_index_ranges.get(idx).cloned() else {
-            continue;
-        };
-        if range.is_empty() {
-            continue;
+        // Only the chunks that intersect the viewport are submitted, so a tall stack that is half
+        // scrolled away never draws its off-screen half. When every block is visible the chunk
+        // ranges coalesce back into one per-script range, preserving the previous draw-call count.
+        let mut any = false;
+        for chunk in &script.chunks {
+            if chunk.indices.is_empty() || !chunk.ink.intersects(world) {
+                continue;
+            }
+            any = true;
+            push_coalesced(&mut visible_ranges, chunk.indices.clone());
         }
-        visible_scripts.push((idx, script.bounds));
-        if let Some(last) = visible_ranges.last_mut()
-            && last.end == range.start
-        {
-            last.end = range.end;
-        } else {
-            visible_ranges.push(range);
+        if any {
+            visible_scripts.push((idx, script.bounds));
         }
     }
 
@@ -542,18 +557,16 @@ pub(crate) fn draw(
             for scripts in layers {
                 let mut solid_ranges: Vec<Range<u32>> = Vec::new();
                 for &idx in &scripts {
-                    let Some(range) = layout.solid.script_index_ranges.get(idx).cloned() else {
+                    // Same per-chunk selection as the single-layer path, otherwise an overlapping
+                    // script would submit its off-screen chunks here and undo the culling.
+                    let Some(script) = layout.scripts.get(idx) else {
                         continue;
                     };
-                    if range.is_empty() {
-                        continue;
-                    }
-                    if let Some(last) = solid_ranges.last_mut()
-                        && last.end == range.start
-                    {
-                        last.end = range.end;
-                    } else {
-                        solid_ranges.push(range);
+                    for chunk in &script.chunks {
+                        if chunk.indices.is_empty() || !chunk.ink.intersects(world) {
+                            continue;
+                        }
+                        push_coalesced(&mut solid_ranges, chunk.indices.clone());
                     }
                 }
                 overlap_layers.push(DrawLayer {

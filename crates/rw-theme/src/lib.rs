@@ -31,6 +31,7 @@ mod theme;
 
 pub use css::{REM, filters, metrics, shadows, typography, z_index};
 pub use input::TextInput;
+pub use style::css_ease;
 pub use theme::{Accent, EditorDarkModeColors, LinearGradient, Mode, Theme};
 
 fn fg_popup_rects_id() -> egui::Id {

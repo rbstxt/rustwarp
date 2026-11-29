@@ -495,19 +495,32 @@ add('Parameters', 'param_addons_override', '`?addons=cat-blocks` enables an addo
     });
 
 add('Parameters', 'param_project_url', '`?project_url=` loads a public .sb3',
-    'targets match the fetched sb3, editor mode', async (session, measured, expect) => {
+    'targets match the fetched sb3 on the editor and on the homepage', async (session, measured, expect) => {
         const response = await fetch(PUBLIC_SB3);
         expect('fixture reachable', response.ok);
         const archive = readZip(Buffer.from(await response.arrayBuffer()));
         const expected = JSON.parse(archive.get('project.json').toString('utf8'));
         measured.expectedTargets = expected.targets.map(item => item.name);
         measured.fixtureBytes = Number(response.headers.get('content-length')) || null;
-        const page = await session.openRoute(`/?project_url=${encodeURIComponent(PUBLIC_SB3)}`);
-        await softWait(() => waitForTargets(page, measured.expectedTargets), 90_000);
-        Object.assign(measured, await measure(page));
-        const actual = measured.targets.map(item => item.name).sort();
-        expect('project targets', JSON.stringify(actual) === JSON.stringify([...measured.expectedTargets].sort()));
-        expect('editor mode', measured.playerOnly === false);
+        const sorted = [...measured.expectedTargets].sort();
+        const routes = [
+            // `?project_url=` is route-independent: `web/projects.js` `initialProject()` reads it
+            // before the route, so both documents load the project. `/` is the homepage since
+            // PR #102 (`web/routing.js`), so the editor needs its own document.
+            {route: '/', expectedEditor: false},
+            {route: '/editor', expectedEditor: true},
+        ];
+        for (const {route, expectedEditor} of routes) {
+            const page = await session.openRoute(`${route}?project_url=${encodeURIComponent(PUBLIC_SB3)}`);
+            await softWait(() => waitForTargets(page, measured.expectedTargets), 90_000);
+            const loaded = await measure(page);
+            const actual = loaded.targets.map(item => item.name).sort();
+            expect(`${route} project targets`,
+                JSON.stringify(actual) === JSON.stringify(sorted), JSON.stringify(actual));
+            // The route decides the mode, not the parameter that supplied the project.
+            expect(`${route} ${expectedEditor ? 'editor' : 'homepage'} mode`,
+                loaded.playerOnly === !expectedEditor, String(loaded.playerOnly));
+        }
     });
 
 /* ---- 3. Load and save ---- */
