@@ -706,8 +706,16 @@ async function main() {
             const response = await request('/editor');
             const html = response.body;
             const head = html.slice(0, html.indexOf('</head>'));
-            const meta = name => new RegExp(`<meta name="${name}" content="([^"]*)"`).exec(head)?.[1] ?? null;
-            const link = rel => new RegExp(`<link rel="${rel}" href="([^"]*)"`).exec(head)?.[1] ?? null;
+            // The production build minifies the document (html-minifier-terser), which drops
+            // the attribute quotes: `content="a b"` stays quoted but `href=/favicon.ico` and
+            // `rel=manifest` do not. Parse the attributes instead of regexing quoted forms.
+            const tags = [...head.matchAll(/<(meta|link)\s([^>]*)>/gi)].map(([, name, rest]) => ({
+                name: name.toLowerCase(),
+                attrs: Object.fromEntries([...rest.matchAll(/([\w:-]+)(?:=(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?/g)]
+                    .map(([, key, double, single, bare]) => [key.toLowerCase(), double ?? single ?? bare ?? ''])),
+            }));
+            const meta = name => tags.find(tag => tag.name === 'meta' && tag.attrs.name === name)?.attrs.content ?? null;
+            const link = rel => tags.find(tag => tag.name === 'link' && tag.attrs.rel === rel)?.attrs.href ?? null;
 
             expect('title', /<title>RustWarp - Run Scratch projects faster<\/title>/.test(head),
                 /<title>([^<]*)<\/title>/.exec(head)?.[1] ?? null);
@@ -720,8 +728,9 @@ async function main() {
             expect('manifest', link('manifest') === '/manifest.webmanifest', String(link('manifest')));
             expect('favicon', link('icon') === '/favicon.ico', String(link('icon')));
 
-            const social = head.match(/<(?:meta|link)[^>]*(?:property="og:|name="twitter:|property="twitter:)[^>]*>/g) ?? [];
-            expect('no og:/twitter: tags', social.length === 0, social.join(', '));
+            const social = tags.filter(tag => Object.keys(tag.attrs).some(key => key === 'property' || key === 'name') &&
+                /^(?:og:|twitter:)/.test(tag.attrs.property ?? tag.attrs.name ?? ''));
+            expect('no og:/twitter: tags', social.length === 0, JSON.stringify(social.map(tag => tag.attrs)));
 
             // Every head asset resolves, including the two splash icons the
             // manifest names and the manifest itself.
