@@ -480,7 +480,7 @@ impl Workspace {
         // Blocks dropped for exceeding `MAX_EXPRESSION_DEPTH`; never re-promoted to roots.
         let mut rejected: BTreeSet<Id> = BTreeSet::new();
 
-        let mut pending_roots: Vec<Id> = self.roots.clone();
+        let pending_roots: Vec<Id> = self.roots.clone();
         let mut next_root = 0usize;
         loop {
             while let Some((id, depth, frame)) = stack.pop() {
