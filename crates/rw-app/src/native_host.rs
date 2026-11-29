@@ -3276,6 +3276,8 @@ fn egui_key_to_scratch_key(key: egui::Key) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
     use rw_host_core::MonitorRect;
     use rw_native_runtime::sb3::{
         build_keyboard_test_sb3, build_movement_and_math_sb3, build_pen_motion_sb3,

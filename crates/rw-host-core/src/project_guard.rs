@@ -134,11 +134,8 @@ fn megabytes(bytes: usize) -> String {
     }
 }
 
-/// Pre-parse checks on raw project bytes: compressed size, archive entry count, declared entry
-/// sizes and the declared total. These read only ZIP headers, so they cost nothing.
-///
-/// `None` means "not a ZIP archive" (SB1/SB2 or a bare `project.json`); the caller keeps going
-/// because those paths have their own ceilings.
+/// Pre-parse checks on raw project bytes: compressed size. Reading only the length keeps this
+/// free even for a hostile input.
 pub fn guard_archive(bytes: &[u8], limits: ProjectLimits) -> Result<(), ProjectRejected> {
     if bytes.len() > limits.max_compressed_bytes {
         return Err(ProjectRejected::new(format!(
@@ -158,10 +155,6 @@ pub fn guard_project_json_bytes(len: usize, limits: ProjectLimits) -> Result<(),
         )));
     }
     Ok(())
-}
-
-fn is_block_record(value: &Value) -> bool {
-    value.is_object()
 }
 
 /// Enforce the target/asset/list/block ceilings on a parsed `project.json`.
