@@ -1,8 +1,9 @@
 # Paper Minecraft (real-project) E2E
 
 [`paper-minecraft-web.mjs`](paper-minecraft-web.mjs) loads griffpatch's **Paper Minecraft**
-(Scratch `#10128407`, 30 targets / 748 costumes / 90 sounds / 4.8 MB `project.json`) through the
-normal `/#10128407` hash route of the RustWarp web build and plays it, run by
+(Scratch `#10128407`, 30 targets / 748 costumes / 90 sounds / 4.8 MB `project.json`) into the
+RustWarp **editor** (`editor.html#10128407`; `/` alone is the player-only homepage since PR #102,
+`web/routing.js`) and plays it, run by
 [`.github/workflows/paper-minecraft-web.yml`](../../.github/workflows/paper-minecraft-web.yml).
 
 It is the regression gate for the parts a small fixture cannot reach: the real trampoline metadata

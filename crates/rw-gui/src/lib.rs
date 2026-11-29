@@ -30,6 +30,15 @@ pub(crate) fn is_pixel_state(ctx: &egui::Context, name: &str) -> bool {
         .is_some_and(|state| state == name)
 }
 
+/// Thumbnails the wasm loader still has queued or decoding.
+///
+/// `rw-app`'s pixel-test driver polls this (it is not part of [`egui::Context::has_pending_images`])
+/// so a canonical library capture never screenshots an empty grid; `tools/pixeldiff/common.mjs`
+/// `settle()` reads the same number through `window.rustwarpTest.thumbnailsPending()`.
+pub fn pending_thumbnail_count(ctx: &egui::Context) -> usize {
+    target_pane::thumbnails::pending_count(ctx)
+}
+
 pub(crate) fn take_pixel_action(ctx: &egui::Context, name: &str) -> bool {
     let id = egui::Id::unique((PIXEL_STATE, "pending"));
     ctx.data_mut(|data| {

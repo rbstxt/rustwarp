@@ -104,6 +104,26 @@ export async function withPage(browser, profile, callback) {
 export async function settle(page) {
     await page.evaluate(async () => {
         await document.fonts.ready;
+        // The wasm thumbnail loader is frame-budgeted (`crates/rw-gui/src/target_pane/thumbnails.rs`
+        // `LOAD_BUDGET_MS`), so a library grid renders `TexturePoll::Pending` for a while and its
+        // tiles are neither `document.images` nor `Context::has_pending_images()`. Poll the loader's
+        // own queue so the shot is not a grid of empty cards (`library-backdrop` measured 18-21 %
+        // >16 against its 6.43 % ceiling). Pages without the hook (every scenario except the
+        // RustWarp pixeltest driver) behave exactly as before.
+        const thumbnailsSettled = async deadline => {
+            if (typeof window.rustwarpTest?.thumbnailsPending !== 'function') return;
+            while (Date.now() < deadline) {
+                let pending;
+                try {
+                    pending = window.rustwarpTest.thumbnailsPending();
+                } catch {
+                    return;
+                }
+                if (!(pending > 0)) return;
+                await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+            }
+        };
+        const thumbnailDeadline = Date.now() + 15000;
         const images = [...document.images].filter(image => {
             const rect = image.getBoundingClientRect();
             return rect.width && rect.height && rect.bottom > 0 && rect.right > 0 &&
@@ -113,6 +133,7 @@ export async function settle(page) {
             Promise.allSettled(images.map(image => image.decode())),
             new Promise(resolve => setTimeout(resolve, 6000))
         ]);
+        await thumbnailsSettled(thumbnailDeadline);
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     });
 }

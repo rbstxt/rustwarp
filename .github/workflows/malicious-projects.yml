@@ -1,0 +1,261 @@
+name: Malicious Projects
+
+# P0 regression gate: loading a malicious or huge project must never freeze RustWarp. It must
+# either open normally or show TurboWarp's load-error UI, within a bounded time.
+#
+# Two jobs cover the two shipped stacks:
+#   * `web`    — the wasm build (`web/dist`) in Chromium, loading every fixture through the real
+#                `File > Load` path and through the `?project_url=` path.
+#   * `native` — the desktop binary (`rustwarp --smoke-sb3 <fixture>`), the same headless load the
+#                native editor uses, with peak RSS recorded.
+#
+# Fixtures are generated at CI time by `tools/e2e/malicious/gen.mjs`; nothing huge is committed.
+# The assertions enforced today are deliberately loose (see `tools/e2e/malicious/targets.json`):
+# no crash, and a terminal state within 120 s per fixture. The stricter per-fixture targets
+# (terminal state ≤ 10 s, longest frame gap ≤ 200 ms) are recorded with `enforce: false` so the
+# agents implementing the limits can flip them on one fixture at a time.
+#
+# See docs/security.md, "Malicious projects".
+
+on:
+  workflow_dispatch:
+  push:
+    # `integration` is the gate. `test/**` is here for the same reason the other workflows carry
+    # `fix/**` / `feat/**` / `ci/**`: `workflow_dispatch` only runs from the default branch, so a
+    # suite that is still on a task branch has to be reachable from a push.
+    branches: [integration, "test/**"]
+    paths:
+      - "web/**"
+      - "crates/rw-host-core/**"
+      - "crates/rw-app/**"
+      - "crates/rw-blocks/**"
+      - "crates/rw-native-runtime/**"
+      - "tools/e2e/malicious/**"
+      - ".github/workflows/malicious-projects.yml"
+      - "docs/security.md"
+  pull_request:
+    branches: [integration]
+    paths:
+      - "web/**"
+      - "crates/rw-host-core/**"
+      - "crates/rw-app/**"
+      - "crates/rw-blocks/**"
+      - "crates/rw-native-runtime/**"
+      - "tools/e2e/malicious/**"
+      - ".github/workflows/malicious-projects.yml"
+      - "docs/security.md"
+
+concurrency:
+  group: malicious-projects-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_TOOLCHAIN: "1.100.0"
+  WASM_BINDGEN_VERSION: "0.2.130"
+  BINARYEN_VERSION: "133"
+  # Budget for one fixture load to reach a terminal state (editor ready or load-error UI).
+  MALICIOUS_TERMINAL_MS: "120000"
+  # Hosted runners have no GPU; scratch-render's shaders need SwiftShader (same flags as ci.yml).
+  E2E_GPU_ARGS: >-
+    --use-angle=swiftshader --enable-unsafe-swiftshader --enable-unsafe-webgpu
+    --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
+    --ignore-gpu-blocklist --js-flags=--max-old-space-size=4096 --disable-gpu-watchdog
+
+jobs:
+  # Generates every fixture once and shares it with both jobs, so the 200 MB asset and the
+  # multi-gigabyte bombs are built exactly once per run.
+  fixtures:
+    name: Generate fixtures
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: Generate fixtures
+        # The real Scratch project (#700594743) is fetched here; a network or API failure records
+        # a skip instead of failing the run (see gen.mjs).
+        run: node tools/e2e/malicious/gen.mjs --out tools/e2e/malicious/out/fixtures
+      - name: Self-check the generated fixtures
+        # Fails fast on a malformed archive or a costume/sound that references an entry the
+        # archive does not carry (which would turn a bomb fixture into a no-op).
+        run: node tools/e2e/malicious/selftest.mjs --fixtures tools/e2e/malicious/out/fixtures
+      - name: Summarise the generated fixtures
+        run: |
+          node -e '
+            const m = require("./tools/e2e/malicious/out/fixtures/manifest.json");
+            const rows = m.fixtures.map(f => `| \`${f.id}\` | ${f.title} | ${
+              f.skipped ? "skipped: " + f.skipped
+                : (f.archiveBytes / 1e6).toFixed(2) + " MB" + (f.blockCount ? `, ${f.blockCount} blocks` : "")
+            } |`);
+            const md = ["### Generated malicious-project fixtures", "",
+              "| Fixture | What it is | Archive |", "| --- | --- | --- |", ...rows].join("\n");
+            require("fs").appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + "\n");
+            console.log(md);
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: malicious-fixtures
+          path: tools/e2e/malicious/out/fixtures
+          retention-days: 7
+
+  web:
+    name: Web (wasm build, every fixture)
+    needs: [fixtures]
+    runs-on: ubuntu-latest
+    # Build (~25 min) + sweep. The sweep is ~7 min replaying the baseline and 12 min in the
+    # pathological all-timeout case (measured with MALICIOUS_ADVISORY_BUDGET_MS=30000); run
+    # 46207552417 took 74 min only because teardown of two wedged pages was unbounded.
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm
+          save-if: ${{ github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
+      - name: Install binaryen (wasm-opt)
+        run: |
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build web/dist
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+      - uses: actions/download-artifact@v4
+        with:
+          name: malicious-fixtures
+          path: tools/e2e/malicious/out/fixtures
+      - name: Install Playwright Chromium
+        working-directory: tools/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+      - name: Load every fixture (file + URL + id paths)
+        env:
+          MALICIOUS_BUILD: ${{ github.workspace }}/web/dist
+          MALICIOUS_FIXTURES_DIR: ${{ github.workspace }}/tools/e2e/malicious/out/fixtures
+          MALICIOUS_OUT: ${{ github.workspace }}/tools/e2e/malicious/out
+          MALICIOUS_GPU_ARGS: ${{ env.E2E_GPU_ARGS }}
+          # Navigation timeout only; the per-load budget is MALICIOUS_ADVISORY_BUDGET_MS (30 s)
+          # while the terminal gate is advisory, so the whole sweep stays inside the job timeout.
+          MALICIOUS_TIMEOUT_MS: "60000"
+          MALICIOUS_ADVISORY_BUDGET_MS: "30000"
+          PLAYWRIGHT_MODULE: ${{ github.workspace }}/tools/e2e/node_modules/playwright
+        run: node tools/e2e/malicious/web.mjs
+      - name: Publish the measured table
+        if: always()
+        run: |
+          if [ -f tools/e2e/malicious/out/malicious-web.md ]; then
+            cat tools/e2e/malicious/out/malicious-web.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          # Annotate advisory misses so a crash/timeout is visible in the run UI itself, not only
+          # in the artifact, while the loader limits are still landing.
+          node -e '
+            const fs = require("node:fs");
+            const file = "tools/e2e/malicious/out/malicious-web.json";
+            if (!fs.existsSync(file)) process.exit(0);
+            const r = JSON.parse(fs.readFileSync(file, "utf8"));
+            const missed = (r.checks || []).filter(c => c.soft && !c.passed);
+            for (const c of missed) console.log(`::warning title=Advisory::${c.name} — ${c.detail}`);
+            console.log(`Advisory misses: ${missed.length}; hard failures: ${r.failed}.`);
+          '
+      - name: Upload the web report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: malicious-web-results
+          path: |
+            tools/e2e/malicious/out/malicious-web.json
+            tools/e2e/malicious/out/malicious-web.md
+          if-no-files-found: warn
+          retention-days: 14
+
+  native:
+    name: Native (desktop binary, every fixture)
+    needs: [fixtures]
+    # eframe is built without winit's x11/wayland features, so the native app only compiles on
+    # macOS (see ci.yml's `native` job).
+    runs-on: macos-latest
+    # The V8 release build dominates; the fixture sweep itself was ~5 min in run 46207552417.
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: malicious-native
+          save-if: ${{ github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main' }}
+      - name: Guard rusty_v8 cached static library
+        run: |
+          # v8's build.rs writes librusty_v8.a outside Cargo's build/deps dirs, which rust-cache
+          # prunes. Rebuild it rather than linking a stale/missing archive.
+          if [ -d target ] && ! find target -name 'librusty_v8.a' -size +0c -print -quit | grep -q .; then
+            echo "librusty_v8.a missing from restored target cache; clearing stale v8 build artifacts"
+            rm -rf target/*/build/v8-* target/*/build/v8.fslock target/*/deps/libv8* target/*/deps/v8* target/*/.fingerprint/v8-* target/*/gn_out
+            cargo clean -p v8
+          fi
+      - name: Build the desktop binary
+        run: cargo build --release --locked -p rw-app
+      - uses: actions/download-artifact@v4
+        with:
+          name: malicious-fixtures
+          path: tools/e2e/malicious/out/fixtures
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+      - name: Load every fixture headlessly, with a timeout and peak RSS
+        env:
+          MALICIOUS_NATIVE_BIN: ${{ github.workspace }}/target/release/rustwarp
+          MALICIOUS_FIXTURES_DIR: ${{ github.workspace }}/tools/e2e/malicious/out/fixtures
+          MALICIOUS_OUT: ${{ github.workspace }}/tools/e2e/malicious/out
+          # Advisory mode: a fixture that hangs is reported as a timeout, not allowed to run the
+          # full two minutes per load path.
+          MALICIOUS_ADVISORY_BUDGET_MS: "30000"
+          RUST_BACKTRACE: "1"
+        run: node tools/e2e/malicious/native.mjs
+      - name: Publish the measured table
+        if: always()
+        run: |
+          if [ -f tools/e2e/malicious/out/malicious-native.md ]; then
+            cat tools/e2e/malicious/out/malicious-native.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          node -e '
+            const fs = require("node:fs");
+            const file = "tools/e2e/malicious/out/malicious-native.json";
+            if (!fs.existsSync(file)) process.exit(0);
+            const r = JSON.parse(fs.readFileSync(file, "utf8"));
+            const missed = (r.checks || []).filter(c => c.soft && !c.passed);
+            for (const c of missed) console.log(`::warning title=Advisory::${c.name} — ${c.detail}`);
+            console.log(`Advisory misses: ${missed.length}; hard failures: ${r.failed}.`);
+          '
+      - name: Upload the native report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: malicious-native-results
+          path: |
+            tools/e2e/malicious/out/malicious-native.json
+            tools/e2e/malicious/out/malicious-native.md
+          if-no-files-found: warn
+          retention-days: 14

@@ -255,7 +255,9 @@ async function captureReferences({ refBuild, fixtures, fixturePaths, sizes, outD
                 reducedMotion: 'reduce',
             });
             const page = await context.newPage();
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 60000 });
+            // `refBuild` is the pinned scratch-gui build; its editor is `editor.html`
+            // (as in `tools/pixeldiff/reference-source.mjs:37`).
+            await page.goto(new URL('editor.html', baseUrl).href, { waitUntil: 'domcontentloaded', timeout: 60000 });
             await waitForReferenceVm(page);
             for (const fixture of fixtures) {
                 const bytes = Array.from(fixturePaths.get(fixture.id).bytes);

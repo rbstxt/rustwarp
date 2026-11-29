@@ -2003,7 +2003,11 @@ async function main() {
     const shouldRun = id => !args.checks || args.checks.includes(id);
     const hasRef = !args.noRef && existsSync(join(args.refBuildDir, 'editor.html'));
 
-    const runPlan = async (rwUrl, refUrl) => {
+    const runPlan = async (siteUrl, refUrl) => {
+        // `web/index.html` (`/`) is the player-only homepage since PR #102
+        // (`web/routing.js`); the RustWarp editor document is `editor.html`. The
+        // reference build keeps its own `editor.html` entry point (`refUrl`).
+        const rwUrl = new URL('editor.html', siteUrl).href;
         const plan = [
             ['b4_extra_1_dpr2_raw_svg_blob', () => runCheck1(browser, rwUrl, refUrl, shot)],
             ['b4_extra_2_frame0_pen_stamp_race', () => runCheck2(browser, rwUrl, shot)],

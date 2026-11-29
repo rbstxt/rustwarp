@@ -1,0 +1,96 @@
+{
+  "$comment": [
+    "Performance/safety targets for the malicious-project suite, per fixture.",
+    "`enforce: false` records the measured value and prints a WARN row instead of failing the job;",
+    "an implementing agent flips `enforce` to true once the limit is in place.",
+    "The assertions the workflow enforces today (independent of this file) are: no crash, and every",
+    "fixture reaches a terminal state within `terminalStateMs`. See docs/security.md."
+  ],
+  "defaults": {
+    "terminalStateMs": 120000,
+    "comment": "Every fixture must reach a terminal state (loaded, or the load-error dialog) within this."
+  },
+  "fixtures": {
+    "huge-blocks-one-script": {
+      "enforce": false,
+      "terminalStateMs": 10000,
+      "longestFrameGapMs": 200,
+      "why": "1M blocks in one stack must not block the UI for more than a fifth of a second per frame."
+    },
+    "huge-blocks-many-scripts": {
+      "enforce": false,
+      "terminalStateMs": 10000,
+      "longestFrameGapMs": 200,
+      "why": "Same block volume spread over 500 scripts; same budget."
+    },
+    "deep-c-blocks": {
+      "enforce": false,
+      "terminalStateMs": 10000,
+      "longestFrameGapMs": 200,
+      "why": "10 000-level C-block nesting must not recurse the layout pass without bound."
+    },
+    "deep-reporters": {
+      "enforce": false,
+      "terminalStateMs": 10000,
+      "longestFrameGapMs": 200,
+      "why": "10 000-level reporter nesting must not recurse ten thousand frames deep."
+    },
+    "deep-json": {
+      "enforce": false,
+      "terminalStateMs": 10000,
+      "longestFrameGapMs": 200,
+      "why": "Deep JSON arrays must be rejected or bounded rather than overflow the parser."
+    },
+    "zip-bomb": {
+      "enforce": false,
+      "terminalStateMs": 10000,
+      "longestFrameGapMs": 200,
+      "maxExpandedBytes": 268435456,
+      "why": "Archive expansion must be capped before >2 GiB is materialised."
+    },
+    "zip-ratio-entry": {
+      "enforce": false,
+      "terminalStateMs": 10000,
+      "longestFrameGapMs": 200,
+      "maxExpandedBytes": 268435456,
+      "why": "A single ~1000:1 entry must be refused by the ratio guard."
+    },
+    "huge-list": {
+      "enforce": false,
+      "terminalStateMs": 10000,
+      "longestFrameGapMs": 200,
+      "why": "A 10M-item list must be refused or clamped, not turned into 10M UI rows."
+    },
+    "huge-svg": {
+      "enforce": false,
+      "terminalStateMs": 10000,
+      "longestFrameGapMs": 200,
+      "why": "A 1e6-node / 1e6-px SVG must be refused before rasterization."
+    },
+    "many-targets": {
+      "enforce": false,
+      "terminalStateMs": 10000,
+      "longestFrameGapMs": 200,
+      "why": "10 000 sprites must not build 10 000 workspaces eagerly."
+    },
+    "many-costumes": {
+      "enforce": false,
+      "terminalStateMs": 10000,
+      "longestFrameGapMs": 200,
+      "why": "50 000 costumes must not enqueue 50 000 thumbnails on load."
+    },
+    "oversized-asset": {
+      "enforce": false,
+      "terminalStateMs": 10000,
+      "longestFrameGapMs": 200,
+      "maxAssetBytes": 134217728,
+      "why": "A 200 MB asset must be refused by a per-asset cap."
+    },
+    "real-700594743": {
+      "enforce": false,
+      "terminalStateMs": 30000,
+      "longestFrameGapMs": 200,
+      "why": "The legitimate 1M-block project should still open; it is allowed more time than the synthetic ones."
+    }
+  }
+}
