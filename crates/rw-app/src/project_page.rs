@@ -156,13 +156,17 @@ pub fn pixel_capture_sections(
 ) -> f32 {
     let input = Rect::from_min_size(pos2(col_x, y + SECTION_MARGIN), vec2(col_w, 34.0));
     // TurboWarp の `<input>` は `outline` を消していないので、Chrome の既定
-    // `outline: -webkit-focus-ring-color auto`（rgba(0,95,204,.…）が付く。
-    // 従来のピクセル比較で使っていた 1px `#005fcc` を維持する。
+    // `outline: -webkit-focus-ring-color auto` が付く。この旧キャプチャ
+    // （`stage-player`）の参照画像は Linux CI の Chromium 159 で撮られており、
+    // 同じ focused input を 2px の黒（16,16,16）で描いている（実測 x 398-399 /
+    // y 469-470）。青色の 1px 枠は一致しないので、参照どおり 2px の `#101010`。
+    // `Middle` は 2px を境界の内外 1px ずつに置く（実測の左端 398-399、
+    // 入力欄の content-box が 399 から始まる）。
     ui.painter().rect_stroke(
         input,
         4,
-        Stroke::new(1.0, Color32::from_rgb(0, 95, 204)),
-        StrokeKind::Outside,
+        Stroke::new(2.0, Color32::from_rgb(16, 16, 16)),
+        StrokeKind::Middle,
     );
     text::paint_aligned(
         ui.painter(),
@@ -170,7 +174,9 @@ pub fn pixel_capture_sections(
         Align2::LEFT_CENTER,
         "https://scratch.mit.edu/projects/",
         TextStyle::gui(23.0).line_height(32.0),
-        theme.text_primary,
+        // `.input:focus { opacity: 1 }` と `.container { color: $page-foreground }`。
+        // 参照画像の入力欄は focused なので不透明度 1 の黒。
+        theme.page_foreground,
     );
     tooltip(
         ui,
@@ -441,7 +447,11 @@ pub fn project_input(
     if focused_before {
         // Chrome の `outline: -webkit-focus-ring-color auto` は 2px、色は
         // `rgb(0, 95, 204)`（実測: 左 604-605 / 右 1090-1091 / 上 469-470）。
-        ui.painter().rect_stroke(
+        // `outline` は要素の外側に描かれ、上の 2px はステージとの 8px の隙間に出る。
+        // ステージ下の `ScrollArea` は `below_rect` で切るので、枠は画面全体の
+        // clip で描く（切ると上辺が欠ける。旧キャプチャはその 2px を失っていた）。
+        let painter = ui.ctx().layer_painter(ui.layer_id());
+        painter.rect_stroke(
             rect,
             4,
             Stroke::new(2.0, Color32::from_rgb(0, 95, 204)),
@@ -1649,12 +1659,16 @@ fn paint_project_card(
         card_rect.min + vec2(CARD_PAD, CARD_PAD),
         vec2(CARD_W, THUMB_H),
     );
-    // `.studioview-thumbnail::before` の下地（画像が読めるまで見える）。
-    ui.painter()
-        .rect_filled(thumb_rect, 0.0, theme.page_foreground.gamma_multiply(0.1));
+    // `.studioview-thumbnail::before { position: absolute; inset: 0; background-color:
+    // currentColor; opacity: 0.1 }` は `<img>` の**上**に重なる（`::before` は
+    // `position: absolute` で、`<img>` は通常フロー。`opacity` がスタッキング
+    // コンテキストを作るので `::before` が後から描かれる）。実測でも
+    // TurboWarp のサムネイルは 10% 暗い: (60,140,220) → (54,126,198)。
     if !proj.thumbnail.is_empty() {
         egui::Image::new(featured_thumbnail_src(&proj.thumbnail)).paint_at(ui, thumb_rect);
     }
+    ui.painter()
+        .rect_filled(thumb_rect, 0.0, theme.page_foreground.gamma_multiply(0.1));
 
     // `.studioview-title { height: 20px; margin-top: 2px; font-size: 0.8em; font-weight: bold }`
     // 0.8em は親の 16px 基準 → 12.8px（studioview.css:96-99,111-114）。`line-height` は
