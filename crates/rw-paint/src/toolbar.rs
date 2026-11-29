@@ -32,6 +32,12 @@ const BORDER_RADIUS: f32 = 4.0; // scratch-paint components/paint-editor/paint-e
 const LABELED_HEIGHT: f32 = 46.0; // scratch-paint components/paint-editor/paint-editor.css:46 (2.85rem), components/labeled-icon-button/labeled-icon-button.css:10,20,31-32
 const OPTIONS_HEIGHT: f32 = 48.0; // scratch-paint components/mode-tools/mode-tools.css:7 (min-height: 3rem)
 const SMALL_BUTTON: f32 = 32.1875; // scratch-paint components/paint-editor/paint-editor.css:53-56,104-106, components/fixed-tools/fixed-tools.css:32-35,83-86 (padding .35rem + icon 1.25rem + border 1px)
+const BITMAP_FIXED_ROW_HEIGHT: f32 = SMALL_BUTTON + 1.0; // scratch-paint components/fixed-tools/fixed-tools.css:32-35,83-86 (shared undo/redo border)
+// Center the 1px dashed border on its raster row (scratch-paint components/paint-editor/paint-editor.css:19-21).
+const BITMAP_RULE_OFFSET: f32 = 0.5;
+const VECTOR_RULE_OFFSET: f32 = -0.5;
+pub(crate) const FORMAT_CANVAS_HEIGHT_DELTA: f32 =
+    (LABELED_HEIGHT + VECTOR_RULE_OFFSET) - (BITMAP_FIXED_ROW_HEIGHT + BITMAP_RULE_OFFSET);
 const SMALL_BUTTON_ICON: f32 = 20.0; // scratch-paint components/paint-editor/paint-editor.css:105-106, components/fixed-tools/fixed-tools.css:84-85 (1.25rem)
 const MIN_EDITOR_WIDTH: f32 = 524.0; // scratch-paint components/paint-editor/paint-editor.css:29 (min-width: 524px)
 const MODE_SELECTOR_WIDE: f32 = 120.0; // scratch-paint components/paint-editor/paint-editor.css:144 (max-width: 7.5rem)
@@ -74,7 +80,6 @@ const FONT_SIZE_MENU_ITEM: f32 = 16.0; // scratch-paint components/font-dropdown
 // label/title span in the reference capture is `rgb(0, 0, 0)`; `$text-primary` is only used by the
 // inputs/dropdowns that opt into it.
 const CHROME_LABEL: Color32 = Color32::BLACK;
-pub(crate) const FORMAT_ROW_DELTA: f32 = LABELED_HEIGHT - (SMALL_BUTTON + 1.0);
 const CARET: Icon = asset!("dropdown/dropdown-caret.svg");
 const UNDO: Icon = asset!("fixed-tools/icons/undo.svg");
 const REDO: Icon = asset!("fixed-tools/icons/redo.svg");
@@ -271,7 +276,7 @@ fn show_inner(
     body.set_clip_rect(clip);
     body.spacing_mut().item_spacing = Vec2::ZERO;
     let fixed_height = if editor.document.is_bitmap() {
-        SMALL_BUTTON + 1.0
+        BITMAP_FIXED_ROW_HEIGHT
     } else {
         LABELED_HEIGHT
     };
@@ -291,11 +296,12 @@ fn show_inner(
     // reference's 465x395 to 465x394, which moved the fitted zoom off 1.11839 (the reference's 8.9471px
     // checkerboard tile) to 1.11556. Bitmap mode's first row is 33.1875 tall, so its border already
     // lands on row 202 (`reference/costumes-bitmap-brush/reference.png`) and must stay put.
-    let rule_y = if editor.document.is_bitmap() {
-        second.bottom() + 2.0 * GRID_UNIT + 0.5
+    let rule_offset = if editor.document.is_bitmap() {
+        BITMAP_RULE_OFFSET
     } else {
-        second.bottom() + 2.0 * GRID_UNIT - 0.5
+        VECTOR_RULE_OFFSET
     };
+    let rule_y = second.bottom() + 2.0 * GRID_UNIT + rule_offset;
     fixed(editor, &mut body, first, theme, wide_fixed, rtl);
     options(editor, &mut body, second, theme, wide_modes, rtl);
     dashed(
