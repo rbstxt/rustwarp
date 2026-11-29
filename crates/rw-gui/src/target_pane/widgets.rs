@@ -736,9 +736,10 @@ pub fn show_context_menu_ext(
 /// Error function used by the Gaussian CSS shadow falloff.
 ///
 /// Abramowitz & Stegun 7.1.26: `erf(x) ≈ 1 - 1 / (1 + a1|x| + ... + a6|x|^6)^16`, with
-/// |error| < 1.5e-7, far below one 8-bit alpha step. `core` has no `erf`, and this only feeds five
-/// shadow bands.
-fn erf(x: f32) -> f32 {
+/// |error| < 1.5e-7, far below one 8-bit alpha step. `core` has no `erf`, and this only feeds
+/// shadow bands. Shared with the menu bar dropdowns (`menu_bar/dropdown.rs`), which reproduce
+/// `components/menu/menu.css:12`'s shadow with the same model.
+pub(crate) fn erf(x: f32) -> f32 {
     const A: [f32; 6] = [
         0.070_523_076,  // Abramowitz & Stegun 7.1.26 a1 = 0.0705230784
         0.042_282_01,   // a2 = 0.0422820123
