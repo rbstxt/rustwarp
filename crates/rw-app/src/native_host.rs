@@ -3414,7 +3414,10 @@ mod tests {
                 }),
             );
         }
-        let sb3 = sb3_with_project_json(stage_project_json(blocks, json!({})));
+        let sb3 = sb3_with_project_json(stage_project_json(
+            Value::Object(blocks),
+            json!({}),
+        ));
         DesktopNativeRuntime::new_headless()
             .expect("runtime")
             .load_sb3_bytes(&sb3)
@@ -3440,7 +3443,10 @@ mod tests {
                 json!({"next": null, "topLevel": false, "inputs": {"SUBSTACK": [2, child]}, "fields": {}}),
             );
         }
-        let sb3 = sb3_with_project_json(stage_project_json(blocks, json!({})));
+        let sb3 = sb3_with_project_json(stage_project_json(
+            Value::Object(blocks),
+            json!({}),
+        ));
         let err = DesktopNativeRuntime::new_headless()
             .expect("runtime")
             .load_sb3_bytes(&sb3)
