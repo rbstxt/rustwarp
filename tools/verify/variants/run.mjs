@@ -965,7 +965,13 @@ async function runSuite(cli) {
                         const rwDiag = helpers.attachPageDiagnostics(rwPage);
                         const refDiag = helpers.attachPageDiagnostics(refPage);
 
-                        const rwUrl = new URL(rwBaseUrl);
+                        // `web/index.html` (`/`) is the player-only homepage since PR #102
+                        // (`web/routing.js`; `web/webpack.config.cjs` emits `editor.html`
+                        // from the same shell). The static server here only answers the
+                        // real file, so the RustWarp editor is `editor.html`. Without this
+                        // every case compared the homepage against the TurboWarp editor and
+                        // jumped to 63-83% `>16`.
+                        const rwUrl = new URL('editor.html', rwBaseUrl);
                         rwUrl.searchParams.set('locale', group.locale);
                         await rwPage.goto(rwUrl.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
                         await helpers.waitForEditorReady(rwPage, 30000);

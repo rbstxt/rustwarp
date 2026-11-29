@@ -157,7 +157,9 @@ async function openRustWarp(browser, baseUrl) {
         localStorage.setItem('tw:language', 'en');
         localStorage.setItem('tw:addons', JSON.stringify(storage));
     }, DISABLED_ADDONS);
-    await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
+    // the RustWarp editor document is `editor.html`.
+    await page.goto(new URL('editor.html', baseUrl).href, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await page.waitForFunction(() => {
         const c = document.getElementById('rustwarp-canvas');
         return Boolean(

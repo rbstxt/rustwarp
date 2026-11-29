@@ -320,7 +320,7 @@ async function injectBlocksViaVm(page, blockDefs, { emitProjectChanged = false }
 // CHECK 1: find-bar cached ScrollArea height bug (fb5d431d)
 // ============================================================================
 
-async function checkFindBarScrollHeight(baseUrl, browser) {
+async function checkFindBarScrollHeight({ editorUrl }, browser) {
     const ctx = await createCtx(browser, {
         localStorageInit: {
             'tw:addons': {
@@ -331,7 +331,7 @@ async function checkFindBarScrollHeight(baseUrl, browser) {
     try {
         const page = await ctx.newPage();
         const diag = attachDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         // Inject event hats + 10 distinct Stage variables (matching upstream find-bar/userscript.js
@@ -495,7 +495,7 @@ async function checkFindBarScrollHeight(baseUrl, browser) {
 //   2d: toggling Debugger/Gamepad leaves 0 stale popup residue
 // ============================================================================
 
-async function checkAddonsHtmlPolish(baseUrl, browser) {
+async function checkAddonsHtmlPolish({ baseUrl, editorUrl }, browser) {
     const details = {};
     const reasons = [];
 
@@ -773,7 +773,7 @@ async function checkAddonsHtmlPolish(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Compute Debugger & Gamepad stage-header button centers dynamically from #stage right edge
@@ -895,14 +895,14 @@ async function checkAddonsHtmlPolish(baseUrl, browser) {
 // CHECK 3: cat-blocks (ears height, pink inner ears, face, cursor watch)
 // ============================================================================
 
-async function checkCatBlocks(baseUrl, browser) {
+async function checkCatBlocks({ editorUrl }, browser) {
     // Capture baseline hat bbox without cat-blocks
     let baseHatBbox = null;
     {
         const ctx = await createCtx(browser);
         try {
             const page = await ctx.newPage();
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             await injectBlocksViaVm(page, [
                 { id: 'cat_hat', opcode: 'event_whenflagclicked', inputs: {}, fields: {}, next: null, topLevel: true, shadow: false, x: 60, y: 80 },
@@ -928,7 +928,7 @@ async function checkCatBlocks(baseUrl, browser) {
     try {
         const page = await ctx.newPage();
         const diag = attachDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
         await injectBlocksViaVm(page, [
             { id: 'cat_hat', opcode: 'event_whenflagclicked', inputs: {}, fields: {}, next: null, topLevel: true, shadow: false, x: 60, y: 80 },
@@ -989,7 +989,7 @@ async function checkCatBlocks(baseUrl, browser) {
 // CHECK 4: zebra-striping (do NOT shade Visual::Text + nested striping active)
 // ============================================================================
 
-async function checkZebraStriping(baseUrl, browser) {
+async function checkZebraStriping({ editorUrl }, browser) {
     const ctx = await createCtx(browser, {
         localStorageInit: {
             'tw:addons': {
@@ -1000,7 +1000,7 @@ async function checkZebraStriping(baseUrl, browser) {
     try {
         const page = await ctx.newPage();
         const diag = attachDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         // Nested same-category Control C-blocks: outer forever (depth 0) -> inner forever (depth 1, striped darker!)
@@ -1088,7 +1088,7 @@ async function checkZebraStriping(baseUrl, browser) {
 // CHECK 5: editor-theme3 (High Contrast text=black + comment-color + dark_icons + Dark colorOnBlack)
 // ============================================================================
 
-async function checkEditorTheme3(baseUrl, browser) {
+async function checkEditorTheme3({ editorUrl }, browser) {
     // Part A: text="black" (High Contrast style) + custom comment-color (#223344) + dark_icons on rotate-right.svg
     let partA = {};
     {
@@ -1107,7 +1107,7 @@ async function checkEditorTheme3(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             await page.evaluate(() => {
                 const target = window.vm.editingTarget;
@@ -1205,7 +1205,7 @@ async function checkEditorTheme3(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             await injectBlocksViaVm(page, [
                 { id: 't3_dark', opcode: 'motion_movesteps', inputs: {}, fields: {}, next: null, topLevel: true, shadow: false, x: 40, y: 40 },
@@ -1256,7 +1256,7 @@ async function checkEditorTheme3(baseUrl, browser) {
 // CHECK 6: hide-flyout (zero 250px workspace jump when flyout opens/closes)
 // ============================================================================
 
-async function checkHideFlyout(baseUrl, browser) {
+async function checkHideFlyout({ editorUrl }, browser) {
     const ctx = await createCtx(browser, {
         localStorageInit: {
             'tw:addons': {
@@ -1267,7 +1267,7 @@ async function checkHideFlyout(baseUrl, browser) {
     try {
         const page = await ctx.newPage();
         const diag = attachDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         // Place a Motion block far enough right (x=280 world units) that it remains visible to the right of the 310px flyout!
@@ -1332,7 +1332,7 @@ async function checkHideFlyout(baseUrl, browser) {
 // CHECK 7: columns (2-column category menu above flyout)
 // ============================================================================
 
-async function checkColumns(baseUrl, browser) {
+async function checkColumns({ editorUrl }, browser) {
     const ctx = await createCtx(browser, {
         localStorageInit: {
             'tw:addons': {
@@ -1343,7 +1343,7 @@ async function checkColumns(baseUrl, browser) {
     try {
         const page = await ctx.newPage();
         const diag = attachDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
         const png = await capturePng(page, shot('columns_enabled'));
 
@@ -1395,7 +1395,7 @@ async function checkColumns(baseUrl, browser) {
 // CHECK 8: block-count (live host.notify() update without mouse move + hidden in ?player=1)
 // ============================================================================
 
-async function checkBlockCount(baseUrl, browser) {
+async function checkBlockCount({ editorUrl, baseUrl }, browser) {
     // Part A: live update in editor without any mouse movement after debounce
     let partA = {};
     {
@@ -1409,7 +1409,7 @@ async function checkBlockCount(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Capture top-right menu bar at 0 blocks, keep pointer completely still
@@ -1507,7 +1507,7 @@ async function checkBlockCount(baseUrl, browser) {
 // CHECK 9: block-switching (clean menu labels without %1/raw opcode + custom argument_switches)
 // ============================================================================
 
-async function checkBlockSwitching(baseUrl, browser) {
+async function checkBlockSwitching({ editorUrl }, browser) {
     const ctx = await createCtx(browser, {
         localStorageInit: {
             'tw:addons': {
@@ -1524,7 +1524,7 @@ async function checkBlockSwitching(baseUrl, browser) {
     try {
         const page = await ctx.newPage();
         const diag = attachDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         await injectBlocksViaVm(page, [
@@ -1723,7 +1723,7 @@ async function checkBlockSwitching(baseUrl, browser) {
 // CHECK 10: tw-disable-cloud-variables (host.setCloudEnabled + Make a Variable modal + Edit menu)
 // ============================================================================
 
-async function checkDisableCloudVariables(baseUrl, browser) {
+async function checkDisableCloudVariables({ editorUrl }, browser) {
     const ctx = await createCtx(browser, {
         localStorageInit: {
             'tw:addons': {
@@ -1734,7 +1734,7 @@ async function checkDisableCloudVariables(baseUrl, browser) {
     try {
         const page = await ctx.newPage();
         const diag = attachDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         const hasHostApi = await page.evaluate(() => typeof window.rustwarpHost?.setCloudEnabled === 'function');
@@ -1821,7 +1821,7 @@ async function checkDisableCloudVariables(baseUrl, browser) {
 // CHECK 11: variable-manager (4th "Variables" tab + live searchable table)
 // ============================================================================
 
-async function checkVariableManager(baseUrl, browser) {
+async function checkVariableManager({ editorUrl }, browser) {
     const ctx = await createCtx(browser, {
         localStorageInit: {
             'tw:addons': {
@@ -1832,7 +1832,7 @@ async function checkVariableManager(baseUrl, browser) {
     try {
         const page = await ctx.newPage();
         const diag = attachDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         // With only variable-manager enabled (no find-bar), the 4th tab sits at x=302..418, y=50..92
@@ -1901,7 +1901,7 @@ async function checkVariableManager(baseUrl, browser) {
 // CHECK 12: editor-devtools (Ctrl/Cmd+Arrow costume switching + paste_at_cursor)
 // ============================================================================
 
-async function checkEditorDevtools(baseUrl, browser) {
+async function checkEditorDevtools({ editorUrl }, browser) {
     const ctx = await createCtx(browser, {
         localStorageInit: {
             'tw:addons': {
@@ -1916,7 +1916,7 @@ async function checkEditorDevtools(baseUrl, browser) {
     try {
         const page = await ctx.newPage();
         const diag = attachDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         // Part A: Ctrl/Cmd+ArrowRight / ArrowLeft switches costumes on Costumes tab.
@@ -2040,7 +2040,7 @@ async function checkEditorDevtools(baseUrl, browser) {
 // CHECK 13: custom-zoom (startZoom initial application + autohide + wheel zoomSpeed scaling)
 // ============================================================================
 
-async function checkCustomZoom(baseUrl, browser) {
+async function checkCustomZoom({ editorUrl }, browser) {
     // Helper: load with given zoomSpeed, startZoom=100, zoom out with 4 Ctrl+Wheel ticks, return block height
     async function measureWheelZoomHeight(zoomSpeed) {
         const ctx = await createCtx(browser, {
@@ -2061,7 +2061,7 @@ async function checkCustomZoom(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             await injectBlocksViaVm(page, [
                 {
@@ -2166,7 +2166,7 @@ async function checkCustomZoom(baseUrl, browser) {
 // CHECK 14: custom-menu-bar (1124px breakpoint parity + hide carets in labels mode)
 // ============================================================================
 
-async function checkCustomMenuBar1124(baseUrl, browser) {
+async function checkCustomMenuBar1124({ editorUrl }, browser) {
     // Helper: capture menu bar text telemetry FROM INITIAL BOOT (before glyph caching!) + exact Project input left X
     async function probeMenuBar(width, addonsLs = null) {
         const ctx = await createCtx(browser, {
@@ -2176,7 +2176,7 @@ async function checkCustomMenuBar1124(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             // Read text telemetry accumulated during boot (do NOT clear first!)
             const texts = allTexts(await getTextTelemetry(page));
@@ -2309,10 +2309,10 @@ async function checkCustomMenuBar1124(baseUrl, browser) {
 // RUNNER
 // ============================================================================
 
-async function runCheck(fn, id, fallbackName, baseUrl, browser) {
+async function runCheck(fn, id, fallbackName, site, browser) {
     const t0 = Date.now();
     try {
-        const res = await fn(baseUrl, browser);
+        const res = await fn(site, browser);
         return { ...res, durationMs: Date.now() - t0 };
     } catch (err) {
         return {
@@ -2332,6 +2332,12 @@ async function main() {
 
     const checks = [];
     await withStaticSite(cli.build, async baseUrl => {
+        // `web/index.html` (`/`) is the player-only homepage since PR #102
+        // (`web/routing.js`). Everything below is an editor check except
+        // `checkAddonsHtmlPolish`, which drives the separate `addons.html`
+        // document, so the two URLs are passed side by side.
+        const editorUrl = new URL('editor.html', baseUrl).href;
+        const site = { baseUrl, editorUrl };
         const browser = await launchChromium();
         try {
             const specs = [
@@ -2351,7 +2357,7 @@ async function main() {
                 [checkCustomMenuBar1124, 'b11x_custom_menu_bar_1124px', 'custom-menu-bar 1124px'],
             ];
             for (const [fn, id, name] of specs) {
-                const result = await runCheck(fn, id, name, baseUrl, browser);
+                const result = await runCheck(fn, id, name, site, browser);
                 checks.push(result);
                 console.error(`[${result.pass ? 'PASS' : 'FAIL'}] ${result.id} (${result.durationMs}ms)${result.reason ? ' — ' + result.reason : ''}`);
             }
