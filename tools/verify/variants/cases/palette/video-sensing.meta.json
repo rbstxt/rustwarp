@@ -1,0 +1,11 @@
+{
+  "title": "Video Sensing",
+  "target": "Sprite1",
+  "palette": "videoSensing",
+  "ceilings": {
+    "en-light": 13.39,
+    "en-dark": 16.05,
+    "ja-light": 13.71,
+    "ja-dark": 16.17
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "title": "Whole editor in Hebrew RTL, dark theme",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    0,
+    0,
+    1280,
+    720
+  ],
+  "locale": "he",
+  "theme": "dark",
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    }
+  ],
+  "ceiling": 3.81
+}

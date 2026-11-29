@@ -461,7 +461,7 @@ impl SettingsPage {
         );
         if feedback_resp.clicked() {
             ui.ctx().open_url(egui::OpenUrl::new_tab(
-                "https://scratch.mit.edu/users/GarboMuffin/#comments",
+                "https://github.com/rbstxt/rustwarp/issues",
             ));
         }
         if closable {

@@ -1412,15 +1412,18 @@ const ABOUT_LINK_LINE_HEIGHT: f32 = 24.0;
 const ABOUT_VIEWPORT_CHROME_RESERVE: f32 = 150.0;
 
 const ABOUT_CREDITS: [&str; 3] = [
-    "TurboWarp — GarboMuffin and contributors (turbowarp.org)",
+    // Upstream attribution (GPL-3.0). Names the authors and their site, not this
+    // app; the paragraph above already says RustWarp is not affiliated with the
+    // project it is built on.
+    "Upstream editor by GarboMuffin and contributors (turbowarp.org)",
     "Scratch — Scratch Foundation and MIT Media Lab",
     "egui / eframe — Emil Ernerfeldt and contributors",
 ];
 
 const ABOUT_LINKS: [(&str, &str); 4] = [
     ("github.com/rbstxt/rustwarp", "https://github.com/rbstxt/rustwarp"),
+    ("github.com/rbstxt/rustwarp/issues", "https://github.com/rbstxt/rustwarp/issues"),
     ("turbowarp.org", "https://turbowarp.org/"),
-    ("github.com/TurboWarp/scratch-gui", "https://github.com/TurboWarp/scratch-gui"),
     ("scratch.mit.edu", "https://scratch.mit.edu/"),
 ];
 
@@ -1791,6 +1794,24 @@ mod tests {
             ABOUT_LINKS[0],
             ("github.com/rbstxt/rustwarp", "https://github.com/rbstxt/rustwarp")
         );
+        assert_eq!(
+            ABOUT_LINKS[1],
+            (
+                "github.com/rbstxt/rustwarp/issues",
+                "https://github.com/rbstxt/rustwarp/issues"
+            )
+        );
+        // Every link the About modal opens must belong to RustWarp, Scratch, or
+        // the TurboWarp project RustWarp is built on top of.
+        for (label, url) in ABOUT_LINKS {
+            assert!(
+                url.starts_with("https://github.com/rbstxt/rustwarp")
+                    || url.starts_with("https://turbowarp.org/")
+                    || url.starts_with("https://scratch.mit.edu/"),
+                "unexpected About link {label} -> {url}"
+            );
+            assert_ne!(url, "https://github.com/TurboWarp/scratch-gui");
+        }
         for locale in ["en", "ja", "ja-Hira"] {
             let (desc, scratch, license) = about_copy(locale);
             for text in [desc, scratch, license] {

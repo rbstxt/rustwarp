@@ -123,8 +123,14 @@ fn paint_thumbnail(
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
-    let image = egui::Image::new(source);
-    match image.load_for_size(painter.ctx(), rect.size()) {
+    let project_thumbnail = matches!(&source, ImageSource::Bytes { uri, .. }
+        if uri.starts_with("bytes://costume-thumb/"));
+    let texture = if project_thumbnail {
+        super::thumbnails::load(painter.ctx(), source, rect.size())
+    } else {
+        egui::Image::new(source).load_for_size(painter.ctx(), rect.size())
+    };
+    match texture {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
             if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
                 return;
@@ -158,10 +164,10 @@ fn paint_thumbnail(
             }
             painter.image(texture.id, dst, uv, Color32::WHITE);
         }
-        Ok(egui::load::TexturePoll::Pending { .. }) => {
+        Ok(egui::load::TexturePoll::Pending { .. }) if !project_thumbnail => {
             painter.ctx().request_repaint();
         }
-        Err(_) => {}
+        Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {}
     }
 }
 
@@ -209,7 +215,7 @@ pub(crate) fn draw_with_thumbnail_limit(
     // and a 32px asset footer with Helvetica Neue but 30px with the Linux Liberation Sans the
     // Verify reference build measures (8 + 11 + 2 + 9), matching the DOM `.sprite-info` box.
     let pad = 4.0; // sprite-selector-item.css:65 `padding: 0.25rem`
-    let name_line_h = text::layout(
+    let name_line_h = text::cached_gui_layout(
         ui.ctx(),
         options.name,
         TextStyle::gui(10.0), // sprite-selector-item.css:69 `font-size: 0.625rem`
@@ -217,7 +223,7 @@ pub(crate) fn draw_with_thumbnail_limit(
     )
     .line_height;
     let detail_line_h = options.details.map(|details| {
-        text::layout(
+        text::cached_gui_layout(
             ui.ctx(),
             details,
             TextStyle::gui(8.0), // sprite-selector-item.css:87 `font-size: 0.5rem`

@@ -70,13 +70,32 @@ impl UrlConfig {
         let (wildcard_id, wildcard_segment) = wildcard_route(&path_lower);
         // Legacy `#<id>` URLs. Upstream serves the player from `index.html`, so
         // `/#104` is the project page; `#104/editor` and `#embed/104` spell their own
-        // mode and are handled by the hash checks above.
-        let hash_has_bare_id = !hash_lower.is_empty()
-            && hash_lower.trim_start_matches('/').bytes().all(|b| b.is_ascii_digit());
+        // mode and are handled by the hash checks above. `location.hash.match(/#(\d+)/)`
+        // only requires leading digits, so `#104abc` is project 104 too.
+        let hash_has_bare_id = hash_lower
+            .trim_start_matches('/')
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_digit());
+        // `WildcardRouter.parseURL` ends `parsePageType` with a plain `else`, so an
+        // unknown page type is the player page (`/foo`, `/104/foo`). `index.html`
+        // is the player document upstream as well. `/addons` is a separate document
+        // and never reaches the VM. turbowarp.org answers unknown paths with a real
+        // 404 before the shell runs; RustWarp's Pages fallback has no 404 document
+        // yet, so the client falls back to the player instead of the editor.
+        let unknown_page = !matches!(
+            wildcard_segment,
+            "" | "editor" | "player" | "fullscreen" | "embed" | "addons"
+        );
+        // The bare `/` document is the homepage (player-only, default project), like
+        // turbowarp.org's player document; `/editor` is the editor.
+        let root_home = path_lower.trim_matches('/').is_empty();
         let player_path = player_path
+            || root_home
             || hash_has_bare_id
             || (wildcard_id && wildcard_segment.is_empty())
-            || wildcard_segment == "player";
+            || wildcard_segment == "player"
+            || unknown_page;
         let editor_path = editor_path || wildcard_segment == "editor";
         config.player_only = config.embedded
             || (!editor_path && !editor_hash && (player_path || player_hash || param_truthy("player")));
@@ -92,19 +111,26 @@ impl UrlConfig {
             }
         }
 
-        config.settings_button = param_truthy("settings-button");
+        // `stage-header.jsx:64` uses `URLSearchParams.has('settings-button')`: the
+        // parameter's presence is enough, so `?settings-button=0` still shows the
+        // button.
+        config.settings_button = params
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("settings-button"));
 
+        // `gui.jsx:62-65` uses `params.get(...)`, i.e. the *first* value when the
+        // parameter is repeated (and `URLSearchParams` decodes it once).
         if let Some((_, raw)) = params
             .iter()
-            .rev()
             .find(|(k, _)| k.eq_ignore_ascii_case("fullscreen-background"))
         {
             config.fullscreen_background = parse_css_color(raw);
         }
 
+        // `titled-hoc.jsx:55` uses `params.get('project_title')`; an empty value is
+        // falsy and keeps the default title.
         if let Some((_, raw)) = params
             .iter()
-            .rev()
             .find(|(k, _)| k.eq_ignore_ascii_case("project_title"))
             && !raw.is_empty()
         {
@@ -585,6 +611,13 @@ mod tests {
         // A legacy `#<id>` inherits the player `index.html` document upstream.
         let cfg = UrlConfig::parse("/", "", "#10128407");
         assert!(cfg.player_only);
+        // `#(\d+)` only needs leading digits (`hash-parser-hoc.jsx:56`).
+        let cfg = UrlConfig::parse("/", "", "#10128407abc");
+        assert!(cfg.player_only);
+        // A hash that does not start with digits is not a project id; the editor
+        // document keeps its mode.
+        let cfg = UrlConfig::parse("/editor", "", "#project10128407");
+        assert!(!cfg.player_only);
         // ...but an explicit hash mode wins.
         let cfg = UrlConfig::parse("/", "", "#10128407/editor");
         assert!(!cfg.player_only);
@@ -613,6 +646,51 @@ mod tests {
         assert!(cfg.fullscreen);
         let cfg = UrlConfig::parse("/embed", "", "");
         assert!(cfg.embedded);
+    }
+
+    /// The bare `/` document is the homepage (player-only), like turbowarp.org.
+    #[test]
+    fn root_is_the_homepage() {
+        let cfg = UrlConfig::parse("/", "", "");
+        assert!(cfg.player_only);
+        assert!(!cfg.embedded);
+        assert!(!cfg.fullscreen);
+        assert!(!UrlConfig::parse("/editor", "", "").player_only);
+    }
+
+    /// `WildcardRouter.parsePageType`'s final `else` is the player page.
+    #[test]
+    fn unknown_page_types_are_player_pages() {
+        for path in ["/foo", "/104/foo", "/index.html", "/104/not-a-mode"] {
+            let cfg = UrlConfig::parse(path, "", "");
+            assert!(cfg.player_only, "{path} should be a player page");
+            assert!(!cfg.embedded, "{path} is not an embed");
+            assert!(!cfg.fullscreen, "{path} is not fullscreen");
+        }
+        // Known page types keep their mode.
+        assert!(!UrlConfig::parse("/editor", "", "").player_only);
+        assert!(!UrlConfig::parse("/104/editor", "", "").player_only);
+    }
+
+    /// `URLSearchParams.has` ignores the value; `get` returns the first value.
+    #[test]
+    fn parameter_presence_and_first_value_win() {
+        let cfg = UrlConfig::parse("/embed", "?settings-button=0", "");
+        assert!(cfg.settings_button);
+        let cfg = UrlConfig::parse("/embed", "?settings-button=false", "");
+        assert!(cfg.settings_button);
+        let cfg = UrlConfig::parse("/embed", "", "");
+        assert!(!cfg.settings_button);
+
+        let cfg = UrlConfig::parse(
+            "/fullscreen",
+            "?fullscreen-background=red&fullscreen-background=blue",
+            "",
+        );
+        assert_eq!(cfg.fullscreen_background, Some([255, 0, 0, 255]));
+
+        let cfg = UrlConfig::parse("/", "?project_title=First&project_title=Second", "");
+        assert_eq!(cfg.project_title.as_deref(), Some("First"));
     }
 
     #[test]

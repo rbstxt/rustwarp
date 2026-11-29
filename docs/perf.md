@@ -653,3 +653,31 @@ same eight interleaved cold/warm pairs as §7.
   −29.6 on a faster runner). `first-pass-total` (196.9 / 45.8 ms) and
   `navigation-to-bundle` (263.8 / 89.7 ms) stay in their usual range, so the
   splash costs nothing measurable before the first frame.
+
+## Library and asset-list scrolling
+
+The [baseline CI run](https://github.com/rbstxt/rustwarp/actions/runs/46204491906)
+built RustWarp at `2735fa8` and compared it with live TurboWarp. Chromium ran at
+1280×720, DPR 1, English and light mode. Each view gets 18 wheel events of 48 px
+at a target cadence of 60 Hz. The first sweep exposes new rows and four return
+sweeps revisit them. The asset lists use an SB3 with 80 costumes and 80 sounds.
+
+| View | RustWarp baseline first p50 / p95 (ms) | RustWarp baseline repeat p50 / p95 (ms) | TurboWarp baseline first p50 / p95 (ms) | TurboWarp baseline repeat p50 / p95 (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Extension library | 616.64 / 983.29 | 499.98 / 983.29 | 16.66 / 83.34 | 16.66 / 16.67 |
+| Costume library | Timed out | Timed out | 16.66 / 66.66 | 16.66 / 16.67 |
+| Sound library | Timed out | Timed out | 16.66 / 33.33 | 16.66 / 16.67 |
+| Backdrop library | 499.98 / 999.96 | 499.98 / 983.30 | 16.66 / 16.67 | 16.66 / 16.67 |
+| Costume asset list | 316.65 / 633.31 | 316.65 / 633.31 | 16.66 / 16.67 | 16.66 / 16.67 |
+| Sound asset list | Timed out | Timed out | 16.66 / 16.67 | 16.66 / 16.67 |
+
+The baseline RustWarp paint spans reached 967.63 ms at p95 on the first
+backdrop sweep, 986.85 ms on repeat backdrop sweeps, and 624.71 ms on repeat
+costume-list sweeps. Extension layout reached 7.02 ms at p95 on the first
+sweep, and extension paint reached 65.47 ms. Many rAF gaps also fell outside
+the measured egui UI pass. The benchmark reports browser frame intervals and
+Rust UI intervals separately, including deferred thumbnail work.
+
+Run **Editor Scroll Benchmark** to download `results.json` with raw frame
+timestamps, missed 60 Hz slots in the Markdown summary, and long-task and Rust
+profiling spans. The optimized measurements are pending the next CI run.

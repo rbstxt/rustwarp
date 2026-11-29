@@ -1,0 +1,11 @@
+{
+  "title": "Events on Stage",
+  "target": "Stage",
+  "palette": "events",
+  "ceilings": {
+    "en-light": 4.13,
+    "en-dark": 5.12,
+    "ja-light": 5.43,
+    "ja-dark": 6.33
+  }
+}

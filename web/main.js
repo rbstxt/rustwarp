@@ -974,13 +974,17 @@ async function main() {
 
     // Cloudflare Pages serves addons.html at the pretty URL /addons (308 from /addons.html).
     // `routing.js` owns both spellings, so the standalone settings page is detected the same
-    // way as everywhere else.
-    const isAddonsPage = resolveRoute({
+    // way as everywhere else. `/<id>/embed` is served by the shell document, not
+    // `embed.html`, so its title has to be set here (the embed document's template title is
+    // already `Embedded Project - RustWarp`, from `webpack.config.cjs` `PAGE_TITLES`).
+    const documentRoute = resolveRoute({
         pathname: location.pathname,
         search: location.search,
         hash: location.hash,
         protocol: location.protocol,
-    }).addons;
+    });
+    const isAddonsPage = documentRoute.addons;
+    const isEmbedDocument = documentRoute.embedded;
     if (!isAddonsPage && checkInvalidEmbed()) {
         return;
     }
@@ -1042,6 +1046,11 @@ async function main() {
         requestAnimationFrame(() => requestAnimationFrame(hideSplash));
         return;
     }
+    // `/embed` serves `embed.html`, whose template title already matches the upstream
+    // embed document. `/<id>/embed` has no document of its own, so it reaches this
+    // shell through Pages' fallback: apply the embed title here. Rust never syncs the
+    // document title in embedded mode (`crates/rw-app/src/lib.rs` `sync_document_title`).
+    if (isEmbedDocument) document.title = 'Embedded Project - RustWarp';
 
     let editorReady;
     if (profileStartup) {

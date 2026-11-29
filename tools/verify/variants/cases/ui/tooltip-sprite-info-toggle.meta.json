@@ -1,0 +1,31 @@
+{
+  "title": "Hover the sprite-info show toggle shows its tooltip after the reference delay",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    782,
+    440,
+    498,
+    200
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "type": "click",
+      "x": 45,
+      "y": 72
+    },
+    {
+      "type": "hover",
+      "x": 811,
+      "y": 535
+    }
+  ],
+  "ceiling": 0.58
+}

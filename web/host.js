@@ -26,8 +26,8 @@ import {
 } from './projects.js';
 import {
     canonicalProjectUrl,
-    canonicalizeHashRoute,
     generateRoutePath,
+    hashRouteHistory,
     resolveRoute,
     runtimeSearchParams,
     searchParamsToString,
@@ -735,6 +735,9 @@ export function createHost(editorCanvas) {
                 }, 50);
             }
             emit('projectLoaded');
+            // Extension events may arrive while loading, before Rust resets its
+            // project state. Re-send the complete definitions after that reset.
+            updateToolbox();
             holdingBinary = false;
             if (deferredBinary.length > 0) {
                 const pending = deferredBinary;
@@ -1510,20 +1513,28 @@ export function createHost(editorCanvas) {
     return {
         vm,
         start() {
-            // `WildcardRouter.onhashchange` (tw-state-manager-hoc.jsx:160-172): a legacy
-            // `#<id>` URL sets the project and is rewritten to the wildcard path with
-            // `history.replaceState`. Run it before the initial project is read so the
-            // id, the hash `?token=` and the mode all come from the rewritten URL.
+            // `WildcardRouter.onhashchange` (tw-state-manager-hoc.jsx:160-172) is a
+            // *two*-step history change: `replaceState` drops the hash from the current
+            // entry, then the project-id change runs `generateURL` + `pushState`, which
+            // adds `/<id>` as a new entry. `/#104` therefore ends as `[/, /104]` and
+            // `back` returns to the hash-free `/`; `#104` on `/editor` pushes
+            // `/104/editor`. Run it before the initial project is read so the id, the
+            // hash `?token=` and the mode all come from the rewritten URL.
             if (!isEmbedded && !isPixelTest) {
-                const canonical = canonicalizeHashRoute({
+                const history_ = hashRouteHistory({
                     pathname: location.pathname,
                     search: location.search,
                     hash: location.hash,
                     protocol: location.protocol,
                 });
-                if (canonical !== null) {
+                if (history_ !== null) {
                     try {
-                        history.replaceState(history.state, '', canonical);
+                        history.replaceState(history.state, '', history_.replacedUrl);
+                        // Step 2 only happens when the id actually changed, like
+                        // `onSetProjectId` returning early for the current id.
+                        if (history_.pushedUrl !== history_.replacedUrl) {
+                            history.pushState(history.state, '', history_.pushedUrl);
+                        }
                     } catch {
                         // Ignore restricted history APIs (e.g. sandboxed iframes).
                     }

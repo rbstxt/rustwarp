@@ -1,0 +1,11 @@
+{
+  "title": "LEGO MINDSTORMS EV3",
+  "target": "Sprite1",
+  "palette": "ev3",
+  "ceilings": {
+    "en-light": 8.5,
+    "en-dark": 7.41,
+    "ja-light": 8.44,
+    "ja-dark": 7.36
+  }
+}

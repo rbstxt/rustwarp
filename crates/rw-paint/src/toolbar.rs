@@ -331,53 +331,60 @@ fn show_inner(
         let onion_on = addons
             .as_ref()
             .is_some_and(|(settings, _)| settings.enabled("onion-skinning"));
+        // scratch-gui addons/api.js:378-390 inserts each addon group as a `.button-group`
+        // (`margin-left: 8px`, scratch-paint components/button-group/button-group.css:5-6) into
+        // the row-reverse wrapper next to the zoom controls.
         let addon_count = usize::from(snap_on) + usize::from(onion_on);
         let addon_reserve_w = if addon_count > 0 {
-            addon_count as f32 * 64.0 + (addon_count.saturating_sub(1) as f32) * 8.0 + 12.0
+            addon_count as f32
+                * (rw_addons::paint::ADDON_GROUP_WIDTH + rw_addons::paint::ADDON_GROUP_GAP)
+                + rw_addons::paint::ADDON_GROUP_GAP
         } else {
             0.0
         };
         canvas_controls(editor, &body, controls, theme, rtl, addon_reserve_w);
 
-        // Stack `paint-snap` and `onion-skinning` bottom-bar controls cleanly next to Theme button.
-        let size = vec2(64.0, 32.0);
-        let control_y = controls.top() + 2.0;
+        // Stack `paint-snap` (order 2) and `onion-skinning` (order 1) in the
+        // `.sa-paintEditorZoomControls-wrapper` row-reverse container so they sit immediately
+        // left of the zoom controls (addons/api.js:378-390, paint-snap ui.js:299-303,
+        // onion-skinning userscript.js:790-794). Each slot is one `.button-group`: the group
+        // plus its 8px leading margin.
+        let slot_w = rw_addons::paint::ADDON_GROUP_WIDTH + rw_addons::paint::ADDON_GROUP_GAP;
+        let slot_h = rw_addons::paint::ADDON_GROUP_HEIGHT;
+        // `canvas_controls` right-aligns the zoom `InputGroup` flush with the row's right edge;
+        // measured live in the Reference at 1280x720 it is 146.75px wide (theme group 33.1875px
+        // + 8px + zoom group 97.5625px + 8px, scratch-paint
+        // components/paint-editor/paint-editor.css:51-86,
+        // components/button-group/button-group.css:5-6).
+        let zoom_input_w = 4.0 * SMALL_BUTTON + 1.0 + 2.0 * 2.0 * GRID_UNIT + 1.0;
         let mut addon_edge = if rtl {
-            controls.left() + 4.0 * SMALL_BUTTON + 16.0
+            controls.left() + zoom_input_w
         } else {
-            controls.right() - 4.0 * SMALL_BUTTON - 16.0
+            controls.right() - zoom_input_w
         };
         if let Some((settings, tools)) = addons.as_mut() {
-            if snap_on {
-                let x = if rtl {
-                    let x = addon_edge;
-                    addon_edge += size.x + 8.0;
-                    x
-                } else {
-                    addon_edge -= size.x;
-                    let x = addon_edge;
-                    addon_edge -= 8.0;
-                    x
-                };
-                let mut buttons = body.new_child(
-                    egui::UiBuilder::new()
-                        .id_salt("paint-snap-controls")
-                        .max_rect(Rect::from_min_size(pos2(x, control_y), size)),
-                );
-                tools.show_snap_controls(&mut buttons, settings, theme);
-            }
+            // In the row-reverse wrapper `order` 1 (onion-skinning) sits closer to the zoom
+            // controls than `order` 2 (paint-snap).
             if onion_on {
-                let x = if rtl {
-                    addon_edge
-                } else {
-                    addon_edge - size.x
-                };
-                let mut buttons = body.new_child(
-                    egui::UiBuilder::new()
-                        .id_salt("onion-controls")
-                        .max_rect(Rect::from_min_size(pos2(x, control_y), size)),
+                let x = if rtl { addon_edge } else { addon_edge - slot_w };
+                tools.show_onion_controls(
+                    &mut body,
+                    Rect::from_min_size(pos2(x, controls.top()), vec2(slot_w, slot_h)),
+                    settings,
+                    theme,
+                    rtl,
                 );
-                tools.show_onion_controls(&mut buttons, settings, theme);
+                addon_edge = if rtl { x + slot_w } else { x };
+            }
+            if snap_on {
+                let x = if rtl { addon_edge } else { addon_edge - slot_w };
+                tools.show_snap_controls(
+                    &mut body,
+                    Rect::from_min_size(pos2(x, controls.top()), vec2(slot_w, slot_h)),
+                    settings,
+                    theme,
+                    rtl,
+                );
             }
         }
         canvas::show(editor, &mut body, canvas_rect, theme);
@@ -1381,8 +1388,12 @@ fn canvas_controls(
     };
     // scratch-paint components/paint-editor/paint-editor.css:173-191 (font-size: 12px bold, line-height: 1.5rem = 24px, padding: 8px, icon 20px + 8px gap -> 44px chrome)
     let style = TextStyle::gui(FONT_SIZE_INPUT).bold().line_height(24.0);
-    // Reserve space for zoom + theme + any enabled bottom-bar addon controls (onion-skinning / paint-snap).
-    let right_reserved = 4.0 * SMALL_BUTTON + 16.0 + addon_reserve_w + 8.0;
+    // Reserve the zoom controls (three buttons + the theme button and their 8px `.button-group`
+    // margins, 146.75px) and any enabled bottom-row addon group so Convert never overlaps them
+    // (scratch-paint components/paint-editor/paint-editor.css:51-86,
+    // components/button-group/button-group.css:5-6).
+    let right_reserved =
+        (4.0 * SMALL_BUTTON + 1.0 + 2.0 * 2.0 * GRID_UNIT) + 8.0 + addon_reserve_w;
     let max_convert_w = (rect.width() - right_reserved).max(CANVAS_CONTROLS_HEIGHT);
     let natural_convert_w = text::measure(ui.ctx(), &text, style).x + 44.0;
     let convert_w = natural_convert_w.min(max_convert_w);

@@ -1,0 +1,11 @@
+{
+  "title": "LEGO WeDo 2.0",
+  "target": "Sprite1",
+  "palette": "wedo2",
+  "ceilings": {
+    "en-light": 11.4,
+    "en-dark": 14.25,
+    "ja-light": 13.44,
+    "ja-dark": 16.83
+  }
+}

@@ -1,0 +1,193 @@
+name: Pixeldiff Scenarios
+
+# Measures every canonical scenario in `tools/pixeldiff/scenarios.json` — editor code tab, costume
+# editor tools, sound editor effects, menus, addons page, libraries, modals, stage sizes, player, and
+# theme/addon variants — against the pinned Reference TurboWarp build and reports a `>16/255`
+# percentage per scenario (plus per sub-region where `scenarios.json` defines `regions`).
+#
+# `Verify` only measures the code-tab multi-zoom matrix, so a PR that touches the costume editor, the
+# sound editor or the addons page had no before/after numbers. This workflow is that number: one
+# Linux job, the same `web/dist` build and caches as `verify.yml`'s `build-web`, and the same cached
+# Reference TurboWarp build.
+#
+# Each scenario is ratcheted by `tools/pixeldiff/scenario_ceilings.json`; the job fails when a
+# measured scenario exceeds its ceiling, or when a scenario that is not recorded as unimplemented
+# produces no capture. The first measurement run on a new branch seeds the table:
+#
+#   gh workflow run pixeldiff-scenarios.yml --ref <branch> -f init_ceilings=true
+#   gh run download <run> -n pixeldiff-scenarios
+#   cp pixeldiff-scenarios/scenario_ceilings.json tools/pixeldiff/
+#
+# Artifacts: `pixeldiff-scenarios` (report.json, summary.md, every reference/rustwarp/diff PNG, and
+# the ceilings file when the run rewrote it).
+#
+# Manual dispatch narrows the set with `scenarios` (comma separated, `*` as a trailing prefix glob):
+#
+#   gh workflow run pixeldiff-scenarios.yml --ref <branch> -f scenarios=costumes-*,sounds
+on:
+  push:
+    branches: [integration]
+    paths:
+      - 'crates/rw-gui/**'
+      - 'crates/rw-paint/**'
+      - 'crates/rw-sound/**'
+      - 'crates/rw-addons/**'
+      - 'crates/rw-app/**'
+      - 'crates/rw-theme/**'
+      - 'tools/pixeldiff/**'
+      - 'assets/gui/**'
+      - '.github/workflows/pixeldiff-scenarios.yml'
+  pull_request:
+    branches: [integration]
+    paths:
+      - 'crates/rw-gui/**'
+      - 'crates/rw-paint/**'
+      - 'crates/rw-sound/**'
+      - 'crates/rw-addons/**'
+      - 'crates/rw-app/**'
+      - 'crates/rw-theme/**'
+      - 'tools/pixeldiff/**'
+      - 'assets/gui/**'
+      - '.github/workflows/pixeldiff-scenarios.yml'
+  workflow_dispatch:
+    inputs:
+      scenarios:
+        description: "Comma separated scenarios to measure, `*` suffix as prefix glob (empty = all)"
+        required: false
+        default: ""
+      init_ceilings:
+        description: "Rewrite tools/pixeldiff/scenario_ceilings.json from this run (upload the file, do not commit from CI)"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: pixeldiff-scenarios-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_TOOLCHAIN: "1.100.0"
+  WASM_BINDGEN_VERSION: "0.2.130"
+  BINARYEN_VERSION: "133"
+  TURBOWARP_REF_COMMIT: "28132778f766e97d1cc7553bc5e4f269c6737bb8"
+  SCENARIOS_OUT: tools/pixeldiff/out/scenarios
+
+jobs:
+  scenarios:
+    name: Canonical scenario pixeldiff
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: wasm
+          save-if: ${{ github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main' }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
+      - name: Install binaryen (wasm-opt)
+        run: |
+          curl -fsSL "https://github.com/WebAssembly/binaryen/releases/download/version_${BINARYEN_VERSION}/binaryen-version_${BINARYEN_VERSION}-x86_64-linux.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/binaryen-version_${BINARYEN_VERSION}/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: |
+            web/package-lock.json
+            tools/pixeldiff/package-lock.json
+      - name: Build web/dist
+        working-directory: web
+        run: |
+          npm ci
+          npm run build
+
+      # Same pinned TurboWarp scratch-gui build `verify.yml` restores, keyed on the commit.
+      - name: Restore cached Reference TurboWarp build
+        id: ref-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            tools/pixeldiff/out/scratch-gui/build
+            tools/pixeldiff/out/scratch-gui/.pixel-reference-commit
+          key: turbowarp-ref-build-${{ env.TURBOWARP_REF_COMMIT }}
+      - name: Setup Node.js for scratch-gui build
+        if: steps.ref-cache.outputs.cache-hit != 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: Clone and build pinned TurboWarp scratch-gui
+        if: steps.ref-cache.outputs.cache-hit != 'true'
+        env:
+          NODE_ENV: development
+          SOURCEMAP: "false"
+          NODE_OPTIONS: --openssl-legacy-provider
+        run: |
+          mkdir -p tools/pixeldiff/out/scratch-gui
+          cd tools/pixeldiff/out/scratch-gui
+          git init
+          git remote add origin https://github.com/TurboWarp/scratch-gui.git
+          git fetch --depth 1 origin "${TURBOWARP_REF_COMMIT}"
+          git checkout --detach FETCH_HEAD
+          npm ci
+          npm run build
+          printf '%s\n' "${TURBOWARP_REF_COMMIT}" > .pixel-reference-commit
+
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-scenarios-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-${{ runner.os }}-
+      - name: Install Playwright Chromium
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
+
+      - name: Measure every scenario
+        env:
+          RUSTWARP_BUILD: ${{ github.workspace }}/web/dist
+          REFERENCE_BUILD: ${{ github.workspace }}/tools/pixeldiff/out/scratch-gui
+          SCENARIOS: ${{ inputs.scenarios }}
+        run: |
+          args=(--out="${SCENARIOS_OUT}")
+          if [ -n "${SCENARIOS}" ]; then
+            args+=(--scenarios="${SCENARIOS}")
+          fi
+          if [ "${{ inputs.init_ceilings }}" = "true" ]; then
+            args+=(--init-ceilings)
+          fi
+          node tools/pixeldiff/scenarios-ci.mjs "${args[@]}"
+
+      - name: Append scenario pixeldiff summary
+        if: always()
+        run: |
+          if [ -f "${SCENARIOS_OUT}/summary.md" ]; then
+            cat "${SCENARIOS_OUT}/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Uploading the whole tree keeps report.json + summary.md + every reference/rustwarp/diff PNG
+      # in one artifact; `pixeldiff/out` also holds the reference build and Playwright scratch data,
+      # so only the paths this job writes are included.
+      - name: Upload scenario report and diff images
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pixeldiff-scenarios
+          path: |
+            tools/pixeldiff/out/scenarios
+            tools/pixeldiff/out/canonical
+            tools/pixeldiff/out/reference
+            tools/pixeldiff/scenario_ceilings.json
+          if-no-files-found: ignore
+          retention-days: 7

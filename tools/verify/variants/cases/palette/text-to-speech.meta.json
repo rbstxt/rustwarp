@@ -1,0 +1,11 @@
+{
+  "title": "Text to Speech",
+  "target": "Sprite1",
+  "palette": "text2speech",
+  "ceilings": {
+    "en-light": 12.38,
+    "en-dark": 14.72,
+    "ja-light": 15.2,
+    "ja-dark": 18.08
+  }
+}

@@ -278,11 +278,17 @@ impl Element {
     }
 
     pub fn text(position: Point, text: &str, family: &str) -> Self {
+        Self::text_with_size(position, text, family, 40.0) // scratch-paint helper/tools/text-tool.js:253
+    }
+
+    pub fn text_with_size(position: Point, text: &str, family: &str, size: f64) -> Self {
         let mut node = Self::new("text");
         node.set("x", format_num(position.x));
         node.set("y", format_num(position.y));
-        node.set("font-size", "40");
+        node.set("font-size", format_num(size));
         node.set("font-family", family);
+        // scratch-paint helper/tools/text-tool.js:253-260,355-356
+        node.set("line-height", format_num(text_raster::TOOL_LEADING_RATIO));
         node.set("xml:space", "preserve");
         node.replace_text(text);
         node
@@ -290,11 +296,19 @@ impl Element {
 
     fn replace_text(&mut self, text: &str) {
         let x = self.get("x").unwrap_or("0").to_owned();
+        let leading = self.text_leading(self.text_size());
         self.children.clear();
         for (index, line) in text.split('\n').enumerate() {
             let mut span = Self::new("tspan");
             span.set("x", &x);
-            span.set("dy", if index == 0 { "0" } else { "1.15375em" });
+            span.set(
+                "dy",
+                if index == 0 {
+                    "0".into()
+                } else {
+                    format!("{leading}px")
+                },
+            );
             span.children.push(Content::Text(line.into()));
             self.push(span);
         }
@@ -303,14 +317,18 @@ impl Element {
     fn text_content(&self) -> String {
         let mut result = String::new();
         let mut last_y: Option<&str> = self.get("y");
+        let mut first = true;
         for child in &self.children {
             match child {
                 Content::Text(text) => result.push_str(text),
                 Content::Element(span) => {
                     let y = span.get("y");
-                    let new_line = span.get("dy").is_some_and(|dy| dy != "0")
+                    let new_line = span
+                        .get("dy")
+                        .and_then(|dy| parse_css_length(dy, 1.0))
+                        .is_some_and(|dy| dy != 0.0)
                         || (y.is_some() && last_y.is_some() && y != last_y);
-                    if new_line && !result.is_empty() {
+                    if new_line && !first {
                         result.push('\n');
                     }
                     if y.is_some() {
@@ -319,8 +337,69 @@ impl Element {
                     result.push_str(&span.text_content());
                 }
             }
+            first = false;
         }
         result
+    }
+
+    fn is_point_text(&self) -> bool {
+        self.tag == "text"
+            && self.children.iter().all(|child| match child {
+                Content::Text(_) => true,
+                Content::Element(span) => {
+                    span.tag == "tspan"
+                        && span
+                            .attrs
+                            .iter()
+                            .all(|(key, _)| matches!(key.as_str(), "x" | "y" | "dy"))
+                        && span
+                            .children
+                            .iter()
+                            .all(|child| matches!(child, Content::Text(_)))
+                }
+            })
+    }
+
+    pub(crate) fn text_size(&self) -> f64 {
+        self.property("font-size")
+            .and_then(|size| parse_css_length(size, 16.0))
+            .filter(|size| size.is_finite() && *size > 0.0)
+            .unwrap_or(16.0)
+    }
+
+    pub(crate) fn text_leading(&self, size: f64) -> f64 {
+        // @turbowarp/paper 0.13.0 paper-full.js:12628-12633,15152-15172
+        self.children
+            .iter()
+            .rev()
+            .find_map(|child| {
+                let Content::Element(span) = child else {
+                    return None;
+                };
+                let dy = span.get("dy")?;
+                let value = if let Some(em) = dy.strip_suffix("em") {
+                    em.parse::<f64>().ok()? * size
+                } else {
+                    parse_css_length(dy, size)?
+                };
+                (value.is_finite() && value > 0.0).then_some(value)
+            })
+            .or_else(|| {
+                self.property("line-height")?
+                    .parse::<f64>()
+                    .ok()
+                    .map(|ratio| size * ratio)
+            })
+            .unwrap_or(size * 1.2)
+    }
+
+    pub(crate) fn text_origin(&self) -> Point {
+        let coordinate = |name| {
+            self.get(name)
+                .and_then(|v| parse_css_length(v, 0.0))
+                .unwrap_or(0.0)
+        };
+        Point::new(coordinate("x"), coordinate("y"))
     }
 
     pub fn push(&mut self, child: Element) {
@@ -991,15 +1070,23 @@ impl Element {
         let _ = write!(output, "</{}>", self.tag);
     }
 
+    #[cfg(target_arch = "wasm32")]
     fn write_for_render(
         &self,
         output: &mut String,
         resources: &[Element],
         project: &fonts::ProjectFonts,
+        viewport: Option<(Affine, Rect)>,
     ) {
-        if text_raster::needs_browser_text(self, project)
-            && let Some((data_url, rect)) =
-                text_raster::rasterize_text_data_url(self, resources, 2.0, project)
+        let projected = viewport.filter(|(matrix, _)| matrix.determinant() != 0.0);
+        let local_transform = self.affine();
+        if (text_raster::needs_browser_text(self, project)
+            || (projected.is_some() && self.is_point_text()))
+            && let Some((data_url, rect)) = text_raster::rasterize_text_data_url(
+                self,
+                resources,
+                projected.map(|(parent, clip)| (parent * local_transform, clip)),
+            )
         {
             output.push_str("<image");
             if let Some(id) = self.get("id") {
@@ -1007,10 +1094,25 @@ impl Element {
                 escape(output, id);
                 output.push('"');
             }
-            if let Some(tr) = self.get("transform") {
+            if let Some((parent, _)) = projected {
+                // Canvas2D has already applied the view and item transforms to the glyphs.
+                // Undo the parent transform so resvg copies the cropped device pixels 1:1.
+                let _ = write!(
+                    output,
+                    " transform=\"{}\" image-rendering=\"optimizeSpeed\"",
+                    matrix(parent.inverse())
+                );
+            } else if let Some(tr) = self.get("transform") {
                 let _ = write!(output, " transform=\"");
                 escape(output, tr);
                 output.push('"');
+            }
+            for attribute in ["visibility", "display", "clip-path", "mask", "filter"] {
+                if let Some(value) = self.property(attribute) {
+                    let _ = write!(output, " {attribute}=\"");
+                    escape(output, value);
+                    output.push('"');
+                }
             }
             let _ = write!(
                 output,
@@ -1037,7 +1139,12 @@ impl Element {
         output.push('>');
         for child in &self.children {
             match child {
-                Content::Element(child) => child.write_for_render(output, resources, project),
+                Content::Element(child) => child.write_for_render(
+                    output,
+                    resources,
+                    project,
+                    viewport.map(|(parent, clip)| (parent * local_transform, clip)),
+                ),
                 Content::Text(text) => escape(output, text),
             }
         }
@@ -1345,15 +1452,7 @@ impl Item {
         if node.tag != "text" {
             return None;
         }
-        let coordinate = |name| {
-            node.get(name)
-                .and_then(|value| parse_css_length(value, 0.0))
-                .unwrap_or(0.0)
-        };
-        let size: f64 = node
-            .property("font-size")
-            .and_then(|size| parse_css_length(size, 0.0))
-            .unwrap_or(16.0);
+        let size = node.text_size();
         let scale = (transform * Point::new(0.0, 1.0) - transform * Point::ORIGIN).hypot();
         let raw_family = node.property("font-family").unwrap_or(fonts::FAMILIES[0]);
         let family = raw_family
@@ -1365,11 +1464,33 @@ impl Item {
             family
         };
         Some((
-            transform * Point::new(coordinate("x"), coordinate("y")),
+            transform * node.text_origin(),
             node.text_content(),
             family.to_owned(),
             (size * scale) as f32,
         ))
+    }
+
+    pub fn text_bounds(&self, tree: &usvg::Tree, index: usize) -> Option<Rect> {
+        let (node, transform) = self.single_shape();
+        if !node.is_point_text() {
+            return None;
+        }
+        let bounds = point_text_bounds(node, tree, index)?;
+        Some(transform.transform_rect_bbox(bounds))
+    }
+
+    pub fn text_edit_layout(&self, tree: &usvg::Tree, index: usize) -> Option<(Point, f64)> {
+        let (node, transform) = self.single_shape();
+        if !node.is_point_text() {
+            return None;
+        }
+        let bounds = point_text_bounds(node, tree, index)?;
+        // Scratch Paint text-tool.js:166-185 puts the input's origin at internalBounds.
+        let leading = (transform * Point::new(0.0, node.text_leading(node.text_size()))
+            - transform * Point::ORIGIN)
+            .hypot();
+        Some((transform * bounds.origin(), leading))
     }
 
     pub fn text_font(&self) -> Option<String> {
@@ -1566,8 +1687,10 @@ impl Vector {
         transform: Affine,
         annotate: bool,
         crisp: bool,
-        render_project: Option<&fonts::ProjectFonts>,
+        render_project: Option<(&fonts::ProjectFonts, Option<(Affine, Rect)>)>,
     ) -> String {
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = render_project;
         let [width, height] = size;
         let w = format_num(width);
         let h = format_num(height);
@@ -1601,12 +1724,18 @@ impl Vector {
                     "<g id=\"rw_Paint_Item_{index}\" transform=\"{}\">",
                     matrix(item.transform)
                 );
-                if let Some(project) = render_project {
-                    item.node
-                        .write_for_render(&mut output, &self.resources, project);
-                } else {
-                    item.node.write(&mut output);
+                #[cfg(target_arch = "wasm32")]
+                if let Some((project, viewport)) = render_project {
+                    item.node.write_for_render(
+                        &mut output,
+                        &self.resources,
+                        project,
+                        viewport.map(|(world, clip)| (world * item.transform, clip)),
+                    );
+                    output.push_str("</g>");
+                    continue;
                 }
+                item.node.write(&mut output);
                 output.push_str("</g>");
             } else {
                 item.node
@@ -1635,17 +1764,49 @@ impl Vector {
         project: &fonts::ProjectFonts,
         crisp: bool,
     ) -> Result<usvg::Tree, String> {
+        self.parse_render_tree(project, crisp, None)
+    }
+
+    fn parse_render_tree(
+        &self,
+        project: &fonts::ProjectFonts,
+        crisp: bool,
+        viewport: Option<(Affine, Rect)>,
+    ) -> Result<usvg::Tree, String> {
         let svg = self.svg(
             Point::ORIGIN,
             [self.board.width(), self.board.height()],
             Affine::IDENTITY,
             true,
             crisp,
-            Some(project),
+            Some((project, viewport)),
         );
         validate_svg_depth(&svg, MAX_SVG_DEPTH + 4)?;
         usvg::Tree::from_str(&svg, &fonts::svg_options_with_crisp(project, crisp))
             .map_err(|error| error.to_string())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    pub fn viewport_tree(
+        &self,
+        project: &fonts::ProjectFonts,
+        world_to_pixel: Affine,
+        width: u32,
+        height: u32,
+    ) -> Option<usvg::Tree> {
+        fn contains_text(element: &Element) -> bool {
+            element.tag == "text"
+                || element
+                    .children
+                    .iter()
+                    .any(|child| matches!(child, Content::Element(child) if contains_text(child)))
+        }
+        if !self.items.iter().any(|item| contains_text(&item.node)) {
+            return None;
+        }
+        let clip = Rect::new(0.0, 0.0, width.into(), height.into());
+        self.parse_render_tree(project, false, Some((world_to_pixel, clip)))
+            .ok()
     }
 
     pub fn export(&self, tree: Option<&usvg::Tree>) -> (String, Point) {
@@ -2343,6 +2504,13 @@ impl Vector {
         }
     }
 
+    pub fn item_bounds(&self, tree: &usvg::Tree, index: usize) -> Option<Rect> {
+        self.items
+            .get(index)?
+            .text_bounds(tree, index)
+            .or_else(|| geometry_bounds(tree, index))
+    }
+
     /// Partial-intersection marquee test matching Paper.js `_handleRectangularSelectionItems`:
     /// selects an item if ANY descendant path has a segment point inside `rect` OR intersects
     /// `rect`'s boundary, OR if a `<text>`/`<image>` descendant's bounds intersect `rect`.
@@ -2371,7 +2539,13 @@ impl Vector {
                 return geometry::path_intersects_rect(&bez, rect);
             }
             if matches!(node.tag.as_str(), "text" | "image") {
-                return geometry_bounds(tree, top_index).is_some_and(|b| {
+                let bounds = node
+                    .is_point_text()
+                    .then(|| point_text_bounds(node, tree, top_index))
+                    .flatten()
+                    .map(|bounds| world.transform_rect_bbox(bounds))
+                    .or_else(|| geometry_bounds(tree, top_index));
+                return bounds.is_some_and(|b| {
                     !(b.x1 < rect.x0 || b.x0 > rect.x1 || b.y1 < rect.y0 || b.y0 > rect.y1)
                 });
             }
@@ -2592,6 +2766,22 @@ fn svg_node(tree: &usvg::Tree, index: usize) -> Option<&usvg::Node> {
     tree.node_by_id(&format!("rw_Paint_Item_{index}"))
 }
 
+fn point_text_bounds(element: &Element, tree: &usvg::Tree, index: usize) -> Option<Rect> {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(width) = text_raster::measured_width(element) {
+        return Some(text_raster::measured_bounds(element, width));
+    }
+    fn text_width(node: &usvg::Node) -> Option<f64> {
+        match node {
+            usvg::Node::Text(text) => Some(text.bounding_box().width().into()),
+            usvg::Node::Group(group) => group.children().iter().find_map(text_width),
+            _ => None,
+        }
+    }
+    let width = text_width(svg_node(tree, index)?)?;
+    Some(text_raster::measured_bounds(element, width))
+}
+
 /// Stroke-inclusive visual bounding box (used for SVG export `width`/`height`/`viewBox`,
 /// viewport fitting, and hit-test broadphase).
 pub(crate) fn visual_bounds(tree: &usvg::Tree, index: usize) -> Option<Rect> {
@@ -2647,10 +2837,26 @@ pub(crate) fn union_bounds(mut it: impl Iterator<Item = Rect>) -> Option<Rect> {
     Some(it.fold(first, |bounds, next| bounds.union(next)))
 }
 
-pub(crate) fn hit(tree: &usvg::Tree, count: usize, point: Point, tolerance: f64) -> Option<usize> {
+pub(crate) fn hit(
+    tree: &usvg::Tree,
+    items: &[Item],
+    point: Point,
+    tolerance: f64,
+) -> Option<usize> {
     let mut pixmap = tiny_skia::Pixmap::new(9, 9)?;
     let scale = (4.0 / tolerance.max(0.1)) as f32;
-    (0..count).rev().find(|&index| {
+    (0..items.len()).rev().find(|&index| {
+        let (element, transform) = items[index].single_shape();
+        if element.is_point_text()
+            && transform.determinant() != 0.0
+            && let Some(bounds) = point_text_bounds(element, tree, index)
+        {
+            // Paper PointText._hitTestSelf (paper-full.js:11633-11636) tests internal bounds.
+            return element.property("fill") != Some("none")
+                && element.property("visibility") != Some("hidden")
+                && element.property("display") != Some("none")
+                && bounds.contains(transform.inverse() * point);
+        }
         let Some(node) = svg_node(tree, index) else {
             return false;
         };
@@ -3095,12 +3301,21 @@ mod tests {
             });
         }
         let tree = vector.tree().unwrap();
-        assert_eq!(hit(&tree, 2, (305.0, 170.0).into(), 1.0), Some(0));
-        assert_eq!(hit(&tree, 2, (325.0, 170.0).into(), 1.0), Some(1));
-        assert_eq!(hit(&tree, 2, (400.0, 170.0).into(), 1.0), None);
+        assert_eq!(
+            hit(&tree, &vector.items, (305.0, 170.0).into(), 1.0),
+            Some(0)
+        );
+        assert_eq!(
+            hit(&tree, &vector.items, (325.0, 170.0).into(), 1.0),
+            Some(1)
+        );
+        assert_eq!(hit(&tree, &vector.items, (400.0, 170.0).into(), 1.0), None);
         assert_eq!(vector.order(&[0], true, false), vec![1]);
         let tree = vector.tree().unwrap();
-        assert_eq!(hit(&tree, 2, (305.0, 170.0).into(), 1.0), Some(1));
+        assert_eq!(
+            hit(&tree, &vector.items, (305.0, 170.0).into(), 1.0),
+            Some(1)
+        );
     }
 
     #[test]

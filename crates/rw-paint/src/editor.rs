@@ -245,8 +245,7 @@ fn render_bitmap_text_image(
         return Some((img, rect));
     }
     let mut layer = Vector::new(board);
-    let mut node = Element::text(anchor, text, font);
-    node.set("font-size", vector::format_num(size));
+    let mut node = Element::text_with_size(anchor, text, font, size);
     let (val, op) = layer.paint_parts(paint);
     node.set_paint_attr("fill", &val, op.as_deref());
     layer.items.push(Item::new(node));
@@ -1919,12 +1918,12 @@ impl Editor {
             Selection::None => None,
             Selection::Bitmap(rect) => Some(*rect),
             Selection::Vector(indices) => {
-                let tree = self.scene.as_deref()?;
-                vector::union_bounds(
-                    indices
-                        .iter()
-                        .filter_map(|&i| vector::geometry_bounds(tree, i)),
-                )
+                let (Document::Vector(vector), Some(tree)) =
+                    (&self.document, self.scene.as_deref())
+                else {
+                    return None;
+                };
+                vector::union_bounds(indices.iter().filter_map(|&i| vector.item_bounds(tree, i)))
             }
         }
     }
@@ -1936,7 +1935,7 @@ impl Editor {
         let sel = self.selection.items();
         (0..vector.items.len())
             .filter(|i| !sel.contains(i))
-            .filter_map(|i| vector::geometry_bounds(tree, i))
+            .filter_map(|i| vector.item_bounds(tree, i))
             .map(|r| [r.x0, r.y0, r.x1, r.y1])
             .collect()
     }
@@ -2025,7 +2024,7 @@ impl Editor {
                 let tree = self.scene.as_deref()?;
                 // scratch-paint helper/view.js:187-195 fits the geometry of root items.
                 vector::union_bounds(
-                    (0..vector.items.len()).filter_map(|index| vector::geometry_bounds(tree, index)),
+                    (0..vector.items.len()).filter_map(|index| vector.item_bounds(tree, index)),
                 )
             }
             Document::Bitmap(bitmap) => {
@@ -2065,7 +2064,7 @@ impl Editor {
         } else {
             2.0
         };
-        vector::hit(tree, vector.items.len(), point, tolerance / self.view.zoom)
+        vector::hit(tree, &vector.items, point, tolerance / self.view.zoom)
     }
 
     pub(crate) fn hit_leaf(&self, point: Point) -> Option<NodePath> {
@@ -2951,7 +2950,8 @@ impl Editor {
                 .enumerate()
                 .rev()
                 .find_map(|(index, item)| {
-                    vector::visual_bounds(tree, index)
+                    vector
+                        .item_bounds(tree, index)
                         .filter(|bounds| {
                             // scratch-paint helper/tools/text-tool.js:24-26,118 (TOLERANCE = 2)
                             bounds
@@ -2989,6 +2989,8 @@ impl Editor {
                 .is_some_and(|(_, _, family, _)| family != self.font);
             item.replace_text(&entry.text, font_changed.then_some(self.font.as_str()));
             self.invalidate();
+        } else if self.text.is_some() && matches!(self.document, Document::Vector(_)) {
+            self.generation = self.generation.wrapping_add(1);
         }
     }
 

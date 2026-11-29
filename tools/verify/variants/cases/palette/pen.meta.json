@@ -1,0 +1,11 @@
+{
+  "title": "Pen",
+  "target": "Sprite1",
+  "palette": "pen",
+  "ceilings": {
+    "en-light": 9.31,
+    "en-dark": 10.68,
+    "ja-light": 10.43,
+    "ja-dark": 11.42
+  }
+}

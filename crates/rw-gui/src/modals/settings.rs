@@ -114,7 +114,7 @@ fn texts() -> [SettingText; 9] {
             label: rw_i18n::t("tw.settingsModal.disableCompiler", "Disable Compiler"),
             help: rw_i18n::t(
                 "tw.settingsModal.disableCompilerHelp",
-                "Disables the TurboWarp compiler. You may want to enable this while editing projects so that scripts update immediately. Otherwise, you should never enable this.",
+                "Disables the RustWarp compiler. You may want to enable this while editing projects so that scripts update immediately. Otherwise, you should never enable this.",
             ),
             slug: "disable-compiler",
         },
@@ -964,7 +964,7 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
     );
     let help_text = rw_i18n::t(
         "tw.settingsModal.storeProjectOptionsHelp",
-        "Stores the selected settings in the project so they will be automatically applied when TurboWarp loads this project. Warp timer and disable compiler will not be saved.",
+        "Stores the selected settings in the project so they will be automatically applied when RustWarp loads this project. Warp timer and disable compiler will not be saved.",
     );
     let help_galley = text::layout(
         ui.ctx(),

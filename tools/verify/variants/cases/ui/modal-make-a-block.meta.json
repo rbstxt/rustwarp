@@ -1,0 +1,36 @@
+{
+  "title": "Make a Block modal open",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    280,
+    90,
+    720,
+    610
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "type": "click",
+      "x": 45,
+      "y": 72
+    },
+    {
+      "type": "click",
+      "x": 30,
+      "y": 483
+    },
+    {
+      "type": "click",
+      "x": 145,
+      "y": 150
+    }
+  ],
+  "ceiling": 62.69
+}

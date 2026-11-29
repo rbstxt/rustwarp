@@ -1,0 +1,11 @@
+{
+  "title": "Vernier Go Direct Force and Acceleration",
+  "target": "Sprite1",
+  "palette": "gdxfor",
+  "ceilings": {
+    "en-light": 10.18,
+    "en-dark": 8.46,
+    "ja-light": 10.84,
+    "ja-dark": 8.88
+  }
+}

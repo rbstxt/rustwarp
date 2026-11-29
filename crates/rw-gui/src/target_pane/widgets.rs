@@ -131,7 +131,7 @@ pub fn draw_text_truncated_on(
     background: Option<Color32>,
 ) {
     let style = TextStyle::gui(size);
-    let layout = text::layout(
+    let layout = text::cached_gui_layout(
         painter.ctx(),
         value,
         if bold { style.bold() } else { style },
