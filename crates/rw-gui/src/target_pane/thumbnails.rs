@@ -320,14 +320,34 @@ mod deferred {
 
     use egui::{
         Context, Id, ImageSource, TextureHandle, TextureOptions, Vec2,
-        load::{ImagePoll, LoadError, SizeHint, SizedTexture, TextureLoadResult, TexturePoll},
+        load::{BytesPoll, ImagePoll, LoadError, SizeHint, SizedTexture, TextureLoadResult, TexturePoll},
     };
     use wasm_bindgen::{JsCast as _, closure::Closure};
     use wasm_bindgen_futures::{JsFuture, spawn_local};
 
-    // Keep enough textures for a return scroll, with a separate memory bound for large images.
-    const MAX_TILES: usize = 512;
-    const MAX_BYTES: usize = 32 * 1024 * 1024;
+    /// Library grid tiles visible at once in the canonical 1280×720 viewport.
+    ///
+    /// scratch-gui `components/library/library.css:13` (`.library-scroll-grid` padding: `.5rem` = 8px)
+    /// and `components/library-item/library-item.css:4-10` (160px item + `margin: $space` 8px each
+    /// side = 176px column pitch): `floor((1280 - 2*8) / 176) = 7` columns, which is what the
+    /// reference captures show. Rows: the grid viewport is
+    /// `720 - header 50px (units.css:12 $library-header-height: 3.125rem) - filter bar 72px
+    /// (library.css:27)` = 598px, i.e. `ceil(598 / 176) = 4` rows including the partly visible one.
+    const VISIBLE_TILES: usize = 7 * 4;
+
+    /// One screenful plus three screens of scroll-back, so a return scroll never re-decodes.
+    /// The previous 512/32MiB pair was smaller than the *decoded* size of one screenful of
+    /// full-resolution backdrops (a 960×720 costume is 2.64MiB of `Color32`, so 32MiB held only 12
+    /// tiles against ~28 visible ones) and evicted tiles that were still on screen.
+    const MAX_TILES: usize = VISIBLE_TILES * 4;
+
+    /// Worst retained tile after [`fitted_size`]: the widest library image is a featured extension
+    /// card (`library-item.css:107-108` 300px minus the 2px border = 296px, `aspect-ratio: 2` →
+    /// 296×148 CSS px). At the highest capture profile (DPR 2) that is 592×296 = 175,232 texels,
+    /// i.e. 700KiB of `Color32`; a regular 160px tile is 248×200 = 194KiB. Budget with headroom.
+    const TILE_BUDGET_BYTES: usize = 768 * 1024;
+    const MAX_BYTES: usize = MAX_TILES * TILE_BUDGET_BYTES;
+
     const LOAD_BUDGET_MS: f64 = 4.0;
 
     struct Job {
@@ -347,6 +367,8 @@ mod deferred {
         entries: HashMap<Id, Tile>,
         jobs: VecDeque<Job>,
         loaded: VecDeque<(Id, usize)>,
+        /// Pass number in which a tile was last handed to the UI, for second-chance eviction.
+        used: HashMap<Id, u64>,
         bytes: usize,
         scheduled: bool,
     }
@@ -374,14 +396,30 @@ mod deferred {
         });
         {
             let mut cache = cache.lock().unwrap();
-            if let Some(tile) = cache.entries.get(&key) {
-                return match tile {
-                    Tile::Queued => Ok(TexturePoll::Pending { size: None }),
-                    Tile::Failed(error) => Err(error.clone()),
-                    Tile::Ready(handle, size) => Ok(TexturePoll::Ready {
-                        texture: SizedTexture::new(handle.id(), *size),
-                    }),
-                };
+            let pass = ctx.cumulative_pass_nr();
+            let hit = match cache.entries.get(&key) {
+                Some(Tile::Queued) => Some(Err(TexturePoll::Pending { size: None })),
+                Some(Tile::Failed(error)) => Some(Ok(Err(error.clone()))),
+                Some(Tile::Ready(handle, size)) => {
+                    Some(Ok(Ok(SizedTexture::new(handle.id(), *size))))
+                }
+                None => None,
+            };
+            if let Some(hit) = hit {
+                cache.used.insert(key, pass);
+                match hit {
+                    Err(poll) => return Ok(poll),
+                    Ok(Err(error)) => return Err(error),
+                    Ok(Ok(texture)) => {
+                        // Move the tile to the back of the LRU order so `evict` keeps everything
+                        // that is currently on screen.
+                        if let Some(index) = cache.loaded.iter().position(|(id, _)| *id == key) {
+                            let entry = cache.loaded.remove(index).unwrap_or((key, 0));
+                            cache.loaded.push_back(entry);
+                        }
+                        return Ok(TexturePoll::Ready { texture });
+                    }
+                }
             }
             // Remote loaders repaint when the fetch finishes. Check for bytes before enqueuing
             // so a stalled request never drives a retry/repaint loop.
@@ -430,19 +468,25 @@ mod deferred {
                 return;
             };
             let _perf = crate::scroll_span("thumbnail-decode-upload");
-            if uri.starts_with("bytes://costume-thumb/")
-                && let Ok(egui::load::BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(&uri)
+            // Raster thumbnails are decoded by us so the canvas can resize them to the tile in
+            // one step; `ctx.try_load_image` decodes at the source resolution, which for a 2x
+            // 960×720 backdrop is 2.64MiB of `Color32` for a 128×96 box.
+            let raster = !["svg", "gif", "webp"]
+                .iter()
+                .any(|ext| egui::load::has_extension(&uri, ext));
+            if raster
+                && let Ok(BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(&uri)
             {
                 let ctx = ctx.clone();
                 let cache = cache.clone();
                 spawn_local(async move {
-                    let image = decode_png(&bytes).await;
+                    let image = decode_raster(&bytes, hint).await;
                     let _perf = crate::scroll_span("thumbnail-decode-upload");
                     let image = image.or_else(|| match ctx.try_load_image(&uri, hint) {
                         Ok(ImagePoll::Ready { image }) => Some(image),
                         _ => None,
                     });
-                    let result = image.ok_or_else(|| LoadError::Loading("costume thumbnail decode failed".into()));
+                    let result = image.ok_or_else(|| LoadError::Loading("thumbnail decode failed".into()));
                     store(&ctx, &cache, key, uri, result);
                     ctx.request_repaint();
                 });
@@ -486,44 +530,132 @@ mod deferred {
             Err(error) => (Tile::Failed(error), 0),
         };
         let mut cache = cache.lock().unwrap();
+        // A retried decode replaces the same key; count its bytes once.
+        if let Some(index) = cache.loaded.iter().position(|(id, _)| *id == key) {
+            if let Some((_, old_bytes)) = cache.loaded.remove(index) {
+                cache.bytes -= old_bytes;
+            }
+        }
+        // Dropping the previous handle frees that texture after this pass.
         cache.entries.insert(key, tile);
         cache.loaded.push_back((key, bytes));
         cache.bytes += bytes;
-        while cache.loaded.len() > MAX_TILES || cache.bytes > MAX_BYTES && cache.loaded.len() > 1 {
-            if let Some((old, bytes)) = cache.loaded.pop_front() {
-                cache.entries.remove(&old);
-                cache.bytes -= bytes;
-            }
+        evict(&mut cache, ctx.cumulative_pass_nr());
+    }
+
+    /// Evict least-recently-used tiles, but never one the UI asked for in the current pass: a tile
+    /// on screen is re-requested every frame, so dropping it paints the frame blank and re-enqueues
+    /// the same decode forever.
+    ///
+    /// The previous loop was FIFO and could empty the whole cache on the byte bound — `a || b && c`
+    /// binds as `a || (b && c)` — which is how a visible backdrop tile ended up white while the
+    /// sprite library (SVG tiles, cheap path) did not.
+    fn evict(cache: &mut Cache, pass: u64) {
+        while cache.loaded.len() > MAX_TILES || cache.bytes > MAX_BYTES {
+            // `loaded` is in least-recently-used-first order (`load` moves a hit to the back).
+            let Some(index) = cache
+                .loaded
+                .iter()
+                .position(|(id, _)| cache.used.get(id) != Some(&pass))
+            else {
+                // Every resident tile is on screen this frame; the next frame will evict.
+                break;
+            };
+            let Some((old, bytes)) = cache.loaded.remove(index) else {
+                break;
+            };
+            cache.bytes -= bytes;
+            cache.entries.remove(&old);
+            cache.used.remove(&old);
         }
     }
 
-    async fn decode_png(bytes: &[u8]) -> Option<Arc<egui::ColorImage>> {
+    /// Decode an already-fetched raster at the tile's size instead of its source resolution.
+    async fn decode_raster(bytes: &[u8], hint: SizeHint) -> Option<Arc<egui::ColorImage>> {
         let window = web_sys::window()?;
         let parts = js_sys::Array::of1(js_sys::Uint8Array::from(bytes).as_ref());
         let blob = web_sys::Blob::new_with_u8_array_sequence(&parts).ok()?;
         let bitmap: web_sys::ImageBitmap = JsFuture::from(window.create_image_bitmap_with_blob(&blob).ok()?)
             .await.ok()?.dyn_into().ok()?;
-        let image = read_bitmap(&window, &bitmap);
+        let image = paint_bitmap(&window, &bitmap, hint);
         bitmap.close();
         image
     }
 
-    fn read_bitmap(window: &web_sys::Window, bitmap: &web_sys::ImageBitmap) -> Option<Arc<egui::ColorImage>> {
+    /// The size a decoded raster is kept at: the box the tile paints into, never larger than the
+    /// source. `ImageBitmapOptions.resizeWidth` cannot be used on its own because it needs one
+    /// dimension and the source aspect ratio is only known after decoding, so the shrink is a
+    /// single high-quality `drawImage` into a canvas of exactly this size.
+    fn fitted_size(natural: Vec2, hint: SizeHint) -> [u32; 2] {
+        let target = match hint {
+            SizeHint::Scale(scale) => natural * scale.into_inner(),
+            SizeHint::Width(width) => natural * (width as f32 / natural.x),
+            SizeHint::Height(height) => natural * (height as f32 / natural.y),
+            SizeHint::Size {
+                width,
+                height,
+                maintain_aspect_ratio: true,
+            } => natural * (width as f32 / natural.x).min(height as f32 / natural.y),
+            SizeHint::Size {
+                width,
+                height,
+                maintain_aspect_ratio: false,
+            } => Vec2::new(width as f32, height as f32),
+        };
+        // `paint_sized_texture` and `paint_thumbnail` clamp the paint scale to 1, so decoding
+        // above the intrinsic size would only waste memory.
+        let target = target.min(natural).max(Vec2::splat(1.0));
+        [
+            target.x.round().max(1.0) as u32,
+            target.y.round().max(1.0) as u32,
+        ]
+    }
+
+    fn paint_bitmap(
+        window: &web_sys::Window,
+        bitmap: &web_sys::ImageBitmap,
+        hint: SizeHint,
+    ) -> Option<Arc<egui::ColorImage>> {
+        let natural = Vec2::new(bitmap.width() as f32, bitmap.height() as f32);
+        let [width, height] = fitted_size(natural, hint);
         let canvas: web_sys::HtmlCanvasElement =
             window.document()?.create_element("canvas").ok()?.dyn_into().ok()?;
-        let width = bitmap.width();
-        let height = bitmap.height();
         canvas.set_width(width);
         canvas.set_height(height);
         let options = web_sys::ContextAttributes2d::new();
         options.set_will_read_frequently(true);
         let context: web_sys::CanvasRenderingContext2d =
             canvas.get_context_with_context_options("2d", &options).ok()??.dyn_into().ok()?;
-        context.draw_image_with_image_bitmap(bitmap, 0.0, 0.0).ok()?;
-        let data = context.get_image_data(0.0, 0.0, f64::from(width), f64::from(height)).ok()?.data();
-        Some(Arc::new(egui::ColorImage::from_rgba_unmultiplied(
-            [width as usize, height as usize], &data.0,
-        )))
+        // `imageSmoothingEnabled`/`Quality` default to `true`/`"low"`; "high" is the
+        // area-average filter the browser uses for a `<img>` scaled by CSS, which is what these
+        // tiles replace (`library-item.css:80-83` `.library-item-image max-width/max-height`).
+        context.set_image_smoothing_enabled(true);
+        let _ = js_sys::Reflect::set(
+            &context,
+            &wasm_bindgen::JsValue::from_str("imageSmoothingQuality"),
+            &wasm_bindgen::JsValue::from_str("high"),
+        );
+        let _ = context.draw_image_with_image_bitmap_and_dw_and_dh(
+            bitmap,
+            0.0,
+            0.0,
+            f64::from(width),
+            f64::from(height),
+        );
+        let data = context
+            .get_image_data(0.0, 0.0, f64::from(width), f64::from(height))
+            .ok()?
+            .data();
+        // Keep `source_size` at the natural size so layout (CSS `max-width`/`max-height` gives a
+        // fractional box, e.g. 126×94.5 for a 960×720 backdrop) is unchanged; only the texel count
+        // shrinks.
+        Some(Arc::new(
+            egui::ColorImage::from_rgba_unmultiplied(
+                [width as usize, height as usize],
+                &data.0,
+            )
+            .with_source_size(natural),
+        ))
     }
 
 }
