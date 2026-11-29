@@ -548,7 +548,7 @@ async function checkAddonsHtmlPolish({ baseUrl, editorUrl }, browser) {
         const ctx = await createCtx(browser, {
             localStorageInit: {
                 'tw:addons': {
-                    'editor-theme3': { enabled: true },
+                    'editor-theme3': { enabled: true, 'motion-color': '#17c783' },
                 },
             },
         });
@@ -559,25 +559,32 @@ async function checkAddonsHtmlPolish({ baseUrl, editorUrl }, browser) {
             await waitForAddonsReady(page);
 
             const beforeSwatch = await capturePng(page, shot('addons_hex_before'));
-            // Find the Motion color swatch (#4C97FF: r≈76, g≈151, b≈255) inside the card settings area
+            // Give Motion a unique fixture color so the scan cannot include the preset buttons or
+            // unrelated blue accents in the card. Motion's setting is declared in
+            // scratch-gui/src/addons/addons/editor-theme3/_manifest_entry.js:94-99.
             const motionSwatch = scanRegion(
                 beforeSwatch,
-                { x: 40, y: 120, w: 460, h: 240 },
-                (r, g, b) => Math.abs(r - 76) < 25 && Math.abs(g - 151) < 25 && b > 230
-            );
-            const swatchPos = motionSwatch.bbox
-                ? {
-                      x: Math.round(motionSwatch.bbox.x + motionSwatch.bbox.w / 2),
-                      y: Math.round(motionSwatch.bbox.y + motionSwatch.bbox.h / 2),
-                  }
-                : { x: 156, y: 189 };
+                { x: 20, y: 64, w: beforeSwatch.width - 40, h: 300 },
+                (r, g, b) => Math.abs(r - 23) <= 2 && Math.abs(g - 199) <= 2 && Math.abs(b - 131) <= 2
+            ).bbox;
+            if (!motionSwatch) throw new Error('Motion color swatch not found');
+            const swatchPos = {
+                x: Math.round(motionSwatch.x + motionSwatch.w / 2),
+                y: Math.round(motionSwatch.y + motionSwatch.h / 2),
+            };
 
             await clearTextTelemetry(page);
             await page.mouse.click(swatchPos.x, swatchPos.y);
             await waitForFrames(page, 8);
             await page.waitForTimeout(250);
             const afterSwatch = await capturePng(page, shot('addons_hex_popup'));
-            const popupDiff = diffRegion(beforeSwatch, afterSwatch, { x: 0, y: 100, w: 700, h: 600 });
+            const belowSwatch = motionSwatch.y + motionSwatch.h;
+            const popupDiff = diffRegion(beforeSwatch, afterSwatch, {
+                x: Math.max(0, motionSwatch.x - 8),
+                y: belowSwatch,
+                w: 360,
+                h: afterSwatch.height - belowSwatch,
+            });
             const popupTexts = allTexts(await getTextTelemetry(page));
             const sawHexUi = popupTexts.some(t => /^hex$/i.test(t.trim()) || /^#[0-9a-f]{6}$/i.test(t.trim()));
 
@@ -587,7 +594,7 @@ async function checkAddonsHtmlPolish({ baseUrl, editorUrl }, browser) {
             if (popupDiff.bbox && sawHexUi) {
                 // Hex row sits at the bottom of the popup: center-right of popup bottom band
                 const hexInputPos = {
-                    x: Math.round(popupDiff.bbox.x + Math.min(popupDiff.bbox.w - 30, 120)),
+                    x: popupDiff.bbox.x + 80,
                     y: Math.round(popupDiff.bbox.y + popupDiff.bbox.h - 24),
                 };
                 await page.mouse.click(hexInputPos.x, hexInputPos.y);
@@ -612,7 +619,7 @@ async function checkAddonsHtmlPolish({ baseUrl, editorUrl }, browser) {
                 await page.waitForTimeout(200);
                 const ls2 = JSON.parse(await page.evaluate(() => localStorage.getItem('tw:addons') || '{}'));
                 const afterInvalid = ls2?.['editor-theme3']?.['motion-color'] ?? null;
-                invalidKeptValid = typeof afterInvalid === 'string' && /^#[0-9a-f]{6}$/i.test(afterInvalid);
+                invalidKeptValid = String(afterInvalid).toLowerCase() === '#12ab34';
                 details.hexColor = {
                     swatchPos,
                     popupBbox: popupDiff.bbox,
@@ -667,54 +674,28 @@ async function checkAddonsHtmlPolish({ baseUrl, editorUrl }, browser) {
             await page.waitForTimeout(200);
 
             const footerPng = await capturePng(page, shot('addons_import_footer'));
-            // Dynamically locate the 3 footer buttons ("Reset all", "Export settings", "Import settings")
-            // by finding contiguous horizontal segments of non-white button border/fill in y=85..135!
-            // In light theme, page background is pure white (255,255,255), buttons have 1px border (rgb<=235) & height ~32-36px.
-            const segments = [];
-            let inSeg = false;
-            let segStart = 0;
-            let segMinY = 999;
-            let segMaxY = 0;
-            for (let x = 15; x < 620; x++) {
-                let colHits = 0;
-                let colTop = 999;
-                let colBot = 0;
-                for (let y = 82; y < 145; y++) {
+            // Read a single row across the three filled buttons. The old column scan included
+            // the footer text below the buttons and clipped Import's top edge.
+            // scratch-gui/src/addons/settings/settings.css:70-90,534-540 defines a 32px
+            // button and a 10px gap. settings.jsx:1131-1149 puts Import third.
+            let segments = null;
+            for (let y = 64; y < 125 && !segments; y++) {
+                const runs = [];
+                let start = null;
+                for (let x = 15; x < 620; x++) {
                     const [r, g, b] = getPixel(footerPng, x, y);
                     if (r < 245 || g < 245 || b < 245) {
-                        colHits++;
-                        if (y < colTop) colTop = y;
-                        if (y > colBot) colBot = y;
+                        start ??= x;
+                    } else if (start !== null) {
+                        if (x - start >= 45) runs.push({ x: start, w: x - start });
+                        start = null;
                     }
                 }
-                if (colHits >= 12) {
-                    if (!inSeg) {
-                        inSeg = true;
-                        segStart = x;
-                        segMinY = colTop;
-                        segMaxY = colBot;
-                    } else {
-                        if (colTop < segMinY) segMinY = colTop;
-                        if (colBot > segMaxY) segMaxY = colBot;
-                    }
-                } else if (inSeg) {
-                    const w = x - segStart;
-                    if (w >= 45) {
-                        segments.push({
-                            x: segStart,
-                            y: segMinY,
-                            w,
-                            h: segMaxY - segMinY + 1,
-                            cx: Math.round(segStart + w / 2),
-                            cy: Math.round((segMinY + segMaxY) / 2),
-                        });
-                    }
-                    inSeg = false;
-                }
+                if (runs.length === 3) segments = runs.map(run => ({ ...run, y }));
             }
-
-            // 3rd button is "Import settings"
-            const importBtn = segments[2] ?? { cx: 300, cy: 105 };
+            if (!segments) throw new Error('Reset, Export and Import button row not found');
+            const importButton = segments[2];
+            const importBtn = { cx: Math.round(importButton.x + importButton.w / 2), cy: importButton.y + 12 };
             let fileChooserOpened = false;
             let importedSettingsApplied = false;
             let importError = null;
