@@ -274,6 +274,9 @@ jobs:
           - id: glow
             needs_ref: true
             cmd: node tools/verify/extras/verify_glow_parity.mjs --out=tools/verify/out/extras/glow.json
+          - id: spl
+            needs_ref: true
+            cmd: node tools/verify/extras/verify_sprite_list_behaviour.mjs --out=tools/verify/out/extras/spl/report.json --shots
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -329,6 +332,7 @@ jobs:
           path: |
             tools/verify/out/extras/${{ matrix.extra.id }}.json
             tools/verify/out/extras/user-regressions-shots
+            tools/verify/out/extras/${{ matrix.extra.id }}/**
           if-no-files-found: ignore
           retention-days: 7
 

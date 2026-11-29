@@ -956,7 +956,7 @@ async function runBatch2(baseUrl, browser) {
     // 3. "Convert to Vector" not clipped (last_font cache fix);
     //    "Search" hint visible in libraries;
     //    settings_ui.rs: wraps 15 editor-theme3 settings, visible checkboxes,
-    //    visible dark-mode icons, exports turbowarp-addon-settings.json
+    //    visible dark-mode icons, exports rustwarp-addon-settings.json
     // ------------------------------------------------------------------------
     try {
         // 3a & 3b: Main editor checks ("Convert to Vector" + Library "Search" hint)
@@ -1226,7 +1226,7 @@ async function runBatch2(baseUrl, browser) {
             } catch {
                 exportFilename = null;
             }
-            exportPass = exportFilename === 'turbowarp-addon-settings.json' && exportValidJson;
+            exportPass = exportFilename === 'rustwarp-addon-settings.json' && exportValidJson;
             await volPage.close();
 
             settingsLightDetails = {
@@ -1308,7 +1308,7 @@ async function runBatch2(baseUrl, browser) {
         if (!theme3WrapPass) reasons.push(`editor-theme3 settings wrap failed (rows=${settingsLightDetails.editorTheme3SwatchRows?.length}, overflow=${settingsLightDetails.editorTheme3RightOverflowPx})`);
         if (!checkboxVisiblePass) reasons.push('unchecked checkbox border not visible in settings_ui');
         if (!darkIconsPass) reasons.push(`dark mode icons not visible (${JSON.stringify(darkIconsDetails)})`);
-        if (!exportPass) reasons.push(`export filename expected "turbowarp-addon-settings.json", got ${JSON.stringify(settingsLightDetails.exportFilename)}`);
+        if (!exportPass) reasons.push(`export filename expected "rustwarp-addon-settings.json", got ${JSON.stringify(settingsLightDetails.exportFilename)}`);
 
         checks.push(
             checkResult(

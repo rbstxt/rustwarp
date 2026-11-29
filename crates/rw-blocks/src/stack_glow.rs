@@ -220,13 +220,18 @@ fn rasterize(
         let (triangles, _) = indices.as_chunks::<3>();
         for &triangle in triangles {
             let vertices = triangle.map(|i| vertices[i as usize]);
-            // The stroke's antialias fringe is omitted from the source mask.
-            if vertices.iter().any(|vertex| vertex.color[3] == 0) {
+            // The stroke's and fill's 1px anti-aliasing fringes are rasterization detail, not part
+            // of the glowing block's silhouette: keep only the plain and inset-fill triangles
+            // (geometry::AA_FILL_INSET).
+            if vertices.iter().any(|vertex| {
+                vertex.extrude[0] != 0.0 && vertex.extrude[0] != geometry::AA_FILL_INSET
+            }) {
                 continue;
             }
             let points = vertices.map(|vertex| {
-                let offset = vec2(vertex.normal[0], vertex.normal[1]) * (vertex.extrude[0] / 2.0);
-                let at = view.point(pos2(vertex.pos[0], vertex.pos[1]) + offset);
+                // The fill's half-pixel inset is a rasterization detail, so the mask keeps the
+                // exact block path.
+                let at = view.point(pos2(vertex.pos[0], vertex.pos[1]));
                 (at.to_vec2() * pixels_per_point - min).to_pos2()
             });
             rasterize_triangle(&mut mask, width, points);

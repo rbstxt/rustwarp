@@ -271,12 +271,13 @@ const writeAddonStore = (page, store) => page.evaluate(({key, value}) => {
 
 /* ---- 1. Routes ---- */
 
-add('Routes', 'route_root', '`/` loads the editor with the default project',
-    'playerOnly=false, stage visible, >=2 targets, no crash', async (session, measured, expect) => {
+add('Routes', 'route_root', '`/` loads the homepage with the default project',
+    'playerOnly=true, stage visible, >=2 targets, no crash', async (session, measured, expect) => {
         const page = await session.openRoute('/');
         Object.assign(measured, await measure(page));
         expect('pathname /', measured.pathname === '/', measured.pathname);
-        expect('player mode', measured.playerOnly === false);
+        // `render-interface.jsx`: `isPlayerOnly` is the homepage when not fullscreen.
+        expect('homepage (player) mode', measured.playerOnly === true, String(measured.playerOnly));
         expect('stage rendered', measured.stageVisible === true);
         expect('targets >= 2', measured.targets.length >= 2);
         expect('egui canvas sized', measured.canvas?.width === 1280 && measured.canvas?.height === 720);

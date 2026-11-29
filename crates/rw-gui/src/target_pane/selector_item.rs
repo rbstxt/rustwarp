@@ -174,7 +174,12 @@ pub(crate) fn draw_with_thumbnail_limit(
     theme: &Theme,
     thumbnail_limit: Option<f32>,
 ) -> ItemResponse {
-    let response = ui.interact(rect, id, Sense::click_and_drag());
+    // `.sprite-selector-item` is a plain `div` in TurboWarp: not in the tab order, and neither
+    // Space nor Enter activates it (`components/sprite-selector-item/sprite-selector-item.jsx:16-37`).
+    // Leaving egui's FOCUSABLE flag off reproduces that (egui otherwise turns a focused clickable
+    // widget's Space/Enter into a click, `egui context.rs:1756-1765`); only the delete badge, a real
+    // `role="button" tabIndex={0}` element, can be reached with Tab.
+    let response = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
     let hovered = response.hovered();
     let selected = options.selected;
     if hovered {
@@ -384,6 +389,10 @@ pub(crate) fn draw_with_thumbnail_limit(
         let hit_rect = visible.intersect(painter.clip_rect());
         if hit_rect.is_positive() {
             let delete_id = id.with("delete");
+            // `delete-button.jsx:10-24`: the badge is a `role="button" tabIndex={0}` element, so it
+            // is in the tab order and Enter / Space activate it (egui maps a focused clickable
+            // widget's Space/Enter to `clicked`). `delete-button.css` sets no `:hover` or focus
+            // style beyond the cursor.
             let delete_response = ui.interact(hit_rect, delete_id, Sense::click());
             if delete_response.hovered() {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

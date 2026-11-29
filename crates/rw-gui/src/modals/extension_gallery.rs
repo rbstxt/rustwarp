@@ -131,6 +131,8 @@ impl GalleryExtension {
             .iter()
             .map(|sample| {
                 let encoded = encode_uri_component(sample);
+                // Sample projects live on the TurboWarp extension gallery, and only
+                // its editor knows how to load them (`?project_url=`).
                 let href = format!(
                     "https://turbowarp.org/editor?project_url={GALLERY_BASE}samples/{encoded}.sb3"
                 );

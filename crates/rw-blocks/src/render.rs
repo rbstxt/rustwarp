@@ -153,8 +153,13 @@ fn text_phase_offset(phase: u8) -> f32 {
     f32::from(phase) / f32::from(TEXT_X_PHASES)
 }
 
-/// Exact box-filtered stroke extrusion parameters matching scratch-blocks SVG
-/// `<g transform="translate(...) scale(zoom)">` with `.blocklyPath { stroke-width: 1px; }`
+/// Box-filtered stroke extrusion parameters for the CPU (egui mesh) fallback path.
+///
+/// The WebGPU path (`blocks.wgsl`) evaluates the exact per-pixel edge coverage instead; this
+/// approximation is only used when no wgpu device is available (native/tests).
+///
+/// Matches scratch-blocks SVG `<g transform="translate(...) scale(zoom)">` with
+/// `.blocklyPath { stroke-width: 1px; }`
 /// (reference/scratch-blocks/core/css.js:385, core/workspace_svg.js:878-880).
 ///
 /// Returns `(world_half, world_aa, coverage)` such that for any stroke of world width
@@ -602,8 +607,20 @@ pub(crate) fn draw(
             let mut mesh = egui::Mesh::default();
             mesh.vertices.reserve(batch.vertices.len());
             for v in &batch.vertices {
-                let (world_half, world_aa, coverage) = stroke_params(v.extrude[0].abs(), px_per_wu);
-                let offset = v.extrude[0] * world_half + v.extrude[1] * world_aa;
+                // egui meshes carry no analytic edge coverage, so the CPU fallback reproduces the
+                // pre-AA hard-edged look: fill inset/fringe vertices collapse onto the hard fill
+                // and only the stroke core survives.
+                let (offset, coverage) = if v.extrude[0] > -50.0 {
+                    let (world_half, world_aa, coverage) =
+                        stroke_params(v.extrude[0].abs(), px_per_wu);
+                    let offset = v.extrude[0] * world_half + v.extrude[1] * world_aa;
+                    let fringe = v.extrude[0] != 0.0 && v.extrude[1].abs() > 0.5;
+                    (offset, if fringe { 0.0 } else { coverage })
+                } else if v.extrude[0] < -150.0 {
+                    (0.0, 0.0)
+                } else {
+                    (0.0, 1.0)
+                };
                 let p = view.point(pos2(
                     v.pos[0] + v.normal[0] * offset,
                     v.pos[1] + v.normal[1] * offset,
@@ -3071,6 +3088,63 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn analytic_edge_coverage_matches_skia_box_coverage() {
+        // Mirror of `edge_coverage` in blocks.wgsl: (distance px, half width px, extent px, mode).
+        fn coverage([d, half, extent, mode]: [f32; 4]) -> f32 {
+            let extent = extent.max(0.001);
+            if mode > 1.5 {
+                return (0.5 - d / extent).clamp(0.0, 1.0);
+            }
+            if mode > 0.5 {
+                return ((half + 0.5 * extent - d.abs()) / extent)
+                    .clamp(0.0, (2.0 * half).min(extent) / extent);
+            }
+            1.0
+        }
+
+        // Filled edge: exact half-plane area inside the pixel for a path crossing it at `phase`.
+        for phase in 0..=8 {
+            let edge = phase as f32 / 8.0;
+            let got = coverage([edge - 0.5, 0.0, 1.0, 2.0]);
+            let want = 1.0 - edge;
+            assert!((got - want).abs() < 1e-5, "phase={edge}: {got} != {want}");
+        }
+
+        // Stroke band: exact overlap of `[edge - h, edge + h]` with the unit pixel, which is what
+        // Skia's scan converter produces for a stroked `<path>`; total ink == stroke width.
+        for &stroke_px in &[0.3_f32, 0.675, 1.0, 2.0, 3.0] {
+            let half = stroke_px * 0.5;
+            for phase in 0..=8 {
+                let edge = phase as f32 / 8.0;
+                let got = coverage([edge - 0.5, half, 1.0, 1.0]);
+                let want = ((edge + half).min(1.0) - (edge - half).max(0.0)).max(0.0);
+                assert!(
+                    (got - want).abs() < 1e-5,
+                    "stroke={stroke_px} phase={edge}: {got} != {want}"
+                );
+            }
+            let mut total = 0.0;
+            for pixel in -8..=8 {
+                total += coverage([pixel as f32 + 0.5, half, 1.0, 1.0]);
+            }
+            assert!(
+                (total - stroke_px).abs() < 1e-4,
+                "stroke={stroke_px}: integrated ink {total}"
+            );
+        }
+
+        // A 45 degree edge spans sqrt(2) px along its normal, so a 1px stroke covers 1/sqrt(2) of
+        // the pixel it crosses and the fill edge ramps over sqrt(2) px instead of 1.
+        let diagonal = 2.0_f32.sqrt();
+        let stroke = coverage([0.0, 0.5, diagonal, 1.0]);
+        assert!((stroke - 1.0 / diagonal).abs() < 1e-5, "diagonal stroke {stroke}");
+        let fill_inside = coverage([-diagonal * 0.5, 0.0, diagonal, 2.0]);
+        assert!((fill_inside - 1.0).abs() < 1e-5, "diagonal fill {fill_inside}");
+        let fill_edge = coverage([0.0, 0.0, diagonal, 2.0]);
+        assert!((fill_edge - 0.5).abs() < 1e-5, "diagonal fill edge {fill_edge}");
     }
 
     #[test]

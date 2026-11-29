@@ -46,6 +46,26 @@ export class ProjectFetchError extends Error {
     }
 }
 
+const NOINDEX_SELECTOR = 'meta[name="robots"][content="noindex"]';
+
+/**
+ * `tw-project-meta-fetcher-hoc.jsx:54-66` (`setIndexable`): a project page is
+ * indexable once its metadata loaded, and carries `<meta name="robots"
+ * content="noindex">` after a failed lookup (unshared, missing, legal).
+ */
+export function setIndexable(indexable) {
+    if (typeof document === 'undefined') return;
+    const tag = document.querySelector(NOINDEX_SELECTOR);
+    if (indexable) {
+        if (tag) tag.remove();
+    } else if (!tag) {
+        const meta = document.createElement('meta');
+        meta.name = 'robots';
+        meta.content = 'noindex';
+        document.head.appendChild(meta);
+    }
+}
+
 export async function fetchProjectMeta(id) {
     let firstError;
     const query = new URLSearchParams({rudebuster: Math.random()});
@@ -62,15 +82,23 @@ export async function fetchProjectMeta(id) {
                 throw new ProjectUnavailableLegalReasons('HTTP 451', moreUrl);
             }
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            return await response.json();
+            const data = await response.json();
+            setIndexable(true);
+            return data;
         } catch (error) {
             if (error instanceof ProjectUnsharedError || error instanceof ProjectUnavailableLegalReasons) {
+                setIndexable(false);
                 throw error;
             }
-            if ([400, 404, 451].includes(response?.status)) throw error;
+            if ([400, 404, 451].includes(response?.status)) {
+                setIndexable(false);
+                throw error;
+            }
             firstError ??= error;
         }
     }
+    // Both trampoline mirrors failed: the page must not be indexed either.
+    setIndexable(false);
     throw firstError;
 }
 
@@ -126,7 +154,9 @@ export async function fetchFeaturedProjects(studioId = '27205657', offset = 0) {
                         author: typeof item.username === 'string'
                             ? item.username
                             : (typeof item.author?.username === 'string' ? item.author.username : ''),
-                        thumbnail: `https://trampoline.turbowarp.org/thumbnails/${id}`,
+                        // `tw-studioview/studioview.js:305`: the featured cards ask
+                        // for exactly the 144x108 thumbnail they paint.
+                        thumbnail: `https://trampoline.turbowarp.org/thumbnails/${id}?width=144&height=108`,
                     };
                 });
         } catch (error) {
