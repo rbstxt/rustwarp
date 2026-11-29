@@ -207,7 +207,11 @@ impl Editor {
         if let Some(target) = self.flyout_scroll_target {
             let target = target.min(self.flyout_limit(flyout));
             let remaining = target - self.flyout_scroll;
-            if remaining.abs() < 1.0 {
+            // hide-flyout's `Blockly.Flyout.prototype.stepScrollAnimation` wrapper replaces the
+            // jump with an instant `scrollbar_.set(scrollTarget)` when it opened the palette from
+            // the "category click" mode (scratch-gui/src/addons/addons/hide-flyout/
+            // userscript.js:212-222).
+            if remaining.abs() < 1.0 || std::mem::take(&mut self.flyout_skip_scroll_animation) {
                 self.flyout_scroll = target;
                 self.flyout_scroll_target = None;
             } else {
@@ -310,7 +314,16 @@ impl Editor {
                 if let Some(index) = self.category_index_at(categories, pointer)
                     && let Some(category) = self.flyout.categories.get(index)
                 {
-                    self.flyout_scroll_target = Some(category.y * START_SCALE);
+                    // `.scratchCategoryMenuItem` binds `mouseup` to
+                    // `toolbox.setSelectedItemFactory(this)` (scratch-blocks/core/toolbox.js:732-733),
+                    // which the hide-flyout addon patches (userscript.js:181-202).
+                    let category_id = category.id.clone();
+                    let category_y = category.y;
+                    let should_scroll = true;
+                    let consumed = self.flyout_category_click(&category_id, should_scroll);
+                    if !consumed {
+                        self.flyout_scroll_target = Some(category_y * START_SCALE);
+                    }
                     let compact = self
                         .addon_settings
                         .as_deref()
@@ -900,6 +913,10 @@ impl Editor {
         // `core/toolbox.js:295-303`, `core/flyout_vertical.js:718-740`). It must be checked before
         // workspace containment because with the hide-flyout addon the workspace rect covers the
         // palette area too, and a block released there must still be trashed.
+        // scratch-blocks caches `deleteAreaToolbox_ = flyout_.getClientRect()` and refreshes it
+        // after each hide-flyout transition settles (`core/workspace_svg.js:1298-1318`;
+        // hide-flyout userscript.js:74-77/92-95 call `recordCachedAreas()`), so the edge follows
+        // the flyout while it is open.
         let over_delete = self.over_delete_area(pointer, flyout, categories);
         if over_delete || !workspace.contains(pointer) {
             let deletable = self.drag_would_delete(pointer, flyout, categories);
