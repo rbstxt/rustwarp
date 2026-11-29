@@ -93,16 +93,16 @@
       "ceilingPct": 0.9
     },
     "context-costume": {
-      "measuredPct": 1.905,
-      "ceilingPct": 1.96
+      "measuredPct": 1.846,
+      "ceilingPct": 1.9
     },
     "context-sound": {
-      "measuredPct": 2.296,
-      "ceilingPct": 2.35
+      "measuredPct": 2.247,
+      "ceilingPct": 2.3
     },
     "context-sprite": {
-      "measuredPct": 0.826,
-      "ceilingPct": 0.88
+      "measuredPct": 0.636,
+      "ceilingPct": 0.69
     },
     "context-workspace": {
       "measuredPct": 0.938,
