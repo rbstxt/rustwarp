@@ -753,12 +753,12 @@ fn fullscreen_stage_dimensions(viewport: Rect, custom: StageSize) -> (f32, f32) 
 /// notch immediately. egui applies a sub-8-point `Point` delta in full on the current frame
 /// (`wheel_state.rs:169-178`), so split each larger notch into pieces below that threshold.
 fn split_wheel_events(events: &mut Vec<egui::Event>) {
-    /// `wheel_state.rs:170` (`delta.length() < 8.0`).
+    // `wheel_state.rs:170` (`delta.length() < 8.0`).
     const EGUI_SMOOTH_POINT_THRESHOLD: f32 = 8.0;
-    /// Half the threshold, so float rounding can never push a piece back over the limit.
+    // Half the threshold, so float rounding can never push a piece back over the limit.
     const PIECE_MAX: f32 = EGUI_SMOOTH_POINT_THRESHOLD / 2.0;
-    /// Real wheels send at most a few hundred points per notch; this only guards against a
-    /// pathological delta (a trackpad fling) blowing up the event list.
+    // Real wheels send at most a few hundred points per notch; this only guards against a
+    // pathological delta (a trackpad fling) blowing up the event list.
     const MAX_PIECES: f32 = 64.0;
 
     if !events.iter().any(|event| {
