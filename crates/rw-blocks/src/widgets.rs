@@ -34,6 +34,51 @@ enum Part {
     },
 }
 
+/// Title and name label for the variable/list/message prompt.
+///
+/// Both strings come from scratch-blocks' `Blockly.Msg` table and are picked by variable
+/// type, exactly like `Blockly.Variables.createVariable` (`core/variables.js:282-292`) and
+/// `renameVariable` (`core/variables.js:481-494`). With the `swap-local-global` addon the
+/// edit headers come from the addon instead
+/// (`src/addons/addons/swap-local-global/userscript.js:248-255`).
+///
+/// Resolved on every call, never cached, so a Settings → Language switch relabels an open
+/// prompt in the new locale.
+fn variable_dialog_title(kind: &str, exists: bool, swap: bool, var_name: &str) -> (String, String) {
+    let msg = |key: &str, fallback: &str| definitions::block_msg_or(key, fallback).into_owned();
+    match (kind, exists, swap) {
+        ("broadcast_msg", _, _) => (
+            msg("BROADCAST_MODAL_TITLE", "New Message"),
+            msg("NEW_BROADCAST_MESSAGE_TITLE", "New message name:"),
+        ),
+        ("list", true, true) => (
+            rw_i18n::addon_msg_or("swap-local-global/edit-list-header", "Edit List").to_owned(),
+            msg("NEW_LIST_TITLE", "New list name:"),
+        ),
+        ("list", true, false) => (
+            msg("RENAME_LIST_MODAL_TITLE", "Rename List"),
+            msg("RENAME_LIST_TITLE", "Rename all \"%1\" lists to:").replace("%1", var_name),
+        ),
+        ("list", false, _) => (
+            msg("LIST_MODAL_TITLE", "New List"),
+            msg("NEW_LIST_TITLE", "New list name:"),
+        ),
+        (_, true, true) => (
+            rw_i18n::addon_msg_or("swap-local-global/edit-variable-header", "Edit Variable")
+                .to_owned(),
+            msg("NEW_VARIABLE_TITLE", "New variable name:"),
+        ),
+        (_, true, false) => (
+            msg("RENAME_VARIABLE_MODAL_TITLE", "Rename Variable"),
+            msg("RENAME_VARIABLE_TITLE", "Rename all \"%1\" variables to:").replace("%1", var_name),
+        ),
+        (_, false, _) => (
+            msg("VARIABLE_MODAL_TITLE", "New Variable"),
+            msg("NEW_VARIABLE_TITLE", "New variable name:"),
+        ),
+    }
+}
+
 pub(super) struct Procedure {
     parts: Vec<Part>,
     warp: bool,
@@ -47,8 +92,13 @@ pub(super) struct Procedure {
 
 impl Default for Procedure {
     fn default() -> Self {
+        // A brand-new procedure starts with `Blockly.Msg.PROCEDURE_DEFAULT_NAME`
+        // (scratch-blocks core/procedures.js:411-419), resolved when the dialog opens so a
+        // live locale switch uses the current language.
         Self {
-            parts: vec![Part::Label("block name".into())],
+            parts: vec![Part::Label(
+                definitions::block_msg_or("PROCEDURE_DEFAULT_NAME", "block name").into_owned(),
+            )],
             warp: false,
             editing: None,
             return_kind: None,
@@ -4254,15 +4304,13 @@ impl Editor {
             return;
         }
 
-        let (title, label) = match (kind.as_str(), id.is_some(), swap_enabled) {
-            ("broadcast_msg", _, _) => ("New Message", "New message name:"),
-            ("list", true, true) => ("Edit List", "New list name:"),
-            ("list", true, false) => ("Rename List", "New list name:"),
-            ("list", false, _) => ("New List", "New list name:"),
-            (_, true, true) => ("Edit Variable", "New variable name:"),
-            (_, true, false) => ("Rename Variable", "New variable name:"),
-            (_, false, _) => ("New Variable", "New variable name:"),
-        };
+        let var_name = id
+            .as_ref()
+            .and_then(|id| self.workspace.variables.get(id))
+            .map(|variable| variable.name.clone())
+            .unwrap_or_default();
+        let (title, label) =
+            variable_dialog_title(kind.as_str(), id.is_some(), swap_enabled, &var_name);
         let options = (id.is_none() || swap_enabled) && kind != "broadcast_msg";
         let disable_cloud = self
             .addon_settings
@@ -5971,6 +6019,120 @@ mod dropdown_ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn variable_dialog_titles_relocalize_on_a_live_locale_switch() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev_locale = rw_i18n::locale();
+        let _restore = {
+            struct Restore(rw_i18n::Locale);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    rw_i18n::set_locale(self.0);
+                }
+            }
+            Restore(prev_locale)
+        };
+
+        // English baseline: the exact strings captured in the `modal-variable` /
+        // `modal-list` reference layouts.
+        assert!(rw_i18n::set_locale_code("en"));
+        assert_eq!(
+            variable_dialog_title("", false, false, ""),
+            ("New Variable".into(), "New variable name:".into())
+        );
+        assert_eq!(
+            variable_dialog_title("list", false, false, ""),
+            ("New List".into(), "New list name:".into())
+        );
+        assert_eq!(
+            variable_dialog_title("broadcast_msg", false, false, ""),
+            ("New Message".into(), "New message name:".into())
+        );
+        assert_eq!(
+            variable_dialog_title("", true, false, "score"),
+            (
+                "Rename Variable".into(),
+                "Rename all \"score\" variables to:".into(),
+            )
+        );
+        assert_eq!(
+            variable_dialog_title("list", true, false, "items"),
+            (
+                "Rename List".into(),
+                "Rename all \"items\" lists to:".into(),
+            )
+        );
+
+        // Live switch to Japanese: the same call now returns the ja strings, which is what
+        // makes an open prompt follow Settings -> Language without a reload.
+        assert!(rw_i18n::set_locale_code("ja"));
+        assert_eq!(
+            variable_dialog_title("", false, false, ""),
+            ("新しい変数".into(), "新しい変数名:".into())
+        );
+        assert_eq!(
+            variable_dialog_title("list", false, false, ""),
+            ("新しいリスト".into(), "新しいリスト名:".into())
+        );
+        assert_eq!(
+            variable_dialog_title("broadcast_msg", false, false, ""),
+            ("新しいメッセージ".into(), "新しいメッセージ名:".into())
+        );
+        assert_eq!(
+            variable_dialog_title("", true, false, "score"),
+            (
+                "変数名を変更".into(),
+                "変数\"score\"をすべて以下の名前に変える:".into()
+            )
+        );
+        assert_eq!(
+            variable_dialog_title("list", true, false, "items"),
+            (
+                "リスト名を変更".into(),
+                "リスト\"items\"をすべて以下の名前に変える:".into()
+            )
+        );
+
+        // The swap-local-global addon supplies its own before/after headers.
+        let (edit_list, _) = variable_dialog_title("list", true, true, "items");
+        let (edit_var, _) = variable_dialog_title("", true, true, "score");
+        assert_eq!(edit_list, "リストを編集");
+        assert_eq!(edit_var, "変数を編集");
+    }
+
+    #[test]
+    fn new_procedure_default_name_follows_the_active_locale() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev_locale = rw_i18n::locale();
+        let _restore = {
+            struct Restore(rw_i18n::Locale);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    rw_i18n::set_locale(self.0);
+                }
+            }
+            Restore(prev_locale)
+        };
+        let first_label = |procedure: &Procedure| -> String {
+            match &procedure.parts[0] {
+                Part::Label(text) => text.clone(),
+                Part::Input { name, .. } => name.clone(),
+            }
+        };
+
+        // `Blockly.Msg.PROCEDURE_DEFAULT_NAME` (scratch-blocks core/procedures.js:411-419).
+        assert!(rw_i18n::set_locale_code("en"));
+        assert_eq!(first_label(&Procedure::default()), "block name");
+
+        // Opening the dialog after a live switch uses the new locale.
+        assert!(rw_i18n::set_locale_code("ja"));
+        assert_eq!(first_label(&Procedure::default()), "ブロック名");
+    }
 
     #[test]
     fn extension_chrome_paints_over_the_dividers_with_the_css_fade() {
