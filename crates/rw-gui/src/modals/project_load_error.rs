@@ -115,7 +115,13 @@ pub fn show(
             let label_sz = text::measure(ui.ctx(), &reload_label, btn_style);
             blocks.push(Block::ReloadButton {
                 label: reload_label,
-                size: vec2(label_sz.x + 64.0, label_sz.y + 16.0),
+                // `.button` is a content-box button (`project-load-error.css:49-59`): the 1px border
+                // and `.5rem` padding add to the label box, and `.body`'s `line-height: 1.5`
+                // (line 29) gives the 14px label a 21px line box, so the reference measures 39px
+                // tall. Width keeps the measured 112.69px: the local font stack's 14px label is 2px
+                // wider than the reference's, the same compensation the crash screen's identical
+                // button already makes (`crash_message.rs`).
+                size: vec2(label_sz.x + 64.0, label_sz.y + 16.0 + 2.0),
             });
         }
         ProjectLoadErrorKind::Legal => {
@@ -140,26 +146,32 @@ pub fn show(
         ProjectLoadErrorKind::Invalid => return,
     }
 
+    // `project-load-error.css:34` `.body p { margin: 0.75rem 0 }`: every paragraph carries 12px
+    // above and below. Adjacent margins collapse to one `gap`, but the first top margin and the last
+    // bottom margin stay inside `.body`'s 16px padding (they cannot collapse through it), and a
+    // `<button>` is inline-block, so its `margin-top: .5rem` adds to the preceding paragraph's
+    // bottom margin instead of collapsing with it.
+    let ends_with_button = matches!(blocks.last(), Some(Block::ReloadButton { .. }));
     let total_h: f32 = blocks
         .iter()
-        .enumerate()
-        .map(|(i, b)| {
+        .map(|b| {
             let h = match b {
                 Block::Text(l) | Block::Link { layout: l, .. } => l.size.y,
                 Block::ReloadButton { size, .. } => size.y + 8.0,
             };
-            h + if i > 0 { gap } else { 0.0 }
+            h + gap
         })
-        .sum();
+        .sum::<f32>()
+        + if ends_with_button { 0.0 } else { gap };
 
     let inner = rect.shrink(16.0);
     let mut y = inner.top() + ((inner.height() - total_h) * 0.5).max(0.0);
     let painter = ui.painter().with_clip_rect(rect);
 
     for (idx, block) in blocks.into_iter().enumerate() {
-        if idx > 0 {
-            y += gap;
-        }
+        // Every block starts a paragraph, so it is preceded by the collapsed/contained 12px margin
+        // computed into `total_h` above.
+        y += gap;
         match block {
             Block::Text(layout) => {
                 let sz = layout.size;
