@@ -106,12 +106,15 @@ fn stroke_coverage(distance: f32, width: f32, gradient: vec2<f32>) -> f32 {
     let samples = clamp(ceil(edges), vec2<f32>(0.0), vec2<f32>(4.0));
     let sampled = 0.25 * (samples.y - samples.x);
 
-    // Taper the discrete resolve where small shifts can flip a sample. The transition
-    // spans one legacy SwiftShader subpixel step (src/Vulkan/VkConfig.hpp:101) and uses
-    // the same weight for adjacent pixels because the sample grid repeats every pixel.
+    // Resolve a stroke contained in one pixel against the subpixel grid. Use the
+    // hairline ramp where the band crosses a pixel edge or small shifts can flip a
+    // sample. The weight repeats with the pixel grid, so it agrees on both sides.
+    // 1/16 px is the legacy raster precision (SwiftShader src/Vulkan/VkConfig.hpp:101).
+    let phase = abs(distance - round(distance));
+    let inside = smoothstep(0.0, 0.03125, 0.5 - half_width - phase);
     let clearance = abs(edges - round(edges));
     let stable = smoothstep(0.125, 0.25, min(clearance.x, clearance.y));
-    return mix(ramp, sampled, stable * min(1.0, 4.0 * (1.0 - width)));
+    return mix(ramp, sampled, inside * stable);
 }
 
 fn edge_coverage(aa: vec4<f32>) -> f32 {

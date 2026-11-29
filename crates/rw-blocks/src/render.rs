@@ -3146,7 +3146,9 @@ mod tests {
             let [a, b] = edges.map(|edge| (edge - edge.round()).abs());
             let t = ((a.min(b) - 0.125) / 0.125).clamp(0.0, 1.0);
             let stable = t * t * (3.0 - 2.0 * t);
-            let weight = stable * (4.0 * (1.0 - width)).clamp(0.0, 1.0);
+            let phase = (distance - distance.round()).abs();
+            let t = ((0.5 - half - phase) / 0.03125).clamp(0.0, 1.0);
+            let weight = stable * t * t * (3.0 - 2.0 * t);
             ramp + weight * ((hi - lo) * 0.25 - ramp)
         }
 
@@ -3155,12 +3157,14 @@ mod tests {
         assert_eq!(coverage(-0.125, 0.675), 0.75);
         assert_eq!(coverage(0.875, 0.675), 0.0);
 
-        // The stroke boundary passes near a sample in this phase. Both rows use the
-        // hairline ramp, whose coverage sums to the stroke's device-pixel width.
-        let a = coverage(-0.1875, 0.675);
-        let b = coverage(0.8125, 0.675);
-        assert!((a - 0.675 * 0.8125).abs() < 1e-6);
-        assert!((a + b - 0.675).abs() < 1e-6);
+        // When the stroke crosses a row boundary, both rows use the hairline ramp,
+        // even if the edge is stable against the sample grid.
+        for distance in [0.1875, 0.375] {
+            let a = coverage(-distance, 0.675);
+            let b = coverage(1.0 - distance, 0.675);
+            assert!((a - 0.675 * (1.0 - distance)).abs() < 1e-6);
+            assert!((a + b - 0.675).abs() < 1e-6);
+        }
 
         // A two-pixel stroke still has an opaque core and the original one-pixel ramp.
         assert_eq!(coverage(0.5, 2.0), 1.0);
