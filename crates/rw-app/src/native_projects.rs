@@ -19,7 +19,9 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use rw_core::ProjectLoadErrorKind;
+use rw_host_core::project_guard::guard_project_json;
 use rw_host_core::sb3::{Sb3Project, plan_initial_asset_priority};
+use rw_host_core::ProjectLimits;
 use serde_json::Value;
 
 const DEFAULT_PROJECT_HOST: &str = "https://projects.scratch.mit.edu";
@@ -463,16 +465,27 @@ fn metadata_from_json(id: &str, value: &Value) -> RemoteProjectMetadata {
 
 /// Accept either a zipped `.sb3` or a bare Scratch 3 `project.json`, packing the latter together
 /// with its downloaded assets into an in-memory `.sb3`.
+///
+/// Every byte the network hands over is bounded: the compressed body, the parsed `project.json`,
+/// and the total rebuilt archive all pass through `rw_host_core::ProjectLimits` before this
+/// returns, so the UI thread never receives an archive it must defend itself against.
 fn project_body_to_sb3(
     agent: &ureq::Agent,
     body: Vec<u8>,
     endpoints: &RemoteProjectEndpoints,
 ) -> Result<Vec<u8>, RemoteProjectError> {
+    let limits = ProjectLimits::default();
     let trimmed_start = body
         .iter()
         .position(|byte| !byte.is_ascii_whitespace())
         .unwrap_or(body.len());
     if body.len() >= 2 && &body[..2] == b"PK" {
+        if body.len() > limits.max_compressed_bytes {
+            return Err(RemoteProjectError::invalid(format!(
+                "Could not load project: the project archive is larger than the {} limit",
+                limits.max_compressed_bytes / (1024 * 1024)
+            )));
+        }
         return Ok(body);
     }
     if body.get(trimmed_start) != Some(&b'{') {
@@ -480,11 +493,24 @@ fn project_body_to_sb3(
             "Could not load project: unsupported project data",
         ));
     }
+    if body.len() > limits.max_project_json_bytes {
+        return Err(RemoteProjectError::invalid(format!(
+            "Could not load project: project.json is larger than the {} limit",
+            limits.max_project_json_bytes / (1024 * 1024)
+        )));
+    }
     let project_json: Value = serde_json::from_slice(&body).map_err(|err| {
         RemoteProjectError::invalid(format!("Could not load project: invalid project.json: {err}"))
     })?;
+    // Target, block, list and asset ceilings before downloading anything the project names.
+    if let Err(err) = guard_project_json(&project_json, limits, true) {
+        return Err(RemoteProjectError::invalid(format!(
+            "Could not load project: {err}"
+        )));
+    }
     let plan = plan_initial_asset_priority(&project_json);
     let mut assets: HashMap<String, Vec<u8>> = HashMap::new();
+    let mut total = 0usize;
     for md5ext in plan
         .priority_assets
         .iter()
@@ -504,11 +530,24 @@ fn project_body_to_sb3(
                 "Could not load project: HTTP {status} for asset {md5ext}"
             )));
         }
+        total = total.saturating_add(bytes.len());
+        if total > limits.max_uncompressed_total || bytes.len() > limits.max_entry_bytes {
+            return Err(RemoteProjectError::invalid(
+                "Could not load project: the project assets exceed the size limit",
+            ));
+        }
         assets.insert(md5ext.clone(), bytes);
     }
-    Sb3Project::new(project_json, assets)
+    let sb3 = Sb3Project::new(project_json, assets)
         .to_zip_bytes()
-        .map_err(|err| RemoteProjectError::invalid(format!("Could not load project: {err}")))
+        .map_err(|err| RemoteProjectError::invalid(format!("Could not load project: {err}")))?;
+    if sb3.len() > limits.max_compressed_bytes {
+        return Err(RemoteProjectError::invalid(format!(
+            "Could not load project: the project archive is larger than the {} limit",
+            limits.max_compressed_bytes / (1024 * 1024)
+        )));
+    }
+    Ok(sb3)
 }
 
 fn http_get(agent: &ureq::Agent, url: &str) -> Result<(u16, Vec<u8>), String> {

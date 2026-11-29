@@ -441,7 +441,13 @@
       "none"
     ]
   ],
-  "masks": [],
+  "masks": [
+    {
+      "selector": "[class*=\"studioview_studioview-list_\"]",
+      "reason": "The featured-project feed is fetched live from Scratch and differs between two captures of the same pinned TurboWarp build (its project titles and thumbnails depend on the studio contents and the CDN at capture time). RustWarp draws no live feed in the player capture (docs/pixel-parity.md), so this band is not a RustWarp difference.",
+      "rect": [399, 592, 482, 310]
+    }
+  ],
   "state": "stage-player",
   "profile": "canonical",
   "viewport": {

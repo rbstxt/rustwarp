@@ -63,6 +63,9 @@ source location written next to the assertion.
   `tabs_bar`/`sprite_info`/`sprite_list` region diffs vs Reference TurboWarp ≤4%/5%/5%.
 - **`vreg_8_locale_live_switch`** — Settings → Language → 日本語 updates blocks (`歩動かす`), menu
   (`ファイル`) and tabs (`コード`) without a reload, and persists `tw:language=ja`.
+- **`vreg_9_selected_shape_screenshot`** — reproduces the b4 check-3a stall (Costumes tab, selected
+  shape, select all): the rAF loop must stay ≥5fps with max gap ≤1s, and a clipped 540×540 capture
+  must complete in 8s. Full-surface timing and frame/canvas diagnostics are reported in `details`.
 - **`vreg_10_block_count_label`** — enables the `block-count` addon and asserts the label three ways
   per (locale, theme), for en/ja × light/dark:
   1. **Text** — Reference TurboWarp's span is `order: 1`, 8px after the feedback link, `12px/700`,
@@ -164,6 +167,34 @@ so the per-job conclusions above — not the run status, and not `gh pr checks` 
 `b10-b12` spinner check drives a loading spinner in the Sound Library and depends on catching it
 mid-rotation; it is unrelated to the menu bar and fails the same way on integration.
 
+### Live locale switch (fixed)
+
+**`vreg_8_locale_live_switch`** used to be kept as a failing check: after Settings → Language →
+日本語 the menu bar (`ファイル`, `編集`), tabs (`コード`, `コスチューム`, `音`) and sprite info
+switched, and `vm.getLocale()` was `ja`, but the injected `move 10 steps` block still read
+`move 10 steps`, the category rail and flyout stayed English, and no `歩動かす` text was ever
+rasterized (block-region diff exactly 0 px).
+
+`0ab5776` and `e42b994` fixed it the way TurboWarp does
+(`reference/scratch-gui/src/containers/blocks.jsx:273-280,304-318`: on a locale change
+`ScratchMsgs.setLocale` → re-render → `updateToolbox` → refresh the placed blocks):
+
+- `rw-i18n` exposes a monotonic `revision()` that is bumped by `init_locale`, `set_locale` and
+  `install_locale_pack`, so a lazily fetched wasm pack also invalidates caches when the locale
+  code did not change;
+- the `rw-blocks` palette signature `(mode, accent, dark, high_contrast, locale, revision)`
+  drives `layout_dirty` / `flyout_dirty`, so block text, category names, flyout labels, cached
+  dropdown options and the LRU target cache are rebuilt in the new locale.
+
+All the localized block-editor strings are now resolved at draw time. That includes the variable
+/ list / message prompt title and name label (`Blockly.Msg.VARIABLE_MODAL_TITLE` and friends, with
+scratch-blocks' `Rename all "%1" ...` text for renames), and a new custom block's default name
+(`Blockly.Msg.PROCEDURE_DEFAULT_NAME`), which used to be hardcoded English.
+
+Measured on `f0bfc41` (integration push run `46231262783`, job `Verify Extras (vreg)`): the block
+region changes 1237 px (bbox 344,119 109×34) and `歩動かす` / `ファイル` / `コード` are all
+painted without a reload.
+
 ### `vreg_10` — why it failed on `integration` (check bug, not a product bug)
 
 `vreg_10_block_count_label` failed on every integration push run before this change
@@ -229,6 +260,38 @@ node tools/verify/extras/verify_user_regressions.mjs \
 
 In CI: workflow `Verify`, job `Verify Extras (vreg)` (`.github/workflows/verify.yml`).
 
+## hide-flyout animation parity (`hf`)
+
+`tools/verify/extras/verify_hide_flyout.mjs` (workflow job `Verify Extras (hf)`) enables the
+addon in both Reference TurboWarp and RustWarp under the canonical environment
+(1280×720 CSS px, DPR 1, light theme, red accent, en), hovers the category rail, leaves to the
+workspace, and samples `.blocklyFlyout`'s live x offset every animation frame for the whole
+transition. It compares the normalised progress curve (`0` = the closed
+`margin-left: calc(0px - var(--sa-flyout-width) - 10px)` at hide-flyout/style.css:38-41, `1` = the
+open margin) against the reference with linear interpolation at shared times
+(`CURVE_VALUE_TOLERANCE = 0.09`, `END_STATE_TOLERANCE_PX = 2`) and asserts the end states match.
+
+| Check | What it asserts |
+| --- | --- |
+| `hf_speed_none` | Instant (`0s`, userscript.js:19): first frame already at the open/closed margin |
+| `hf_speed_short` | 0.2s `margin` transition, CSS `ease` curve (userscript.js:20, style.css:33-36) |
+| `hf_speed_default` | 0.3s curve (userscript.js:23 — the addon default) |
+| `hf_speed_long` | 0.5s curve (userscript.js:22) |
+| `hf_modes` | "Palette area hover": same curve and the 32×32 lock (style.css:63-68) is present |
+| `hf_lock_load` | "Open by default": both editors start locked and ignore `mouseleave` (userscript.js:49-61, 83) |
+
+RustWarp paints the palette into its own canvas, so `rw-blocks` mirrors the live `.blocklyFlyout`
+rect onto `window.__rwBlocksDebug` when the page defines it
+(`crates/rw-blocks/src/addon_hooks.rs::publish_debug_flyout`). The reference side reads the real
+`.blocklyFlyout` element.
+
+```sh
+node tools/verify/extras/verify_hide_flyout.mjs \
+  --build=web/dist \
+  --ref-build=tools/pixeldiff/out/scratch-gui/build \
+  --out=tools/verify/out/extras/hf.json [--check=hf_speed_default]
+```
+
 ## Past fixes and where they are checked
 
 | Fix commit | Bug | Check |
@@ -242,7 +305,8 @@ In CI: workflow `Verify`, job `Verify Extras (vreg)` (`.github/workflows/verify.
 | `1f72bf2` | Selector item delete/card layout, pixel-snapped block text | `vreg_4_cards_reference_colors` + `verify_zoom_pixeldiff` |
 | `d193b2e` | Sprite-info buffered input blur/Escape, dynamic columns | `b10_buffered_input_and_small_stage_info` |
 | `2af2379` | Grapheme-cluster cursor / IME cancel | `b12_extra_4_textinput_grapheme_cursor_and_ime_escape` |
-| `0ab5776` | Live locale refresh of procedure blocks / toolbox | `vreg_8_locale_live_switch` |
+| `0ab5776` / `e42b994` | Live locale refresh of the block workspace, toolbox and dropdowns | `vreg_8_locale_live_switch` |
+| (this branch) | Variable/list/message prompt and new-block default name follow the live locale | `crates/rw-blocks/src/widgets.rs` unit tests + `vreg_8_locale_live_switch` |
 | `698151b` / `4d72184` | Find-bar UI and Escape routing | `b3_find_bar` (two-step Escape) |
 | `5a3c833` | Find-bar dynamic sizing / empty collapse | `b11x_find_bar_scroll_height` |
 | `eaaa557` | Find-bar fixtures match indexed items | `b11x_find_bar_scroll_height` |
