@@ -23,24 +23,19 @@
     </script>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="google" value="notranslate">
-    <meta name="description" content="RustWarp is a fast, TurboWarp-compatible Scratch editor reimplemented in Rust and WebAssembly.">
-    <meta property="og:title" content="RustWarp">
-    <meta property="og:description" content="A fast, TurboWarp-compatible Scratch editor reimplemented in Rust and WebAssembly.">
-    <meta property="og:type" content="website">
-    <meta property="og:url" content="https://rustwarp.1zworks.com/">
-    <meta property="og:site_name" content="RustWarp">
-    <meta property="og:image" content="https://rustwarp.1zworks.com/og-card.png">
-    <meta property="og:image:width" content="1200">
-    <meta property="og:image:height" content="630">
-    <meta name="twitter:card" content="summary_large_image">
-    <meta name="twitter:title" content="RustWarp">
-    <meta name="twitter:description" content="A fast, TurboWarp-compatible Scratch editor reimplemented in Rust and WebAssembly.">
-    <meta name="twitter:image" content="https://rustwarp.1zworks.com/og-card.png">
+    <!-- scratch-gui src/playground/index.ejs:7 (`htmlWebpackPlugin.options.APP_NAME` is "TurboWarp"). -->
+    <meta name="description" content="RustWarp is a Scratch mod with a compiler to run projects faster, dark mode for your eyes, a bunch of addons to improve the editor, and more.">
+    <!-- scratch-gui src/playground/index.ejs:8; turbowarp.org serves
+         "TurboWarp - Run Scratch projects faster" here (webpack.config.cjs PAGE_TITLES). -->
+    <title><%= title %></title>
+    <!-- scratch-gui src/playground/index.ejs:9-12, origin-rooted because scratch-gui copies
+         `static/` verbatim into the site root. A relative href would resolve against the
+         document directory and 404 on `/10128407/editor`. -->
+    <link rel="apple-touch-icon" href="/images/apple-touch-icon.png">
+    <link rel="manifest" href="/manifest.webmanifest">
     <link rel="preconnect" href="https://projects.scratch.mit.edu" crossorigin>
     <link rel="preconnect" href="https://assets.scratch.mit.edu" crossorigin>
     <link rel="preconnect" href="https://trampoline.turbowarp.org" crossorigin>
-    <!-- Origin-rooted, like turbowarp.org (scratch-gui copies static/ verbatim). A relative
-         `favicon.ico` resolves against the document directory and 404s on `/10128407/editor`. -->
     <link rel="icon" href="/favicon.ico">
     <style>
         html[data-theme="dark"], html[data-theme="dark"] body { background: #111111; }
@@ -126,7 +121,6 @@
             }
         }catch(e){}})();
     </script>
-    <title><%= title %></title>
 </head>
 <body>
     <div class="splash-screen" id="rustwarp-splash">
