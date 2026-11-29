@@ -1074,7 +1074,14 @@ fn submenu_index(entries: &[Entry], sub: Option<SubMenuId>) -> Option<usize> {
 
 /// 言語一覧を開いたときに選択中の言語が中央に来るスクロール位置（JS の
 /// `scrollSelectedIntoView()` と同じ計算）。
-fn language_scroll(entries: &[Entry], visible_height: f32) -> f32 {
+///
+/// `components/menu-bar/language-menu.jsx:54-58` は `scrollContainer.offsetHeight`、
+/// つまり `ul` のボーダー込みの高さで割る。`max_height` は `.language-submenu > ul` の
+/// `max-height`（menu.css:60-63）＝ content-box の高さなので、1px ボーダー 2 本を足す。
+/// 1px 足りないと選択行以降が 1px 上にずれる（`tools/pixeldiff/reference/
+/// menu-settings-language/layout.json` の English は y=353）。
+fn language_scroll(entries: &[Entry], max_content_height: f32) -> f32 {
+    let visible_height = max_content_height + dropdown::BORDER * 2.0;
     let selected = entries.iter().position(|entry| entry.checked).unwrap_or(0);
     let item_height = 34.0;
     let content = entries.len() as f32 * item_height;
@@ -1084,7 +1091,14 @@ fn language_scroll(entries: &[Entry], visible_height: f32) -> f32 {
 }
 
 fn settings_entries(menu: &MenuBarState) -> Vec<Entry> {
+    #[allow(unused_mut)]
     let mut entries = settings::entries(menu);
+    // `components/menu-bar/settings-menu.jsx:70` の `TWDesktopSettings` はホストが
+    // `onClickDesktopSettings` を渡したときだけ出る（デスクトップアプリ専用）。Web ビルドの
+    // リファレンスでは Settings メニューは 4 行だけ（`tools/pixeldiff/reference/
+    // menu-settings/layout.json`: ul `[0,48,188,138]`、行は 49/83/117/151）。ここに About を
+    // 足すとメニューが 42px 伸びて 5 行目の About が丸ごと差分になるので、ネイティブだけで出す。
+    #[cfg(not(target_arch = "wasm32"))]
     entries.push(
         Entry::action(rw_i18n::t("gui.menuBar.about", "About"), Action::OpenAbout).section(),
     );
@@ -1211,16 +1225,24 @@ fn edit_entries(state: &AppState, menu: &MenuBarState, player: bool) -> Vec<Entr
     ));
     // Use the capability checked by scratch-gui components/menu-bar/menu-bar.jsx:803-808.
     // The tw-disable-cloud-variables addon clears this flag in RustWarp.
-    if state.can_use_cloud_variables {
-        entries.push(Entry::action(
+    // 能力が無いときもリファレンスは行を残して無効表示にする
+    // （menu-bar.jsx:814-841 の `styles.disabled` と "Cloud Variables are not Available"）。
+    entries.push(if state.can_use_cloud_variables {
+        Entry::action(
             if state.cloud_variables_enabled {
                 rw_i18n::t("tw.menuBar.cloudOff", "Disable Cloud Variables")
             } else {
                 rw_i18n::t("tw.menuBar.cloudOn", "Enable Cloud Variables")
             },
             Action::ToggleCloudVariables,
-        ));
-    }
+        )
+    } else {
+        Entry::item(rw_i18n::t(
+            "tw.menuBar.cloudUnavailable",
+            "Cloud Variables are not Available",
+        ))
+        .disabled()
+    });
     entries.push(
         Entry::action(
             rw_i18n::t("tw.menuBar.moreSettings", "Advanced Settings"),
@@ -2853,7 +2875,7 @@ mod tests {
     }
 
     #[test]
-    fn edit_menu_hides_cloud_variables_when_unavailable_or_disabled() {
+    fn edit_menu_shows_disabled_cloud_variables_when_unavailable() {
         let _locale = crate::target_pane::locale_test_guard();
         let menu_state = MenuBarState::default();
 
@@ -2862,13 +2884,14 @@ mod tests {
             cloud_variables_enabled: false,
             ..Default::default()
         };
-        let entries_hidden = edit_entries(&unavailable_state, &menu_state, false);
+        let entries_unavailable = edit_entries(&unavailable_state, &menu_state, false);
         assert!(
-            !entries_hidden
-                .iter()
-                .any(|e| e.label.to_ascii_lowercase().contains("cloud variables")),
-            "Edit menu must omit Cloud Variables item when !state.can_use_cloud_variables, got {:?}",
-            entries_hidden.iter().map(|e| &e.label).collect::<Vec<_>>()
+            entries_unavailable.iter().any(|e| e.label == "Cloud Variables are not Available"
+                && e.disabled
+                && e.action.is_none()),
+            "Edit menu must keep a disabled Cloud Variables row when the project cannot use \
+             cloud variables (scratch-gui components/menu-bar/menu-bar.jsx:814-841), got {:?}",
+            entries_unavailable.iter().map(|e| &e.label).collect::<Vec<_>>()
         );
 
         unavailable_state.can_use_cloud_variables = true;
@@ -2880,6 +2903,12 @@ mod tests {
                 .any(|e| e.label == "Disable Cloud Variables"
                     && e.action == Some(Action::ToggleCloudVariables)),
             "Edit menu should show Disable Cloud Variables when available and enabled"
+        );
+        assert!(
+            !entries_disable
+                .iter()
+                .any(|e| e.label == "Cloud Variables are not Available"),
+            "Available cloud variables must not show the unavailable placeholder"
         );
 
         unavailable_state.cloud_variables_enabled = false;

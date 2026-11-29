@@ -6,7 +6,9 @@
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
 use super::assets::{self, Icon};
+use super::label_text;
 use super::{Action, SubMenuId};
+use crate::target_pane::widgets::erf;
 use rw_theme::{
     Theme,
     text::{self, TextStyle},
@@ -23,10 +25,14 @@ const ITEM_HEIGHT: f32 = 34.0;
 const ITEM_PAD_X: f32 = 10.0;
 /// `.menu { border: 1px solid $ui-black-transparent }`.
 // scratch-gui components/menu/menu.css:5,45
-const BORDER: f32 = 1.0;
+pub(crate) const BORDER: f32 = 1.0;
 /// `.menu { border-radius: 0 0 8px 8px }`, `.submenu > .menu { border-radius: 8px }`.
 // scratch-gui components/menu/menu.css:6,55,71
 const RADIUS: u8 = 8;
+/// `.menu { box-shadow: 0 8px 8px 0 $shadow }`.
+// scratch-gui components/menu/menu.css:12
+const SHADOW_OFFSET: Vec2 = Vec2::new(0.0, 8.0);
+const SHADOW_BLUR: f32 = 8.0;
 /// `.menu-item { font-size: .75rem; font-weight: bold }`.
 // scratch-gui components/menu/menu.css:28,30
 const MENU_FONT_SIZE: f32 = 0.75 * rw_theme::REM;
@@ -232,7 +238,67 @@ pub(crate) struct MenuInteraction {
     pub clicked_sub: Option<usize>,
 }
 
+/// Paint `box-shadow: 0 8px 8px 0 $shadow` (menu.css:12) the way Chromium composites it.
+///
+/// The element's own opaque `$menu-bar-background` (menu.css:8) covers the blur, so only the part
+/// outside the border box is visible. CSS Gaussian blurring uses a standard deviation of half the
+/// blur radius (CSS Backgrounds 3 §7.1: the radius is "twice the standard deviation"), so a pixel
+/// at signed distance `t` from the shadow's own rect (the border box shifted by the offset,
+/// inflated by the spread, which is 0 here) has composite alpha `A * Phi(-t / sigma)`.
+///
+/// Same model as `target_pane::widgets::paint_box_shadow_outside`, extended to an offset: rings are
+/// drawn both outside the shadow rect (`t = +(k - 0.5)`, the visible feather) and inside it
+/// (`t = -(k - 0.5)`, visible only in the 8px band the offset leaves below the menu, where the
+/// reference paints 218 over white = `0.15 * Phi(7.5 / 4)`). Rings go outermost first so nearer
+/// rings composite over the farther ones' feathering.
+fn paint_shadow(painter: &egui::Painter, border_box: Rect, corner: CornerRadius, color: Color32) {
+    let shape = border_box.translate(SHADOW_OFFSET);
+    let sigma = SHADOW_BLUR / 2.0;
+    let alpha = f32::from(color.a()) / 255.0;
+    let [r, g, b, _] = color.to_srgba_unmultiplied();
+    // Three sigma is where the falloff rounds to zero; the offset only moves the shape.
+    let bands = (SHADOW_BLUR * 1.5).ceil() as usize + 1;
+    let radius = |delta: f32| {
+        let scaled = |value: u8| (f32::from(value) + delta).round().clamp(0.0, 255.0) as u8;
+        CornerRadius {
+            nw: scaled(corner.nw),
+            ne: scaled(corner.ne),
+            sw: scaled(corner.sw),
+            se: scaled(corner.se),
+        }
+    };
+    let alpha_at = |distance: f32| {
+        (alpha * 0.5 * (1.0 - erf(distance / (sigma * std::f32::consts::SQRT_2))) * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8
+    };
+    for k in (1..=bands).rev() {
+        let centre = k as f32 - 0.5;
+        // Outside the shadow rect: `Phi(-t / sigma)` with `t = centre`.
+        let out = alpha_at(centre);
+        if out > 0 {
+            painter.rect_stroke(
+                shape.expand(k as f32),
+                radius(k as f32),
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(r, g, b, out)),
+                StrokeKind::Inside,
+            );
+        }
+        // Inside the shadow rect: the same curve mirrored around the edge.
+        let inside = alpha_at(-centre);
+        if inside > 0 && shape.width() > 2.0 * k as f32 && shape.height() > 2.0 * k as f32 {
+            painter.rect_stroke(
+                shape.shrink(k as f32),
+                radius(-(k as f32)),
+                Stroke::new(1.0, Color32::from_rgba_unmultiplied(r, g, b, inside)),
+                StrokeKind::Inside,
+            );
+        }
+    }
+}
+
 /// メニューを描画して入力を返す。`scroll` はスクロール可能なメニューの現在位置。
+/// `submenu` は `.submenu > .menu`（角丸 8px 四方、`overflow: hidden` で影が切られる）。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn show(
     ctx: &egui::Context,
@@ -243,7 +309,7 @@ pub(crate) fn show(
     theme: &Theme,
     scroll: &mut f32,
     expanded: Option<usize>,
-    top_rounded: bool,
+    submenu: bool,
 ) -> MenuInteraction {
     let bg = theme.menu_bar_background;
     let fg = theme.menu_bar_foreground;
@@ -258,7 +324,7 @@ pub(crate) fn show(
         .show(ctx, |ui| {
             let (rect, response) = ui.allocate_exact_size(layout.rect.size(), Sense::click());
             let painter = ui.painter();
-            let corner = if top_rounded {
+            let corner = if submenu {
                 CornerRadius::same(RADIUS)
             } else {
                 CornerRadius {
@@ -270,7 +336,12 @@ pub(crate) fn show(
             };
 
             // scratch-gui components/menu/menu.css:12 (box-shadow: 0 8px 8px 0 $shadow)
-            painter.add(rw_theme::shadows::DROPDOWN.egui(theme.shadow).as_shape(rect, corner));
+            // `.submenu { overflow: hidden }` (menu.css:64-66) clips the shadow of the menu it
+            // wraps, so a submenu casts none (`tools/pixeldiff/reference/menu-settings-language/`
+            // paints the workspace untouched 1px right of the ul's border).
+            if !submenu {
+                paint_shadow(painter, rect, corner, theme.shadow);
+            }
             painter.rect_filled(rect, corner, bg);
             painter.rect_stroke(
                 rect,
@@ -355,7 +426,16 @@ pub(crate) fn show(
                     .disabled
                     .then(|| Color32::from_white_alpha(DISABLED_ALPHA));
                 let center_y = item.center().y;
-                paint_entry(ui, &painter, item, entry, style, color, tint, center_y);
+                // 行の不透明な下地。ホバー中は `.menu-item:hover { background-color:
+                // $ui-black-transparent }`（menu.css:37-40）がメニュー色の上に重なる。
+                let row_bg = if hovered || expanded == Some(index) {
+                    label_text::over(bg, hover_bg)
+                } else {
+                    bg
+                };
+                let surface = (style == MenuStyle::Language)
+                    .then(|| label_text::Surface::new(color, row_bg, inner));
+                paint_entry(ui, &painter, item, entry, style, color, tint, center_y, surface);
             }
 
             let mut scrollbar_interacted = false;
@@ -417,6 +497,32 @@ pub(crate) fn show(
         .inner
 }
 
+/// メニュー項目のラベル。`surface` があれば不透明タイルに描いてブラウザの LCD
+/// ラスタライザを使う（`rw_theme::text` は透明タイルなのでグレースケールになる）。
+///
+/// 言語一覧だけがリファレンスで LCD 被覆になる（`tools/pixeldiff/reference/
+/// menu-settings-language/reference.png` の文字は |G-B| が最大 56、File/Edit/Settings と
+/// スクロールしないテーマ一覧は |G-B| = 0）。言語の `ul` だけが実際にスクロールする
+/// （`.submenu > .menu { overflow-y: auto }` menu.css:71 と
+/// `components/menu-bar/language-menu.jsx:60-63` の max-height）ため、Chromium は不透明な
+/// スクロールレイヤに描く。
+fn paint_label(
+    painter: &egui::Painter,
+    pos: Pos2,
+    align: Align2,
+    label: &str,
+    color: Color32,
+    surface: Option<label_text::Surface>,
+) {
+    if let Some(surface) = surface
+        && label_text::paint_opaque_aligned(painter, pos, align, label, menu_font(), surface)
+            .is_some()
+    {
+        return;
+    }
+    text::paint_aligned(painter, pos, align, label, menu_font(), color);
+}
+
 /// 1 行を描画する。
 #[allow(clippy::too_many_arguments)]
 fn paint_entry(
@@ -428,6 +534,7 @@ fn paint_entry(
     color: Color32,
     tint: Option<Color32>,
     center_y: f32,
+    surface: Option<label_text::Surface>,
 ) {
     let icon_size = |icon: Icon| -> Vec2 {
         match icon {
@@ -447,7 +554,7 @@ fn paint_entry(
             } else {
                 (Pos2::new(item.left() + 10.0, center_y), Align2::LEFT_CENTER)
             };
-            text::paint_aligned(painter, pos, align, &entry.label, menu_font(), color);
+            paint_label(painter, pos, align, &entry.label, color, surface);
         }
         MenuStyle::Settings => {
             let size = icon_size(entry.icon);
@@ -456,13 +563,13 @@ fn paint_entry(
                     Rect::from_center_size(Pos2::new(item.right() - 10.0 - 12.0, center_y), size);
                 entry.icon.paint(ui, icon_rect, tint);
                 let label_x = item.right() - 10.0 - 24.0 - 8.0;
-                text::paint_aligned(
+                paint_label(
                     painter,
                     Pos2::new(label_x, center_y),
                     Align2::RIGHT_CENTER,
                     &entry.label,
-                    menu_font(),
                     color,
+                    surface,
                 );
                 if entry.submenu.is_some() {
                     assets::paint_submenu_caret(
@@ -477,13 +584,13 @@ fn paint_entry(
                     Rect::from_center_size(Pos2::new(item.left() + 10.0 + 12.0, center_y), size);
                 entry.icon.paint(ui, icon_rect, tint);
                 let label_x = item.left() + 10.0 + 24.0 + 8.0;
-                text::paint_aligned(
+                paint_label(
                     painter,
                     Pos2::new(label_x, center_y),
                     Align2::LEFT_CENTER,
                     &entry.label,
-                    menu_font(),
                     color,
+                    surface,
                 );
                 if entry.submenu.is_some() {
                     assets::paint_submenu_caret(
@@ -505,13 +612,13 @@ fn paint_entry(
                     Icon::Check.paint(ui, check_rect, tint);
                 }
                 let label_x = item.right() - 10.0 - 15.0 - 4.0;
-                text::paint_aligned(
+                paint_label(
                     painter,
                     Pos2::new(label_x, center_y),
                     Align2::RIGHT_CENTER,
                     &entry.label,
-                    menu_font(),
                     color,
+                    surface,
                 );
             } else {
                 let check_rect = Rect::from_min_size(
@@ -522,13 +629,13 @@ fn paint_entry(
                     Icon::Check.paint(ui, check_rect, tint);
                 }
                 let label_x = item.left() + 10.0 + 15.0 + 4.0;
-                text::paint_aligned(
+                paint_label(
                     painter,
                     Pos2::new(label_x, center_y),
                     Align2::LEFT_CENTER,
                     &entry.label,
-                    menu_font(),
                     color,
+                    surface,
                 );
             }
         }
@@ -549,13 +656,13 @@ fn paint_entry(
                 );
                 entry.icon.paint(ui, icon_rect, tint);
                 let label_x = icon_right - 24.0 - 8.0;
-                text::paint_aligned(
+                paint_label(
                     painter,
                     Pos2::new(label_x, center_y),
                     Align2::RIGHT_CENTER,
                     &entry.label,
-                    menu_font(),
                     color,
+                    surface,
                 );
                 if entry.open_link {
                     let open_rect = Rect::from_center_size(
@@ -577,13 +684,13 @@ fn paint_entry(
                     Rect::from_min_size(Pos2::new(icon_left, center_y - size.y / 2.0), size);
                 entry.icon.paint(ui, icon_rect, tint);
                 let label_x = icon_left + 24.0 + 8.0;
-                text::paint_aligned(
+                paint_label(
                     painter,
                     Pos2::new(label_x, center_y),
                     Align2::LEFT_CENTER,
                     &entry.label,
-                    menu_font(),
                     color,
+                    surface,
                 );
                 if entry.open_link {
                     let open_rect = Rect::from_center_size(
