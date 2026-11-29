@@ -336,7 +336,15 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
         return;
     }
     let name = request.name.as_str();
-    let needs_costume = app.state.tab == EditorTab::Costumes;
+    // The library modal is drawn over the editor, so the costume-editor surface underneath is not
+    // in the screenshot and its state must not gate the capture. `library-costume` is the case that
+    // matters: it selects the Costumes tab only to reach the tab's add button, but that used to set
+    // `needs_costume`, which demanded a thumbnail for *every* costume of the editing target
+    // (`thumbnails_ready(.., true)`) while `asset_list` only requests the rows it can see
+    // (`asset_list.rs:334-336`). With more costumes than fit on screen the gate can never clear and
+    // the capture dies on the 9 s deadline in `goto`.
+    let library_open = matches!(app.state.modals.top(), Some(ModalKind::Library(_)));
+    let needs_costume = app.state.tab == EditorTab::Costumes && !library_open;
     let needs_thumbnails = !matches!(
         name,
         "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project"
