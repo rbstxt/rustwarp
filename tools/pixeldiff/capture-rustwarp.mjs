@@ -66,11 +66,14 @@ async function capture(address) {
                         }
                         const resolved = await page.evaluate(async ({name, options}) => {
                             let timer;
+                            // The homepage waits for the six featured-project images, which are
+                            // network textures; everything else settles within the default budget.
+                            const budget = name.startsWith('homepage') ? 20000 : 10000;
                             try {
                                 return await Promise.race([
                                     window.rustwarpTest.goto(name, options),
                                     new Promise((_, reject) => {
-                                        timer = setTimeout(() => reject(new Error('goto timed out')), 10000);
+                                        timer = setTimeout(() => reject(new Error('goto timed out')), budget);
                                     })
                                 ]);
                             } finally {

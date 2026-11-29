@@ -86,6 +86,7 @@ impl Driver {
                             "Invalid capture profile or browser viewport",
                         ));
                     };
+                    let is_homepage = name.starts_with("homepage");
                     let generation = {
                         let mut queue = queue.borrow_mut();
                         queue.submitted += 1;
@@ -101,7 +102,15 @@ impl Driver {
                     let queue = Rc::clone(&queue);
                     let ctx = ctx.clone();
                     future_to_promise(async move {
-                        let deadline = js_sys::Date::now() + 9_000.0;
+                        // ホームページは featured のネットワーク画像 6 枚を待つので、
+                        // ほかのシナリオより長めに取る（`capture-rustwarp.mjs` も
+                        // ホームページだけ `goto` を 20 秒で待つ）。
+                        let budget = if is_homepage {
+                            18_000.0
+                        } else {
+                            9_000.0
+                        };
+                        let deadline = js_sys::Date::now() + budget;
                         loop {
                             {
                                 let queue = queue.borrow();
