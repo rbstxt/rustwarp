@@ -106,7 +106,11 @@ async function launchBrowser() {
 }
 
 /**
- * The `tw:addons` / `tw:theme` / `tw:language` init script both editors are booted with.
+ * The `tw:addons` / `tw:theme` / `tw:language` init script both editors are booted with. It must
+ * take its data as the `addInitScript(fn, arg)` argument: Playwright serializes `fn` with
+ * `toString()`, so closed-over variables are gone in the page (and a destructured parameter that
+ * is never supplied throws `Cannot destructure property 'addons' of 'undefined'`), which leaves
+ * both editors on their defaults — addons off, light theme, browser locale.
  *
  * `tw:addons` is the settings map (`addons/settings-store.js:21,131`: `{addonId: {enabled…}}`),
  * `tw:theme` must be TurboWarp's object form — `{gui, accent, blocks}` — because
@@ -114,26 +118,17 @@ async function launchBrowser() {
  * otherwise hands `parsed.accent`/`parsed.gui` to `Theme` (a JSON-quoted `"dark"` parses to a
  * string, so `parsed.gui` is undefined and the theme silently stays at the system default), and
  * `tw:language` is the plain locale string (`lib/detect-locale.js:9`).
- *
- * It closes over the config: `addInitScript(fn)` is called without an argument, so a destructured
- * *parameter* here would throw `Cannot destructure property 'addons' of 'undefined'` on every page
- * and leave both editors on defaults (addons off, light theme, browser locale).
  */
-function contextScript({ addons, theme, locale }) {
-    return () => {
-        try {
-            if (typeof localStorage === 'undefined') return;
-            localStorage.setItem('tw:addons', JSON.stringify(addons));
-            localStorage.setItem(
-                'tw:theme',
-                JSON.stringify({ gui: theme, accent: 'red', blocks: 'three' })
-            );
-            localStorage.setItem('tw:language', locale);
-        } catch {
-            // ignore storage errors
-        }
-    };
-}
+const INIT_SCRIPT = ({ addons, theme, locale }) => {
+    try {
+        if (typeof localStorage === 'undefined') return;
+        localStorage.setItem('tw:addons', JSON.stringify(addons));
+        localStorage.setItem('tw:theme', JSON.stringify({ gui: theme, accent: 'red', blocks: 'three' }));
+        localStorage.setItem('tw:language', locale);
+    } catch {
+        // ignore storage errors
+    }
+};
 
 const center = rect => ({ x: rect.x + rect.w / 2, y: rect.y + rect.h / 2 });
 
@@ -162,9 +157,19 @@ const ADDON_GROUP_W = 65.375;
 const ADDON_GROUP_H = 33.1875;
 const ADDON_BUTTON_FIRST = 33.1875;
 const ADDON_GROUP_ORIGIN = {
-    'sa-paint-snap': { x: 475.5, y: 636.5 },
-    'sa-onion': { x: 548.875, y: 636.5 },
+    'sa-paint-snap': { x: 549, y: 636.5 },
+    'sa-onion': { x: 622.25, y: 636.5 },
 };
+
+/**
+ * Click point for a group's settings half: a few px inside its *left* edge rather than the centre.
+ * The row packs the groups against the zoom `InputGroup` and the settings halves of `onion-skinning`
+ * (`sa-onion-group` 622.25..687.6) end up underneath the zoom-out button (663.4..696.6), which both
+ * editors render on top in the same place — a centre click lands on the zoom button instead.
+ */
+function settingsClickPoint(origin) {
+    return { x: origin.x + ADDON_BUTTON_FIRST + 4, y: origin.y + ADDON_GROUP_H / 2 };
+}
 
 /** The settings half of an addon group (`ui.js:74-78` appends it after the toggle). */
 function addonSettingsButton(origin) {
@@ -303,7 +308,7 @@ async function checkRowParity(baseUrl, refUrl, browser, { theme, locale }) {
         locale: locale === 'ja' ? 'ja-JP' : 'en-US',
     });
     try {
-        await context.addInitScript(contextScript({ addons: BOTH_ADDONS, theme, locale }));
+        await context.addInitScript(INIT_SCRIPT, { addons: BOTH_ADDONS, theme, locale });
         const page = await context.newPage();
         // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
         // every check here drives the RustWarp editor document.
@@ -321,7 +326,7 @@ async function checkRowParity(baseUrl, refUrl, browser, { theme, locale }) {
                 deviceScaleFactor: 1,
                 locale: locale === 'ja' ? 'ja-JP' : 'en-US',
             });
-            await refContext.addInitScript(contextScript({ addons: BOTH_ADDONS, theme, locale }));
+            await refContext.addInitScript(INIT_SCRIPT, { addons: BOTH_ADDONS, theme, locale });
             refPage = await refContext.newPage();
             // The pinned TurboWarp build's root is the project page; the editor (and therefore
             // the menu bar, sprite pane and costume editor) is `editor.html`, same entry
@@ -437,7 +442,7 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
         locale: locale === 'ja' ? 'ja-JP' : 'en-US',
     });
     try {
-        await context.addInitScript(contextScript({ addons: BOTH_ADDONS, theme, locale }));
+        await context.addInitScript(INIT_SCRIPT, { addons: BOTH_ADDONS, theme, locale });
         const page = await context.newPage();
         // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
         // every check here drives the RustWarp editor document.
@@ -456,7 +461,7 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
                 deviceScaleFactor: 1,
                 locale: locale === 'ja' ? 'ja-JP' : 'en-US',
             });
-            await refContext.addInitScript(contextScript({ addons: BOTH_ADDONS, theme, locale }));
+            await refContext.addInitScript(INIT_SCRIPT, { addons: BOTH_ADDONS, theme, locale });
             refPage = await refContext.newPage();
             refPage.on('pageerror', err => {
                 if (refConsole.length < 10) refConsole.push(`pageerror: ${String(err)}`);
@@ -486,7 +491,9 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
         const rwSettings = (chrome?.addonGroups?.[addon] ?? [])[1];
         await clickRustWarp(
             page,
-            rwSettings ? center(rwSettings) : addonSettingsButton(ADDON_GROUP_ORIGIN[addonId])
+            rwSettings
+                ? { x: rwSettings.x + 4, y: center(rwSettings).y }
+                : settingsClickPoint(ADDON_GROUP_ORIGIN[addonId])
         );
         await waitForFrames(page, 10);
         await page.waitForTimeout(600);
@@ -505,6 +512,7 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
             refAddon: chrome
                 ? {
                     missing: chrome.missing,
+                    buttons: chrome.addonGroups?.[addon] ?? [],
                     groups: chrome.addonDiag?.[addon] ?? [],
                     wrapper: chrome.wrapper,
                     zoom: chrome.zoomPresent,
@@ -580,7 +588,7 @@ async function checkPopoverOpensFromSettingsButton(baseUrl, browser) {
     if (!wanted(id)) return null;
     const context = await browser.newContext({ viewport: VIEWPORT, deviceScaleFactor: 1, locale: 'en-US' });
     try {
-        await context.addInitScript(contextScript({ addons: BOTH_ADDONS, theme: 'light', locale: 'en' }));
+        await context.addInitScript(INIT_SCRIPT, { addons: BOTH_ADDONS, theme: 'light', locale: 'en' });
         const page = await context.newPage();
         // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
         // every check here drives the RustWarp editor document.
@@ -595,7 +603,7 @@ async function checkPopoverOpensFromSettingsButton(baseUrl, browser) {
         const clip = { x: ROW_RECT.x, y: 200, w: 470, h: 420 };
         const results = {};
         for (const name of ['sa-paint-snap', 'sa-onion']) {
-            const at = addonSettingsButton(ADDON_GROUP_ORIGIN[name]);
+            const at = settingsClickPoint(ADDON_GROUP_ORIGIN[name]);
             const closed = await capturePngSafe(page, { clip });
             await page.mouse.click(at.x, at.y);
             await waitForFrames(page, 8);
