@@ -988,6 +988,19 @@ impl eframe::App for RustWarpApp {
             self.addons
                 .show_settings(ui, &theme, rw_i18n::locale_code());
             state.stage_rect = None;
+        } else if let Some(message) = rw_core::crash_message() {
+            // `containers/error-boundary.jsx:78-84` returns `<CrashMessage>` instead of
+            // `this.props.children`, so `containers/gui.jsx:79-91` never runs: there is no menu bar,
+            // no stage, no panels and no modal behind the screen, only `.crash-wrapper`.
+            rw_gui::drop_zones::DropZones::clear(&ctx);
+            self.paint.hide(rt);
+            self.sound.hide();
+            self.backpack.layout(&ctx, Rect::NOTHING, self.addons.active(), false);
+            state.stage_rect = None;
+            // Editor and fullscreen: `.crash-wrapper` is the whole document.
+            rw_gui::modals::crash_message::show(
+                ui, viewport, &message, None, true, rt, &theme,
+            );
         } else if state.embedded {
             self.backpack.layout(&ctx, Rect::NOTHING, self.addons.active(), false);
             show_embed(ui, state, rt, &theme, viewport, &mut self.addons);
@@ -1700,6 +1713,14 @@ fn show_embed(
         vec2(frame_w, stage_height + STAGE_BORDER * 2.0),
     );
 
+    if let Some(message) = rw_core::crash_message() {
+        // Embed: `.crash-wrapper`'s parent height is auto, so the wrapper is content-sized
+        // (measured `0,0 1280x321`, body at the top) and the stage header/frame disappear with it.
+        state.stage_rect = None;
+        rw_gui::modals::crash_message::show(ui, viewport, &message, None, false, rt, theme);
+        return;
+    }
+
     if state.fullscreen {
         let bg = effective_fullscreen_background(state, theme);
         ui.painter().rect_filled(header_rect, 0.0, bg);
@@ -1901,6 +1922,16 @@ fn show_fullscreen(
     );
     // ステージの矩形は透明のまま残す（下の canvas を見せる）。
     let stage_radius = addons.active().stage_radius(STAGE_RADIUS as f32);
+    if let Some(message) = rw_core::crash_message() {
+        // Fullscreen keeps `height: 100%`, so `.crash-wrapper` is the whole viewport and the
+        // toolbar and stage disappear with the editor (`containers/error-boundary.jsx:78-84`).
+        state.stage_rect = None;
+        rw_gui::modals::crash_message::show(ui, viewport, &message, None, true, rt, theme);
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.fullscreen = false;
+        }
+        return;
+    }
     let bg = effective_fullscreen_background(state, theme);
     paint_stage_surround(ui, wrapper, frame, bg, stage_radius);
 
@@ -2523,6 +2554,36 @@ fn install_project_page_probe() {
     read.forget();
 }
 
+/// Expose `window.rustwarpCaptureCrash(message, strings)` for the JS host.
+///
+/// `web/main.js` forwards uncaught errors here (`containers/error-boundary.jsx:78-84` catches
+/// everything inside the React tree). Returns `true` when the screen was raised, `false` when an
+/// error was already showing, so the caller keeps the first one like the boundary does. `strings`
+/// is the JSON the DOM copy uses when a panic traps the instance before the next frame.
+#[cfg(target_arch = "wasm32")]
+fn install_crash_capture() {
+    use wasm_bindgen::{JsCast as _, JsValue, closure::Closure};
+    let Some(window) = web_sys::window() else {
+        return;
+    };
+    let capture: Closure<dyn Fn(JsValue, JsValue) -> bool> =
+        Closure::new(|message: JsValue, _strings: JsValue| {
+            let message = message.as_string().unwrap_or_else(|| {
+                js_sys::JSON::stringify(&message)
+                    .ok()
+                    .and_then(|s| s.as_string())
+                    .unwrap_or_else(|| "Unknown error".to_owned())
+            });
+            rw_core::capture_crash(message)
+        });
+    let _ = js_sys::Reflect::set(
+        window.as_ref(),
+        &JsValue::from_str("rustwarpCaptureCrash"),
+        capture.as_ref(),
+    );
+    capture.forget();
+}
+
 #[cfg(target_arch = "wasm32")]
 fn startup_mark(name: &str) -> bool {
     use wasm_bindgen::{JsCast, JsValue};
@@ -2557,6 +2618,7 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
     });
     register_pagehide_destroy(runner.clone());
     install_project_page_probe();
+    install_crash_capture();
     let profile_startup = startup_mark("wgpu-start");
     runner
         .start(

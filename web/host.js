@@ -761,7 +761,19 @@ export function createHost(editorCanvas) {
                 projectChanged = false;
                 emitProjectMetadata(true);
             }
-            emit('projectLoadError', {message: String(error?.message || error)});
+            // `containers/gui.jsx:79-91` only renders the friendly page for the two known load
+            // errors and rethrows everything else into `containers/error-boundary.jsx`, which shows
+            // the crash screen. A rejected *file upload* has its own dialog instead
+            // (`lib/sb-file-uploader-hoc.jsx:335-344` → `tw-invalid-project-modal`), so the two
+            // paths must not merge; callers that load a document pass `origin: 'document'`.
+            if (opts.origin === 'document') {
+                emit('error', {
+                    message: String(error?.message || error),
+                    operation: 'Load project document',
+                });
+            } else {
+                emit('projectLoadError', {message: String(error?.message || error)});
+            }
         } finally {
             if (emittedLoadStart) {
                 projectLoading = false;
@@ -1287,7 +1299,7 @@ export function createHost(editorCanvas) {
         loadProjectUrl: async ({url}) => {
             clearFileHandle();
             try {
-                return await loadProject(await loadProjectUrl(url));
+                return await loadProject(await loadProjectUrl(url), 'Project', null, {origin: 'document'});
             } catch (error) {
                 if (handleStructuredProjectError(error)) return;
                 throw error;
@@ -1311,7 +1323,7 @@ export function createHost(editorCanvas) {
             };
             try {
                 const data = await loadProjectId(id, onMeta);
-                await loadProject(data, 'Project', normalizedId, {meta: fetchedMeta});
+                await loadProject(data, 'Project', normalizedId, {meta: fetchedMeta, origin: 'document'});
                 loadFinished = true;
                 syncHistoryUrl();
             } catch (error) {
@@ -1555,7 +1567,7 @@ export function createHost(editorCanvas) {
                     }
                 };
                 const data = await loadProjectId(rawInput, onMeta);
-                await loadProject(data, 'Project', nextId, {meta: fetchedMeta});
+                await loadProject(data, 'Project', nextId, {meta: fetchedMeta, origin: 'document'});
                 loadFinished = true;
                 if (updateHistory) syncHistoryUrl();
             };
@@ -1577,7 +1589,7 @@ export function createHost(editorCanvas) {
                 };
                 try {
                     const data = await initialProject(onMeta);
-                    await loadProject(data, 'Project', initialId, {meta: fetchedMeta});
+                    await loadProject(data, 'Project', initialId, {meta: fetchedMeta, origin: 'document'});
                     loadFinished = true;
                     if (isEmbedded && truthyParam('autoplay')) {
                         vm.greenFlag();

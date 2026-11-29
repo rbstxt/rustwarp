@@ -505,11 +505,37 @@ async function main() {
 
     window.rustwarpShowCrash = showCrashMessage;
     window.rustwarpShowWebGlModal = showWebGlModal;
+    // `containers/error-boundary.jsx:78-84` catches anything thrown inside the app tree. The Rust
+    // side cannot see JS exceptions, so forward them: `rustwarpCaptureCrash` stores the first error
+    // and repaints the Rust crash screen. Falls back to this DOM copy when the page is still
+    // starting (the wasm module has no hook yet) or when the capture traps.
+    const captureCrash = (message, strings) => {
+        const rustwarpCapture = window.rustwarpCaptureCrash;
+        if (typeof rustwarpCapture === 'function') {
+            try {
+                if (rustwarpCapture(message, strings)) return true;
+            } catch {
+                // Fall through to the DOM copy.
+            }
+        }
+        showCrashMessage(message, strings);
+        return false;
+    };
+    window.rustwarpCaptureCrash = captureCrash;
     const handleRuntimeCrash = (err, fallbackMessage = '') => {
         const msg = String(err?.message || fallbackMessage || err || '');
-        if (err instanceof WebAssembly.RuntimeError || /\bpanicked at\b|\bunreachable\b/i.test(msg)) {
+        // A wasm trap aborts the instance, so no later frame can paint the Rust screen; the DOM
+        // copy is the only one that can appear, and the panic hook has already mounted it.
+        if (
+            err instanceof WebAssembly.RuntimeError
+            || /\bpanicked at\b|\bunreachable\b/i.test(msg)
+        ) {
             showCrashMessage(err?.stack || msg);
+            return;
         }
+        // Any other uncaught script error is what makes TurboWarp's boundary render the crash
+        // screen; it must not leave a half-dead editor running behind a console message.
+        if (err || fallbackMessage) captureCrash(err?.stack || msg);
     };
     window.addEventListener('error', event => {
         handleRuntimeCrash(event.error, event.message);
@@ -702,5 +728,7 @@ async function main() {
 main().catch(error => {
     console.error('[RustWarp] Startup failed', error);
     hideSplash();
+    // Before `start()` resolved there is no Rust screen to raise, so this goes straight to the DOM
+    // copy (`window.rustwarpCaptureCrash` would reject for the same reason).
     showCrashMessage(error?.stack || error?.message || String(error));
 });
