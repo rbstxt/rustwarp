@@ -491,8 +491,15 @@ pub(crate) fn draw(
     // atlas packing, and detect overlapping visible scripts for exact back-to-front Z-order.
     let mut visible_ranges: Vec<Range<u32>> = Vec::new();
     let mut visible_scripts: Vec<(usize, Rect)> = Vec::new();
+    let mut pack_script_ids: Vec<usize> = Vec::new();
     for (idx, script) in layout.scripts.iter().enumerate() {
-        if skip_script == Some(idx) || !script.bounds.intersects(world) {
+        if skip_script == Some(idx) {
+            continue;
+        }
+        if script.bounds.intersects(pack_world) {
+            pack_script_ids.push(idx);
+        }
+        if !script.bounds.intersects(world) {
             continue;
         }
         // Only the chunks that intersect the viewport are submitted, so a tall stack that is half
@@ -575,11 +582,7 @@ pub(crate) fn draw(
                     glow_solid,
                     visible_ranges,
                     visible_script_ids,
-                    pack_run_ranges: layout
-                        .visible_run_ranges(pack_world)
-                        .into_iter()
-                        .map(|(_, range)| range)
-                        .collect(),
+                    pack_script_ids,
                     world,
                     pack_world,
                     overlap_layers,
@@ -783,48 +786,38 @@ fn draw_text_fallback(
         return;
     }
     let text_scene = &layout.text;
-    // Only chunks inside the viewport contribute runs, so this never measures or paints a label
-    // belonging to a block the user cannot see (a 1,500-block stack costs O(visible)).
-    let query = world.expand(200.0);
     for (idx, script) in layout.scripts.iter().enumerate() {
-        if skip_script == Some(idx) || !script.bounds.intersects(query) {
+        if skip_script == Some(idx) || !script.bounds.intersects(world) {
             continue;
         }
-        for chunk in &script.chunks {
-            if !chunk.ink.intersects(query) {
+        let range = text_scene.script_run_ranges[idx].clone();
+        for run in &text_scene.runs[range] {
+            if !world.expand(200.0).contains(run.world_pos) {
                 continue;
             }
-            let Some(runs) = text_scene.runs.get(chunk.runs.clone()) else {
-                continue;
-            };
-            for run in runs {
-                if !query.contains(run.world_pos) {
-                    continue;
-                }
-                let text = &text_scene.unique_strings[run.string_id as usize];
-                let style = TextStyle::new(Font::Blocks, run.world_size * view.zoom)
-                    .weight(text_scene.weight);
-                // Match SVG `dominant-baseline: middle` (`field.js:252`, `field_label.js:92`):
-                // alphabetic baseline sits at `y + x_height / 2` (~0.26 * font_size for sans-serif).
-                let anchor = view.point(run.world_pos);
-                let baseline_pos = pos2(
-                    anchor.x + centered_text_offset(
-                        run.world_advance * view.zoom,
-                        text::measure_width(painter.ctx(), text, style),
-                    ),
-                    anchor.y + style.size * 0.26,
+            let text = &text_scene.unique_strings[run.string_id as usize];
+            let style = TextStyle::new(Font::Blocks, run.world_size * view.zoom)
+                .weight(text_scene.weight);
+            // Match SVG `dominant-baseline: middle` (`field.js:252`, `field_label.js:92`):
+            // alphabetic baseline sits at `y + x_height / 2` (~0.26 * font_size for sans-serif).
+            let anchor = view.point(run.world_pos);
+            let baseline_pos = pos2(
+                anchor.x + centered_text_offset(
+                    run.world_advance * view.zoom,
+                    text::measure_width(painter.ctx(), text, style),
+                ),
+                anchor.y + style.size * 0.26,
+            );
+            if text_scene.shadow {
+                text::paint_baseline(
+                    painter,
+                    baseline_pos + egui::Vec2::splat(TEXT_SHADOW_OFFSET_WU * view.zoom),
+                    text,
+                    style,
+                    Color32::from_black_alpha(TEXT_SHADOW_ALPHA),
                 );
-                if text_scene.shadow {
-                    text::paint_baseline(
-                        painter,
-                        baseline_pos + egui::Vec2::splat(TEXT_SHADOW_OFFSET_WU * view.zoom),
-                        text,
-                        style,
-                        Color32::from_black_alpha(TEXT_SHADOW_ALPHA),
-                    );
-                }
-                text::paint_baseline(painter, baseline_pos, text, style, run.color);
             }
+            text::paint_baseline(painter, baseline_pos, text, style, run.color);
         }
     }
 }
@@ -1157,10 +1150,9 @@ struct PaintWorkspace {
     visible_ranges: Vec<Range<u32>>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     visible_script_ids: Vec<usize>,
-    /// Text-run ranges of the chunks inside `pack_world`, so atlas packing never touches a run
-    /// belonging to an off-screen block.
+    /// Scripts inside the widened packing margin, used for text-atlas packing.
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pack_run_ranges: Vec<Range<usize>>,
+    pack_script_ids: Vec<usize>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     world: Rect,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -1430,7 +1422,7 @@ impl CallbackTrait for PaintWorkspace {
                     &self.text,
                     self.world,
                     self.pack_world,
-                    &self.pack_run_ranges,
+                    &self.pack_script_ids,
                     build_scale,
                     raster_origin_x,
                     self.now,
@@ -1865,7 +1857,7 @@ fn build_text_batch(
     scene: &Arc<TextScene>,
     world: Rect,
     pack_world: Rect,
-    pack_run_ranges: &[Range<usize>],
+    pack_script_ids: &[usize],
     build_scale: f32,
     raster_origin_x: f32,
     now: f64,
@@ -2101,15 +2093,27 @@ fn build_text_batch(
         // Pack on-screen runs first so visible labels are always prioritized over off-screen margin.
         // Only chunks inside the margin contribute runs, so an off-screen block (even one in the
         // middle of a 2,000-block stack) never reaches `measure_ink` / Canvas2D rasterization.
-        for range in pack_run_ranges {
-            for run in &scene.runs[range.clone()] {
+        for &script_idx in pack_script_ids {
+            let Some(run_range) = scene.script_run_ranges.get(script_idx) else {
+                continue;
+            };
+            let Some(runs_slice) = scene.runs.get(run_range.clone()) else {
+                continue;
+            };
+            for run in runs_slice {
                 if visible_query.contains(run.world_pos) {
                     collect_run(run);
                 }
             }
         }
-        for range in pack_run_ranges {
-            for run in &scene.runs[range.clone()] {
+        for &script_idx in pack_script_ids {
+            let Some(run_range) = scene.script_run_ranges.get(script_idx) else {
+                continue;
+            };
+            let Some(runs_slice) = scene.runs.get(run_range.clone()) else {
+                continue;
+            };
+            for run in runs_slice {
                 if margin_query.contains(run.world_pos) && !visible_query.contains(run.world_pos) {
                     collect_run(run);
                 }
@@ -2444,37 +2448,26 @@ fn build_text_batch(
     let shadow_col = Color32::from_black_alpha(TEXT_SHADOW_ALPHA).to_array();
     let mut script_vertex_ranges = Vec::with_capacity(scene.script_run_ranges.len());
     let mut script_index_ranges = Vec::with_capacity(scene.script_run_ranges.len());
-    // `pack_run_ranges` holds the runs of every chunk inside the packing margin in ascending,
-    // disjoint order. Testing each run against it means quad emission never touches a run belonging
-    // to an off-screen block, even in the middle of a 2,000-block stack.
-    let packed_run = |index: usize| {
-        full_scene
-            || pack_run_ranges
-                .binary_search_by(|range| {
-                    if range.end <= index {
-                        std::cmp::Ordering::Less
-                    } else if range.start > index {
-                        std::cmp::Ordering::Greater
-                    } else {
-                        std::cmp::Ordering::Equal
-                    }
-                })
-                .is_ok()
-    };
-    for run_range in &scene.script_run_ranges {
+    let mut pack_cursor = 0usize;
+    for (script_idx, run_range) in scene.script_run_ranges.iter().enumerate() {
         let v_start = verts.len();
         let i_start = idxs.len() as u32;
+        if !full_scene {
+            while pack_cursor < pack_script_ids.len() && pack_script_ids[pack_cursor] < script_idx {
+                pack_cursor += 1;
+            }
+            if pack_script_ids.get(pack_cursor) != Some(&script_idx) {
+                script_vertex_ranges.push(v_start..v_start);
+                script_index_ranges.push(i_start..i_start);
+                continue;
+            }
+        }
         let Some(runs_slice) = scene.runs.get(run_range.clone()) else {
             script_vertex_ranges.push(v_start..v_start);
             script_index_ranges.push(i_start..i_start);
             continue;
         };
-        for (offset, run) in runs_slice.iter().enumerate() {
-            // Chunk culling already bounds `margin_query` for label anchors (an anchor sits inside
-            // its own block, hence inside its chunk ink); combining the two changes no visible run.
-            if !packed_run(run_range.start + offset) {
-                continue;
-            }
+        for run in runs_slice {
             if !full_scene && !margin_query.contains(run.world_pos) {
                 continue;
             }

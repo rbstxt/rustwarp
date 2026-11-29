@@ -862,25 +862,6 @@ impl Layout {
         out
     }
 
-    /// `(script index, text run range)` for every chunk whose ink intersects `viewport`.
-    ///
-    /// This is how painting and text-atlas packing stay O(visible): an off-screen block never gets a
-    /// Canvas2D glyph rasterized for it.
-    pub fn visible_run_ranges(&self, viewport: Rect) -> Vec<(usize, Range<usize>)> {
-        let mut out = Vec::new();
-        for (index, script) in self.scripts.iter().enumerate() {
-            if !script.bounds.intersects(viewport) {
-                continue;
-            }
-            for chunk in &script.chunks {
-                if chunk.ink.intersects(viewport) && !chunk.runs.is_empty() {
-                    out.push((index, chunk.runs.clone()));
-                }
-            }
-        }
-        out
-    }
-
     /// Image index ranges for the chunks whose ink intersects `viewport`.
     pub fn visible_image_ranges(&self, viewport: Rect) -> Vec<Range<usize>> {
         let mut out = Vec::new();
