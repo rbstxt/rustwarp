@@ -37,10 +37,9 @@ struct VertexOutput {
     @location(0) color: vec4<f32>,
     // Block-body edge coverage terms:
     //   x: signed perpendicular distance from the block path in device pixels (positive outwards)
-    //   y: unused (0)
+    //   y: stroke width in device pixels
     //   z: unused (0)
-    //   w: 0 = plain solid (includes the stroke ring, whose sub-pixel width rides in `color.a`),
-    //      2 = filled edge
+    //   w: 0 = plain solid, 1 = stroke, 2 = filled edge
     @location(1) aa: vec4<f32>,
 }
 
@@ -58,35 +57,22 @@ struct VertexOutput {
     // Skia rasterizes the filled block path with analytic area coverage: a device pixel centre
     // `d` px from the path is covered by `clamp(0.5 - d / L, 0, 1)` of its area, where `L` is the
     // pixel's extent along the edge normal (1 for an axis-aligned edge, sqrt(2) at 45 degrees).
-    // fs_main evaluates exactly that for fills, so their geometry only has to carry `d`. Outlines
-    // are stroked separately with a vertex-alpha band (see the stroke branch below).
+    // fs_main evaluates that for fills and filters the outline separately.
     let px_per_wu = max(view.zoom * view.ppp, 0.001);
     var world_pos = position;
-    var out_color = color;
     var aa = vec4<f32>(0.0, 0.0, 0.0, 0.0);
     let n_len = length(normal);
     if n_len > 0.0001 {
         if extrude.x > -50.0 {
             // Stroke ring (geometry.rs `triangulate_stroke_ring`): `extrude.x` is the stroke width
-            // with its sign selecting the ring side, `extrude.y` is 0 on the ring's core and ±1 on
-            // the one-device-pixel vertex-alpha ramp just outside it.
-            //
-            // The band is drawn as a hard quad that carries its sub-pixel width in the *alpha*
-            // (`clamp(stroke_px, 0, 1)`) with its core pulled in by 0.5 device px, so the alpha
-            // ramp lands on the true band edge and the stroke integrates to exactly `stroke_px`
-            // at every zoom (render.rs `stroke_params`). Chromium draws an outline thinner than
-            // one device pixel as that triangle - peak `2h` on the path, zero one pixel out -
-            // rather than as the wider box-filter trapezoid with a `0.5 - h` plateau, so an
-            // analytic band clamp in the fragment measured worse for sub-pixel outlines
-            // (dark theme at zoom 0.3 and 0.675) while being identical to this for `2h >= 1`.
+            // with its sign selecting the ring side. The miter affects vertex position only.
+            // Its projection onto either adjoining edge normal is one, so the offset itself
+            // is the edge distance in pixels, including at a 90-degree join.
             let stroke_px = abs(extrude.x) * px_per_wu;
-            // Half-width of the fully opaque core in world units: the band minus the 0.5 device px
-            // that each alpha ramp takes, i.e. `h - 0.5 px`. It only becomes positive from one
-            // device pixel of outline up; below that the whole band is the two ramps.
-            let world_half = max(0.0, 0.5 - 0.5 / max(stroke_px, 0.0001));
-            let core_px = extrude.x * world_half * px_per_wu;
-            world_pos = position + normal * ((core_px + extrude.y) / px_per_wu);
-            out_color = color * clamp(stroke_px, 0.0, 1.0);
+            let core = max(0.0, 0.5 * stroke_px - 0.5);
+            let offset_px = sign(extrude.x) * core + extrude.y;
+            world_pos = position + normal * (offset_px / px_per_wu);
+            aa = vec4<f32>(offset_px, stroke_px, 0.0, 1.0);
         } else if extrude.x < -150.0 {
             // Fill fringe vertex (geometry.rs `AA_FILL_FRINGE`) `extrude.y` device pixels from the
             // block path.
@@ -100,7 +86,32 @@ struct VertexOutput {
         }
     }
     let xy = (world_pos * view.zoom + view.pan) / view.size;
-    return VertexOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), out_color, aa);
+    return VertexOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), color, aa);
+}
+
+fn stroke_coverage(distance: f32, width: f32, gradient: vec2<f32>) -> f32 {
+    let half_width = 0.5 * width;
+    // Skia AAHairLinePathRenderer.cpp:135-145 and :830-834. The one-pixel ramp
+    // carries the paint alpha for a hairline, and borders a solid core for wider strokes.
+    let core = max(half_width - 0.5, 0.0);
+    let ramp = min(width, 1.0) * clamp(1.0 + core - abs(distance), 0.0, 1.0);
+    if width >= 1.0 || min(abs(gradient.x), abs(gradient.y)) > 0.001 {
+        return ramp;
+    }
+
+    // Chromium also uses Skia's multisampled path tessellator. For axis-aligned edges,
+    // the four Vulkan samples project to a regular quarter-pixel grid with the first
+    // sample 1/8 px from the pixel edge (SwiftShader src/Pipeline/Constants.hpp:26-31).
+    let edges = (vec2<f32>(-half_width, half_width) - distance + 0.375) * 4.0;
+    let samples = clamp(ceil(edges), vec2<f32>(0.0), vec2<f32>(4.0));
+    let sampled = 0.25 * (samples.y - samples.x);
+
+    // Taper the discrete resolve where small shifts can flip a sample. The transition
+    // spans one legacy SwiftShader subpixel step (src/Vulkan/VkConfig.hpp:101) and uses
+    // the same weight for adjacent pixels because the sample grid repeats every pixel.
+    let clearance = abs(edges - round(edges));
+    let stable = smoothstep(0.125, 0.25, min(clearance.x, clearance.y));
+    return mix(ramp, sampled, stable * min(1.0, 4.0 * (1.0 - width)));
 }
 
 fn edge_coverage(aa: vec4<f32>) -> f32 {
@@ -110,10 +121,14 @@ fn edge_coverage(aa: vec4<f32>) -> f32 {
     // edge, sqrt(2) at 45 degrees. `fwidth` keeps it correct whatever the miter length at the
     // edge's endpoints; taking it from the vertex normal made the ramp sqrt(2) px wide on the
     // 90-degree corners that bound every straight block edge.
-    let extent = max(fwidth(aa.x), 0.001);
+    let gradient = vec2<f32>(dpdx(aa.x), dpdy(aa.x));
+    let extent = max(abs(gradient.x) + abs(gradient.y), 0.001);
     if aa.w > 1.5 {
         // Filled half-plane, `aa.x` px from the pixel centre (Skia's non-hairline area coverage).
         return clamp(0.5 - aa.x / extent, 0.0, 1.0);
+    }
+    if aa.w > 0.5 {
+        return stroke_coverage(aa.x, aa.y, gradient);
     }
     return 1.0;
 }

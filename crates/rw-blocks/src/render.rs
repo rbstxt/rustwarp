@@ -3108,8 +3108,7 @@ mod tests {
         // Mirror of `edge_coverage` in blocks.wgsl: (distance px, unused, extent px, mode).
         // `extent` is `fwidth(aa.x)`, i.e. how many device pixels the pixel footprint spans along
         // the edge normal; it is 1 for an axis-aligned edge in both the x and y direction.
-        // Outlines are not evaluated here: they are stroked with the vertex-alpha band pinned by
-        // `sub_pixel_outlines_keep_chromiums_triangle_profile`.
+        // The stroke filter has its own test below.
         fn coverage([d, _half, extent, mode]: [f32; 4]) -> f32 {
             let extent = extent.max(0.001);
             if mode > 1.5 {
@@ -3136,69 +3135,37 @@ mod tests {
     }
 
     #[test]
-    fn sub_pixel_outlines_keep_chromiums_triangle_profile() {
-        use super::stroke_params;
-
-        // `blocks.wgsl` strokes an outline as a hard band that carries its sub-pixel width in the
-        // vertex alpha (`clamp(stroke_px, 0, 1)`, geometry.rs `triangulate_stroke_ring`) with a
-        // one-device-pixel alpha ramp on each side, so the rendered profile is
-        //   alpha = clamp(stroke_px, 0, 1)   for |d| <= h - 0.5 px   (`h = stroke_px / 2`)
-        //           ... linear to 0           one device pixel later
-        // For `stroke_px >= 1` that ends at `h + 0.5 px`; for `stroke_px < 1` the core collapses
-        // onto the path, so the profile is a triangle peaking on the path and reaching zero a full
-        // pixel out. Chromium paints a sub-pixel outline as that triangle (measured `0.13`/`0.53`
-        // on the two rows of a block's top outline at zoom 0.675), not as the exact box-filter
-        // trapezoid `clamp(h + 0.5 - |d|, 0, 2h)`, which holds its peak for `0.5 - h` more and
-        // only reaches zero at `h + 0.5`; the analytic clamp measured worse in the dark theme at
-        // zoom 0.3/0.675 (`dark_en_zdefault` flyout 2.45% -> 3.13%), so this test pins the band.
-        for &px_per_wu in &[0.3_f32, 0.675, 1.0, 2.0, 3.0] {
-            let (world_half, world_aa, coverage) = stroke_params(1.0, px_per_wu);
-            let half = 0.5 * px_per_wu;
-            let core_half_px = world_half * px_per_wu;
-            let ramp_px = world_aa * px_per_wu;
-            assert!((ramp_px - 1.0).abs() < 1e-5, "zoom={px_per_wu}: ramp {ramp_px} px");
-
-            // Where the ink ends: one ramp past the core. From one device pixel of outline up the
-            // ramp starts at `h - 0.5` and stops at the band edge plus half a pixel; below that
-            // the core collapses onto the path and the whole band is the ramp, so the ink reaches
-            // a full pixel out and the profile is the triangle Chromium paints.
-            let zero_at = core_half_px + ramp_px;
-            if half < 0.5 {
-                assert_eq!(core_half_px, 0.0, "zoom={px_per_wu}: sub-pixel core must not inflate");
-                assert!((coverage - 2.0 * half).abs() < 1e-5);
-                assert!((zero_at - 1.0).abs() < 1e-5, "zoom={px_per_wu}: ink ends at {zero_at}");
-            } else {
-                assert!((coverage - 1.0).abs() < 1e-5, "zoom={px_per_wu}: coverage {coverage}");
-                assert!(
-                    (core_half_px - (half - 0.5)).abs() < 1e-5,
-                    "zoom={px_per_wu}: core half {core_half_px}"
-                );
-                assert!(
-                    (zero_at - (half + 0.5)).abs() < 1e-5,
-                    "zoom={px_per_wu}: ink ends at {zero_at}"
-                );
-            }
-
-            // Triangle vs trapezoid: at the box filter's plateau edge the triangle has already
-            // tapered, which is exactly the ink the dark-theme captures reject.
-            let d = if half < 0.5 { 0.5 - half } else { 0.5_f32.min(half) };
-            let triangle = if d <= core_half_px {
-                coverage
-            } else if d < core_half_px + ramp_px {
-                coverage * (1.0 - (d - core_half_px) / ramp_px)
-            } else {
-                0.0
-            };
-            let box_filter = (half + 0.5 - d).clamp(0.0, (2.0 * half).min(1.0));
-            if half < 0.5 {
-                assert!(
-                    box_filter > triangle + 0.05,
-                    "zoom={px_per_wu}: box filter {box_filter} should over-reach the triangle {triangle}"
-                );
-            } else {
-                assert!((box_filter - triangle).abs() < 1e-5, "zoom={px_per_wu}");
-            }
+    fn thin_axis_aligned_outline_resolves_stable_sample_hits() {
+        // Mirror blocks.wgsl's projection of the four Vulkan samples onto an axis.
+        fn coverage(distance: f32, width: f32) -> f32 {
+            let half = width * 0.5;
+            let core = (half - 0.5).max(0.0);
+            let ramp = width.min(1.0) * (1.0 + core - distance.abs()).clamp(0.0, 1.0);
+            let edges = [(-half - distance + 0.375) * 4.0, (half - distance + 0.375) * 4.0];
+            let [lo, hi] = edges.map(|edge| edge.ceil().clamp(0.0, 4.0));
+            let [a, b] = edges.map(|edge| (edge - edge.round()).abs());
+            let t = ((a.min(b) - 0.125) / 0.125).clamp(0.0, 1.0);
+            let stable = t * t * (3.0 - 2.0 * t);
+            let weight = stable * (4.0 * (1.0 - width)).clamp(0.0, 1.0);
+            ramp + weight * ((hi - lo) * 0.25 - ramp)
         }
+
+        // At default zoom (scratch-gui src/lib/layout-constants.js:39), the path passes
+        // three samples in one row and none in the next, as in dark-colour-fields.
+        assert_eq!(coverage(-0.125, 0.675), 0.75);
+        assert_eq!(coverage(0.875, 0.675), 0.0);
+
+        // The stroke boundary passes near a sample in this phase. Both rows use the
+        // hairline ramp, whose coverage sums to the stroke's device-pixel width.
+        let a = coverage(-0.1875, 0.675);
+        let b = coverage(0.8125, 0.675);
+        assert!((a - 0.675 * 0.8125).abs() < 1e-6);
+        assert!((a + b - 0.675).abs() < 1e-6);
+
+        // A two-pixel stroke still has an opaque core and the original one-pixel ramp.
+        assert_eq!(coverage(0.5, 2.0), 1.0);
+        assert_eq!(coverage(1.0, 2.0), 0.5);
+        assert_eq!(coverage(1.5, 2.0), 0.0);
     }
 
     #[test]

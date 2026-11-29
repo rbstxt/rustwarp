@@ -1286,16 +1286,13 @@ fn triangulate_stroke_ring(
         let p = curr + offset;
         let nvec = [dir.x, dir.y];
         let w = width.max(0.0);
-        // 4 vertices per ring point: outer alpha ramp, outer core, inner core, inner alpha ramp.
-        // `vs_main` (blocks.wgsl) keeps the core's sub-pixel width in the alpha
-        // (`clamp(stroke_px, 0, 1)`) and pulls it in by 0.5 device px, so the ramp vertices must be
-        // transparent: they interpolate that alpha to zero exactly one device pixel outside the
-        // band edge, which is how Chromium renders an outline thinner than one device pixel.
+        // Four vertices per point bound the two ramps and the core. Keep the stroke color at
+        // each vertex so the fragment shader can resolve coverage from the edge distance.
         vertices.push(SolidVertex {
             pos: [p.x, p.y],
             normal: nvec,
             extrude: [w, 1.0],
-            color: [0u8; 4],
+            color: c,
         });
         vertices.push(SolidVertex {
             pos: [p.x, p.y],
@@ -1313,7 +1310,7 @@ fn triangulate_stroke_ring(
             pos: [p.x, p.y],
             normal: nvec,
             extrude: [-w, -1.0],
-            color: [0u8; 4],
+            color: c,
         });
     }
 
@@ -1628,7 +1625,7 @@ mod tests {
     }
 
     #[test]
-    fn stroke_ring_keeps_its_sub_pixel_width_in_the_vertex_alpha() {
+    fn stroke_ring_carries_color_through_both_ramps() {
         let outline = Outline {
             size: vec2(160.0, 104.0),
             shape: Shape::Round,
@@ -1664,13 +1661,7 @@ mod tests {
             assert_eq!(quad[1].extrude, [1.0, 0.0]);
             assert_eq!(quad[2].extrude, [-1.0, 0.0]);
             assert_eq!(quad[3].extrude, [-1.0, -1.0]);
-            // `vs_main` multiplies the core by `clamp(stroke_px, 0, 1)`, so the rasterized band
-            // edge sits on the true outline and the ramps fade one device pixel outside it.
-            // Both ramps must stay transparent or the outline would smear over two pixels.
-            assert_eq!(quad[0].color, [0u8; 4], "outer ramp must be transparent");
-            assert_eq!(quad[3].color, [0u8; 4], "inner ramp must be transparent");
-            assert_eq!(quad[1].color, stroke_rgba);
-            assert_eq!(quad[2].color, stroke_rgba);
+            assert!(quad.iter().all(|vertex| vertex.color == stroke_rgba));
         }
     }
 
