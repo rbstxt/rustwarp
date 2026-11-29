@@ -119,7 +119,7 @@ function findSearchBand(png, bbox, { minRows = 20 } = {}) {
 // BATCH 1
 // ============================================================================
 
-async function runBatch1(baseUrl, browser) {
+async function runBatch1({ baseUrl, editorUrl }, browser) {
     const checks = [];
 
     // ------------------------------------------------------------------------
@@ -170,7 +170,7 @@ async function runBatch1(baseUrl, browser) {
             try {
                 const mainPage = await ctx.newPage();
                 const mainDiag = attachPageDiagnostics(mainPage);
-                await mainPage.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+                await mainPage.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
                 await waitForEditorReady(mainPage);
 
                 const baselineFps = await measureActiveFps(mainPage, 600);
@@ -287,7 +287,7 @@ async function runBatch1(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Locate speaker icon dynamically (works whether pause button is enabled or disabled).
@@ -429,7 +429,7 @@ async function runBatch1(baseUrl, browser) {
                 })
             );
 
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Locate the red Add Extension button in the left category rail (x=0..60, bottom of tab_panel)
@@ -622,7 +622,7 @@ async function runBatch1(baseUrl, browser) {
 // BATCH 2
 // ============================================================================
 
-async function runBatch2(baseUrl, browser) {
+async function runBatch2({ baseUrl, editorUrl }, browser) {
     const checks = [];
 
     // ------------------------------------------------------------------------
@@ -645,7 +645,7 @@ async function runBatch2(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Install penStamp + SVGSkin hydration hooks before loading Somato Labyrinth
@@ -827,7 +827,7 @@ async function runBatch2(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Click "My Blocks" category (index 8 in 9 built-in categories; rail starts y=92, row=46 => y=460..506).
@@ -967,7 +967,7 @@ async function runBatch2(baseUrl, browser) {
         let searchHintPass = false;
         try {
             const page = await ctxMain.newPage();
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Switch to Costumes tab (tab_list is x=0..250, y=48..92; Costumes is middle tab ~x=125, y=72)
@@ -1347,7 +1347,7 @@ async function injectBlocksViaVm(page, blockDefs) {
     await page.waitForTimeout(300);
 }
 
-async function runBatch3(baseUrl, browser) {
+async function runBatch3({ baseUrl, editorUrl }, browser) {
     const checks = [];
 
     // ------------------------------------------------------------------------
@@ -1365,7 +1365,7 @@ async function runBatch3(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Inject 2 scripts into Sprite1 so Find Bar has multiple matching blocks ("when", "move")
@@ -1540,7 +1540,7 @@ async function runBatch3(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Inject two stacks in visible workspace:
@@ -1800,7 +1800,7 @@ async function runBatch3(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             const pngBefore = await capturePng(page, shot('b3_mcp_before'));
@@ -1885,7 +1885,7 @@ async function runBatch3(baseUrl, browser) {
 // BATCH 4
 // ============================================================================
 
-async function runBatch4(baseUrl, browser) {
+async function runBatch4({ baseUrl, editorUrl }, browser) {
     const checks = [];
 
     // ------------------------------------------------------------------------
@@ -1903,7 +1903,7 @@ async function runBatch4(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Rename Sprite1 -> "Hero//Cat", duplicate & rename -> "Hero//Dog",
@@ -2090,7 +2090,7 @@ async function runBatch4(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Open My Blocks category (30, 483) then click "Make a Block" (145, 150).
@@ -2341,7 +2341,7 @@ async function runBatch4(baseUrl, browser) {
 // BATCH 5
 // ============================================================================
 
-async function runBatch5(baseUrl, browser) {
+async function runBatch5({ baseUrl, editorUrl }, browser) {
     const checks = [];
 
     // ------------------------------------------------------------------------
@@ -2444,7 +2444,7 @@ async function runBatch5(baseUrl, browser) {
         let offstageResult = {};
         try {
             const page = await ctxEditor.newPage();
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Part C first (normal editor stage at x=791, y=93, w=480, h=360)
@@ -2524,7 +2524,7 @@ async function runBatch5(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Set up:
@@ -2758,7 +2758,7 @@ async function runBatch5(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Create a list monitor with 2 items + a numeric variable monitor set to 1.2999999999999998
@@ -2915,7 +2915,7 @@ async function runBatch5(baseUrl, browser) {
 // BATCH 6
 // ============================================================================
 
-async function runBatch6(baseUrl, browser) {
+async function runBatch6({ baseUrl, editorUrl }, browser) {
     const checks = [];
 
     // ------------------------------------------------------------------------
@@ -2931,7 +2931,7 @@ async function runBatch6(baseUrl, browser) {
         let jaBlocksLocalized = false;
         try {
             const page = await ctxJa.newPage();
-            await page.goto(`${baseUrl}?locale=ja`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(`${editorUrl}?locale=ja`, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             // Do NOT clear text telemetry here — flyout block labels are cached after first paint!
             // Hover/scroll flyout slightly to ensure visible blocks are painted/captured too.
@@ -2966,7 +2966,7 @@ async function runBatch6(baseUrl, browser) {
         try {
             const page = await ctxEn.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Create Sprite2 with a local variable "s2_secret", enable procedure returns,
@@ -3185,7 +3185,7 @@ async function runBatch6(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Load an unsandboxed custom extension with BUTTON, LOOP, menuIconURI (bright lime #00ff00), and dynamicMenu
@@ -3452,7 +3452,7 @@ async function runBatch6(baseUrl, browser) {
 // BATCH 7
 // ============================================================================
 
-async function runBatch7(baseUrl, browser) {
+async function runBatch7({ baseUrl, editorUrl }, browser) {
     const checks = [];
 
     // ------------------------------------------------------------------------
@@ -3464,7 +3464,7 @@ async function runBatch7(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Part A: Load a scaled viewBox (width="200" viewBox="0 0 100 100") + Scratch 3.0 double-<g> costume.
@@ -3728,7 +3728,7 @@ async function runBatch7(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Load a single-rect vector costume
@@ -3968,7 +3968,7 @@ function buildMinimalImaAdpcmWav() {
     return buf;
 }
 
-async function runBatch8(baseUrl, _browser) {
+async function runBatch8({ baseUrl, editorUrl }, _browser) {
     const checks = [];
 
     // ------------------------------------------------------------------------
@@ -4019,7 +4019,7 @@ async function runBatch8(baseUrl, _browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             async function uploadSoundFile(fileObj) {
@@ -4247,7 +4247,7 @@ function buildTwoFrameAnimatedGif() {
     ]);
 }
 
-async function runBatch9(baseUrl, browser) {
+async function runBatch9({ baseUrl, editorUrl }, browser) {
     const checks = [];
 
     // ------------------------------------------------------------------------
@@ -4261,7 +4261,7 @@ async function runBatch9(baseUrl, browser) {
         let localeJaResult = {};
         try {
             const page = await ctxJa.newPage();
-            await page.goto(`${baseUrl}?locale=ja`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(`${editorUrl}?locale=ja`, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             const jaText = await getTextTelemetry(page);
             const allJa = [...jaText.fillTexts, ...jaText.measureTexts].map(e => e.text);
@@ -4281,7 +4281,7 @@ async function runBatch9(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // (A) securityManager.canFetch('javascript:alert(1)') === false
@@ -4323,7 +4323,7 @@ async function runBatch9(baseUrl, browser) {
                 corruptStrings.some(t => /could not load|invalid|error|project/i.test(t));
 
             // Reload cleanly before testing File > New dirty confirm & See Project Page
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // (C) Make project dirty, then File > New -> confirmation modal opens & DirtySprite NOT wiped!
@@ -4373,7 +4373,7 @@ async function runBatch9(baseUrl, browser) {
                 dirtyStrings.some(t => /replace|discard|unsaved|new project|confirm/i.test(t));
 
             // Dismiss any modal if open by reloading for (E)
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // (E) Click "See Project Page" button (x=767, y=24; follows 192px title input at x~491..683) -> toggles into Player mode
@@ -4450,7 +4450,7 @@ async function runBatch9(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // Open Advanced Settings modal (try Advanced button at x=335, y=24; fallback x=420, y=24)
@@ -4639,7 +4639,7 @@ async function runBatch9(baseUrl, browser) {
 // BATCH 10
 // ============================================================================
 
-async function runBatch10(baseUrl, browser) {
+async function runBatch10({ baseUrl, editorUrl }, browser) {
     const checks = [];
 
     // ------------------------------------------------------------------------
@@ -4651,7 +4651,7 @@ async function runBatch10(baseUrl, browser) {
         try {
             const page = await ctx.newPage();
             const diag = attachPageDiagnostics(page);
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
@@ -4809,7 +4809,7 @@ async function runBatch10(baseUrl, browser) {
             });
 
             const page = await ctxEn.newPage();
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // (B) Open Extension Library (bottom-left red Add Extension button at x=30, y=665, above Backpack!) to observe loading spinner!
@@ -4888,7 +4888,7 @@ async function runBatch10(baseUrl, browser) {
         let backpackRtlResult = {};
         try {
             const page = await ctxAr.newPage();
-            await page.goto(`${baseUrl}?locale=ar`, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(`${editorUrl}?locale=ar`, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             const rtlPng = await capturePng(page, shot('b10_backpack_rtl'));
             const stageBoxRtl = await page.locator('#stage').boundingBox();
@@ -4975,7 +4975,7 @@ async function runBatch10(baseUrl, browser) {
 // BATCH 11
 // ============================================================================
 
-async function runBatch11(baseUrl, browser) {
+async function runBatch11({ baseUrl, editorUrl }, browser) {
     const checks = [];
 
     // ------------------------------------------------------------------------
@@ -5005,7 +5005,7 @@ async function runBatch11(baseUrl, browser) {
         let arrowKeyResult = {};
         try {
             const page = await ctxA.newPage();
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             await injectBlocksViaVm(page, [
@@ -5132,7 +5132,7 @@ async function runBatch11(baseUrl, browser) {
         let zoomResult = {};
         try {
             const page = await ctxZoom.newPage();
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             // Place a tall stack of 6 Motion blocks (~288 workspace units tall, ~140 wide)
             const stack = [];
@@ -5192,7 +5192,7 @@ async function runBatch11(baseUrl, browser) {
         let hideStageResult = {};
         try {
             const page = await ctxHide.newPage();
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             const stageInitial = await page.locator('#stage').boundingBox();
             // Hide-stage button sits immediately to the left of Small Stage (1180, 70) -> at x=1142, y=70!
@@ -5316,7 +5316,7 @@ async function runBatch11(baseUrl, browser) {
 // BATCH 12
 // ============================================================================
 
-async function runBatch12(baseUrl, browser) {
+async function runBatch12({ baseUrl, editorUrl }, browser) {
     const checks = [];
 
     // ------------------------------------------------------------------------
@@ -5333,7 +5333,7 @@ async function runBatch12(baseUrl, browser) {
         let blueResult = {};
         try {
             const page = await ctxBlue.newPage();
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
             const bluePng = await capturePng(page, shot('b12_light_blue_menu_bar'));
             const [r, g, b] = getPixel(bluePng, 1250, 24);
@@ -5354,7 +5354,7 @@ async function runBatch12(baseUrl, browser) {
         let cursorResult = {};
         try {
             const page = await ctxDark.newPage();
-            await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+            await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
             await waitForEditorReady(page);
 
             // (B1) Selected Sprite1 tile text in Dark mode:
@@ -5533,22 +5533,29 @@ async function main() {
     }
 
     await withStaticSite(cli.build, async baseUrl => {
+        // `web/index.html` (`/`) is the player-only homepage since PR #102
+        // (`web/routing.js`: `/` homepage, `/editor` editor; `web/webpack.config.cjs`
+        // emits `index.html` and `editor.html` from the same shell). Cloudflare Pages
+        // serves the editor at `/editor`, but the static server here only answers the
+        // real file, so editor checks load `editor.html`. `?player=1`, `?embed`,
+        // `?fullscreen` and `addons.html` intentionally stay on their own documents.
+        const site = { baseUrl, editorUrl: new URL('editor.html', baseUrl).href };
         const browser = await launchChromium({ webgl2Only: false });
         try {
             for (const batchName of batchesToRun) {
                 let checks = [];
-                if (batchName === 'batch1') checks = await runBatch1(baseUrl, browser);
-                else if (batchName === 'batch2') checks = await runBatch2(baseUrl, browser);
-                else if (batchName === 'batch3') checks = await runBatch3(baseUrl, browser);
-                else if (batchName === 'batch4') checks = await runBatch4(baseUrl, browser);
-                else if (batchName === 'batch5') checks = await runBatch5(baseUrl, browser);
-                else if (batchName === 'batch6') checks = await runBatch6(baseUrl, browser);
-                else if (batchName === 'batch7') checks = await runBatch7(baseUrl, browser);
-                else if (batchName === 'batch8') checks = await runBatch8(baseUrl, browser);
-                else if (batchName === 'batch9') checks = await runBatch9(baseUrl, browser);
-                else if (batchName === 'batch10') checks = await runBatch10(baseUrl, browser);
-                else if (batchName === 'batch11') checks = await runBatch11(baseUrl, browser);
-                else if (batchName === 'batch12') checks = await runBatch12(baseUrl, browser);
+                if (batchName === 'batch1') checks = await runBatch1(site, browser);
+                else if (batchName === 'batch2') checks = await runBatch2(site, browser);
+                else if (batchName === 'batch3') checks = await runBatch3(site, browser);
+                else if (batchName === 'batch4') checks = await runBatch4(site, browser);
+                else if (batchName === 'batch5') checks = await runBatch5(site, browser);
+                else if (batchName === 'batch6') checks = await runBatch6(site, browser);
+                else if (batchName === 'batch7') checks = await runBatch7(site, browser);
+                else if (batchName === 'batch8') checks = await runBatch8(site, browser);
+                else if (batchName === 'batch9') checks = await runBatch9(site, browser);
+                else if (batchName === 'batch10') checks = await runBatch10(site, browser);
+                else if (batchName === 'batch11') checks = await runBatch11(site, browser);
+                else if (batchName === 'batch12') checks = await runBatch12(site, browser);
 
                 const skipped = checks.filter(c => c.skipped).length;
                 const passed = checks.filter(c => c.pass && !c.skipped).length;

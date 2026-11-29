@@ -135,7 +135,13 @@ async function openHost(browser, url, { isRef = false, theme = 'light', locale =
     await context.addInitScript(installTelemetryScript(), { localStorageInit });
     const page = await context.newPage();
     const diag = attachPageDiagnostics(page);
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 25000 });
+    // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
+    // `url` is a site root, so the editor checks resolve `editor.html` from it. The
+    // reference (`scratch-gui`) build keeps its own `editor.html` entry point.
+    await page.goto(isRef ? url : new URL('editor.html', url).href, {
+        waitUntil: 'domcontentloaded',
+        timeout: 25000,
+    });
     if (isRef) {
         await waitForRefReady(page);
         await page.evaluate(() => {

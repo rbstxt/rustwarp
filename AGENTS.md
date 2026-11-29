@@ -108,6 +108,17 @@ release/wasm-opt/webpack/Playwright gates locally unless CI cannot cover them.
 - Task branches (`fix/*`, `feat/*`, `ci/*`): rebase on the latest `origin/integration`, push to `origin`, and open a
   pull request into `integration` (`gh pr create --base integration`). CI on the PR is the gate.
 - Only the integrator merges into `integration`, and only when the PR's CI is green.
+- **The merge gate is every check in `.github/workflows/`, not whatever the PR page happens to show.** `CI` and
+  `CI gate` are always-run and cheap, so they go green while a pixel gate is still measuring; a PR that touches
+  `crates/rw-gui|rw-paint|rw-sound|rw-addons|rw-app|rw-theme`, `tools/pixeldiff`, `assets/gui` must show
+  `Canonical scenario pixeldiff` green before it is merged. Confirm with `gh pr checks <n>` and read the failing
+  job's `##[error]` line, never a summary count.
+- A pixel gate that fails on a PR may be failing on `integration` already. Before blaming the PR (or merging anyway
+  "because it is pre-existing"), check the same job on the `integration` push run: `gh run list --branch integration`
+  then `gh run view <id> --log`. If it fails there, stop merging and fix `integration` first.
+- A gate that has `paths:` triggers only runs when those paths change. A PR whose diff misses them still inherits the
+  regression it introduces for everyone else, so re-run the gate by hand
+  (`gh workflow run pixeldiff-scenarios.yml --ref <branch>`) when in doubt.
 
 Before finishing, make sure `git status` is clean, your branch is pushed, and its CI is green.
 

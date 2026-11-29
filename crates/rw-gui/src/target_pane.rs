@@ -43,6 +43,8 @@ pub(crate) mod selector_item;
 mod sprite_info;
 mod sprite_list;
 mod stage_selector;
+// The wasm library/target thumbnail loader. Its `pending_count` reaches `rw-app`'s pixel-test
+// driver through `rw_gui::pending_thumbnail_count`; the module itself stays crate-private.
 pub(crate) mod thumbnails;
 pub(crate) mod widgets;
 

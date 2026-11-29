@@ -80,7 +80,10 @@ await withStaticSite(buildDir, async url => {
             page.on('pageerror', e => errors.push(String(e)));
 
             const t0 = performance.now();
-            await page.goto(url, {waitUntil: 'domcontentloaded', timeout: 30000});
+            // `web/index.html` (`/`) is the player-only homepage since PR #102
+            // (`web/routing.js`); this bench drives the editor (workspace zoom/pan,
+            // costume list scroll), so it loads `editor.html`.
+            await page.goto(new URL('editor.html', url).href, {waitUntil: 'domcontentloaded', timeout: 30000});
             await page.waitForFunction(
                 () => Boolean(window.vm && window.rustwarpHost && window.vm.runtime.targets.length >= 2),
                 null,
