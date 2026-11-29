@@ -14,19 +14,28 @@ name: Verify
 # `build-reference` toggle is forced on for that mode because the pixeldiff compares against the
 # Reference TurboWarp build. Artifacts: `verify-zoom-pixeldiff` (report.json, summary.md, shots/).
 # `only` defaults to `all`, so a dispatch without the input keeps the full suite.
+#
+# `only=crash` is the same shape for the crash/load-error extra:
+#
+#   gh workflow run verify.yml --ref <branch> -f only=crash
+#
+# It runs `build-web`, `build-reference` and the `verify-crash` job (the same crash/load-error
+# extra the full suite runs, kept as its own job so the matrix is not unfilterable), whose report
+# lands in the `verify-extras-crash` artifact.
 on:
   push:
     branches: [integration]
   workflow_dispatch:
     inputs:
       only:
-        description: "Job subset to run: all (full suite) or zoom-pixeldiff (build + multi-zoom pixeldiff only)"
+        description: "Job subset to run: all (full suite), zoom-pixeldiff (build + multi-zoom pixeldiff only) or crash (build + Verify Extras (crash) only)"
         type: choice
         required: false
         default: "all"
         options:
           - all
           - zoom-pixeldiff
+          - crash
       suite:
         description: "Batch suite for verify-batches (all or batch1..batch12)"
         required: false
@@ -102,9 +111,10 @@ jobs:
     name: Build Reference TurboWarp (cached)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # The multi-zoom pixeldiff always needs the reference build, even when the dispatch turned
-    # the toggle off by habit; `verify-batches`/`verify-extras` respect the toggle as before.
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.only == 'zoom-pixeldiff' || inputs.build_reference != false }}
+    # The multi-zoom pixeldiff and the crash extra always need the reference build, even when the
+    # dispatch turned the toggle off by habit; `verify-batches`/other extras respect the toggle as
+    # before.
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.only == 'zoom-pixeldiff' || inputs.only == 'crash' || inputs.build_reference != false }}
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -229,7 +239,7 @@ jobs:
   verify-extras:
     name: Verify Extras (${{ matrix.extra.id }})
     needs: [build-web, build-reference]
-    # Same subset rule as verify-batches: skipped for only=zoom-pixeldiff dispatches.
+    # Same subset rule as verify-batches: skipped for pixeldiff-only dispatches.
     if: ${{ (github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == '') && always() && needs.build-web.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -349,6 +359,64 @@ jobs:
             tools/verify/out/extras/user-regressions-shots
             tools/verify/out/extras/${{ matrix.extra.id }}/**
             tools/verify/out/extras/${{ matrix.extra.id }}-shots
+            tools/verify/out/extras/crash-shots
+          if-no-files-found: ignore
+          retention-days: 7
+
+  # `only=crash` dispatch: the same crash entry as the `verify-extras` matrix, kept separate because
+  # a job-level `if` cannot read `matrix` (so the matrix itself cannot be filtered down to one
+  # entry). The full suite still runs `crash` through the matrix above.
+  verify-crash:
+    name: Verify Extras (crash)
+    needs: [build-web, build-reference]
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.only == 'crash' && needs.build-web.result == 'success' && needs.build-reference.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verify-web-dist
+          path: web/dist
+      - name: Download Reference TurboWarp build
+        uses: actions/download-artifact@v4
+        with:
+          name: turbowarp-reference-build
+          path: tools/pixeldiff/out/scratch-gui/build
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: tools/pixeldiff/package-lock.json
+      - name: Restore Playwright browsers
+        id: playwright
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
+          restore-keys: |
+            playwright-chromium-${{ runner.os }}-
+      - name: Install Playwright Chromium
+        working-directory: tools/pixeldiff
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
+      - name: Run crash extra verification
+        env:
+          RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
+          TURBOWARP_BUILD_DIR: ${{ github.workspace }}/tools/pixeldiff/out/scratch-gui/build
+        run: |
+          mkdir -p tools/verify/out/extras
+          node tools/verify/extras/verify_crash_screens.mjs --out=tools/verify/out/extras/crash.json
+      - name: Upload crash report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verify-extras-crash
+          path: |
+            tools/verify/out/extras/crash.json
+            tools/verify/out/extras/crash-shots
           if-no-files-found: ignore
           retention-days: 7
 
@@ -356,7 +424,7 @@ jobs:
     name: Verify Multi-Zoom Pixeldiff
     needs: [build-web, build-reference]
     # Runs for the full suite and for `only=zoom-pixeldiff` dispatches; both build the reference.
-    if: ${{ always() && needs.build-web.result == 'success' && needs.build-reference.result == 'success' }}
+    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == '' || inputs.only == 'zoom-pixeldiff') && always() && needs.build-web.result == 'success' && needs.build-reference.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true

@@ -40,7 +40,30 @@ type LabelTiles = FramePublisher<egui::Id, TextureHandle>;
 pub(super) struct Surface {
     pub foreground: egui::Color32,
     pub background: egui::Color32,
+    // Read by the browser tile painter only; native builds keep it for `Copy` parity.
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    gradient: Option<Backdrop>,
     pub clip: egui::Rect,
+}
+
+/// The rainbow accent's `$menu-bar-background-image` under a run.
+///
+/// The reference paints `.menu-bar { background-color: $menu-bar-background; background-image:
+/// $menu-bar-background-image }` (scratch-gui components/menu-bar/menu-bar.css:31-33); the
+/// rainbow theme sets an 11-stop 90deg gradient with alpha 0.75 (lib/themes/accent/rainbow.js:19).
+/// The glyphs sit on that gradient, so the opaque tile has to reproduce it instead of falling
+/// back to grayscale coverage.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+struct Backdrop {
+    gradient: rw_theme::LinearGradient,
+    /// The `.menu-bar` box the gradient spans.
+    bar: egui::Rect,
+    /// `$menu-bar-background`, under the gradient stops.
+    base: egui::Color32,
+    /// A translucent CSS fill over the bar, e.g. `$project-title-inactive`
+    /// (components/menu-bar/project-title-input.css:14).
+    veil: Option<egui::Color32>,
 }
 
 impl Surface {
@@ -52,8 +75,40 @@ impl Surface {
         Self {
             foreground,
             background,
+            gradient: None,
             clip,
         }
+    }
+
+    /// A run on the menu-bar fill itself.
+    pub(super) fn on_bar(
+        theme: &rw_theme::Theme,
+        foreground: egui::Color32,
+        clip: egui::Rect,
+        bar: egui::Rect,
+    ) -> Self {
+        Self::new(foreground, theme.menu_bar_background, clip).with_bar_gradient(theme, bar)
+    }
+
+    /// Layer the theme's `background-image` over the flat fill when there is one.
+    pub(super) fn with_bar_gradient(mut self, theme: &rw_theme::Theme, bar: egui::Rect) -> Self {
+        self.gradient = theme
+            .menu_bar_background_image
+            .map(|gradient| Backdrop {
+                gradient,
+                bar,
+                base: theme.menu_bar_background,
+                veil: None,
+            });
+        self
+    }
+
+    /// Paint a translucent CSS fill over the bar gradient before the run.
+    pub(super) fn with_veil(mut self, veil: egui::Color32) -> Self {
+        if let Some(backdrop) = &mut self.gradient {
+            backdrop.veil = Some(veil);
+        }
+        self
     }
 }
 
@@ -98,6 +153,7 @@ pub(super) fn paint_opaque_at(
     let Surface {
         foreground,
         background,
+        gradient,
         clip,
     } = surface;
     if background.a() != u8::MAX || !clip.is_positive() || layout.size.x <= 0.0 || layout.size.y <= 0.0
@@ -145,6 +201,14 @@ pub(super) fn paint_opaque_at(
 
     let mut id = egui::Id::new((&font, rtl, foreground, background, size, ppp.to_bits()));
     id = id.with((offset.x.to_bits(), offset.y.to_bits()));
+    if let Some(backdrop) = gradient {
+        id = id.with((
+            backdrop.gradient.css,
+            backdrop.bar.left().to_bits(),
+            backdrop.bar.right().to_bits(),
+            backdrop.veil.map(|veil| veil.to_srgba_unmultiplied()),
+        ));
+    }
     for line in &layout.lines {
         id = id.with((&line.text, line.baseline.to_bits(), line.height.to_bits()));
     }
@@ -168,8 +232,10 @@ pub(super) fn paint_opaque_at(
                 let [r, g, b, a] = color.to_srgba_unmultiplied();
                 format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
             };
-            // The surface fill is the opaque backdrop the reference label sits on.
-            set(&context, "fillStyle", css_color(background))?;
+            // The surface fill is the opaque backdrop the reference label sits on. A gradient
+            // surface starts from its `background-color` and gets the stops painted below.
+            let base = gradient.map_or(background, |backdrop| backdrop.base);
+            set(&context, "fillStyle", css_color(base))?;
             call(&context, "fillRect", [0.into(), 0.into(), w.into(), h.into()])?;
             // User space is CSS px with the tile's device-pixel origin as the translation.
             call(
@@ -177,6 +243,40 @@ pub(super) fn paint_opaque_at(
                 "setTransform",
                 [ppp, 0.0, 0.0, ppp, -tile.min.x, -tile.min.y].map(JsValue::from),
             )?;
+            if let Some(backdrop) = gradient {
+                // CSS paints `background-image` over `background-color` (menu-bar.css:31-33);
+                // `createLinearGradient` uses the same user space and stop positions, so the
+                // tile reproduces the bar pixels under the glyphs.
+                let gradient_object = call(
+                    &context,
+                    "createLinearGradient",
+                    [
+                        backdrop.bar.left().into(),
+                        0.0.into(),
+                        backdrop.bar.right().into(),
+                        0.0.into(),
+                    ],
+                )?;
+                for &(stop, color) in backdrop.gradient.stops {
+                    call(
+                        &gradient_object,
+                        "addColorStop",
+                        [stop.into(), css_color(color).into()],
+                    )?;
+                }
+                let tile_rect = [
+                    (tile.min.x / ppp).into(),
+                    (tile.min.y / ppp).into(),
+                    (tile.width() / ppp).into(),
+                    (tile.height() / ppp).into(),
+                ];
+                set(&context, "fillStyle", gradient_object)?;
+                call(&context, "fillRect", tile_rect.clone())?;
+                if let Some(veil) = backdrop.veil {
+                    set(&context, "fillStyle", css_color(veil))?;
+                    call(&context, "fillRect", tile_rect)?;
+                }
+            }
             set(&context, "font", font)?;
             set(&context, "direction", if rtl { "rtl" } else { "ltr" })?;
             set(&context, "textAlign", "left")?;

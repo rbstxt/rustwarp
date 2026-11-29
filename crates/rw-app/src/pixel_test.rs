@@ -161,9 +161,11 @@ impl Driver {
         Reflect::set(&hook, &JsString::from("thumbnailsPending"), pending.as_ref()).ok()?;
         // `verify_crash_screens.mjs` reads the crash screen's painted layout from here, because the
         // egui canvas has no DOM boxes to measure (`rw_gui::modals::crash_message::Geometry`).
+        // Return the object, not its JSON text: the harness reads `.bodyW`, `.iconW` and `.button`
+        // directly, and a string answered every one of those with `undefined`.
         let crash_geometry = Closure::<dyn Fn() -> JsValue>::new(|| {
             rw_gui::modals::crash_message::last_geometry()
-                .map(|geometry| JsValue::from_str(&geometry.to_json()))
+                .and_then(|geometry| js_sys::JSON::parse(&geometry.to_json()).ok())
                 .unwrap_or(JsValue::NULL)
         });
         Reflect::set(&hook, &JsString::from("crashGeometry"), crash_geometry.as_ref()).ok()?;
@@ -252,7 +254,13 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     });
 
     let state = &mut app.state;
+    // ランタイム設定を保持する（`web/host.js:546-549` は起動時に
+    // `setCompilerOptions({enabled: true, warpTimer: !isPlayerOnly})` を呼ぶので、
+    // エディタのキャプチャでは Warp Timer が既定でオンになる）。`Default::default()` で
+    // 丸ごと戻すとその値まで消えてしまう。
+    let runtime_settings = state.modals.settings.clone();
     state.modals = Default::default();
+    state.modals.settings = runtime_settings;
     // Every scenario starts from a clean page state; a crash screen from an earlier capture must
     // not leak into the next one.
     rw_core::clear_crash();

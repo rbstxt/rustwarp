@@ -132,7 +132,13 @@ pub fn show(
             let label_sz = text::measure(ui.ctx(), &reload_label, btn_style);
             blocks.push(Block::ReloadButton {
                 label: reload_label,
-                size: vec2(label_sz.x + 64.0, label_sz.y + 16.0),
+                // `.button` is a content-box button (`project-load-error.css:49-59`): the 1px border
+                // and `.5rem` padding add to the label box, and `.body`'s `line-height: 1.5`
+                // (line 29) gives the 14px label a 21px line box, so the reference measures 39px
+                // tall. Width keeps the measured 112.69px: the local font stack's 14px label is 2px
+                // wider than the reference's, the same compensation the crash screen's identical
+                // button already makes (`crash_message.rs`).
+                size: vec2(label_sz.x + 64.0, label_sz.y + 16.0 + 2.0),
             });
         }
         ProjectLoadErrorKind::Legal => {
@@ -158,26 +164,28 @@ pub fn show(
     }
 
     // `.wrapper { width: 100%; overflow: auto }` の中で `.body { margin: auto;
-    // max-width: 36rem; padding: 1rem }`。`.body p { margin: 0.75rem 0 }` の上下 margin は
-    // 隣り合う要素どうしで相殺するので、ブロック間は 12px、本文の先頭は padding 16 +
-    // margin 12 = 28px（実測 `/1`: wrapper 56..363.5、header 84、button 308.5..347.5）。
-    // `<button>` は inline-block なので、直前の <p> の margin-bottom 12px と
-    // `.button { margin-top: 0.5rem }` の 8px は相殺せず両方効く
+    // max-width: 36rem; padding: 1rem }`（`project-load-error.css:24-34`）。
+    // `.body p { margin: 0.75rem 0 }` の上下 margin は隣り合う <p> どうしで相殺して
+    // ブロック間は 12px、`.body` の padding の内側では先頭の margin-top 12px と
+    // 末尾の margin-bottom 12px が残る（実測 `/1`: wrapper 56..363.5、header 84、
+    // button 308.5..347.5）。`<button>` は inline-block なので、直前の <p> の
+    // margin-bottom 12px と `.button { margin-top: 0.5rem }` の 8px は相殺せず両方効く
     // （実測: 最後の <p> 下端 288.5 → button 上端 308.5）。
+    let ends_with_button = matches!(blocks.last(), Some(Block::ReloadButton { .. }));
     let content_h: f32 = blocks
         .iter()
-        .enumerate()
-        .map(|(i, b)| {
+        .map(|b| {
             let h = match b {
                 Block::Text(l) | Block::Link { layout: l, .. } => l.size.y,
-                Block::ReloadButton { size, .. } => size.y + gap + 8.0,
+                Block::ReloadButton { size, .. } => size.y + 8.0,
             };
-            h + if i > 0 { gap } else { 0.0 }
+            h + gap
         })
-        .sum();
+        .sum::<f32>()
+        + if ends_with_button { 0.0 } else { gap };
     // `.body { padding: 1rem }`（project-load-error.css:24-31）。プレイヤー画面は
     // 本文の高さだけ伸びるので、伸びた高さを返して次の `.section` を続けて置く。
-    let surface_h = (content_h + 32.0 + gap).min(rect.height());
+    let surface_h = (content_h + 32.0).min(rect.height());
     let surface = Rect::from_min_size(rect.min, vec2(rect.width(), surface_h));
 
     ui.painter().rect_filled(surface, 0.0, bg);
@@ -191,14 +199,13 @@ pub fn show(
         vec2(body_w.clamp(0.0, rect.width()), surface_h),
     );
     let inner = body.shrink(16.0);
-    // 最初の <p> の margin-top 12px（padding の内側）。
-    let mut y = inner.top() + gap;
+    let mut y = inner.top();
     let painter = ui.painter().with_clip_rect(surface);
 
     for (idx, block) in blocks.into_iter().enumerate() {
-        if idx > 0 {
-            y += gap;
-        }
+        // どのブロックも <p>（または <p> + <button>）の行なので、先頭の margin-top 12px と
+        // ブロック間の相殺された 12px は、どちらも `content_h` に含めたこの 1 回で入る。
+        y += gap;
         match block {
             Block::Text(layout) => {
                 let sz = layout.size;
@@ -218,10 +225,15 @@ pub fn show(
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);
                 layout.paint(&painter, pos2(x, y), Color32::WHITE);
+                // `project-load-error.css:42-47` `.link { text-decoration: underline }`: Chromium
+                // draws the decoration at the font's underline position, 2px below the baseline
+                // (measured on the reference at 1280x720: baseline row 419, underline row 421), not
+                // at the bottom of the 1.5 line box.
+                let underline_y = link_rect.top() + layout.baseline + 2.0;
                 painter.line_segment(
                     [
-                        Pos2::new(link_rect.left(), link_rect.bottom() - 2.0),
-                        Pos2::new(link_rect.right(), link_rect.bottom() - 2.0),
+                        Pos2::new(link_rect.left(), underline_y),
+                        Pos2::new(link_rect.right(), underline_y),
                     ],
                     Stroke::new(1.0, Color32::WHITE),
                 );
@@ -231,9 +243,10 @@ pub fn show(
                 y += sz.y;
             }
             Block::ReloadButton { label, size } => {
-                // 直前の <p> の margin-bottom 12px と `.button { margin-top: 0.5rem }`
-                // の 8px が両方入る（実測: 最後の <p> 下端 288.5 → button 308.5）。
-                y += gap + 8.0;
+                // 直前の <p> の margin-bottom 12px（ループ先頭で加算済み）に加えて、
+                // `.button { margin-top: 0.5rem }` の 8px が入る
+                // （実測: 最後の <p> 下端 288.5 → button 上端 308.5）。
+                y += 8.0;
                 let btn_rect =
                     Rect::from_center_size(pos2(inner.center().x, y + size.y * 0.5), size);
                 let resp = ui
