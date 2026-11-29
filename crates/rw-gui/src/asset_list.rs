@@ -36,10 +36,12 @@
 //! サムネイルは [`crate::target_pane`] と同じ `getCostumeThumbnail` /
 //! `Event::CostumeThumbnail` を使う。サウンドは固定アイコン。
 
+use std::{collections::HashSet, sync::Arc};
+
 use egui::{Color32, Pos2, Rect, Stroke, StrokeKind, Ui, Vec2};
 use rw_addons::folders::{self, DisplayItem};
 use rw_bridge::Runtime;
-use rw_core::{AppState, Costume, Sound};
+use rw_core::{AppState, Costume, Sound, Target};
 use rw_theme::{Theme, metrics};
 
 use crate::target_pane::action_menu::{self, ActionMenuSpec, MoreButton};
@@ -158,6 +160,11 @@ pub fn show_kind(
     kind: AssetKind,
     selected: Option<usize>,
 ) -> Option<usize> {
+    let _perf = crate::scroll_span(match kind {
+        AssetKind::Costumes => "asset-list:costume",
+        AssetKind::Sounds => "asset-list:sound",
+    });
+    let prepare_perf = crate::scroll_span("asset-list-layout");
     let full = ui.available_rect_before_wrap();
     let width = selector_width(ui.ctx()).min(full.width());
     let rect = if rw_i18n::is_rtl() {
@@ -178,11 +185,7 @@ pub fn show_kind(
     ui.painter().rect_filled(rect, 0.0, theme.ui_tertiary);
 
     // 編集対象（ステージなら背景）と、そのアセット。
-    let target = state
-        .editing()
-        .or_else(|| state.targets.iter().find(|t| t.is_stage))
-        .cloned();
-    let Some(target) = target else {
+    let Some(target) = asset_target(state) else {
         return selected;
     };
     let is_stage = target.is_stage;
@@ -234,29 +237,18 @@ pub fn show_kind(
         ui,
         pane_id,
         state.thumbnail_project_gen,
-        selected_name.clone(),
+        selected_name,
         selected_folder.as_deref(),
     );
     folders_ui::poll_folder_prompt(state, &mut pane, rt);
 
-    let asset_names: Vec<&str> = match kind {
-        AssetKind::Costumes => target.costumes.iter().map(|c| c.name.as_str()).collect(),
-        AssetKind::Sounds => target.sounds.iter().map(|s| s.name.as_str()).collect(),
+    let Some(target) = asset_target(state) else {
+        return Some(selected);
     };
-    let display_items = if let Some(settings) = settings.as_deref() {
-        settings.folder_display_items(&asset_names, &pane.open_folders)
-    } else {
-        asset_names
-            .iter()
-            .enumerate()
-            .map(|(real_index, &name)| DisplayItem::Item {
-                real_index,
-                label: name.to_owned(),
-                in_folder: None,
-            })
-            .collect()
-    };
-    let all_folders = folders::all_folder_names(&display_items);
+    let layout = display_layout(
+        ui, target, kind, settings.as_deref(), &pane.open_folders,
+    );
+    let display_items = &layout.items;
     let display_count = display_items.len();
 
     let scroll_id = ui.make_persistent_id((
@@ -331,10 +323,12 @@ pub fn show_kind(
     let mut clicked_index = None;
     let mut delete_index = None;
 
-    let first_visible = ((scroll.offset - ITEM_MARGIN) / stride).floor().max(0.0) as usize;
+    let first_visible = (((scroll.offset - ITEM_MARGIN) / stride).floor().max(0.0) as usize).min(display_count);
     let last_visible =
         (((scroll.offset + rect.height()) / stride).ceil().max(0.0) as usize + 1).min(display_count);
 
+    drop(prepare_perf);
+    let prefetch_perf = crate::scroll_span("asset-list-prefetch");
     // Request thumbnails only for visible rows + collapsed folder 2x2 collage members.
     if kind == AssetKind::Costumes && display_count > 0 {
         let prefetch_start = first_visible.saturating_sub(2);
@@ -342,7 +336,7 @@ pub fn show_kind(
         for item in &display_items[prefetch_start..prefetch_end] {
             match item {
                 DisplayItem::Item { real_index, .. } => {
-                    thumbnails::request(state, rt, &target, *real_index);
+                    thumbnails::request(state, rt, target, *real_index);
                 }
                 DisplayItem::Folder {
                     open: false,
@@ -350,7 +344,7 @@ pub fn show_kind(
                     ..
                 } => {
                     for &m in members.iter().take(4) {
-                        thumbnails::request(state, rt, &target, m);
+                        thumbnails::request(state, rt, target, m);
                     }
                 }
                 DisplayItem::Folder { open: true, .. } => {}
@@ -358,6 +352,8 @@ pub fn show_kind(
         }
     }
 
+    drop(prefetch_perf);
+    let paint_perf = crate::scroll_span("asset-list-paint");
     let sound_icon = if rw_i18n::is_rtl() {
         rw_theme::gui_asset!("components/asset-panel/icon--sound-rtl.svg")
     } else {
@@ -452,7 +448,7 @@ pub fn show_kind(
                         let new_disp = index_at(p, rect, scroll.offset, display_count);
                         if new_disp != drag.from
                             && let Some(plan) =
-                                folders::plan_reorder(&display_items, count, drag.from, new_disp)
+                                folders::plan_reorder(display_items, count, drag.from, new_disp)
                         {
                             folders_ui::send_folder_reorder(
                                 rt,
@@ -568,11 +564,11 @@ pub fn show_kind(
                         kind,
                         index,
                         disp_idx,
-                        &display_items,
+                        display_items,
                         (count, &target.id),
                         folders_enabled,
                         in_folder.as_deref(),
-                        &all_folders,
+                        &folders::all_folder_names(display_items),
                     );
                 }
                 if item.response.drag_started() {
@@ -612,7 +608,7 @@ pub fn show_kind(
                         if new_disp != drag.from {
                             if folders_enabled {
                                 if let Some(plan) = folders::plan_reorder(
-                                    &display_items,
+                                    display_items,
                                     count,
                                     drag.from,
                                     new_disp,
@@ -682,6 +678,8 @@ pub fn show_kind(
             }
         }
     }
+
+    drop(paint_perf);
 
     // トップレベル DragLayer へドラッグ中プレビューを共有（一覧クリップ外でも表示）
     if drag.active {
@@ -763,6 +761,9 @@ pub fn show_kind(
         painter.rect_filled(thumb, 3.0, thumb_color);
     }
 
+    crate::perf::scroll_offset("asset-list", scroll.offset);
+    let target_id = target.id.clone();
+
     // 追加ボタン（`.new-buttons { bottom: 0; padding: 0.75rem 0; }`）
     if kind != AssetKind::Sounds || state.audio_supported {
         let main_btn = settings
@@ -798,7 +799,7 @@ pub fn show_kind(
         if kind == AssetKind::Sounds {
             rt.send(raw(
                 method,
-                serde_json::json!([index, target.id]).to_string(),
+                serde_json::json!([index, target_id]).to_string(),
             ));
             return_selected = Some(index.max(selected).saturating_sub(1));
         } else {
@@ -819,7 +820,7 @@ pub fn show_kind(
             MenuResult::Command(rw_core::Command::Raw { method, args_json }) => {
                 if kind == AssetKind::Sounds
                     && let Ok((index, id)) = serde_json::from_str::<(usize, String)>(&args_json)
-                    && id == target.id
+                    && id == target_id
                 {
                     if method == "duplicateSound" {
                         ui.data_mut(|data| data.insert_temp(selection_id, (count + 1, index + 1)));
@@ -833,11 +834,11 @@ pub fn show_kind(
                 folders_ui::handle_folder_menu_action(
                     &action,
                     folder_kind,
-                    Some(target.id.clone()),
+                    Some(target_id.clone()),
                     Some(&selected_key),
                     |idx_str| {
                         let idx = idx_str.parse::<usize>().unwrap_or(0);
-                        asset_names
+                        layout.names
                             .get(idx)
                             .map(|n| folders::split_name(n).1.to_owned())
                             .unwrap_or_default()
@@ -859,6 +860,58 @@ pub fn show_kind(
     );
     folders_ui::save_pane_state(ui, pane_id, pane);
     return_selected
+}
+
+fn asset_target(state: &AppState) -> Option<&Target> {
+    state.editing().or_else(|| state.targets.iter().find(|target| target.is_stage))
+}
+
+struct DisplayLayout {
+    names: Vec<String>,
+    items: Vec<DisplayItem>,
+    open_folders: HashSet<String>,
+    folders_enabled: bool,
+}
+
+fn display_layout(
+    ui: &Ui,
+    target: &Target,
+    kind: AssetKind,
+    settings: Option<&rw_addons::SettingsStore>,
+    open_folders: &HashSet<String>,
+) -> Arc<DisplayLayout> {
+    let id = egui::Id::new(("asset-display-layout", kind == AssetKind::Sounds));
+    let folders_enabled = settings.is_some_and(|settings| settings.enabled("folders"));
+    let names = || {
+        let costumes = (kind == AssetKind::Costumes).then_some(target.costumes.as_slice()).unwrap_or(&[]);
+        let sounds = (kind == AssetKind::Sounds).then_some(target.sounds.as_slice()).unwrap_or(&[]);
+        costumes.iter().map(|asset| asset.name.as_str()).chain(sounds.iter().map(|asset| asset.name.as_str()))
+    };
+    if let Some(layout) = ui.data(|data| data.get_temp::<Arc<DisplayLayout>>(id))
+        && layout.folders_enabled == folders_enabled
+        && (!folders_enabled || &layout.open_folders == open_folders)
+        && layout.names.iter().map(String::as_str).eq(names())
+    {
+        return layout;
+    }
+    let names: Vec<&str> = names().collect();
+    let items = if let Some(settings) = settings {
+        settings.folder_display_items(&names, open_folders)
+    } else {
+        names.iter().enumerate().map(|(real_index, name)| DisplayItem::Item {
+            real_index,
+            label: (*name).to_owned(),
+            in_folder: None,
+        }).collect()
+    };
+    let layout = Arc::new(DisplayLayout {
+        names: names.into_iter().map(ToOwned::to_owned).collect(),
+        items,
+        open_folders: open_folders.clone(),
+        folders_enabled,
+    });
+    ui.data_mut(|data| data.insert_temp(id, layout.clone()));
+    layout
 }
 
 fn costume_details(costume: &Costume) -> Option<String> {

@@ -1,6 +1,20 @@
 use super::*;
 use egui::Response;
 
+/// `Blockly.VerticalFlyout.prototype.isDragTowardWorkspace`: a drag is toward the workspace
+/// inside ±`dragAngleRange_` (70°) of the edge's orthogonal
+/// (`core/flyout_vertical.js:699-717`, `core/flyout_base.js:259`). The flyout is on the right
+/// in RTL (`core/flyout_vertical.js:711-717`).
+fn flyout_drag_toward_workspace(delta: egui::Vec2) -> bool {
+    const RANGE: f32 = 70.0; // scratch-blocks/core/flyout_base.js:259
+    let direction = delta.y.atan2(delta.x).to_degrees();
+    if rw_i18n::is_rtl() {
+        direction < -180.0 + RANGE || direction > 180.0 - RANGE
+    } else {
+        direction > -RANGE && direction < RANGE
+    }
+}
+
 impl Editor {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn input(
@@ -446,8 +460,11 @@ impl Editor {
                         });
                     } else if from_flyout
                         && self.flyout_limit(flyout) > 0.0
-                        && delta.y.atan2(delta.x).to_degrees().abs() >= 70.0
+                        && !flyout_drag_toward_workspace(delta)
                     {
+                        // A flyout drag outside the 70° cone orthogonal to the flyout edge scrolls
+                        // the flyout instead of creating a block
+                        // (`core/flyout_base.js:259`, `core/flyout_vertical.js:699-717`).
                         self.flyout_scroll -= delta.y;
                         self.press = Some(Press::FlyoutScroll {
                             start: at.y,
@@ -695,6 +712,11 @@ impl Editor {
         categories: Rect,
     ) -> Option<egui::CursorIcon> {
         if self.drag.is_some() {
+            if self.drag_would_delete(pointer, flyout, categories) {
+                // `.blocklyDragging.blocklyDraggingDelete` / `.blocklyToolboxDelete` show the
+                // closed-hand delete cursor (`core/css.js:432-442`).
+                return Some(egui::CursorIcon::NoDrop);
+            }
             return Some(egui::CursorIcon::Grabbing); // scratch-blocks/core/css.js:408 (.blocklyDragging)
         }
         if let Some(press) = &self.press {
@@ -792,6 +814,48 @@ impl Editor {
         }
     }
 
+    /// `WorkspaceSvg.isDeleteArea` for the toolbox (`core/workspace_svg.js:1342-1357`).
+    ///
+    /// `Toolbox.getClientRect` returns `flyout_.getClientRect()` (`core/toolbox.js:295-303`) and
+    /// `VerticalFlyout.getClientRect` is that element's *current* client rect extended all the way
+    /// to the viewport edge on the toolbox side, keeping its own top/bottom
+    /// (`core/flyout_vertical.js:718-740`). So the delete area is the palette as drawn: the open
+    /// flyout (whose rect extends over the `.blocklyToolboxDiv` category rail in LTR, and over the
+    /// rail on the right in RTL) plus the rail itself.
+    ///
+    /// The rail is always a delete area: upstream's toolbox div stays in place while the flyout
+    /// slides away, so a block dropped on the rail is trashed even when the flyout is closed
+    /// (hide-flyout addon). The flyout only counts while it is actually shown — the hidden
+    /// (`hide-flyout`) area is ordinary workspace there, which is exactly the addon's documented
+    /// "Palette area hover mode only extends the viewing area" behaviour.
+    pub(crate) fn over_delete_area(&self, pointer: Pos2, flyout: Rect, categories: Rect) -> bool {
+        let within_span = |area: Rect| {
+            area.is_positive() && pointer.y >= area.top() && pointer.y <= area.bottom()
+        };
+        let past_edge = |area: Rect| {
+            if rw_i18n::is_rtl() {
+                pointer.x >= area.left()
+            } else {
+                pointer.x <= area.right()
+            }
+        };
+        within_span(categories) && past_edge(categories)
+            || self.options.show_flyout && within_span(flyout) && past_edge(flyout)
+    }
+
+    pub(crate) fn drag_would_delete(&self, pointer: Pos2, flyout: Rect, categories: Rect) -> bool {
+        let Some(drag) = &self.drag else {
+            return false;
+        };
+        // `InsertionMarkerManager.shouldDelete_`: the top block must be deletable and unparented
+        // (`core/insertion_marker_manager.js:451-461`).
+        self.over_delete_area(pointer, flyout, categories)
+            && drag.before.as_ref().map_or_else(
+                || self.can_delete_stack(&drag.workspace, &drag.root, false),
+                |before| self.can_delete_stack(before, &drag.root, false),
+            )
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn finish_drag(
         &mut self,
@@ -823,36 +887,24 @@ impl Editor {
             );
             return;
         }
-        // 2. Delete zone extends cleanly to the viewport edge across flyout + categories.
-        if let Some(drag) = &self.drag
-            && !workspace.contains(pointer)
-        {
-            let rtl = rw_i18n::is_rtl();
-            let over_delete = if rtl {
-                let edge = if self.options.show_flyout {
-                    flyout.left()
-                } else {
-                    categories.left()
-                };
-                pointer.x >= edge
-            } else {
-                let edge = if self.options.show_flyout {
-                    flyout.right()
-                } else {
-                    categories.right()
-                };
-                pointer.x <= edge
-            };
-            let deletable = drag.before.as_ref().map_or_else(
-                || self.can_delete_stack(&drag.workspace, &drag.root, false),
-                |before| self.can_delete_stack(before, &drag.root, false),
-            );
-            if !(over_delete && deletable) {
-                let proc_blocked = over_delete
-                    && drag.before.as_ref().map_or_else(
-                        || self.is_procedure_blocked(&drag.workspace, &drag.root, false),
-                        |before| self.is_procedure_blocked(before, &drag.root, false),
-                    );
+        // 2. `WorkspaceSvg.isDeleteArea` wins over workspace containment: the toolbox delete
+        // rectangle is the palette as drawn — the category rail plus the flyout rect extended to
+        // the viewport edge, both keeping their own top/bottom (`core/workspace_svg.js:1342-1357`,
+        // `core/toolbox.js:295-303`, `core/flyout_vertical.js:718-740`). It must be checked before
+        // workspace containment because with the hide-flyout addon the workspace rect covers the
+        // palette area too, and a block released there must still be trashed.
+        let over_delete = self.over_delete_area(pointer, flyout, categories);
+        if over_delete || !workspace.contains(pointer) {
+            let deletable = self.drag_would_delete(pointer, flyout, categories);
+            if !deletable {
+                let proc_blocked = self.drag.is_some()
+                    && over_delete
+                    && self.drag.as_ref().is_some_and(|drag| {
+                        drag.before.as_ref().map_or_else(
+                            || self.is_procedure_blocked(&drag.workspace, &drag.root, false),
+                            |before| self.is_procedure_blocked(before, &drag.root, false),
+                        )
+                    });
                 self.cancel_drag();
                 if proc_blocked {
                     self.warn_procedure_used();
@@ -869,7 +921,9 @@ impl Editor {
             .addon_settings
             .as_deref()
             .is_some_and(|s| s.enabled("no-script-bumping"));
-        if workspace.contains(pointer) {
+        // A delete-area release never re-inserts: with hide-flyout the workspace rect overlaps the
+        // palette, and scratch-blocks trashes the block there regardless of containment.
+        if workspace.contains(pointer) && !over_delete {
             let did_snap = drag.snap.is_some();
             let at = self
                 .addon_settings
@@ -1142,9 +1196,15 @@ impl Editor {
             );
         } else {
             self.selected_block = Some(block.id.clone());
+            // `doBlockClick_` fires the scratch-specific stack-click event on the clicked
+            // stack's root so the VM toggles the whole script (`core/gesture.js:756-761`).
+            let mut root = block.id.clone();
+            while let Some(parent) = self.workspace.parent_of(&root) {
+                root = parent.parent().clone();
+            }
             send(
                 rt,
-                json!({"type":"ui","element":"stackclick","blockId":block.id}),
+                json!({"type":"ui","element":"stackclick","blockId":root}),
             );
         }
     }

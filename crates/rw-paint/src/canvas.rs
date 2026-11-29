@@ -7,8 +7,11 @@ use rw_addons::paint::{SnapGuide, StageColorPatch};
 use rw_theme::Theme;
 
 use crate::{
-    editor::{Action, AnchorRef, DEFAULT_ZOOM, Document, Editor, GestureKind, Handle, Mode, Selection, View},
-    geometry, vector, workspace,
+    editor::{
+        Action, AnchorRef, DEFAULT_ZOOM, Document, Editor, GestureKind, Handle, Mode, Selection,
+        View,
+    },
+    geometry, text_raster, vector, workspace,
 };
 
 const MIN_ZOOM: f64 = 0.333; // scratch-paint helper/view.js:21 (OUTERMOST_ZOOM_LEVEL = 0.333)
@@ -52,7 +55,6 @@ const LOUPE_RADIUS: usize = 20; // scratch-paint helper/tools/eye-dropper.js:4 (
 const LOUPE_ZOOM_SCALE: usize = 3; // scratch-paint helper/tools/eye-dropper.js:5 (ZOOM_SCALE = 3)
 const LOUPE_BOX_SIZE: f32 = 5.0; // scratch-paint components/loupe/loupe.jsx:22 (boxSize = 5)
 const LOUPE_RING_WIDTH: f32 = 15.0; // scratch-paint components/loupe/loupe.jsx:24 (colorRingWidth = 15; inner half = 7.5 visible)
-const MAX_VECTOR_TEX_DIM: f32 = 2048.0;
 const OVERSCAN_FRAC: f64 = 0.35;
 
 #[derive(Clone, Copy)]
@@ -60,6 +62,9 @@ struct VectorCache {
     world_rect: Rect,
     zoom: f64,
     dpr: f32,
+    draft: bool,
+    #[cfg(target_arch = "wasm32")]
+    font_state: (usize, usize),
 }
 
 pub(crate) struct CanvasTexture {
@@ -120,7 +125,7 @@ pub(crate) fn zoom(editor: &mut Editor, step: i8) {
 }
 
 fn zoom_at(view: &mut View, next: f64, anchor: Point) {
-    let next = next.clamp(MIN_ZOOM, 64.0);
+    let next = next.max(MIN_ZOOM); // scratch-paint helper/view.js:124
     view.center = anchor - (anchor - view.center) * (view.zoom / next);
     view.zoom = next;
 }
@@ -1337,18 +1342,32 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                 );
             }
         }
-        Document::Vector(_) => {
+        Document::Vector(vector) => {
             let visible = map.visible();
+            let draft = editor
+                .text
+                .as_ref()
+                .filter(|entry| entry.item.is_none() && !entry.text.is_empty());
+            #[cfg(target_arch = "wasm32")]
+            let font_state = crate::text_raster::font_state();
+            #[cfg(target_arch = "wasm32")]
+            if font_state.1 != 0 {
+                ui.ctx().request_repaint();
+            }
             let cache_hit = editor.texture.as_ref().is_some_and(|tex| {
                 !tex.is_bitmap
                     && tex.generation == editor.generation
                     && tex.vector_cache.is_some_and(|cache| {
-                        (cache.zoom - map.view.zoom).abs() < 1e-6
-                            && (cache.dpr - dpr).abs() < 1e-4
-                            && visible.x0 >= cache.world_rect.x0 - 1e-4
-                            && visible.y0 >= cache.world_rect.y0 - 1e-4
-                            && visible.x1 <= cache.world_rect.x1 + 1e-4
-                            && visible.y1 <= cache.world_rect.y1 + 1e-4
+                        #[cfg(target_arch = "wasm32")]
+                        if cache.font_state != font_state {
+                            return false;
+                        }
+                        let origin = map.to_screen(cache.world_rect.origin()) * dpr;
+                        origin.distance(origin.round()) < 1e-3
+                            && cache.draft == draft.is_some()
+                            && cache.zoom == map.view.zoom
+                            && cache.dpr == dpr
+                            && cache.world_rect.contains_rect(visible)
                     })
             });
             if !cache_hit {
@@ -1356,65 +1375,80 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                     return;
                 };
                 let scale = map.view.zoom * f64::from(dpr);
-                let max_dim = ui
-                    .ctx()
-                    .input(|i| i.max_texture_side as f32)
-                    .min(MAX_VECTOR_TEX_DIM);
-                let margin_x = visible.width() * OVERSCAN_FRAC;
-                let margin_y = visible.height() * OVERSCAN_FRAC;
-                let mut world_rect = visible.inflate(margin_x, margin_y);
-                let raw_w = (world_rect.width() * scale).ceil() as f32;
-                let raw_h = (world_rect.height() * scale).ceil() as f32;
-                if raw_w > max_dim || raw_h > max_dim {
-                    // Shrink overscan margin so pixel size stays within `max_dim` while covering `visible`.
-                    let max_world_w = (f64::from(max_dim) / scale).max(visible.width());
-                    let max_world_h = (f64::from(max_dim) / scale).max(visible.height());
-                    let c = visible.center();
-                    world_rect = Rect::from_center_size(c, (max_world_w, max_world_h));
-                }
-                let px_w = ((world_rect.width() * scale).ceil() as u32)
-                    .clamp(1, max_dim as u32);
-                let px_h = ((world_rect.height() * scale).ceil() as u32)
-                    .clamp(1, max_dim as u32);
-                // Align world_rect right/bottom to exact integer pixel count so UV mapping is exact.
-                let exact_world_rect = Rect::from_origin_size(
-                    world_rect.origin(),
+                let max_dim = ui.input(|i| i.max_texture_side) as f64;
+                // Paper CanvasView._setElementSize/update (paper-full.js:13581-13595,13624-13635)
+                // draws in device pixels. Trim the pan margin to the texture limit before drawing.
+                let raster_axis = |min: f32, max: f32| {
+                    let min = (f64::from(min) * f64::from(dpr)).floor();
+                    let max = (f64::from(max) * f64::from(dpr)).ceil();
+                    let span = (max - min).max(1.0);
+                    let margin = (span * OVERSCAN_FRAC)
+                        .floor()
+                        .min(((max_dim - span).max(0.0) / 2.0).floor());
+                    (min - margin, (span + 2.0 * margin).min(max_dim) as u32)
+                };
+                let (left, px_w) = raster_axis(map.canvas.left(), map.canvas.right());
+                let (top, px_h) = raster_axis(map.canvas.top(), map.canvas.bottom());
+                let world_origin = map.view.center
+                    + Vec2::new(
+                        (left - f64::from(map.canvas.center().x) * f64::from(dpr)) / scale,
+                        (top - f64::from(map.canvas.center().y) * f64::from(dpr)) / scale,
+                    );
+                let world_rect = Rect::from_origin_size(
+                    world_origin,
                     (f64::from(px_w) / scale, f64::from(px_h) / scale),
                 );
+                let draft_vector = draft.map(|entry| {
+                    let mut draft_vector = vector.clone();
+                    let mut node = vector::Element::text(entry.point, &entry.text, &editor.font);
+                    let (fill, opacity) = draft_vector.paint_parts(editor.fill);
+                    node.set_paint_attr("fill", &fill, opacity.as_deref());
+                    draft_vector.items.push(vector::Item::new(node));
+                    draft_vector
+                });
+                #[cfg(target_arch = "wasm32")]
+                let viewport_tree = draft_vector.as_ref().unwrap_or(vector).viewport_tree(
+                    &editor.project_fonts,
+                    kurbo::Affine::scale(scale) * kurbo::Affine::translate(-world_origin.to_vec2()),
+                    px_w,
+                    px_h,
+                );
+                #[cfg(not(target_arch = "wasm32"))]
+                let viewport_tree = draft_vector
+                    .and_then(|draft| draft.tree_with_fonts(&editor.project_fonts).ok());
                 if let Some(pixmap) = vector::render(
-                    tree,
+                    viewport_tree.as_ref().unwrap_or(tree),
                     px_w,
                     px_h,
                     scale as f32,
-                    (-exact_world_rect.x0 * scale) as f32,
-                    (-exact_world_rect.y0 * scale) as f32,
+                    (-world_origin.x * scale) as f32,
+                    (-world_origin.y * scale) as f32,
                 ) {
-                    let img = ColorImage::from_rgba_premultiplied(
-                        [px_w as usize, px_h as usize],
-                        pixmap.data(),
-                    );
-                    let options = TextureOptions::LINEAR;
+                    let pixel_size = [px_w as usize, px_h as usize];
+                    let img = ColorImage::from_rgba_premultiplied(pixel_size, pixmap.data());
+                    let options = TextureOptions::NEAREST;
                     let cache = Some(VectorCache {
-                        world_rect: exact_world_rect,
+                        world_rect,
                         zoom: map.view.zoom,
                         dpr,
+                        draft: draft.is_some(),
+                        #[cfg(target_arch = "wasm32")]
+                        font_state,
                     });
                     if let Some(tex) = &mut editor.texture
                         && !tex.is_bitmap
-                        && tex.pixel_size == [px_w as usize, px_h as usize]
+                        && tex.pixel_size == pixel_size
                     {
                         tex.handle.set_partial([0, 0], img, options);
                         tex.generation = editor.generation;
                         tex.vector_cache = cache;
                     } else {
-                        let handle = ui
-                            .ctx()
-                            .load_texture("Scratch paint artwork", img, options);
+                        let handle = ui.ctx().load_texture("Scratch paint artwork", img, options);
                         editor.texture = Some(CanvasTexture {
                             handle,
                             generation: editor.generation,
                             is_bitmap: false,
-                            pixel_size: [px_w as usize, px_h as usize],
+                            pixel_size,
                             vector_cache: cache,
                         });
                     }
@@ -1423,22 +1457,16 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
             if let Some(tex) = &editor.texture
                 && let Some(cache) = tex.vector_cache
             {
-                let uv = egui::Rect::from_min_max(
-                    pos2(
-                        ((visible.x0 - cache.world_rect.x0) / cache.world_rect.width()) as f32,
-                        ((visible.y0 - cache.world_rect.y0) / cache.world_rect.height()) as f32,
-                    ),
-                    pos2(
-                        ((visible.x1 - cache.world_rect.x0) / cache.world_rect.width()) as f32,
-                        ((visible.y1 - cache.world_rect.y0) / cache.world_rect.height()) as f32,
-                    ),
-                );
-                painter.with_clip_rect(map.rect(workspace(editor.board))).image(
-                    tex.handle.id(),
-                    map.canvas,
-                    uv,
-                    Color32::WHITE,
-                );
+                let origin = (map.to_screen(cache.world_rect.origin()) * dpr).round() / dpr;
+                let size = vec2(tex.pixel_size[0] as f32, tex.pixel_size[1] as f32) / dpr;
+                painter
+                    .with_clip_rect(map.rect(workspace(editor.board)))
+                    .image(
+                        tex.handle.id(),
+                        egui::Rect::from_min_size(origin, size),
+                        egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
             }
         }
     }
@@ -1791,7 +1819,7 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                 } else if let Some(bounds) = editor
                     .scene
                     .as_deref()
-                    .and_then(|tree| vector::geometry_bounds(tree, item))
+                    .and_then(|tree| vector.item_bounds(tree, item))
                 {
                     paint_crisp_rect(painter, map.rect(bounds), GUIDE);
                 }
@@ -1963,7 +1991,22 @@ fn text(editor: &mut Editor, ui: &mut Ui, map: Mapping) {
     let Some(entry) = &mut editor.text else {
         return;
     };
-    let pos = map.to_screen(entry.point) - vec2(0.0, entry.size * 0.9 * editor.view.zoom as f32);
+    let edit_layout = match (&editor.document, editor.scene.as_deref(), entry.item) {
+        (Document::Vector(vector), Some(scene), Some(index)) => vector
+            .items
+            .get(index)
+            .and_then(|item| item.text_edit_layout(scene, index)),
+        _ => None,
+    };
+    // scratch-paint helper/tools/text-tool.js:176-185,253-260 and PointText measured bounds.
+    let (origin, leading) = edit_layout.unwrap_or_else(|| {
+        let leading = f64::from(entry.size) * text_raster::TOOL_LEADING_RATIO;
+        (
+            entry.point - Vec2::new(0.0, text_raster::baseline_offset(leading)),
+            leading,
+        )
+    });
+    let pos = map.to_screen(origin);
     let rect = egui::Rect::from_min_max(pos, map.canvas.right_bottom());
     if !rect.is_positive() {
         editor.commit_text();
@@ -1978,13 +2021,24 @@ fn text(editor: &mut Editor, ui: &mut Ui, map: Mapping) {
         .find(|font| font.name() == editor.font)
         .unwrap_or(CostumeFont::SansSerif);
     let style = TextStyle::new(Font::Costume(font), entry.size * editor.view.zoom as f32);
-    let color = if entry.item.is_some() {
+    let color = if matches!(editor.document, Document::Vector(_)) {
         Color32::TRANSPARENT
     } else {
         editor.fill.colors[0].unwrap_or(Color32::BLACK)
     };
+    let mut layout = |ui: &Ui, buffer: &dyn egui::TextBuffer, _: f32| {
+        let mut job = egui::text::LayoutJob::simple(
+            buffer.as_str().to_owned(),
+            style.egui_id(),
+            color,
+            f32::INFINITY,
+        );
+        job.sections[0].format.line_height = Some((leading * map.view.zoom) as f32);
+        ui.fonts_mut(|fonts| fonts.layout_job(job))
+    };
     let response = child.add(
         egui::TextEdit::multiline(&mut entry.text)
+            .layouter(&mut layout)
             .id(ui.scope_id().with("paint-text"))
             .desired_width(rect.width().min(320.0))
             .desired_rows(1)

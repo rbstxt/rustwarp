@@ -1,0 +1,150 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {
+        "msg-1": "message 01",
+        "msg-2": "message 02",
+        "msg-3": "message 03",
+        "msg-4": "message 04",
+        "msg-5": "message 05",
+        "msg-6": "message 06",
+        "msg-7": "message 07",
+        "msg-8": "message 08",
+        "msg-9": "message 09",
+        "msg-10": "message 10",
+        "msg-11": "message 11",
+        "msg-12": "message 12",
+        "msg-13": "message 13",
+        "msg-14": "message 14",
+        "msg-15": "message 15",
+        "msg-16": "message 16",
+        "msg-17": "message 17",
+        "msg-18": "message 18",
+        "msg-19": "message 19",
+        "msg-20": "message 20",
+        "msg-21": "message 21",
+        "msg-22": "message 22",
+        "msg-23": "message 23",
+        "msg-24": "message 24",
+        "msg-25": "message 25",
+        "msg-26": "message 26",
+        "msg-27": "message 27",
+        "msg-28": "message 28",
+        "msg-29": "message 29",
+        "msg-30": "message 30",
+        "msg-31": "message 31",
+        "msg-32": "message 32",
+        "msg-33": "message 33",
+        "msg-34": "message 34",
+        "msg-35": "message 35",
+        "msg-36": "message 36",
+        "msg-37": "message 37",
+        "msg-38": "message 38",
+        "msg-39": "message 39",
+        "msg-40": "message 40"
+      },
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "on",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {
+        "ui_hat": {
+          "opcode": "event_whenflagclicked",
+          "next": "ui_broadcast",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 420,
+          "y": 60
+        },
+        "ui_broadcast": {
+          "opcode": "event_broadcast",
+          "next": null,
+          "parent": "ui_hat",
+          "inputs": {
+            "BROADCAST_INPUT": [
+              1,
+              "ui_broadcast_menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "ui_broadcast_menu": {
+          "opcode": "event_broadcast_menu",
+          "next": null,
+          "parent": "ui_broadcast",
+          "inputs": {},
+          "fields": {
+            "BROADCAST_OPTION": [
+              "message 01",
+              "msg-1"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "title": "Open \"go to\" dropdown with 30 sprites (scrolling list)",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    560,
+    92,
+    222,
+    468
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "type": "click",
+      "x": 45,
+      "y": 72
+    },
+    {
+      "type": "click",
+      "x": 660,
+      "y": 184
+    }
+  ],
+  "ceiling": 59.56
+}

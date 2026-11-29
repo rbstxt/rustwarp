@@ -1,0 +1,11 @@
+{
+  "title": "Music",
+  "target": "Sprite1",
+  "palette": "music",
+  "ceilings": {
+    "en-light": 5.7,
+    "en-dark": 4.63,
+    "ja-light": 6.73,
+    "ja-dark": 5.5
+  }
+}

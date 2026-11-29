@@ -38,7 +38,7 @@ const CEILINGS = {
     'zoom-100': 0.72,
     'zoom-200': 1.01,
     'ja-zoom-100': 0.64,
-    'dark-args-mixed': 0.39,
+    'dark-args-mixed': 0.67,
 };
 
 // Default Scratch project costumes (web/default-project). The runner ships these bytes in

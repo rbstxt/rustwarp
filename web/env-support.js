@@ -7,7 +7,7 @@ import unsupportedBrowserIcon from '../assets/gui/components/browser-modal/unsup
 import unsupportedWebGlImage from '../assets/gui/components/webgl-modal/unsupported.png?url';
 import reloadIcon from '../assets/gui/components/crash-message/reload.svg?url';
 
-const APP_NAME = 'TurboWarp';
+const APP_NAME = 'RustWarp';
 
 const ENV_STYLE_ID = 'rw-env-support-styles';
 const ENV_CSS = `
@@ -310,22 +310,22 @@ export function checkInvalidEmbed() {
 
     const code1 = document.createElement('p');
     code1.className = 'rw-invalid-embed-code';
-    code1.textContent = 'https://turbowarp.org/<project ID>/embed';
+    code1.textContent = `${location.origin}/<project ID>/embed`;
 
     const p2 = document.createElement('p');
     p2.textContent = "Here's an example of a full iframe to embed a project:";
 
     const code2 = document.createElement('p');
     code2.className = 'rw-invalid-embed-code';
-    code2.textContent = '<iframe src="https://turbowarp.org/60917032/embed" width="482" height="412" allowtransparency="true" frameborder="0" scrolling="no" allowfullscreen></iframe>';
+    code2.textContent = `<iframe src="${location.origin}/60917032/embed" width="482" height="412" allowtransparency="true" frameborder="0" scrolling="no" allowfullscreen></iframe>`;
 
     const p3 = document.createElement('p');
     p3.append("If you are seeing this page even though you aren't embedding anything, let us know on ");
     const feedbackLink = document.createElement('a');
-    feedbackLink.href = 'https://scratch.mit.edu/users/GarboMuffin/#comments';
+    feedbackLink.href = 'https://github.com/rbstxt/rustwarp/issues';
     feedbackLink.target = '_blank';
     feedbackLink.rel = 'noreferrer';
-    feedbackLink.textContent = 'scratch.mit.edu/users/GarboMuffin';
+    feedbackLink.textContent = 'github.com/rbstxt/rustwarp/issues';
     p3.append(feedbackLink, '.');
 
     root.append(heading, p1, code1, p2, code2, p3);

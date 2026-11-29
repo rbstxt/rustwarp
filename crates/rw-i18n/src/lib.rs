@@ -344,6 +344,14 @@ static GUI: Namespace = Namespace::new(data::GUI_KEYS, data::GUI_EN, data::GUI_B
 static BLOCKS: Namespace = Namespace::new(data::BLOCKS_KEYS, data::BLOCKS_EN, data::BLOCKS_BLOBS);
 static ADDONS: Namespace = Namespace::new(data::ADDONS_KEYS, data::ADDONS_EN, data::ADDONS_BLOBS);
 
+/// The product name every `{APP_NAME}` placeholder expands to.
+///
+/// TurboWarp's translations say `{APP_NAME}` wherever they name the editor, and
+/// `tools/gen.mjs` rewrites the literal "TurboWarp" occurrences to "RustWarp"
+/// (except for "TurboWarp Packager" and the "not affiliated with TurboWarp"
+/// disclaimers). This constant is what a placeholder becomes at lookup time.
+pub const APP_NAME: &str = "RustWarp";
+
 /// The gui translation for the current locale. English uses the call-site
 /// default (the English source string), exactly like react-intl's
 /// `defaultMessage`.
@@ -361,7 +369,7 @@ fn gui_message(id: &str) -> Option<&'static str> {
 pub fn t(id: &str, default: &'static str) -> String {
     let message = gui_message(id).unwrap_or(default);
     if message.contains("{APP_NAME}") {
-        message.replace("{APP_NAME}", "TurboWarp")
+        message.replace("{APP_NAME}", APP_NAME)
     } else {
         message.to_string()
     }
@@ -374,7 +382,7 @@ pub fn t_args(id: &str, default: &'static str, args: &[(&str, &str)]) -> String 
     if !args.iter().any(|(k, _)| *k == "APP_NAME") && message.contains("{APP_NAME}") {
         let mut with_app = Vec::with_capacity(args.len() + 1);
         with_app.extend_from_slice(args);
-        with_app.push(("APP_NAME", "TurboWarp"));
+        with_app.push(("APP_NAME", APP_NAME));
         icu::format(message, &with_app, locale_code())
     } else {
         icu::format(message, args, locale_code())
@@ -419,7 +427,7 @@ pub fn addon_msg_args(id: &str, args: &[(&str, &str)]) -> String {
     if !args.iter().any(|(k, _)| *k == "APP_NAME") && message.contains("{APP_NAME}") {
         let mut with_app = Vec::with_capacity(args.len() + 1);
         with_app.extend_from_slice(args);
-        with_app.push(("APP_NAME", "TurboWarp"));
+        with_app.push(("APP_NAME", APP_NAME));
         icu::format(message, &with_app, locale_code())
     } else {
         icu::format(message, args, locale_code())
@@ -623,6 +631,49 @@ mod tests {
         // A few sanity checks on the English tables (block/addon lookups use them as fallback).
         assert!(BLOCKS.parsed_entries(Locale::ENGLISH.0 as usize).is_some_and(|n| n > 200));
         assert!(ADDONS.parsed_entries(Locale::ENGLISH.0 as usize).is_some_and(|n| n > 500));
+    }
+
+    #[test]
+    fn no_turbowarp_branding_in_visible_messages() {
+        // RustWarp is a Rust rewrite, not TurboWarp: no user-visible string may
+        // name the editor "TurboWarp". Regenerate with
+        // `node crates/rw-i18n/tools/gen.mjs --rebrand-only` after pulling new
+        // translations. The only allowed mention is "TurboWarp Packager", which
+        // is a separate product (host names such as `extensions.turbowarp.org`
+        // are lowercase and stay as real links).
+        for locale in available_locales() {
+            let code = locale.code();
+            let index = locale.0 as usize;
+            for (namespace, messages) in [
+                ("gui", GUI.all_messages(index)),
+                ("blocks", BLOCKS.all_messages(index)),
+                ("addons", ADDONS.all_messages(index)),
+            ] {
+                for (id, message) in messages {
+                    let rest = message.replace("TurboWarp Packager", "");
+                    assert!(
+                        !rest.contains("TurboWarp"),
+                        "{namespace}/{code} {id} still says TurboWarp: {message}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn app_name_placeholder_is_rustwarp() {
+        assert_eq!(APP_NAME, "RustWarp");
+        // tw.extensionGallery.name is "{APP_NAME} Extension Gallery" upstream.
+        with_locale("ja", || {
+            let gallery = t("tw.extensionGallery.name", "{APP_NAME} Extension Gallery");
+            assert_eq!(gallery, "RustWarp拡張機能ギャラリー");
+            let help = t(
+                "tw.settingsModal.storeProjectOptionsHelp",
+                "Stores the selected settings in the project so they will be automatically applied when {APP_NAME} loads this project. Warp timer and disable compiler will not be saved.",
+            );
+            assert!(help.contains("RustWarp"), "{help}");
+            assert!(!help.contains("TurboWarp"), "{help}");
+        });
     }
 
     #[test]

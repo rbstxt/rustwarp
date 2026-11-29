@@ -1,0 +1,11 @@
+{
+  "title": "LEGO BOOST",
+  "target": "Sprite1",
+  "palette": "boost",
+  "ceilings": {
+    "en-light": 8.73,
+    "en-dark": 6.86,
+    "ja-light": 9.87,
+    "ja-dark": 8.54
+  }
+}

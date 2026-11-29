@@ -548,7 +548,7 @@ mod web {
                 return false;
             };
             anchor.set_href(&url);
-            anchor.set_download("turbowarp-addon-settings.json");
+            anchor.set_download("rustwarp-addon-settings.json");
             anchor.click();
             let revoke = Closure::once_into_js(move || {
                 let _ = web_sys::Url::revoke_object_url(&url);

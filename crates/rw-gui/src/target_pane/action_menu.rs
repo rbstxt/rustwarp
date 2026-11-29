@@ -2,24 +2,40 @@
 //!
 //! 丸いメインボタンと、ホバーで上に伸びる追加ボタン。
 //! 開閉のタイミングは CSS / JS の値そのまま:
-//! - マウスが外れてから 300ms で閉じ始める（`CLOSE_DELAY`）
-//! - 3〜4 ボタンは CSS `max-height: 0 -> 1000px` over 1s により ~150ms で展開
-//! - ボタンを押した瞬間は `forceHidden` + 0s スナップで即座に閉じる
+//! - マウスが外れてから 300ms で閉じ始める（`action-menu.jsx:10` `const CLOSE_DELAY = 300`）
+//! - 追加ボタンは `.more-buttons { max-height: 0; transition: max-height 1s }` /
+//!   `.expanded .more-buttons { max-height: 1000px }`（`action-menu.css:76-80,90-92`）で伸縮する。
+//!   表示高さは `min(ボタン全高, max-height)` なので、4 ボタン（36px x4 = 144px）は
+//!   `ease` で 1000px の 14.4% に達する ~129ms で全開になる（実測 145-160ms）。閉じるときは
+//!   `max-height` が 144px を割るまで見た目が動かないため、マウスが外れてから ~862ms で
+//!   縮み始め（実測 ~900ms）、`CLOSE_DELAY` 300ms + 1s で ~1.30s に消える（実測 ~1.31s）。
+//! - ボタンを押した瞬間は `forceHidden`（`display: none`）で即座に消す
+//!   （`action-menu.jsx:96-116` `clickDelayer`）
+//! - `.button { transition: background-color 0.2s }`、`.main-button { transition: transform,
+//!   box-shadow 0.5s }`（`action-menu.css:31-33,44-45`）: 背景色は 200ms で、外周リングは 500ms で
+//!   変わり、`transform: scale(1.1)` は 0s なので即座に切り替わる。
 
 use std::time::Duration;
 
 use egui::{Color32, CornerRadius, ImageSource, Pos2, Rect, Sense, Ui, Vec2};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, EditorTab};
-use rw_theme::Theme;
+use rw_theme::{REM, Theme};
 
 use super::widgets::{
     self, MAIN_BUTTON, MORE_BUTTON, TooltipPlace, extensions_primary, looks_secondary_dark,
     looks_transparent,
 };
 
-const CLOSE_DELAY: f64 = 0.300;
-const ANIMATION_TIME: f32 = 0.15;
+const CLOSE_DELAY: f64 = 0.300; // `action-menu.jsx:10`
+/// `.more-buttons { transition: max-height 1s }` (`action-menu.css:76-80`).
+const TRANSITION_SECS: f64 = 1.0;
+/// `.expanded .more-buttons { max-height: 1000px }` (`action-menu.css:90-92`).
+const MAX_HEIGHT: f32 = 1000.0;
+/// `.button { transition: background-color 0.2s }` (`action-menu.css:31-33`).
+const HOVER_FADE_SECS: f32 = 0.2;
+/// `.main-button { transition: transform, box-shadow 0.5s }` (`action-menu.css:44-45`).
+const RING_FADE_SECS: f32 = 0.5;
 
 pub struct MoreButton {
     pub title: String,
@@ -82,13 +98,104 @@ pub(crate) fn apply_default(ctx: &egui::Context, kind: &str, spec: &mut ActionMe
     spec.main_action = button.action.clone();
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Default)]
 struct MenuState {
     open: bool,
     close_at: Option<f64>,
     force_hidden: bool,
     /// クリックで閉じた後、マウスが外れるまで再展開しない（React の mouseenter 相当）。
     closed_by_click: bool,
+    /// CSS の `max-height` の現在値（px）と、それを動かしている transition。
+    max_height: f32,
+    anim: Option<DrawerAnim>,
+}
+
+#[derive(Clone, Copy)]
+struct DrawerAnim {
+    start: f64,
+    from: f32,
+    to: f32,
+}
+
+fn start_transition(state: &mut MenuState, now: f64, to: f32) {
+    state.anim = Some(DrawerAnim {
+        start: now,
+        from: state.max_height,
+        to,
+    });
+}
+
+/// Visible drawer height: `min(content, max-height)` under `.more-buttons { overflow-y: hidden }`
+/// (`action-menu.css:76-80`), and 0 while `.force-hidden` sets `display: none`
+/// (`action-menu.css:94-96`).
+fn revealed_height(max_height: f32, content_h: f32, force_hidden: bool) -> f32 {
+    if force_hidden {
+        0.0
+    } else {
+        max_height.min(content_h)
+    }
+}
+
+/// `max-height` of `.more-buttons` at `elapsed` seconds into a `max-height 1s ease` transition
+/// from `from` to `to` (`action-menu.css:76-80`).
+fn max_height_at(from: f32, to: f32, elapsed: f64) -> f32 {
+    from + (to - from) * ease_progress(elapsed)
+}
+
+/// `ease` progress for a 1s transition after `elapsed` seconds.
+fn ease_progress(elapsed: f64) -> f32 {
+    css_ease((elapsed / TRANSITION_SECS).clamp(0.0, 1.0) as f32)
+}
+
+/// CSS `ease` timing function, `cubic-bezier(0.25, 0.1, 0.25, 1)`, used by every `transition` in
+/// `action-menu.css` that does not name another one.
+pub(crate) fn css_ease(x: f32) -> f32 {
+    cubic_bezier(0.25, 0.1, 0.25, 1.0, x)
+}
+
+/// Evaluate `cubic-bezier(x1, y1, x2, y2)` at `x` in `[0, 1]` (Newton iteration on the x curve,
+/// the same parameterisation Chrome uses for `transition-timing-function`).
+fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+    let x = x.clamp(0.0, 1.0);
+    let cx = 3.0 * x1;
+    let bx = 3.0 * (x2 - x1) - cx;
+    let ax = 1.0 - cx - bx;
+    let mut t = x;
+    for _ in 0..8 {
+        let fx = ((ax * t + bx) * t + cx) * t - x;
+        let dfx = (3.0 * ax * t + 2.0 * bx) * t + cx;
+        if dfx.abs() < 1e-6 {
+            break;
+        }
+        t = (t - fx / dfx).clamp(0.0, 1.0);
+    }
+    let cy = 3.0 * y1;
+    let by = 3.0 * (y2 - y1) - cy;
+    let ay = 1.0 - cy - by;
+    ((ay * t + by) * t + cy) * t
+}
+
+/// `.more-icon { width: calc($more-button-size - 1rem) }` (`action-menu.css:121-124`): the SCSS
+/// `$more-button-size` is baked into the stylesheet as 2.25rem, so the 36px - 16px = 20px icon is
+/// **constant** — `editor-compact` shrinks the button to 2rem but does not touch `.more-icon`
+/// (`addons/editor-compact/userstyle.css:212-217`).
+const MORE_ICON_SIZE: f32 = MORE_BUTTON - REM;
+/// `.main-icon` under `editor-compact` (`addons/editor-compact/userstyle.css:200-203`).
+const MAIN_ICON_COMPACT: f32 = 24.0;
+/// `.main-icon { width: calc($main-button-size - 1rem) }` (`action-menu.css:58-61`): 44px - 16px
+/// = 28px. `editor-compact` overrides the image to 1.5rem (24px) alongside its 2rem button
+/// (`addons/editor-compact/userstyle.css:196-203`).
+const MAIN_ICON_SIZE: f32 = MAIN_BUTTON - REM;
+
+fn lerp_color(from: Color32, to: Color32, t: f32) -> Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * t).round() as u8;
+    Color32::from_rgba_unmultiplied(
+        mix(from.r(), to.r()),
+        mix(from.g(), to.g()),
+        mix(from.b(), to.b()),
+        mix(from.a(), to.a()),
+    )
 }
 
 pub fn show(
@@ -107,14 +214,21 @@ pub fn show(
 
     let main_size = main_rect.width().min(main_rect.height()).max(20.0);
     let more_size = (main_size * (MORE_BUTTON / MAIN_BUTTON)).round().max(18.0);
-    let total_h = more_size * spec.more.len() as f32;
-    let factor = ui.ctx().animate_bool_with_time_and_easing(
-        id.with("open"),
-        state.open && !state.force_hidden,
-        ANIMATION_TIME,
-        egui::emath::easing::cubic_out,
-    );
-    let revealed = total_h * factor;
+    let content_h = more_size * spec.more.len() as f32;
+
+    // `.more-buttons` の `max-height` を CSS の `transition: max-height 1s` どおりに進める。
+    // 表示高さは `min(内容高, max-height)`（`overflow-y: hidden`）。
+    if let Some(anim) = state.anim {
+        let elapsed = now - anim.start;
+        state.max_height = max_height_at(anim.from, anim.to, elapsed);
+        if elapsed >= TRANSITION_SECS {
+            state.max_height = anim.to;
+            state.anim = None;
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
+    let revealed = revealed_height(state.max_height, content_h, state.force_hidden);
     let menu_rect = Rect::from_min_max(
         Pos2::new(
             main_rect.center().x - more_size / 2.0,
@@ -130,13 +244,14 @@ pub fn show(
     // コンテナ（メインボタン + 展開部）へのホバーで開き、離れて 300ms で閉じる。
     let pointer = ui.ctx().input(|i| i.pointer.hover_pos());
     let mut hovered = pointer.is_some_and(|p| main_rect.contains(p));
-    if state.open && !state.force_hidden {
+    if revealed > 0.0 && !state.force_hidden {
         hovered |= pointer.is_some_and(|p| cap_rect.contains(p) || menu_rect.contains(p));
     }
     if hovered {
         state.close_at = None;
         if !state.open && !state.closed_by_click && !state.force_hidden {
             state.open = true;
+            start_transition(&mut state, now, MAX_HEIGHT);
             ui.ctx().request_repaint();
         }
     } else {
@@ -149,6 +264,7 @@ pub fn show(
             if remaining <= 0.0 {
                 state.open = false;
                 state.close_at = None;
+                start_transition(&mut state, now, 0.0);
                 ui.ctx().request_repaint();
             } else {
                 ui.ctx()
@@ -167,7 +283,7 @@ pub fn show(
     let hover_color = extensions_primary(theme);
 
     // 上に伸びる暗い帯とボタン（メインボタンより先に描き、`more-buttons-outer` 相当のクリップで滑らかに展開）。
-    if factor > 0.001 && !state.force_hidden {
+    if revealed > 0.001 && !state.force_hidden {
         let drawer_clip = cap_rect.intersect(ui.clip_rect());
         let drawer_painter = ui.painter().with_clip_rect(drawer_clip);
         drawer_painter.rect_filled(
@@ -212,9 +328,15 @@ pub fn show(
                 },
             );
             let is_hovered = response.hovered();
-            buttons_painter.rect_filled(rect, radius, if is_hovered { hover_color } else { dark });
-            let icon_rect =
-                Rect::from_center_size(rect.center(), Vec2::splat((more_size - 14.0).max(12.0)));
+            let hover_t = ui.ctx().animate_bool_with_time_and_easing(
+                button_id.with("hover"),
+                is_hovered,
+                HOVER_FADE_SECS,
+                css_ease,
+            );
+            buttons_painter.rect_filled(rect, radius, lerp_color(dark, hover_color, hover_t));
+            // `.more-icon { width/height: calc($more-button-size - 1rem) }` (`action-menu.css:121-124`).
+            let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(MORE_ICON_SIZE));
             widgets::paint_icon_in(&buttons_painter, icon_rect, button.icon.clone());
             if is_hovered {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -230,20 +352,46 @@ pub fn show(
     // メインボタン
     let main_response = ui.interact(main_rect, id.with("main"), Sense::click());
     let main_hovered = main_response.hovered() && !state.force_hidden;
-    let (bg, scale, ring) = if main_hovered {
-        (hover_color, 1.1, 6.0)
-    } else {
-        (accent, 1.0, 4.0)
-    };
+    let hover_t = ui.ctx().animate_bool_with_time_and_easing(
+        id.with("main-hover"),
+        main_hovered,
+        HOVER_FADE_SECS,
+        css_ease,
+    );
+    // `.main-button { transition: transform, box-shadow 0.5s }`: only the box-shadow ring gets the
+    // 0.5s duration; `scale(1.1)` has no duration and snaps.
+    let ring_t = ui.ctx().animate_bool_with_time_and_easing(
+        id.with("main-ring"),
+        main_hovered,
+        RING_FADE_SECS,
+        css_ease,
+    );
+    let scale = if main_hovered { 1.1 } else { 1.0 };
+    let ring = 4.0 + 2.0 * ring_t;
     let center = main_rect.center();
     painter.circle_filled(
         center,
         main_size / 2.0 * scale + ring,
         looks_transparent(theme),
     );
-    painter.circle_filled(center, main_size / 2.0 * scale, bg);
-    let icon_rect =
-        Rect::from_center_size(center, Vec2::splat(((main_size - 16.0).max(14.0)) * scale));
+    painter.circle_filled(
+        center,
+        main_size / 2.0 * scale,
+        lerp_color(accent, hover_color, hover_t),
+    );
+    // `.main-icon { width/height: calc($main-button-size - 1rem) }` (`action-menu.css:58-61`); the
+    // icon rides the button's `transform: scale(1.1)` on hover (`action-menu.css:49-55`).
+    // `editor-compact` restates it as `1.5rem` for its 2rem button
+    // (`addons/editor-compact/userstyle.css:196-203`).
+    let compact = rw_addons::Addons::settings_for(ui.ctx())
+        .map_or(rw_addons::theme::CompactMetrics::NORMAL, |settings| settings.compact())
+        .active;
+    let main_icon = if compact {
+        MAIN_ICON_COMPACT
+    } else {
+        MAIN_ICON_SIZE
+    };
+    let icon_rect = Rect::from_center_size(center, Vec2::splat(main_icon * scale));
     if rw_i18n::is_rtl() {
         paint_icon_flipped(ui, icon_rect, spec.main_icon.clone());
     } else {
@@ -255,6 +403,9 @@ pub fn show(
     }
     if main_response.clicked() {
         dispatch(app, rt, &spec.main_action);
+        // `clickDelayer` blurs the button so it does not keep focus after being clicked
+        // (`action-menu.jsx:104-114`).
+        ui.memory_mut(|memory| memory.surrender_focus(id.with("main")));
         snap_close(ui.ctx(), id, &mut state);
     }
 
@@ -266,7 +417,9 @@ fn snap_close(ctx: &egui::Context, id: egui::Id, state: &mut MenuState) {
     state.close_at = None;
     state.force_hidden = true;
     state.closed_by_click = true;
-    let _ = ctx.animate_bool_with_time(id.with("open"), false, 0.0);
+    // `.force-hidden .more-buttons { display: none }` (`action-menu.css:94-96`): no animation.
+    state.max_height = 0.0;
+    state.anim = None;
     ctx.request_repaint();
 }
 
@@ -330,5 +483,93 @@ fn dispatch(app: &mut AppState, rt: &mut dyn Runtime, action: &Command) {
         _ => {
             rt.send(action.clone());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `cubic-bezier(0.25, 0.1, 0.25, 1)` — Chrome's `ease`. Values below are the same curve
+    /// evaluated in a browser (`cubic-bezier` at x = 0.5 → 0.8024).
+    #[test]
+    fn css_ease_matches_the_browser_curve() {
+        assert_eq!(css_ease(0.0), 0.0);
+        assert!((css_ease(1.0) - 1.0).abs() < 1e-4);
+        assert!((css_ease(0.5) - 0.8024).abs() < 1e-3);
+        let mut last = -1.0;
+        for step in 0..=20 {
+            let x = step as f32 / 20.0;
+            let y = css_ease(x);
+            assert!(y >= last, "ease must be monotonic, got {y} after {last}");
+            assert!((0.0..=1.0).contains(&y));
+            last = y;
+        }
+    }
+
+    /// `.more-buttons` は `max-height: 0 -> 1000px` を 1s `ease` で動かす
+    /// (`action-menu.css:76-80,90-92`)。4 ボタン 144px は `ease(t) >= 0.144`（t ≈ 0.129s）で全開。
+    /// 閉じるときは `max-height` が 144px を割るまで（`ease(t) >= 0.856`、t ≈ 0.560s）見た目が
+    /// 変わらないので、実測の wall-clock は「hover から ~145-160ms で全開」「マウスが外れてから
+    /// ~860ms で縮み始め」「~1.30s で消える」になる。Codex が headless Chromium で
+    /// turbowarp.org を測った値（145-160ms / ~900ms / ~1.31s）と一致すること。
+    #[test]
+    fn drawer_timing_matches_measured_turbowarp_animation() {
+        let content = 144.0_f32; // 4 x 36px `.more-button`
+        let open_ms = (0..=1000)
+            .find(|ms| {
+                revealed_height(
+                    max_height_at(0.0, MAX_HEIGHT, *ms as f64 / 1000.0),
+                    content,
+                    false,
+                ) >= content - 0.5
+            })
+            .expect("drawer opens within the 1s transition");
+        // Model 129ms; headless Chromium measuring turbowarp.org saw 145-160ms (frame quantisation).
+        assert!(
+            (120..=165).contains(&open_ms),
+            "expected ~130-160ms to reveal 144px, got {open_ms}ms"
+        );
+
+        // Collapse starts CLOSE_DELAY (300ms) after the pointer leaves.
+        let shrink_ms = (0..=1000)
+            .find(|ms| {
+                revealed_height(
+                    max_height_at(MAX_HEIGHT, 0.0, *ms as f64 / 1000.0),
+                    content,
+                    false,
+                ) < content - 1.0
+            })
+            .expect("drawer shrinks within the 1s transition");
+        assert_eq!(CLOSE_DELAY, 0.300);
+        let shrink_wall = 300 + shrink_ms;
+        // Model 862ms; measured ~900ms. `max-height` starts at 1000px, so `ease` must return it to
+        // 144px (ease(t) = 0.856, t = 0.560s) before a single pixel of the drawer moves.
+        assert!(
+            (830..=920).contains(&shrink_wall),
+            "expected the first visible shrink ~860-900ms after the pointer leaves, got {shrink_wall}ms"
+        );
+        let gone_wall = 300 + (TRANSITION_SECS * 1000.0) as u32;
+        assert_eq!(gone_wall, 1300);
+        assert_eq!(
+            revealed_height(max_height_at(MAX_HEIGHT, 0.0, TRANSITION_SECS), content, false),
+            0.0
+        );
+
+        // `.force-hidden { display: none }` hides the drawer in the same frame, no transition.
+        assert_eq!(revealed_height(MAX_HEIGHT, content, true), 0.0);
+        // `min(content, max-height)`: above 144px the extra height is clipped away.
+        assert_eq!(revealed_height(400.0, content, false), content);
+    }
+
+    #[test]
+    fn hover_colour_lerp_hits_both_ends() {
+        let a = Color32::from_rgb(0xB7, 0x4E, 0x4E);
+        let b = Color32::from_rgb(0xF2, 0x73, 0x5A);
+        assert_eq!(lerp_color(a, b, 0.0), a);
+        assert_eq!(lerp_color(a, b, 1.0), b);
+        assert_eq!(lerp_color(a, b, 2.0), b);
+        let mid = lerp_color(a, b, 0.5);
+        assert!(mid.r() > a.r() && mid.r() < b.r());
     }
 }

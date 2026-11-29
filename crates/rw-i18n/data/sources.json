@@ -9,10 +9,10 @@
   "blockIds": 287,
   "addonIds": 728,
   "bytes": {
-    "gui": 1393260,
+    "gui": 1393237,
     "blocks": 502058,
-    "addons": 582319,
-    "total": 2479490
+    "addons": 582316,
+    "total": 2479464
   },
   "rtlLocales": [
     "ar",

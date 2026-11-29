@@ -39,6 +39,93 @@ fn set(target: &JsValue, name: &str, value: impl Into<JsValue>) -> Option<()> {
     Reflect::set(target, &name.into(), &value.into()).ok()?.then_some(())
 }
 
+/// Expose the flyout draw inputs to the browser parity suite when it installs
+/// its probe before startup. Ordinary editor sessions skip the per-frame JS calls.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn capture_palette(editor: &mut crate::Editor, clip: Rect) -> Option<()> {
+    use crate::layout::Visual;
+    use serde_json::json;
+
+    thread_local! {
+        static PROBE: Option<JsValue> = property(&js_sys::global(), "__rwPaletteProbe")
+            .filter(JsValue::is_object);
+    }
+
+    let probe = PROBE.with(Clone::clone)?;
+    let request = property(&probe, "request")?.as_string()?;
+    let request: serde_json::Value = serde_json::from_str(&request).ok()?;
+    let category = request["category"].as_str()?;
+    let index = editor
+        .flyout
+        .categories
+        .iter()
+        .position(|cat| cat.id == category)?;
+    let start = editor.flyout.categories[index].y;
+    let end = editor
+        .flyout
+        .categories
+        .get(index + 1)
+        .map_or(f32::INFINITY, |cat| cat.y);
+    if let Some(scroll) = request["scroll"].as_f64() {
+        // Input clamps the ordinary scroll on every frame. Keep the requested
+        // audit camera in place until the screenshot has been taken.
+        editor.flyout_scroll = (scroll as f32).max(0.0);
+        editor.flyout_scroll_target = None;
+    }
+    if !property(&probe, "result")?.is_null() {
+        return Some(());
+    }
+    let view = editor.flyout_view(clip);
+    let rect = |rect: Rect| [rect.left(), rect.top(), rect.width(), rect.height()];
+    let color = |color: Color32| {
+        let [r, g, b, _] = color.to_srgba_unmultiplied();
+        format!("#{r:02x}{g:02x}{b:02x}")
+    };
+    let blocks: Vec<_> = editor.flyout.layout.scripts.iter().filter_map(|script| {
+        let root = editor.flyout.workspace.blocks.get(&script.root)?;
+        if root.at.y < start || root.at.y >= end {
+            return None;
+        }
+        let parts: Vec<_> = script.blocks.iter().map(|placed| {
+            let block = &editor.flyout.workspace.blocks[&placed.id];
+            let measure = &placed.measure;
+            let labels: Vec<_> = measure.decorations.iter().filter_map(|visual| {
+                match visual {
+                    Visual::Text { text, .. } if !text.is_empty() => Some(text),
+                    _ => None,
+                }
+            }).collect();
+            let arrows = measure.decorations.iter().filter(|visual| {
+                matches!(visual, Visual::Image { source, .. } if source.starts_with("dropdown-arrow"))
+            }).count();
+            let fields: Vec<_> = measure.fields.iter().map(|field| {
+                (&field.arg.name, &field.arg.kind)
+            }).collect();
+            json!({
+                "opcode": block.opcode,
+                "shape": format!("{:?}", measure.outline.shape),
+                "shadow": block.shadow,
+                "labels": labels,
+                "arrows": arrows,
+                "fields": fields,
+                "fill": color(measure.colors[0]),
+                "stroke": color(measure.colors[2]),
+            })
+        }).collect();
+        Some(json!({
+            "opcode": root.opcode,
+            "rect": rect(view.rect(script.bounds)),
+            "parts": parts,
+        }))
+    }).collect();
+    let result = json!({
+        "clip": rect(clip),
+        "scroll": editor.flyout_scroll,
+        "blocks": blocks,
+    });
+    set(&probe, "result", result.to_string())
+}
+
 #[cfg(target_arch = "wasm32")]
 type LabelTiles = FramePublisher<egui::Id, TextureHandle>;
 

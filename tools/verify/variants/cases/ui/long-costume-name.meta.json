@@ -1,0 +1,31 @@
+{
+  "title": "Very long costume name in the costume selector",
+  "zoom": 0.675,
+  "target": "ThisIsAnExtremelyLongSpriteNameThatKeepsGoingAndGoingUntilItOverflows",
+  "scrollToBlock": null,
+  "region": [
+    0,
+    92,
+    160,
+    308
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "type": "click",
+      "x": 45,
+      "y": 72
+    },
+    {
+      "type": "click",
+      "x": 125,
+      "y": 72
+    }
+  ],
+  "ceiling": 2.37
+}

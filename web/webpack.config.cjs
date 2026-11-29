@@ -73,6 +73,21 @@ const htmlPages = [
     'fullscreen.html',
 ];
 
+/**
+ * Document `<title>`s, exactly like scratch-gui `webpack.config.js:188-222`
+ * (`title: \`${APP_NAME} - Run Scratch projects faster\`` for the player,
+ * editor and fullscreen documents, `Embedded Project - ${APP_NAME}` for the
+ * embed and `Addon Settings - ${APP_NAME}` for the settings document).
+ * RustWarp previously shipped a bare `RustWarp` for every document.
+ */
+const PAGE_TITLES = {
+    'index.html': 'RustWarp - Run Scratch projects faster',
+    'editor.html': 'RustWarp - Run Scratch projects faster',
+    'fullscreen.html': 'RustWarp - Run Scratch projects faster',
+    'embed.html': 'Embedded Project - RustWarp',
+    'addons.html': 'Addon Settings - RustWarp',
+};
+
 module.exports = (_env, argv = {}) => ({
     entry: {
         'early-preload': './early-preload.js',
@@ -131,7 +146,7 @@ module.exports = (_env, argv = {}) => ({
             templateParameters(compilation, assets) {
                 const wasm = compilation.getAssets().find(({name}) => /^rw_app_bg\.[a-f0-9]+\.wasm$/.test(name));
                 if (!wasm) throw new Error('Missing editor Wasm asset');
-                return {wasmUrl: assets.publicPath + wasm.name};
+                return {wasmUrl: assets.publicPath + wasm.name, title: PAGE_TITLES[filename]};
             },
         })),
         new EmitStaticAssetsPlugin(),

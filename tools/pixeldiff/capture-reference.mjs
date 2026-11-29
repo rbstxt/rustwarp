@@ -18,6 +18,36 @@ const enabledByDefault = [
 ];
 const disabledAddons = Object.fromEntries(enabledByDefault.map(id => [id, {enabled: false}]));
 
+// scratch-gui switches categories by scrolling the flyout/workspace through requestAnimationFrame, which
+// `animation-play-state: paused` cannot freeze. A screenshot taken mid-scroll moves the flyout blocks by a
+// few pixels and made `code-*` differ from itself by up to 3.1% >16 between two runs on the same runner.
+// Wait until the animated geometry stops changing before the layout dump and the shot.
+async function waitForStableGeometry(page) {
+    await page.evaluate(async () => {
+        const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+        const selectors = [
+            '.blocklyFlyout', '.blocklyFlyout .blocklyBlockCanvas', '.blocklyFlyout .blocklyScrollbarHandle',
+            '.blocklyWorkspace .blocklyBlockCanvas', '.blocklyWorkspace .blocklyScrollbarHandle',
+            '.blocklyToolboxDiv', '[class*="paint-editor_canvas-container_"]'
+        ];
+        const signature = () => selectors.map(selector => {
+            const element = document.querySelector(selector);
+            if (!element) return '';
+            const rect = element.getBoundingClientRect();
+            return [rect.x, rect.y, rect.width, rect.height, getComputedStyle(element).transform].join(',');
+        }).join('|');
+        let previous = null;
+        let stable = 0;
+        const deadline = performance.now() + 5000;
+        while (stable < 3 && performance.now() < deadline) {
+            await frame();
+            const current = signature();
+            stable = current === previous ? stable + 1 : 0;
+            previous = current;
+        }
+    });
+}
+
 function stateUrl(editor, state, locale) {
     const url = new URL(editor);
     const hosted = url.origin === 'https://turbowarp.org';
@@ -149,6 +179,7 @@ async function capture(page, dir, editor, state, profile, provenance) {
         });
     }
     await settle(page);
+    await waitForStableGeometry(page);
     if (state.page === 'loading') {
         await page.locator(loader).evaluate(element => {
             for (const animation of element.getAnimations({subtree: true})) animation.currentTime = 1499;

@@ -1,0 +1,11 @@
+{
+  "title": "TurboWarp Blocks",
+  "target": "Sprite1",
+  "palette": "tw",
+  "ceilings": {
+    "en-light": 16.31,
+    "en-dark": 18.23,
+    "ja-light": 17.18,
+    "ja-dark": 19.07
+  }
+}

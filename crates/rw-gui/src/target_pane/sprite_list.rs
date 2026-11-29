@@ -14,9 +14,13 @@ use super::selector_item::{self, ItemOptions};
 use super::widgets::{self, MenuResult, json_string, raw};
 use super::{ContextMenuItem, thumbnails};
 
-const MARGIN: f32 = 4.0;
-const TILE_HEIGHT: f32 = 64.0;
+const MARGIN: f32 = 4.0; // `sprite-selector.css:45` `margin: calc($space / 2)`, $space = 0.5rem = 8px
+const TILE_HEIGHT: f32 = 64.0; // `sprite-selector.css:47` `min-height: 4rem` = 64px
 const ROW_HEIGHT: f32 = TILE_HEIGHT + MARGIN * 2.0;
+
+/// `.placeholder > .sprite { background: black; filter: opacity(15%) brightness(0%) }`
+/// (`sprite-selector.css:124-127`): 15% of 255, `round(0.15 * 255) = 38`.
+const PLACEHOLDER_ALPHA: u8 = 38;
 
 #[derive(Clone, Default)]
 struct ScrollState {
@@ -246,6 +250,8 @@ pub fn show(
     }
 
     let dragging_asset = DragAndDrop::payload::<crate::backpack::AssetSource>(ui.ctx());
+    // `widgets::is_dragging_backpack_item` is true while a Backpack tile (costume / sound /
+    // script / sprite) is being dragged out of the Backpack.
     let dragging_backpack = widgets::is_dragging_backpack_item(ui.ctx());
     let drag_pointer = ui
         .ctx()
@@ -255,41 +261,93 @@ pub fn show(
         .input(|i| i.pointer.button_released(PointerButton::Primary));
 
     let painter = ui.painter().with_clip_rect(list_rect);
-    // WP-3B: `.scroll-wrapper-dragging { background-color: $drop-highlight }`
-    // (scratch-gui components/sprite-selector/sprite-selector.css:58-60).
-    let block_drop_tint =
-        state.dragging_block && drag_pointer.is_some_and(|p| list_rect.contains(p));
-    let asset_drop_tint = (dragging_asset.is_some() || dragging_backpack)
-        && drag_pointer.is_some_and(|p| list_rect.contains(p));
-    if block_drop_tint {
+    // `.scroll-wrapper-dragging { background-color: $drop-highlight }` only applies while a
+    // Backpack *sprite* is dragged (`sprite-list.jsx:38-42`, `sprite-selector.css:58-60`); block
+    // drags and costume/sound drags keep `$ui-secondary` and only raise the tiles.
+    let backpack_drop_tint =
+        dragging_backpack && drag_pointer.is_some_and(|p| list_rect.contains(p));
+    if backpack_drop_tint {
         painter.rect_filled(list_rect, 0.0, theme.drop_highlight);
-    } else if asset_drop_tint {
-        painter.rect_filled(list_rect, 0.0, theme.drop_highlight.gamma_multiply(0.18));
     }
+    // A sprite is `raised` while blocks or a costume / sound / Backpack item is dragged
+    // (`sprite-list.jsx:68-77`): every sprite except the editing target gets the
+    // `$drop-highlight` tile background (`.raised`, `sprite-selector.css:88-95`).
+    let asset_drag = dragging_asset.as_ref().is_some_and(|asset| {
+        matches!(
+            asset.kind,
+            crate::backpack::Kind::Costume | crate::backpack::Kind::Sound
+        )
+    });
+    let raise_sprites = state.dragging_block || asset_drag || dragging_backpack;
     // The tiles are transparent cards over the pane's `$ui-secondary`
     // (`sprite-selector.css:10`), which is what an idle tile label is painted on. A drop tint
     // repaints the pane, so the label falls back to the grayscale painter while it is shown.
-    let pane_background = (!block_drop_tint
-        && !asset_drop_tint
+    let pane_background = (!backpack_drop_tint
         && !crate::drop_zones::DropZones::file_drag_hovering(ui.ctx(), list_rect))
     .then_some(theme.ui_secondary);
     let mut drag = ui
         .data(|d| d.get_temp::<DragState>(drag_id))
         .unwrap_or_default();
-    let mut drag_from: Option<usize> = None;
 
     let rtl = rw_i18n::is_rtl();
-    for (vis_idx, &(disp_idx, display_item)) in visible.iter().enumerate() {
-        let col = vis_idx % columns;
-        let row = vis_idx / columns;
+    // Sortable geometry. `sortable-hoc.jsx:39-49` snapshots every sortable wrapper's
+    // `getBoundingClientRect()` when a drag starts and keeps using that snapshot until the drop,
+    // so the slot under the pointer is always computed against the pre-drag grid.
+    // (`sprite-list.jsx:86-95` maps the dragged item with flexbox `order: ordering.indexOf(index)`.)
+    let count = visible.len();
+    let tile_rect = |pos: usize| -> Rect {
+        let col = pos % columns;
+        let row = pos / columns;
         let x = if rtl {
             list_rect.right() - 2.0 * MARGIN - tile_w - col as f32 * step_x
         } else {
             list_rect.left() + 2.0 * MARGIN + col as f32 * step_x
         };
         let y = list_rect.top() + 2.0 * MARGIN + row as f32 * ROW_HEIGHT - scroll.offset;
-        let rect = Rect::from_min_size(Pos2::new(x, y), Vec2::new(tile_w, TILE_HEIGHT));
-        if rect.bottom() < list_rect.top() || rect.top() > list_rect.bottom() {
+        Rect::from_min_size(Pos2::new(x, y), Vec2::new(tile_w, TILE_HEIGHT))
+    };
+    let boxes: Vec<Rect> = (0..count).map(tile_rect).collect();
+    // `sortable-hoc.jsx:151-168`: outside the container, or over no box, `getMouseOverIndex`
+    // returns null and the ordering stays identity (the dragged tile darkens in place).
+    let mouse_over = |pos: Pos2| -> Option<usize> {
+        if !list_rect.contains(pos) || boxes.is_empty() {
+            return None;
+        }
+        index_for_position(pos, &boxes, rtl)
+    };
+    let drag_source_vis = drag
+        .active
+        .then(|| visible.iter().position(|&(disp, _)| disp == drag.from_display))
+        .flatten();
+    let preview_drag = drag.active
+        && drag_source_vis.is_some()
+        && matches!(
+            display_items.get(drag.from_display),
+            Some(DisplayItem::Item { .. })
+        );
+    let dragging_folder = drag.active
+        && matches!(
+            display_items.get(drag.from_display),
+            Some(DisplayItem::Folder { .. })
+        );
+    let mut order: Vec<usize> = (0..count).collect();
+    if preview_drag
+        && let (Some(source), Some(p)) = (drag_source_vis, drag_pointer)
+        && let Some(target) = mouse_over(p)
+    {
+        // `sortable-hoc.jsx:117-133`: remove the dragged index, `splice` it in at the hovered one.
+        order.remove(source);
+        order.insert(target.min(order.len()), source);
+    }
+
+    for pos in 0..count {
+        let vis_idx = order[pos];
+        let (disp_idx, display_item) = visible[vis_idx];
+        let rect = boxes[pos];
+        let is_drag_source = preview_drag && drag_source_vis == Some(vis_idx);
+        if !is_drag_source
+            && (rect.bottom() < list_rect.top() || rect.top() > list_rect.bottom())
+        {
             continue;
         }
 
@@ -344,22 +402,20 @@ pub fn show(
                         active: true,
                         pos: rect.center(),
                     };
-                    drag_from = Some(disp_idx);
                 }
                 if item.response.dragged()
                     && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
                 {
                     drag.pos = p;
                     drag.active = true;
-                    drag_from = Some(drag.from_display);
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
                 if item.response.drag_stopped()
                     && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
                 {
-                    if list_rect.contains(p) && !crate::backpack::is_drop_area(ui.ctx(), p) {
-                        let target_vis =
-                            index_at(p, list_rect, scroll.offset, tile_w, columns, visible.len());
+                    if !crate::backpack::is_drop_area(ui.ctx(), p)
+                        && let Some(target_vis) = mouse_over(p)
+                    {
                         let target_disp = visible[target_vis].0;
                         if target_disp != drag.from_display
                             && let Some(plan) = folders::plan_reorder(
@@ -387,18 +443,18 @@ pub fn show(
                     ui.ctx().request_repaint();
                 }
 
-                if drag.active && drag_from.is_some() {
-                    if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
-                        let target_vis =
-                            index_at(p, list_rect, scroll.offset, tile_w, columns, visible.len());
-                        if target_vis == vis_idx {
-                            painter.rect_stroke(
-                                rect.expand(2.0),
-                                10.0,
-                                Stroke::new(2.0, theme.looks_secondary),
-                                StrokeKind::Outside,
-                            );
-                        }
+                // Folder tiles keep the pre-sortable preview: the folder itself is not moved by
+                // `reorderTarget`, only handed to `folders::plan_reorder` on drop.
+                if dragging_folder {
+                    if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+                        && mouse_over(p) == Some(vis_idx)
+                    {
+                        painter.rect_stroke(
+                            rect.expand(2.0),
+                            10.0,
+                            Stroke::new(2.0, theme.looks_secondary),
+                            StrokeKind::Outside,
+                        );
                     }
                     if drag.from_display == disp_idx {
                         painter.rect_filled(rect, 8.0, theme.ui_black_transparent);
@@ -414,8 +470,74 @@ pub fn show(
                     continue;
                 };
                 let item_id = ui.make_persistent_id(("sprite_tile", &sprite.id));
+                // `sprite-list.jsx:86-95` / `sprite-selector.css:124-127`: the dragged tile is
+                // replaced by a flat 15% black box at its target slot, so the gap shows where the
+                // sprite will land. Everything inside (thumbnail, name, footer, border) turns
+                // black at 15% because the filter applies to the whole tile.
+                if is_drag_source {
+                    let response = ui.interact(rect, item_id, Sense::CLICK | Sense::DRAG);
+                    painter.rect_filled(rect, 8.0, Color32::from_black_alpha(PLACEHOLDER_ALPHA));
+                    if response.dragged() {
+                        drag.active = true;
+                        if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos()) {
+                            drag.pos = p;
+                        }
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    }
+                    if response.drag_stopped() {
+                        // `containers/target-pane.jsx:handleDrop`: `reorderTarget(index + 1,
+                        // newIndex + 1)` (the stage is targets[0]); `sortable-hoc.jsx:151-168`
+                        // computes `newIndex` from the pointer over the pre-drag boxes.
+                        if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+                            && !crate::backpack::is_drop_area(ui.ctx(), p)
+                            && let Some(target_vis) = mouse_over(p)
+                        {
+                            let target_disp = visible[target_vis].0;
+                            if target_disp != drag.from_display {
+                                if folders_enabled {
+                                    if let Some(plan) = folders::plan_reorder(
+                                        &display_items,
+                                        sprites.len(),
+                                        drag.from_display,
+                                        target_disp,
+                                    ) {
+                                        folders_ui::send_folder_reorder(
+                                            rt,
+                                            FolderTargetKind::Sprite,
+                                            None,
+                                            &plan,
+                                        );
+                                    }
+                                } else if let (
+                                    Some(DisplayItem::Item {
+                                        real_index: from_real,
+                                        ..
+                                    }),
+                                    Some(DisplayItem::Item {
+                                        real_index: to_real,
+                                        ..
+                                    }),
+                                ) = (
+                                    display_items.get(drag.from_display),
+                                    display_items.get(target_disp),
+                                ) && from_real != to_real
+                                {
+                                    // scratch-gui: ステージを数えないよう +1 した 1 始まりの index。
+                                    rt.send(raw(
+                                        "reorderTarget",
+                                        format!("[{},{}]", from_real + 1, to_real + 1),
+                                    ));
+                                }
+                            }
+                        }
+                        drag.active = false;
+                        widgets::clear_drag_preview(ui.ctx());
+                        ui.ctx().request_repaint();
+                    }
+                    continue;
+                }
                 let is_selected = selected.as_deref() == Some(sprite.id.as_str());
-                let is_raised = state.dragging_block && !is_selected;
+                let is_raised = raise_sprites && !is_selected;
                 let visible_tile_pre = rect.intersect(list_rect);
                 let raised_hovered =
                     is_raised && drag_pointer.is_some_and(|p| visible_tile_pre.contains(p));
@@ -426,6 +548,14 @@ pub fn show(
                 } else {
                     rect
                 };
+                // `.raised { transition: all 0.25s ease }` (sprite-selector.css:88-91) fades the
+                // `$drop-highlight` tile background in / out over 250ms.
+                let raised_alpha = ui.ctx().animate_bool_with_time_and_easing(
+                    item_id.with("raised"),
+                    is_raised,
+                    0.25,
+                    super::action_menu::css_ease,
+                );
                 if let Some(alpha) = widgets::received_blocks_glow_alpha(ui.ctx(), &sprite.id) {
                     // WP-3B: `.receivedBlocks` 250ms `0 0 10px #7fff1e` glow
                     // (scratch-gui components/sprite-selector/sprite-selector.css:114-122).
@@ -448,13 +578,13 @@ pub fn show(
                     }),
                     thumbnail,
                     placeholder: None,
-                    background_tint: if is_raised {
-                        Some(theme.drop_highlight)
+                    background_tint: if is_raised || raised_alpha > 0.0 {
+                        Some(theme.drop_highlight.gamma_multiply(raised_alpha))
                     } else {
                         in_folder.as_deref().map(folders::folder_color)
                     },
                     collage: None,
-                    hover_fill: is_raised.then_some(theme.drop_highlight),
+                    hover_fill: None,
                     pane_background,
                 };
                 let item = selector_item::draw(ui, &painter, draw_rect, item_id, &options, theme);
@@ -565,62 +695,13 @@ pub fn show(
                         active: true,
                         pos: rect.center(),
                     };
-                    drag_from = Some(disp_idx);
                 }
                 if item.response.dragged()
                     && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
                 {
                     drag.pos = p;
                     drag.active = true;
-                    drag_from = Some(drag.from_display);
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                }
-                if item.response.drag_stopped()
-                    && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
-                {
-                    if list_rect.contains(p) && !crate::backpack::is_drop_area(ui.ctx(), p) {
-                        let target_vis =
-                            index_at(p, list_rect, scroll.offset, tile_w, columns, visible.len());
-                        let target_disp = visible[target_vis].0;
-                        if target_disp != drag.from_display {
-                            if folders_enabled {
-                                if let Some(plan) = folders::plan_reorder(
-                                    &display_items,
-                                    sprites.len(),
-                                    drag.from_display,
-                                    target_disp,
-                                ) {
-                                    folders_ui::send_folder_reorder(
-                                        rt,
-                                        FolderTargetKind::Sprite,
-                                        None,
-                                        &plan,
-                                    );
-                                }
-                            } else if let (
-                                Some(DisplayItem::Item {
-                                    real_index: from_real,
-                                    ..
-                                }),
-                                Some(DisplayItem::Item {
-                                    real_index: to_real,
-                                    ..
-                                }),
-                            ) = (
-                                display_items.get(drag.from_display),
-                                display_items.get(target_disp),
-                            ) && from_real != to_real
-                            {
-                                // scratch-gui: ステージを数えないよう +1 した 1 始まりの index。
-                                rt.send(raw(
-                                    "reorderTarget",
-                                    format!("[{},{}]", from_real + 1, to_real + 1),
-                                ));
-                            }
-                        }
-                    }
-                    drag.active = false;
-                    widgets::clear_drag_preview(ui.ctx());
                 }
                 if !info_badge_clicked && item.response.clicked() && !item.response.dragged() {
                     if ui.input(|input| input.modifiers.shift) {
@@ -671,19 +752,6 @@ pub fn show(
 
                 let visible_tile = rect.intersect(list_rect);
                 let pointer_over_tile = drag_pointer.is_some_and(|p| visible_tile.contains(p));
-                if (dragging_asset.is_some() || dragging_backpack) && pointer_over_tile {
-                    painter.rect_filled(
-                        rect,
-                        8.0,
-                        theme.drop_highlight.gamma_multiply(0.35),
-                    );
-                    painter.rect_stroke(
-                        rect.expand(1.0),
-                        9.0,
-                        Stroke::new(2.0, theme.looks_secondary),
-                        StrokeKind::Outside,
-                    );
-                }
                 if let Some(asset) = &dragging_asset
                     && pointer_over_tile
                     && primary_released
@@ -702,28 +770,6 @@ pub fn show(
                         DragAndDrop::clear_payload(ui.ctx());
                         widgets::clear_drag_preview(ui.ctx());
                         ui.ctx().request_repaint();
-                    }
-                }
-
-                // ドラッグ中のドロップ先ハイライト
-                if drag.active && drag_from.is_some() {
-                    if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
-                        && list_rect.contains(p)
-                    {
-                        let target_vis =
-                            index_at(p, list_rect, scroll.offset, tile_w, columns, visible.len());
-                        if target_vis == vis_idx {
-                            painter.rect_stroke(
-                                rect.expand(2.0),
-                                10.0,
-                                Stroke::new(2.0, theme.looks_secondary),
-                                StrokeKind::Outside,
-                            );
-                        }
-                    }
-                    // 元の場所は 15% の黒（`.placeholder > .sprite`）
-                    if drag.from_display == disp_idx {
-                        painter.rect_filled(rect, 8.0, theme.ui_black_transparent);
                     }
                 }
             }
@@ -774,25 +820,30 @@ pub fn show(
         painter.rect_filled(thumb, 3.0, thumb_color);
     }
 
-    // トップレベル DragLayer へドラッグ中のサムネイルを共有する（ローカル領域でのクリップを回避）
+    // The dragged sprite itself follows the pointer as `DragLayer`'s bordered card
+    // (`components/drag-layer/drag-layer.jsx:6-21`, `drag-layer.css:11-36`), not as a plain
+    // thumbnail; `show_drag_layer` keeps painting folder drags.
     if drag.active {
-        let preview = match display_items.get(drag.from_display) {
-            Some(DisplayItem::Folder { name, .. }) => Some(widgets::DragPreview {
-                source: Some(folders::folder_icon()),
-                label: name.clone(),
-                tint: Some(folders::folder_color(name)),
-            }),
-            Some(DisplayItem::Item { real_index, label, .. }) => {
-                sprites.get(*real_index).map(|sprite| widgets::DragPreview {
-                    source: thumbnails::source(state, &sprite.id, sprite.current_costume),
-                    label: label.clone(),
-                    tint: None,
-                })
+        match display_items.get(drag.from_display) {
+            Some(DisplayItem::Folder { name, .. }) => {
+                widgets::set_drag_preview(
+                    ui.ctx(),
+                    widgets::DragPreview {
+                        source: Some(folders::folder_icon()),
+                        label: name.clone(),
+                        tint: Some(folders::folder_color(name)),
+                    },
+                );
             }
-            None => None,
-        };
-        if let Some(preview) = preview {
-            widgets::set_drag_preview(ui.ctx(), preview);
+            Some(DisplayItem::Item { real_index, .. }) => {
+                if let Some(sprite) = sprites.get(*real_index)
+                    && let Some(source) =
+                        thumbnails::source(state, &sprite.id, sprite.current_costume)
+                {
+                    paint_drag_image(ui.ctx(), theme, drag.pos, source);
+                }
+            }
+            None => {}
         }
     } else {
         drag.from_display = 0;
@@ -883,26 +934,189 @@ fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, S
     (Rect::from_min_max(field.left_bottom(), list.max), matching)
 }
 
-fn index_at(
-    pos: Pos2,
-    list_rect: Rect,
-    scroll: f32,
-    tile_w: f32,
-    columns: usize,
-    count: usize,
-) -> usize {
-    if count == 0 || columns == 0 {
-        return 0;
+/// Port of `lib/drag-utils.js:indexForPositionOnList`: returns the index of the box under `pos`.
+///
+/// Boxes flush against an outer edge (of the whole list) are extended to infinity, and the last
+/// box gets an infinite edge in the reading direction, so the empty space after the last tile
+/// still maps to it. A position that lands in a gap between two boxes maps to neither, which is
+/// how a drop in the 8px gutter becomes a no-op in TurboWarp.
+fn index_for_position(pos: Pos2, boxes: &[Rect], rtl: bool) -> Option<usize> {
+    if boxes.is_empty() {
+        return None;
     }
-    let step_x = tile_w + MARGIN * 2.0;
-    let local_x = if rw_i18n::is_rtl() {
-        (list_rect.right() - MARGIN - pos.x).max(0.0)
-    } else {
-        (pos.x - list_rect.left() - MARGIN).max(0.0)
+    let left_edge = boxes.iter().map(|b| b.left()).fold(f32::INFINITY, f32::min);
+    let right_edge = boxes.iter().map(|b| b.right()).fold(f32::NEG_INFINITY, f32::max);
+    let top_edge = boxes.iter().map(|b| b.top()).fold(f32::INFINITY, f32::min);
+    let bottom_edge = boxes.iter().map(|b| b.bottom()).fold(f32::NEG_INFINITY, f32::max);
+    for (n, b) in boxes.iter().enumerate() {
+        let mut min_x = if b.left() == left_edge {
+            f32::NEG_INFINITY
+        } else {
+            b.left()
+        };
+        let mut max_x = if b.right() == right_edge {
+            f32::INFINITY
+        } else {
+            b.right()
+        };
+        let min_y = if b.top() == top_edge {
+            f32::NEG_INFINITY
+        } else {
+            b.top()
+        };
+        let max_y = if b.bottom() == bottom_edge {
+            f32::INFINITY
+        } else {
+            b.bottom()
+        };
+        if n == boxes.len() - 1 {
+            if rtl {
+                min_x = f32::NEG_INFINITY;
+            } else {
+                max_x = f32::INFINITY;
+            }
+        }
+        if pos.x >= min_x && pos.x <= max_x && pos.y >= min_y && pos.y <= max_y {
+            return Some(n);
+        }
+    }
+    None
+}
+
+/// `components/drag-layer/drag-layer.css:11-36`: the dragged costume follows the pointer inside a
+/// white card with `border: 2px solid $looks-secondary`, `border-radius: 0.5rem`,
+/// `box-shadow: 5px 5px 5px $shadow` and `padding: 0.25rem`. The image itself is at most 80x80
+/// and at least 50x50, keeping its aspect ratio; `margin-left/-top: -50%` centres the card on
+/// the pointer.
+fn paint_drag_image(
+    ctx: &egui::Context,
+    theme: &Theme,
+    pos: Pos2,
+    source: egui::ImageSource<'static>,
+) {
+    const MAX: f32 = 80.0; // `max-width / max-height: 80px` (drag-layer.css:22-23)
+    const MIN: f32 = 50.0; // `min-width / min-height: 50px` (drag-layer.css:25-26)
+    const PADDING: f32 = 4.0; // `padding: 0.25rem` (drag-layer.css:30)
+    const BORDER: f32 = 2.0; // `border: 2px solid $looks-secondary` (drag-layer.css:31-32)
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Tooltip,
+        egui::Id::unique("rw-sprite-drag-image"),
+    ));
+    let image = egui::Image::new(source);
+    let texture = match image.load_for_size(ctx, Vec2::splat(MAX)) {
+        Ok(egui::load::TexturePoll::Ready { texture }) => texture,
+        Ok(egui::load::TexturePoll::Pending { .. }) => {
+            ctx.request_repaint();
+            return;
+        }
+        Err(_) => return,
     };
-    let local_y = (pos.y - list_rect.top() - MARGIN + scroll).max(0.0);
-    let col = (local_x / step_x) as usize;
-    let row = (local_y / ROW_HEIGHT) as usize;
-    let index = row * columns + col.min(columns - 1);
-    index.min(count - 1)
+    if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
+        return;
+    }
+    // CSS replaced-element sizing: `max-*` shrinks, `min-*` grows, and the minimum wins when both
+    // would apply (e.g. a very tall costume stays at least 50px wide).
+    let mut scale = (MAX / texture.size.x).min(MAX / texture.size.y).min(1.0);
+    scale = scale.max((MIN / texture.size.x).max(MIN / texture.size.y));
+    let image_size = texture.size * scale;
+    let card = Rect::from_center_size(
+        pos.round(),
+        image_size + Vec2::splat(2.0 * (PADDING + BORDER)),
+    );
+    let radius = egui::CornerRadius::same(8); // `border-radius: 0.5rem` (drag-layer.css:33)
+    let shadow = egui::epaint::Shadow {
+        offset: [5, 5], // `box-shadow: 5px 5px 5px` (drag-layer.css:36)
+        blur: 5,
+        spread: 0,
+        color: theme.shadow,
+    };
+    painter.add(shadow.as_shape(card, radius));
+    painter.rect_filled(card, radius, theme.ui_white);
+    painter.image(
+        texture.id,
+        Rect::from_center_size(card.center(), image_size),
+        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+        Color32::WHITE,
+    );
+    painter.rect_stroke(
+        card,
+        radius,
+        Stroke::new(BORDER, theme.looks_secondary),
+        StrokeKind::Inside,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 3 columns x 2 rows of 76x64 tiles with the 8px `$space` gutter, like the real grid.
+    fn grid() -> Vec<Rect> {
+        (0..5)
+            .map(|i| {
+                Rect::from_min_size(
+                    Pos2::new(100.0 + (i % 3) as f32 * 84.0, 200.0 + (i / 3) as f32 * 72.0),
+                    Vec2::new(76.0, 64.0),
+                )
+            })
+            .collect()
+    }
+
+    /// `lib/drag-utils.js:indexForPositionOnList`: boxes on an outer edge extend to infinity,
+    /// the 8px gutters between tiles map to no box, and empty space after the last tile maps to
+    /// the last box.
+    #[test]
+    fn index_for_position_matches_drag_utils() {
+        let boxes = grid();
+        for (i, rect) in boxes.iter().enumerate() {
+            assert_eq!(index_for_position(rect.center(), &boxes, false), Some(i));
+        }
+        // Right of the last tile of the first row still maps to that tile (right boundary edge).
+        assert_eq!(
+            index_for_position(Pos2::new(384.0, 210.0), &boxes, false),
+            Some(2)
+        );
+        // Below the list maps to the last row.
+        assert_eq!(
+            index_for_position(Pos2::new(138.0, 332.0), &boxes, false),
+            Some(3)
+        );
+        // The 8px gutter between two tiles is a hole: a drop there is a no-op.
+        assert_eq!(
+            index_for_position(Pos2::new(180.0, 210.0), &boxes, false),
+            None
+        );
+        // The last box gets an infinite trailing edge (LTR).
+        assert_eq!(
+            index_for_position(Pos2::new(300.0, 300.0), &boxes, false),
+            Some(4)
+        );
+        assert_eq!(index_for_position(Pos2::new(10.0, 10.0), &[], false), None);
+    }
+
+    /// `sortable-hoc.jsx:117-133` `getOrdering`: the dragged item is removed and spliced in at the
+    /// hovered index; the pointer slot comes from the boxes snapshotted at drag start.
+    #[test]
+    fn ordering_moves_the_dragged_item_to_the_hovered_slot() {
+        let mut order: Vec<usize> = (0..4).collect();
+        let source = 0;
+        let target = 2;
+        order.remove(source);
+        order.insert(target.min(order.len()), source);
+        assert_eq!(order, vec![1, 2, 0, 3]);
+
+        let mut order: Vec<usize> = (0..4).collect();
+        let source = 3;
+        let target = 1;
+        order.remove(source);
+        order.insert(target.min(order.len()), source);
+        assert_eq!(order, vec![0, 3, 1, 2]);
+    }
+
+    /// `.placeholder > .sprite { filter: opacity(15%) brightness(0%) }`.
+    #[test]
+    fn placeholder_is_fifteen_percent_black() {
+        assert_eq!(PLACEHOLDER_ALPHA, (0.15_f32 * 255.0).round() as u8);
+        assert_eq!(Color32::from_black_alpha(PLACEHOLDER_ALPHA).a(), 38);
+    }
 }

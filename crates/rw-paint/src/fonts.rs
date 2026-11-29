@@ -29,6 +29,15 @@ pub(crate) const CJK_FAMILIES: [(&str, &str); 3] = [
     ("한국어", KOREAN),
 ];
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn canvas_family(family: Option<&str>) -> &str {
+    // scratch-paint helper/tools/text-tool.js:134-145 and lib/fonts.js:1-12
+    // Pass the actual CSS family list through to Canvas2D, including its generic families.
+    family
+        .filter(|family| !family.trim().is_empty())
+        .unwrap_or(FAMILIES[0])
+}
+
 pub(crate) fn is_builtin(family: &str) -> bool {
     FAMILIES.contains(&family) || CJK_FAMILIES.iter().any(|&(_, f)| f == family)
 }

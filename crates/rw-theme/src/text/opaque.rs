@@ -11,7 +11,7 @@
 //! Chromium for the toolbox category rail, but stays inside `rw-theme`'s existing `web-sys`
 //! features so no new dependency is needed.
 
-use egui::{Color32, Pos2, Rect, TextureHandle, TextureOptions, Vec2, cache::FramePublisher, pos2};
+use egui::{Color32, Pos2, Rect, TextureHandle, TextureOptions, Vec2, pos2};
 use wasm_bindgen::JsCast as _;
 use web_sys::{
     CanvasRenderingContext2d, ContextAttributes2d, HtmlCanvasElement, ImageData,
@@ -28,7 +28,7 @@ fn tile_rect(rect: Rect, pixels_per_point: f32) -> Rect {
     )
 }
 
-type TileCache = FramePublisher<egui::Id, TextureHandle>;
+type TileCache = super::TextTiles<egui::Id, TextureHandle>;
 
 /// Paint `layout` (positioned by its CSS line box at `rect`) onto an opaque `background` tile
 /// using the browser's LCD text rasterizer.
@@ -69,10 +69,11 @@ pub fn paint_opaque_raw(
         None => {
             let [w, h] = size.map(|edge| edge as u32);
             let image = rasterize(w, h, ppp, offset, &font, rtl, layout, foreground, background)?;
-            ctx.load_texture("opaque text", image, TextureOptions::NEAREST)
+            let texture = ctx.load_texture("opaque text", image, TextureOptions::NEAREST);
+            ctx.memory_mut(|mem| mem.caches.cache::<TileCache>().set(id, texture.clone()));
+            texture
         }
     };
-    ctx.memory_mut(|mem| mem.caches.cache::<TileCache>().set(id, texture.clone()));
     let to_points = |point: Pos2| (point.to_vec2() / ppp).to_pos2();
     painter.image(
         texture.id(),

@@ -1,0 +1,11 @@
+{
+  "title": "Looks on Stage",
+  "target": "Stage",
+  "palette": "looks",
+  "ceilings": {
+    "en-light": 4.2,
+    "en-dark": 5.39,
+    "ja-light": 3.71,
+    "ja-dark": 5.65
+  }
+}

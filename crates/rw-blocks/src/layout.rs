@@ -1365,6 +1365,11 @@ impl Measure {
             let field_start = fields.len();
             let child_start = children.len();
             let mut x = padding(row.inline.first());
+            // The leading icon occupies one extra grid unit on extension reporters.
+            // scratch-blocks/core/block_render_svg_vertical.js:658-665,1281-1285
+            if def.extension && shape.reporter() && index == 0 {
+                x += GRID_UNIT;
+            }
             let cy = y + height / 2.0;
             for (i, token) in row.inline.iter().enumerate() {
                 match token {
@@ -1413,10 +1418,10 @@ impl Measure {
                         let size = vec2(arg.width, arg.height);
                         // Only offset the leading extension header icon on row 0; footer icons
                         // such as BlockType.LOOP `media://repeat.svg` stay vertically centered in
-                        // the C-block footer row (scratch-blocks/core/block_render_svg_vertical.js:149,849).
+                        // the C-block footer row (scratch-blocks/core/block_render_svg_vertical.js:718-728).
                         let icon_y_offset = if def.extension && shape.previous() && index == 0 && i == 0
                         {
-                            4.0
+                            GRID_UNIT
                         } else {
                             0.0
                         };

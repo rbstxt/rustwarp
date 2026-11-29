@@ -1,0 +1,21 @@
+{
+  "title": "Whole editor in Arabic RTL, light theme",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    0,
+    0,
+    1280,
+    720
+  ],
+  "locale": "ar",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    }
+  ],
+  "ceiling": 3.72
+}

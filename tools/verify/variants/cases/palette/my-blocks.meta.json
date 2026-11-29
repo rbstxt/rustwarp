@@ -1,0 +1,11 @@
+{
+  "title": "My Blocks and custom reporters",
+  "target": "Sprite1",
+  "palette": "myBlocks",
+  "ceilings": {
+    "en-light": 7.59,
+    "en-dark": 9.54,
+    "ja-light": 6.16,
+    "ja-dark": 8.14
+  }
+}

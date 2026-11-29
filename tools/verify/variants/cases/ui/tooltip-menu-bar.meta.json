@@ -1,0 +1,31 @@
+{
+  "title": "Hover a menu-bar item (File) shows its tooltip after the reference delay",
+  "zoom": 0.675,
+  "target": "Sprite1",
+  "scrollToBlock": null,
+  "region": [
+    0,
+    0,
+    1280,
+    160
+  ],
+  "locale": "en",
+  "theme": "light",
+  "actions": [
+    {
+      "type": "key",
+      "key": "Escape"
+    },
+    {
+      "type": "click",
+      "x": 45,
+      "y": 72
+    },
+    {
+      "type": "hover",
+      "x": 140,
+      "y": 24
+    }
+  ],
+  "ceiling": 4.69
+}

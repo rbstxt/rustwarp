@@ -82,6 +82,28 @@ Missing npm packages are fetched once with `npm pack` into `tools/.cache/` (git-
 the script and recorded in `data/sources.json`). The generated files are committed, so normal builds never need
 npm or the reference checkout.
 
+### Branding pass
+
+RustWarp reuses TurboWarp's translations, so upstream strings name the editor "TurboWarp". Every value is passed
+through `applyBranding()` in `tools/gen.mjs` before it is written: the product name becomes **RustWarp**, with
+`TurboWarp Packager` as the only exception (a different product, linked to `https://packager.turbowarp.org/`).
+
+TurboWarp host names (`extensions.turbowarp.org`, `docs.turbowarp.org`, `https://turbowarp.org/`) are lowercase and
+untouched: they are real links to TurboWarp services the editor still uses. The "not affiliated with TurboWarp"
+disclaimers live in Rust (`crates/rw-gui/src/modals/dialogs.rs`), not in generated translation data. `{APP_NAME}`
+placeholders expand at lookup time through `rw_i18n::APP_NAME` (also `RustWarp`), so they follow the same rule for
+every locale.
+
+A full regeneration also picks up unrelated upstream translation changes. To re-apply only the branding rule to the
+committed tables (no reference checkout or npm needed):
+
+```sh
+node crates/rw-i18n/tools/gen.mjs --rebrand-only
+```
+
+`no_turbowarp_branding_in_visible_messages` in `src/lib.rs` fails CI if any `en`/`ja` message still says
+"TurboWarp" (other than `TurboWarp Packager`), so a new upstream snapshot cannot silently reintroduce the old name.
+
 ### File format
 
 All integers are little-endian.

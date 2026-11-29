@@ -379,7 +379,8 @@ impl Flyout {
         procedure_returns: bool,
     ) {
         let id = node.attribute("id").unwrap_or_default().to_owned();
-        let name = message(node.attribute("name").unwrap_or(&id)).into_owned();
+        let name =
+            branded_category_name(&id, message(node.attribute("name").unwrap_or(&id)).into_owned());
         let icon_uri = node
             .attribute("iconURI")
             .or_else(|| node.attribute("iconuri"))
@@ -388,6 +389,12 @@ impl Flyout {
         let colors = palette.category(&id);
         let mut entries = Vec::new();
         if id == "tw" {
+            // These two reporters are looked up by name inside scratch-vm
+            // (`scratch3_procedures.js:120-127`, `compiler/irgen.js:246`): the
+            // `VALUE` field must stay exactly "is compiled?" / "is TurboWarp?" or
+            // the blocks stop reporting true. The second one is an identity check
+            // that genuinely answers "am I running on a TurboWarp-compatible
+            // runtime?", so the upstream label is also correct here.
             for label in ["is compiled?", "is TurboWarp?"] {
                 add_block(
                     &mut self.workspace,
@@ -506,7 +513,11 @@ impl Flyout {
             .or_else(|| node.attribute("showstatusbutton"))
             .is_some_and(|v| v.eq_ignore_ascii_case("true"));
         // A trailing category separator already provides room for this category's next heading.
-        let color = if extension {
+        let color = if extension && let Some(colors) =
+            palette.extension_category(node.attribute("colour").and_then(parse_color))
+        {
+            colors
+        } else if extension {
             let primary = node.attribute("colour").and_then(parse_color);
             let secondary = node.attribute("secondaryColour").and_then(parse_color);
             match (primary, secondary) {
@@ -905,7 +916,9 @@ pub(crate) fn initialize_fields(
             {
                 continue;
             }
-            let first_choice = if is_menu(arg) {
+            // FieldNumberDropdown inherits the editable text default from
+            // scratch-blocks/core/field_textdropdown.js, independently of its options.
+            let first_choice = if is_menu(arg) && arg.kind != "field_numberdropdown" {
                 first_menu_option(project, state, block, arg)
             } else {
                 None
@@ -1424,6 +1437,20 @@ pub(crate) fn category_label_style() -> rw_theme::text::TextStyle {
     rw_theme::text::TextStyle::new(rw_theme::text::Font::Blocks, CATEGORY_LABEL_FONT_SIZE)
 }
 
+/// The visible name of a toolbox category.
+///
+/// scratch-vm's `tw` extension reports `name: 'TurboWarp'`
+/// (`scratch-vm/src/extensions/tw/index.js`) and RustWarp renders that category
+/// label in its own palette, so the label is rebranded while the id stays `tw`
+/// (the VM, palette colors and CSS all key off the id).
+fn branded_category_name(id: &str, name: String) -> String {
+    if id == "tw" && name == "TurboWarp" {
+        "RustWarp".to_owned()
+    } else {
+        name
+    }
+}
+
 /// Compute per-row heights for all categories in `.scratchCategoryMenu`.
 pub(crate) fn category_row_heights(ctx: &Context, categories: &[Category]) -> Vec<f32> {
     categories
@@ -1695,6 +1722,18 @@ mod tests {
         assert_eq!(CATEGORY_BUBBLE_SIZE, 20.0);
         assert_eq!(CATEGORY_LABEL_TOP_OFFSET, 28.0);
         assert_eq!(category_label_style().font, rw_theme::text::Font::Blocks);
+    }
+
+    #[test]
+    fn tw_category_renders_as_rustwarp_without_changing_its_id() {
+        // scratch-vm/src/extensions/tw/index.js reports `name: 'TurboWarp'`.
+        assert_eq!(branded_category_name("tw", "TurboWarp".to_owned()), "RustWarp");
+        // The id stays `tw` and every other category keeps its upstream name.
+        assert_eq!(branded_category_name("pen", "Pen".to_owned()), "Pen");
+        assert_eq!(
+            branded_category_name("tw", "Blöcke von RustWarp".to_owned()),
+            "Blöcke von RustWarp"
+        );
     }
 
     #[test]
