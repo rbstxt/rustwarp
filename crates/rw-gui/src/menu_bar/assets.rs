@@ -34,6 +34,20 @@ pub(crate) enum Icon {
     OpenLink,
 }
 
+/// `assets/gui/` のアセットを `($path, bytes)` で返す。
+///
+/// `rw_theme::gui_asset!`（rw-theme/src/lib.rs:88-99）と同じファイルを読む。
+macro_rules! icon_svg {
+    ($path:literal) => {{
+        let bytes: &'static [u8] = include_bytes!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../assets/gui/",
+            $path
+        ));
+        ($path, bytes)
+    }};
+}
+
 impl Icon {
     /// `rect` いっぱいにアイコンを描く。`tint` は無効状態の半透明表示に使う。
     pub(crate) fn paint(self, ui: &Ui, rect: Rect, tint: Option<Color32>) {
@@ -41,6 +55,15 @@ impl Icon {
             Icon::None => {}
             Icon::Accent(accent) => paint_accent(ui, rect, accent, tint),
             _ => {
+                // メニューバーのアイコンはリファレンスでは `<img>` の SVG
+                // （scratch-gui components/menu-bar/menu-bar.jsx:501-512,570-575,
+                // 725-730,738-743,893-897,913-917）。ブラウザにラスタライズさせると
+                // Skia の被覆がそのまま出るので、まずそちらを試す。
+                if let Some((key, svg)) = self.svg()
+                    && super::browser_icon::paint(ui, key, svg, rect, tint)
+                {
+                    return;
+                }
                 if let Some(mut image) = self.image() {
                     if let Some(tint) = tint {
                         image = image.tint(tint);
@@ -49,6 +72,24 @@ impl Icon {
                 }
             }
         }
+    }
+
+    /// ブラウザ側でラスタライズするアイコンの SVG バイト列（パスと中身）。
+    ///
+    /// メニューバーに出るアイコンだけを対象にする。メニュー項目のアイコン
+    /// （言語・テーマなど）はドロップダウンの中だけに出るので従来経路のまま。
+    fn svg(self) -> Option<(&'static str, &'static [u8])> {
+        Some(match self {
+            Icon::Compiler => icon_svg!("components/menu-bar/tw-error.svg"),
+            Icon::Settings => icon_svg!("components/menu-bar/icon--settings.svg"),
+            Icon::File => icon_svg!("components/menu-bar/icon--file.svg"),
+            Icon::Edit => icon_svg!("components/menu-bar/icon--edit.svg"),
+            Icon::Addons => icon_svg!("components/menu-bar/addons.svg"),
+            Icon::Advanced => icon_svg!("components/menu-bar/tw-advanced.svg"),
+            Icon::DropdownCaret => icon_svg!("components/menu-bar/dropdown-caret.svg"),
+            Icon::Community => icon_svg!("components/menu-bar/icon--see-community.svg"),
+            _ => return None,
+        })
     }
 
     fn image(self) -> Option<egui::Image<'static>> {

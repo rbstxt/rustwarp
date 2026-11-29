@@ -170,10 +170,11 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: tools/pixeldiff/package-lock.json
-      # Keyed on the pinned Playwright version, so every PR/branch restores the browser copy that
-      # integration saved instead of re-downloading ~170 MB in each batch/extras/zoom job.
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
+      # Browsers are ~170 MB per job. Restore, never write, on PRs and dispatches; only
+      # integration/main save, so parallel branches share one copy instead of filling the cache.
+      - name: Restore Playwright browsers
+        id: playwright
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
@@ -185,6 +186,12 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
+      - name: Save Playwright browsers
+        if: steps.playwright.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main')
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright.outputs.cache-primary-key }}
       - name: Run verify_batches (${{ matrix.group.id }})
         env:
           RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
@@ -264,6 +271,9 @@ jobs:
           - id: vreg
             needs_ref: true
             cmd: node tools/verify/extras/verify_user_regressions.mjs --out=tools/verify/out/extras/vreg.json --shots
+          - id: glow
+            needs_ref: true
+            cmd: node tools/verify/extras/verify_glow_parity.mjs --out=tools/verify/out/extras/glow.json
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -282,10 +292,11 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: tools/pixeldiff/package-lock.json
-      # Keyed on the pinned Playwright version, so every PR/branch restores the browser copy that
-      # integration saved instead of re-downloading ~170 MB in each batch/extras/zoom job.
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
+      # Browsers are ~170 MB per job. Restore, never write, on PRs and dispatches; only
+      # integration/main save, so parallel branches share one copy instead of filling the cache.
+      - name: Restore Playwright browsers
+        id: playwright
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
@@ -297,6 +308,12 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
+      - name: Save Playwright browsers
+        if: steps.playwright.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main')
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright.outputs.cache-primary-key }}
       - name: Run ${{ matrix.extra.id }} extra verification
         env:
           RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist
@@ -339,10 +356,11 @@ jobs:
           node-version: 26
           cache: npm
           cache-dependency-path: tools/pixeldiff/package-lock.json
-      # Keyed on the pinned Playwright version, so every PR/branch restores the browser copy that
-      # integration saved instead of re-downloading ~170 MB in each batch/extras/zoom job.
-      - name: Cache Playwright browsers
-        uses: actions/cache@v4
+      # Browsers are ~170 MB per job. Restore, never write, on PRs and dispatches; only
+      # integration/main save, so parallel branches share one copy instead of filling the cache.
+      - name: Restore Playwright browsers
+        id: playwright
+        uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ms-playwright
           key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tools/pixeldiff/package-lock.json') }}
@@ -354,6 +372,12 @@ jobs:
           npm ci
           npx playwright install --with-deps chromium
           sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-noto-cjk && fc-cache -f
+      - name: Save Playwright browsers
+        if: steps.playwright.outputs.cache-hit != 'true' && (github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main')
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.playwright.outputs.cache-primary-key }}
       - name: Run Multi-Zoom Pixeldiff verification
         env:
           RUSTWARP_BUILD_DIR: ${{ github.workspace }}/web/dist

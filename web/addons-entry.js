@@ -4,10 +4,13 @@ import wasmGzUrl from './pkg/rw_addons_page_bg.wasm.gz';
 import {probeEnvironment, showBrowserModal, showCrashMessage} from './env-support.js';
 import {registerServiceWorker, scheduleServiceWorkerWarm} from './service-worker.js';
 import {installDragReleaseGuards, installKeyboardGuards} from './ui-input-guards.js';
-import {loadWasmStreaming, mark, measure} from './wasm-startup.js';
+import {hideSplash, loadWasmStreaming, mark, measure} from './wasm-startup.js';
 import css from './style.css?raw';
 
-const showError = error => showCrashMessage(error?.stack || error?.message || String(error));
+const showError = error => {
+    hideSplash();
+    showCrashMessage(error?.stack || error?.message || String(error));
+};
 window.rustwarpShowCrash = showCrashMessage;
 
 async function main() {
@@ -18,6 +21,7 @@ async function main() {
 
     const env = probeEnvironment();
     if (!env.ok) {
+        hideSplash();
         showBrowserModal(env);
         return;
     }
@@ -51,7 +55,9 @@ async function main() {
     await start_addons(canvas.id);
     mark('addons-ui-ready');
     measure('addons-ui-init', 'addons-ui-start', 'addons-ui-ready');
+    requestAnimationFrame(() => requestAnimationFrame(hideSplash));
     scheduleServiceWorkerWarm();
 }
 
+setTimeout(hideSplash, 15000);
 main().catch(showError);

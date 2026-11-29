@@ -22,13 +22,21 @@ const launch = {
 function installProbe(rustwarp) {
     window.addonPerf = {settingsPaint: null, firstToggle: null};
     if (rustwarp) {
+        const settingsFrame = () => {
+            const splash = document.getElementById('rustwarp-splash');
+            if (splash && getComputedStyle(splash).display !== 'none') {
+                requestAnimationFrame(settingsFrame);
+            } else {
+                window.addonPerf.settingsPaint = performance.now();
+            }
+        };
         const fillText = CanvasRenderingContext2D.prototype.fillText;
         CanvasRenderingContext2D.prototype.fillText = function (label, ...rest) {
             if (label === 'Debugger') {
                 CanvasRenderingContext2D.prototype.fillText = fillText;
                 // The addon title was rasterized within the egui pass. The next RAF
                 // runs after eframe's first submission, including on pre-span builds.
-                requestAnimationFrame(() => { window.addonPerf.settingsPaint = performance.now(); });
+                requestAnimationFrame(settingsFrame);
             }
             return fillText.call(this, label, ...rest);
         };

@@ -1,0 +1,570 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "off",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {
+        "flag": {
+          "opcode": "event_whenflagclicked",
+          "next": "if",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 48
+        },
+        "if": {
+          "opcode": "control_if",
+          "next": null,
+          "parent": "flag",
+          "inputs": {
+            "CONDITION": [
+              2,
+              "a1"
+            ],
+            "SUBSTACK": [
+              2,
+              "if-say"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "a1": {
+          "opcode": "operator_not",
+          "next": null,
+          "parent": "if",
+          "inputs": {
+            "OPERAND": [
+              2,
+              "a2"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "a2": {
+          "opcode": "operator_and",
+          "next": null,
+          "parent": "a1",
+          "inputs": {
+            "OPERAND1": [
+              2,
+              "a3"
+            ],
+            "OPERAND2": [
+              2,
+              "a10"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "a3": {
+          "opcode": "operator_or",
+          "next": null,
+          "parent": "a2",
+          "inputs": {
+            "OPERAND1": [
+              2,
+              "a4"
+            ],
+            "OPERAND2": [
+              2,
+              "a8"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "a4": {
+          "opcode": "operator_and",
+          "next": null,
+          "parent": "a3",
+          "inputs": {
+            "OPERAND1": [
+              2,
+              "a5"
+            ],
+            "OPERAND2": [
+              2,
+              "a9"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "a5": {
+          "opcode": "operator_or",
+          "next": null,
+          "parent": "a4",
+          "inputs": {
+            "OPERAND1": [
+              2,
+              "a7"
+            ],
+            "OPERAND2": [
+              2,
+              "a6"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "a6": {
+          "opcode": "operator_not",
+          "next": null,
+          "parent": "a5",
+          "inputs": {
+            "OPERAND": [
+              2,
+              "a9b"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "a7": {
+          "opcode": "sensing_touchingobject",
+          "next": null,
+          "parent": "a5",
+          "inputs": {
+            "TOUCHINGOBJECTMENU": [
+              1,
+              "a7-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "a7-menu": {
+          "opcode": "sensing_touchingobjectmenu",
+          "next": null,
+          "parent": "a7",
+          "inputs": {},
+          "fields": {
+            "TOUCHINGOBJECTMENU": [
+              "_mouse_"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "a8": {
+          "opcode": "sensing_keypressed",
+          "next": null,
+          "parent": "a3",
+          "inputs": {
+            "KEY_OPTION": [
+              1,
+              "a8-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "a8-menu": {
+          "opcode": "sensing_keyoptions",
+          "next": null,
+          "parent": "a8",
+          "inputs": {},
+          "fields": {
+            "KEY_OPTION": [
+              "space"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "a9": {
+          "opcode": "sensing_mousedown",
+          "next": null,
+          "parent": "a4",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "a10": {
+          "opcode": "operator_lt",
+          "next": null,
+          "parent": "a2",
+          "inputs": {
+            "OPERAND1": [
+              3,
+              "a10-l",
+              [
+                4,
+                "10"
+              ]
+            ],
+            "OPERAND2": [
+              3,
+              "a10-r",
+              [
+                4,
+                "10"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "a10-l": {
+          "opcode": "motion_xposition",
+          "next": null,
+          "parent": "a10",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "a10-r": {
+          "opcode": "motion_yposition",
+          "next": null,
+          "parent": "a10",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "a9b": {
+          "opcode": "sensing_mousedown",
+          "next": null,
+          "parent": "a6",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "if-say": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "if",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "deep booleans"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "flag2": {
+          "opcode": "event_whenflagclicked",
+          "next": "until",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 24,
+          "y": 470
+        },
+        "until": {
+          "opcode": "control_repeat_until",
+          "next": null,
+          "parent": "flag2",
+          "inputs": {
+            "CONDITION": [
+              2,
+              "b1"
+            ],
+            "SUBSTACK": [
+              2,
+              "until-say"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "b1": {
+          "opcode": "operator_or",
+          "next": null,
+          "parent": "until",
+          "inputs": {
+            "OPERAND1": [
+              2,
+              "b2"
+            ],
+            "OPERAND2": [
+              2,
+              "b5b"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "b2": {
+          "opcode": "operator_not",
+          "next": null,
+          "parent": "b1",
+          "inputs": {
+            "OPERAND": [
+              2,
+              "b3"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "b3": {
+          "opcode": "operator_and",
+          "next": null,
+          "parent": "b2",
+          "inputs": {
+            "OPERAND1": [
+              2,
+              "b4"
+            ],
+            "OPERAND2": [
+              2,
+              "b6"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "b4": {
+          "opcode": "operator_or",
+          "next": null,
+          "parent": "b3",
+          "inputs": {
+            "OPERAND1": [
+              2,
+              "b7"
+            ],
+            "OPERAND2": [
+              2,
+              "b5"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "b5": {
+          "opcode": "operator_gt",
+          "next": null,
+          "parent": "b4",
+          "inputs": {
+            "OPERAND1": [
+              3,
+              "b5-l",
+              [
+                4,
+                "10"
+              ]
+            ],
+            "OPERAND2": [
+              3,
+              "b5-r",
+              [
+                4,
+                "10"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "b5-l": {
+          "opcode": "sensing_loudness",
+          "next": null,
+          "parent": "b5",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "b5-r": {
+          "opcode": "sensing_timer",
+          "next": null,
+          "parent": "b5",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "b6": {
+          "opcode": "sensing_keypressed",
+          "next": null,
+          "parent": "b3",
+          "inputs": {
+            "KEY_OPTION": [
+              1,
+              "b6-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "b6-menu": {
+          "opcode": "sensing_keyoptions",
+          "next": null,
+          "parent": "b6",
+          "inputs": {},
+          "fields": {
+            "KEY_OPTION": [
+              "up arrow"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "b5b": {
+          "opcode": "operator_gt",
+          "next": null,
+          "parent": "b1",
+          "inputs": {
+            "OPERAND1": [
+              3,
+              "b5b-l",
+              [
+                4,
+                "10"
+              ]
+            ],
+            "OPERAND2": [
+              3,
+              "b5b-r",
+              [
+                4,
+                "10"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "b5b-l": {
+          "opcode": "sensing_loudness",
+          "next": null,
+          "parent": "b5b",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "b5b-r": {
+          "opcode": "sensing_timer",
+          "next": null,
+          "parent": "b5b",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "b7": {
+          "opcode": "sensing_mousedown",
+          "next": null,
+          "parent": "b4",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "until-say": {
+          "opcode": "looks_think",
+          "next": null,
+          "parent": "until",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "until"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}

@@ -52,9 +52,17 @@ use crate::target_pane::{ContextMenuItem, thumbnails};
 pub const SELECTOR_WIDTH: f32 = 150.0;
 /// `@media only screen and (max-width: $full-size-paint) { width: 80px; }`
 pub const NARROW_WIDTH: f32 = 80.0;
+/// `selector.css:67` `.list-item { margin: 0.5rem auto }` → 8px の上下マージン（flex なので相殺しない）。
 const ITEM_MARGIN: f32 = 8.0;
+/// `selector.css:64-67` `.list-item { width: 5rem; height: 5rem }` → 80 × 80px。
 const ITEM_HEIGHT: f32 = 80.0;
+/// `selector.css:70-77` (`max-width: $full-size-paint`) では `.list-item { width: 4rem }` → 64px
+/// （高さは 5rem のまま）。
+const NARROW_ITEM_WIDTH: f32 = 64.0;
+/// `selector.css:54-61` `.list-area:after { height: 70px }`（最後のタイルの下に余白を残す）。
 const AFTER_SPACER: f32 = 70.0;
+/// `selector.css:22` `.new-buttons { padding: 0.75rem 0 }` → メインボタンの下 12px。
+const NEW_BUTTONS_PADDING: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AssetKind {
@@ -312,9 +320,9 @@ pub fn show_kind(
     ui.data_mut(|d| d.insert_temp(scroll_id, scroll.clone()));
 
     let item_w = if rect.width() <= NARROW_WIDTH {
-        64.0
+        NARROW_ITEM_WIDTH
     } else {
-        80.0
+        ITEM_HEIGHT // selector.css:65 `.list-item { width: 5rem }`（高さと同じ 80px）
     };
     let painter = ui.painter().with_clip_rect(rect);
     let mut drag = ui
@@ -706,13 +714,65 @@ pub fn show_kind(
     }
     ui.data_mut(|d| d.insert_temp(drag_id, drag));
 
+    // 縦スクロールバー。`.list-area { overflow-y: auto; overflow-x: hidden }`
+    // (selector.css:44-52) のネイティブバーは環境依存のブラウザ UI で `reference/` に値が無いため、
+    // スプライト一覧 (`target_pane/sprite_list.rs`) と同じ 6px のオーバーレイサムでスクロール位置を
+    // 見せ、ドラッグ操作も提供する。タイルは `margin: auto` の中央寄せのまま（バーは内容の上に重ねる）。
+    let max_scroll = (content_h - rect.height()).max(0.0);
+    if max_scroll > 0.0 && rect.height() > 16.0 {
+        let track_w = 6.0;
+        let track_x = if rw_i18n::is_rtl() {
+            rect.left() + 2.0
+        } else {
+            rect.right() - track_w - 2.0
+        };
+        let track = Rect::from_min_size(
+            Pos2::new(track_x, rect.top() + 4.0),
+            Vec2::new(track_w, (rect.height() - 8.0).max(16.0)),
+        );
+        let ratio = (rect.height() / content_h).clamp(0.1, 1.0);
+        let thumb_h = (track.height() * ratio).max(20.0).min(track.height());
+        let travel = (track.height() - thumb_h).max(1.0);
+        let thumb_y = track.top() + (scroll.offset / max_scroll) * travel;
+        let thumb =
+            Rect::from_min_size(Pos2::new(track.left(), thumb_y), Vec2::new(track_w, thumb_h));
+        let bar_response = ui.interact(
+            track.expand2(Vec2::new(3.0, 0.0)),
+            scroll_id.with("scrollbar"),
+            egui::Sense::click_and_drag(),
+        );
+        if (bar_response.dragged() || bar_response.clicked())
+            && !state.modals.any_modal_open()
+            && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
+        {
+            let frac = ((p.y - track.top() - thumb_h * 0.5) / travel).clamp(0.0, 1.0);
+            scroll.offset = (frac * max_scroll).round();
+            ui.data_mut(|d| d.insert_temp(scroll_id, scroll.clone()));
+            ui.ctx().request_repaint();
+        }
+        let thumb_alpha = if bar_response.hovered() || bar_response.dragged() {
+            115
+        } else {
+            64
+        };
+        let thumb_color = if theme.mode == rw_theme::Mode::Dark {
+            Color32::from_white_alpha(thumb_alpha)
+        } else {
+            Color32::from_black_alpha(thumb_alpha)
+        };
+        painter.rect_filled(thumb, 3.0, thumb_color);
+    }
+
     // 追加ボタン（`.new-buttons { bottom: 0; padding: 0.75rem 0; }`）
     if kind != AssetKind::Sounds || state.audio_supported {
         let main_btn = settings
             .as_deref()
             .map_or(MAIN_BUTTON, |s| s.compact().action_menu_button_size);
         let main_rect = Rect::from_center_size(
-            Pos2::new(rect.center().x, rect.bottom() - 12.0 - main_btn / 2.0),
+            Pos2::new(
+                rect.center().x,
+                rect.bottom() - NEW_BUTTONS_PADDING - main_btn / 2.0,
+            ),
             Vec2::splat(main_btn),
         );
         let mut spec = action_spec(kind, is_stage);

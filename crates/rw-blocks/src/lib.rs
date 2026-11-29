@@ -339,6 +339,13 @@ pub struct Editor {
     flash: Option<(Id, f64)>,
     flash_pending: Option<Id>,
     report: Option<(Id, String)>,
+    /// Serial bumped for every `VISUAL_REPORT`, so a repeat click on the same reporter restarts the
+    /// drop-down's `transform` transition (scratch-blocks core/dropdowndiv.js:254-256).
+    report_serial: u64,
+    /// `(serial, egui time)` of the transition currently animating the report bubble.
+    report_anim: Option<(u64, f64)>,
+    /// Last painted report-bubble rect, so a press inside it is not a workspace gesture.
+    report_rect: Option<Rect>,
     flyout_report_map: BTreeMap<Id, Id>,
     last_motion_xy: Option<(i32, i32)>,
     pending_alerts: Vec<String>,
@@ -443,6 +450,9 @@ impl Editor {
             flash: None,
             flash_pending: None,
             report: None,
+            report_serial: 0,
+            report_anim: None,
+            report_rect: None,
             flyout_report_map: BTreeMap::new(),
             last_motion_xy: None,
             pending_alerts: Vec::new(),
@@ -663,6 +673,7 @@ impl Editor {
                     self.pending_clipboard_text = Some(value.clone());
                 } else {
                     self.report = Some((id.clone(), value.clone()));
+                    self.report_serial = self.report_serial.wrapping_add(1);
                 }
             }
             Event::MonitorsUpdate { monitors_json } => {

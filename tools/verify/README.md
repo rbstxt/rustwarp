@@ -1,12 +1,12 @@
 # RustWarp Verification Harnesses (`tools/verify`)
 
-Portable Playwright verification suites covering RustWarp's Wave 3 batches (`batch1`..`batch12`), deep batch extras (`extras/verify_b4..b12_extras.mjs`), Wave 4 parity checks (`extras/verify_w4_extras.mjs`), and user-reported regression classes (`extras/verify_user_regressions.mjs`, see `docs/verify-coverage.md`).
+Portable Playwright verification suites covering RustWarp's Wave 3 batches (`batch1`..`batch12`), deep batch extras (`extras/verify_b4..b12_extras.mjs`), Wave 4 parity checks (`extras/verify_w4_extras.mjs`), running-script glow and reporter value-bubble parity (`extras/verify_glow_parity.mjs`), and user-reported regression classes (`extras/verify_user_regressions.mjs`, see `docs/verify-coverage.md`).
 
 ## Prerequisites
 
 - Built RustWarp web bundle (`web/dist`, or override via `RUSTWARP_BUILD_DIR` / `--build`)
 - Playwright and `pngjs` installed in `tools/pixeldiff` (`npm --prefix tools/pixeldiff ci`)
-- Optional: pinned Reference TurboWarp `scratch-gui` build at `tools/pixeldiff/out/scratch-gui/build` (or override via `TURBOWARP_BUILD_DIR`) for reference-comparison checks in `verify_b4_extras.mjs` and `verify_b7_extras.mjs`
+- Optional: pinned Reference TurboWarp `scratch-gui` build at `tools/pixeldiff/out/scratch-gui/build` (or override via `TURBOWARP_BUILD_DIR`) for reference-comparison checks in `verify_b4_extras.mjs`, `verify_b7_extras.mjs`, `verify_user_regressions.mjs` and `verify_glow_parity.mjs`
 
 ## Running Locally
 
@@ -21,6 +21,7 @@ node tools/verify/verify_batches.mjs --suite=batch6 --no-screenshots
 node tools/verify/extras/verify_b4_extras.mjs --out=tools/verify/out/b4.json
 node tools/verify/extras/verify_b7_extras.mjs --no-ref --out tools/verify/out/b7.json
 node tools/verify/extras/verify_w4_extras.mjs --no-shots --out tools/verify/out/w4.json
+node tools/verify/extras/verify_glow_parity.mjs --out tools/verify/out/glow.json
 ```
 
 ## Environment Variables

@@ -7,7 +7,9 @@
 //   (e) Ctrl/Cmd+F find bar — green-flag result colour, minimum dropdown height
 //   (f) multiple languages — ja chrome/blocks translated, layout matches Reference TurboWarp,
 //       live locale switch updates blocks without reloading
-//   (g) zoom rendering — covered by verify_zoom_pixeldiff.mjs (see docs/verify-coverage.md);
+//   (g) block-count menu bar label — `N blocks` / `N ブロック` plural form and its slot 8px
+//       after the Feedback button vs Reference TurboWarp (check 10);
+//   (h) zoom rendering — covered by verify_zoom_pixeldiff.mjs (see docs/verify-coverage.md);
 //       this file adds the "selected-shape paint screenshot" reliability probe that failed
 //       Verify Extras (b4) on integration dde28c3.
 //
@@ -1158,6 +1160,148 @@ async function checkSelectedShapeScreenshot(browser, rwUrl) {
 }
 
 // ---------------------------------------------------------------------------
+// CHECK 10: block-count menu bar label position, form and theme/locale
+// ---------------------------------------------------------------------------
+
+/**
+ * User report (P0): the block-count addon's label was painted flush against the right edge of the
+ * bar as `Blocks: 1`, at the wrong slot and with the wrong text.
+ *
+ * Reference behaviour: the addon appends a bare `<span>` to `.menu-bar_main-menu` with
+ * `style.order = 1` and writes `msg("blocks", {num})` into it
+ * (reference/scratch-gui/src/addons/addons/block-count/blockcount.js:31-35). That makes it the last
+ * flex child of the main menu — one `gap: 0.5rem` (8px) after the Feedback `.menu-bar-item` — and it
+ * inherits `.menu-bar`'s `font-size: $menu-bar-standard-font-size` (0.75rem) + `font-weight: bold`
+ * (components/menu-bar/menu-bar.css:5-11,31-33). The text is the Scratch Addons ICU plural, so
+ * English reads `1 block` / `N blocks` (addons-l10n/en.json:112) and Japanese `N ブロック`
+ * (addons-l10n/ja.json:91) — never `Blocks: N`.
+ */
+async function checkBlockCountLabel(browser, rwUrl, refUrl) {
+    const id = 'vreg_10_block_count_label';
+    const title = 'block-count label: `N blocks` / `N ブロック` plural form, 8px after the Feedback button, matching Reference TurboWarp (light + dark, en + ja)';
+    const addons = { ...DISABLED_ADDONS, 'block-count': { enabled: true } };
+    // The span ends where the Feedback item ends (~992px); the account-info group starts at 1272px.
+    // Capture from the tail of the Feedback button to the trailing edge so a misplaced label shows.
+    const REGION = { x: 960, y: 0, w: 320, h: 48 };
+    // English `{num, plural, one {1 block} other {# blocks}}` / ja `{num, plural, other {# ブロック}}`.
+    const LABEL_RE = /^(\d+) (blocks?|ブロック)$/;
+
+    const failures = [];
+    const details = {};
+
+    for (const locale of ['en', 'ja']) {
+        for (const theme of ['light', 'dark']) {
+            const key = `${locale}/${theme}`;
+            const rw = await openHost(browser, rwUrl, { addons, locale, theme });
+            let rwPng;
+            let rwTexts = [];
+            try {
+                await rw.page.mouse.move(640, 400);
+                await waitForFrames(rw.page, 8);
+                await rw.page.waitForTimeout(250);
+                await clearTextTelemetry(rw.page);
+                // Park the pointer off the bar and repaint once so telemetry holds the settled frame.
+                await rw.page.mouse.move(640, 401);
+                await waitForFrames(rw.page, 6);
+                rwPng = await capturePngSafe(rw.page, { savePath: shot(`vreg10_${locale}_${theme}_rw`) });
+                const tel = await getTextTelemetry(rw.page);
+                rwTexts = [...tel.fillTexts, ...tel.measureTexts].map(t => t.text);
+                details[key] = { rwPageErrors: rw.diag.pageErrors };
+            } finally {
+                await rw.context.close();
+            }
+
+            const ref = await openHost(browser, refUrl, { isRef: true, addons, locale, theme });
+            let refPng;
+            let refLabel = null;
+            try {
+                await ref.page.waitForFunction(
+                    () => {
+                        const re = /^\d+ (?:blocks?|ブロック)$/;
+                        const bar = document.querySelector('[class^="menu-bar_main-menu"]');
+                        return Boolean(bar && [...bar.children].some(el =>
+                            re.test((el.innerText || '').trim())));
+                    },
+                    null,
+                    { timeout: 5000 }
+                ).catch(() => {});
+                await ref.page.mouse.move(640, 401);
+                await waitForFrames(ref.page, 6);
+                refPng = await capturePngSafe(ref.page, { savePath: shot(`vreg10_${locale}_${theme}_ref`) });
+                // Ground truth for the exact text and its box in the reference DOM.
+                refLabel = await ref.page.evaluate(() => {
+                    const re = /^\d+ (?:blocks?|ブロック)$/;
+                    const bar = document.querySelector('[class^="menu-bar_main-menu"]');
+                    if (!bar) return null;
+                    const span = [...bar.children].find(el => re.test((el.innerText || '').trim()));
+                    if (!span) return null;
+                    const rect = span.getBoundingClientRect();
+                    const cs = getComputedStyle(span);
+                    const feedback = document.querySelector('[class^="menu-bar_feedback-link"]');
+                    const fbRect = feedback ? feedback.getBoundingClientRect() : null;
+                    return {
+                        text: span.innerText.trim(),
+                        rect: { x: rect.x, y: rect.y, w: rect.width, h: rect.height },
+                        gapFromFeedback: fbRect ? rect.x - fbRect.right : null,
+                        fontSize: cs.fontSize,
+                        fontWeight: cs.fontWeight,
+                        color: cs.color,
+                        order: span.style.order,
+                    };
+                });
+            } finally {
+                await ref.context.close();
+            }
+
+            const rwLabel = rwTexts.map(t => t.trim()).find(t => LABEL_RE.test(t)) || null;
+            details[key] = {
+                ...(details[key] || {}),
+                rwLabel,
+                refLabel,
+            };
+
+            // 1. The reference span really is in the main menu, 8px after the feedback link, order:1.
+            if (!refLabel) {
+                failures.push(`${key}: reference block-count span not found in .main-menu (comparison invalid)`);
+            } else {
+                if (refLabel.order !== '1') failures.push(`${key}: reference span lost style.order=1 (${refLabel.order})`);
+                if (!(Math.abs(refLabel.gapFromFeedback - 8) < 1.5)) {
+                    failures.push(`${key}: reference span is ${refLabel.gapFromFeedback}px after the feedback link, expected 8px`);
+                }
+                // The span inherits the bar's bold 12px Helvetica.
+                if (refLabel.fontSize !== '12px' || refLabel.fontWeight !== '700') {
+                    failures.push(`${key}: reference span font ${refLabel.fontSize}/${refLabel.fontWeight}, expected 12px/700`);
+                }
+            }
+
+            // 2. RustWarp paints the same plural string (never `Blocks: N`).
+            if (!rwLabel) {
+                failures.push(`${key}: RustWarp painted no block-count label match in ${JSON.stringify(rwTexts.slice(-25))}`);
+            } else if (refLabel && rwLabel !== refLabel.text) {
+                failures.push(`${key}: RustWarp label ${JSON.stringify(rwLabel)} != reference ${JSON.stringify(refLabel.text)}`);
+            } else if (locale === 'en' && rwLabel !== '0 blocks') {
+                // A fresh default project has no blocks on the sprite: the plural `other` branch.
+                failures.push(`${key}: expected the English plural "0 blocks", got ${JSON.stringify(rwLabel)}`);
+            } else if (locale === 'ja' && rwLabel !== '0 ブロック') {
+                failures.push(`${key}: expected the Japanese plural "0 ブロック", got ${JSON.stringify(rwLabel)}`);
+            }
+
+            // 3. Pixels in the menu-bar band where the span lives match the reference.
+            const diff = diffRegion(refPng, rwPng, REGION, 18);
+            details[key].diff = { pct: Number((diff.ratio * 100).toFixed(2)), changed: diff.changed };
+            // The account-info group and the Feedback tail carry independent differences; the band
+            // around the span is the assertion. Structural floor as in check 7.
+            if (diff.ratio > 0.12) {
+                failures.push(`${key}: menu-bar band ${(diff.ratio * 100).toFixed(2)}% > 12% (${diff.changed}px in ${REGION.w}x${REGION.h})`);
+            }
+            failures.push(...rw.diag.pageErrors.map(e => `${key} rw pageError: ${e}`));
+        }
+    }
+
+    return checkResult(id, title, failures.length === 0, details, failures.join('; '));
+}
+
+// ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
 
@@ -1208,6 +1352,7 @@ async function main() {
                     await run('vreg_7_ja_chrome_layout', () => checkJapanese(browser, rwUrl, refUrl));
                     await run('vreg_8_locale_live_switch', () => checkLocaleLiveSwitch(browser, rwUrl));
                     await run('vreg_9_selected_shape_screenshot', () => checkSelectedShapeScreenshot(browser, rwUrl));
+                    await run('vreg_10_block_count_label', () => checkBlockCountLabel(browser, rwUrl, refUrl));
                 });
             } else {
                 await run('vreg_1_block_field_commit', () => checkBlockFieldInput(browser, rwUrl));

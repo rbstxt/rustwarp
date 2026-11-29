@@ -1012,7 +1012,7 @@ impl eframe::App for RustWarpApp {
 
                 // タブパネル（ブロック / コスチューム / 音）
                 let strip = self.backpack.layout(&ctx, layout.tab_panel, self.addons.active(), self.addons.show_backpack());
-                let tab_panel = Rect::from_min_max(layout.tab_panel.min, strip.right_top());
+                let tab_panel = tab_panel_above_backpack(layout.tab_panel, strip);
                 component_ui(ui, tab_panel, |ui| match state.tab {
                     EditorTab::Code => {
                         let blocks_start = perf_start.map(|_| perf_now());
@@ -1058,17 +1058,7 @@ impl eframe::App for RustWarpApp {
                             .and_then(|(id, index)| (Some(id) == state.editing_target.as_ref()).then_some(*index))
                             .or_else(|| (kind == AssetKind::Sounds).then(|| self.sound.selected_index()));
                         let selector_w = asset_list::selector_width_for(&ctx, kind, inner.width());
-                        let (selector_rect, detail) = if rtl {
-                            (
-                                Rect::from_min_max(pos2(inner.right() - selector_w, inner.top()), inner.max),
-                                Rect::from_min_max(inner.min, inner.max - vec2(selector_w, 0.0)),
-                            )
-                        } else {
-                            (
-                                Rect::from_min_max(inner.min, pos2(inner.left() + selector_w, inner.bottom())),
-                                Rect::from_min_max(inner.min + vec2(selector_w, 0.0), inner.max),
-                            )
-                        };
+                        let (selector_rect, detail) = asset_pane_rects(outer, selector_w, rtl);
                         let selected = component_ui(ui, selector_rect, |ui| {
                             asset_list::show_kind(ui, state, rt, &theme, kind, selected)
                         });
@@ -1093,11 +1083,7 @@ impl eframe::App for RustWarpApp {
                                 if let Some(index) = selected {
                                     self.sound.set_selected_index(index);
                                 }
-                                let editor = if rtl {
-                                    Rect::from_min_max(detail.min, detail.max - vec2(1.0, 0.0))
-                                } else {
-                                    Rect::from_min_max(detail.min + vec2(1.0, 0.0), detail.max)
-                                };
+                                let editor = sound_editor_rect(detail, rtl);
                                 // 選択範囲のハンドルは詳細エリアの外にはみ出す（TurboWarp と同じ）ので切り抜かない。
                                 let mut child = ui.new_child(
                                     UiBuilder::new()
@@ -1890,6 +1876,45 @@ fn component_ui<R>(ui: &mut egui::Ui, rect: Rect, add_contents: impl FnOnce(&mut
     add_contents(&mut child)
 }
 
+/// タブパネルから Backpack のストリップを除いた、エディター本体の矩形。
+///
+/// `reference/scratch-gui/src/components/gui/gui.jsx:428-434` は `<Backpack>` を
+/// `<Tabs>` の *下* の兄弟として描く（`TabPanel` の中ではない）ので、
+/// Code / Costumes / Sounds / Variables のどのタブでも `components/backpack/backpack.css:1-5`
+/// の折りたたみヘッダー分だけタブパネルが短くなる。タブごとの差は中身だけ。
+fn tab_panel_above_backpack(tab_panel: Rect, strip: Rect) -> Rect {
+    Rect::from_min_max(tab_panel.min, strip.right_top())
+}
+
+/// 1px の `asset_list` 外枠の内側で、左（RTL は右）のセレクター列と詳細ペインに分ける。
+///
+/// 参照 `tools/pixeldiff/reference/costumes-vector` のレイアウトダンプ:
+/// パネル `[0,92,782,686]` -> セレクター `[1,93,151,685]`、詳細 `[151,93,781,685]`。
+fn asset_pane_rects(panel: Rect, selector_w: f32, rtl: bool) -> (Rect, Rect) {
+    let inner = panel.shrink(1.0);
+    if rtl {
+        (
+            Rect::from_min_max(pos2(inner.right() - selector_w, inner.top()), inner.max),
+            Rect::from_min_max(inner.min, inner.max - vec2(selector_w, 0.0)),
+        )
+    } else {
+        (
+            Rect::from_min_max(inner.min, pos2(inner.left() + selector_w, inner.bottom())),
+            Rect::from_min_max(inner.min + vec2(selector_w, 0.0), inner.max),
+        )
+    }
+}
+
+/// サウンドエディターは詳細ペインの先頭側 1px ボーダーの内側に置く
+/// （`asset_list::draw_detail_border` が引く 1px 線）。
+fn sound_editor_rect(detail: Rect, rtl: bool) -> Rect {
+    if rtl {
+        Rect::from_min_max(detail.min, detail.max - vec2(1.0, 0.0))
+    } else {
+        Rect::from_min_max(detail.min + vec2(1.0, 0.0), detail.max)
+    }
+}
+
 /// `area` を `color` で塗る。`frame`（ステージの外枠）の内側は透明のまま残し、
 /// 下の scratch-render canvas を見せる。角丸の外側だけを塗る。
 fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32, radius: f32) {
@@ -2273,6 +2298,43 @@ mod tests {
             false,
         );
         assert!(clipped.is_none());
+    }
+
+    /// `components/gui/gui.jsx:428-434` renders `<Backpack>` under `<Tabs>`, so the costume
+    /// and sound editors must end at the strip's top edge exactly like the code workspace.
+    #[test]
+    fn costume_and_sound_panes_stop_above_the_backpack_strip() {
+        let layout = Layout::new(viewport(1280.0, 720.0), StageSize::default(), StageSizeMode::Full);
+        // Collapsed strip in `tools/pixeldiff/reference/costumes-vector`:
+        // `[0,686,782,34]` = 8px `margin-top` + 26px header (`backpack.css:10-15`).
+        let strip = Rect::from_min_max(pos2(0.0, 686.0), pos2(782.0, 720.0));
+        let panel = tab_panel_above_backpack(layout.tab_panel, strip);
+        assert_eq!(panel, Rect::from_min_max(pos2(0.0, 92.0), pos2(782.0, 686.0)));
+
+        // Reference dump: selector `[1,93,151,685]`, detail `[151,93,781,685]`.
+        let (selector, detail) = asset_pane_rects(panel, 150.0, false);
+        assert_eq!(selector, Rect::from_min_max(pos2(1.0, 93.0), pos2(151.0, 685.0)));
+        assert_eq!(detail, Rect::from_min_max(pos2(151.0, 93.0), pos2(781.0, 685.0)));
+        assert!(selector.bottom() <= strip.top());
+        assert!(detail.bottom() <= strip.top());
+        assert!(sound_editor_rect(detail, false).bottom() <= strip.top());
+
+        // RTL mirrors both the selector column and the sound editor inset.
+        let (selector_rtl, detail_rtl) = asset_pane_rects(panel, 150.0, true);
+        assert_eq!(selector_rtl, Rect::from_min_max(pos2(631.0, 93.0), pos2(781.0, 685.0)));
+        assert_eq!(detail_rtl, Rect::from_min_max(pos2(1.0, 93.0), pos2(631.0, 685.0)));
+        assert_eq!(
+            sound_editor_rect(detail_rtl, true),
+            Rect::from_min_max(pos2(1.0, 93.0), pos2(630.0, 685.0))
+        );
+    }
+
+    #[test]
+    fn hidden_backpack_strip_leaves_the_tab_panel_full_height() {
+        let panel = Rect::from_min_max(pos2(0.0, 92.0), pos2(782.0, 720.0));
+        // `Backpack::layout` returns a zero-height rect at the panel bottom when hidden.
+        let strip = Rect::from_min_max(pos2(0.0, 720.0), pos2(782.0, 720.0));
+        assert_eq!(tab_panel_above_backpack(panel, strip), panel);
     }
 }
 

@@ -1,0 +1,325 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "off",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {
+        "motion-hat": {
+          "opcode": "videoSensing_whenMotionGreaterThan",
+          "next": "speak",
+          "parent": null,
+          "inputs": {
+            "REFERENCE": [
+              1,
+              [
+                4,
+                "10"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 48
+        },
+        "speak": {
+          "opcode": "text2speech_speakAndWait",
+          "next": "voice",
+          "parent": "motion-hat",
+          "inputs": {
+            "WORDS": [
+              1,
+              [
+                10,
+                "hello world"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "voice": {
+          "opcode": "text2speech_setVoice",
+          "next": "language",
+          "parent": "speak",
+          "inputs": {
+            "VOICE": [
+              1,
+              "voice-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "voice-menu": {
+          "opcode": "text2speech_menu_voices",
+          "next": null,
+          "parent": "voice",
+          "inputs": {},
+          "fields": {
+            "voices": [
+              "ALTO"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "language": {
+          "opcode": "text2speech_setLanguage",
+          "next": null,
+          "parent": "voice",
+          "inputs": {
+            "LANGUAGE": [
+              1,
+              "language-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "language-menu": {
+          "opcode": "text2speech_menu_languages",
+          "next": null,
+          "parent": "language",
+          "inputs": {},
+          "fields": {
+            "languages": [
+              "en"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "flag": {
+          "opcode": "event_whenflagclicked",
+          "next": "toggle",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 360,
+          "y": 48
+        },
+        "toggle": {
+          "opcode": "videoSensing_videoToggle",
+          "next": "transparency",
+          "parent": "flag",
+          "inputs": {
+            "VIDEO_STATE": [
+              1,
+              "toggle-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "toggle-menu": {
+          "opcode": "videoSensing_menu_VIDEO_STATE",
+          "next": null,
+          "parent": "toggle",
+          "inputs": {},
+          "fields": {
+            "VIDEO_STATE": [
+              "on"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "transparency": {
+          "opcode": "videoSensing_setVideoTransparency",
+          "next": "say",
+          "parent": "toggle",
+          "inputs": {
+            "TRANSPARENCY": [
+              1,
+              [
+                4,
+                "50"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "say": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "transparency",
+          "inputs": {
+            "MESSAGE": [
+              3,
+              "video",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "video": {
+          "opcode": "videoSensing_videoOn",
+          "next": null,
+          "parent": "say",
+          "inputs": {
+            "ATTRIBUTE": [
+              1,
+              "attr-menu"
+            ],
+            "SUBJECT": [
+              1,
+              "subject-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "attr-menu": {
+          "opcode": "videoSensing_menu_ATTRIBUTE",
+          "next": null,
+          "parent": "video",
+          "inputs": {},
+          "fields": {
+            "ATTRIBUTE": [
+              "motion"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "subject-menu": {
+          "opcode": "videoSensing_menu_SUBJECT",
+          "next": null,
+          "parent": "video",
+          "inputs": {},
+          "fields": {
+            "SUBJECT": [
+              "stage"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "flag3": {
+          "opcode": "event_whenflagclicked",
+          "next": "wait",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 340
+        },
+        "wait": {
+          "opcode": "control_wait",
+          "next": "speak2",
+          "parent": "flag3",
+          "inputs": {
+            "DURATION": [
+              1,
+              [
+                5,
+                "1"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "speak2": {
+          "opcode": "text2speech_speakAndWait",
+          "next": null,
+          "parent": "wait",
+          "inputs": {
+            "WORDS": [
+              1,
+              [
+                10,
+                "a longer spoken sentence that grows the block"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [
+    "text2speech",
+    "videoSensing"
+  ],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}

@@ -1438,8 +1438,10 @@ async function checkBlockCount(baseUrl, browser) {
             await page.waitForTimeout(1600);
             const png4 = await capturePng(page, shot('block_count_4_idle'));
             const texts = allTexts(await getTextTelemetry(page));
-            const topRightDiff = diffRegion(png0, png4, { x: 1120, y: 0, w: 160, h: 48 }).changed;
-            const sawBlocks4 = texts.some(t => t.includes('Blocks: 4'));
+            // The addon's span is a `.main-menu` flex child right after the Feedback button
+            // (addons/block-count/blockcount.js:31-35), i.e. ~992..1130px at 1280x720, not flush right.
+            const topRightDiff = diffRegion(png0, png4, { x: 985, y: 0, w: 150, h: 48 }).changed;
+            const sawBlocks4 = texts.some(t => /^4 blocks$/.test(t.trim()));
 
             partA = {
                 topRightDiff,
@@ -1472,7 +1474,7 @@ async function checkBlockCount(baseUrl, browser) {
             await waitForFrames(page, 6);
             await page.waitForTimeout(200);
             const texts = allTexts(await getTextTelemetry(page));
-            const sawBlocksInPlayer = texts.some(t => /Blocks:\s*\d+/i.test(t));
+            const sawBlocksInPlayer = texts.some(t => /^\d+ (blocks?|ブロック)$/.test(t.trim()));
             partB = {
                 sawBlocksInPlayer,
                 hiddenInPlayerMode: !sawBlocksInPlayer,
@@ -1490,7 +1492,7 @@ async function checkBlockCount(baseUrl, browser) {
         partB.pageErrors.length === 0;
     const reasons = [];
     if (!partA.liveUpdatedWithoutMouseMove) reasons.push(`block-count did not repaint after 1s debounce without mouse move (diff=${partA.topRightDiff}, sawBlocks4=${partA.sawBlocks4})`);
-    if (!partB.hiddenInPlayerMode) reasons.push('block-count rendered "Blocks: N" in ?player=1 mode');
+    if (!partB.hiddenInPlayerMode) reasons.push('block-count rendered its "N blocks" label in ?player=1 mode');
 
     return checkResult(
         'b11x_block_count',

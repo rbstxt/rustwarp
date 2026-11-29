@@ -40,9 +40,11 @@ impl StackGlow {
         let radius = kernel_radius(sigma);
         // Retain input just outside the viewport so clipping can't cut off the blur early.
         let input_clip = clip.expand(radius as f32 / pixels_per_point);
-        let mut bounds = Rect::NOTHING;
-        let visible: Vec<_> = blocks
-            .filter(|block| {
+        // The filter's `objectBoundingBox` region is derived from the whole stack, not only the
+        // part that is scrolled into view (`x=-40% y=-30% width=180% height=160%`,
+        // scratch-blocks core/inject.js:133-141), so measure every block before culling.
+        let placed: Vec<_> = blocks
+            .map(|block| {
                 let rect = view.rect(
                     block
                         .measure
@@ -51,9 +53,21 @@ impl StackGlow {
                         .translate(block.at.to_vec2())
                         .expand(PATH_STROKE),
                 );
-                bounds = bounds.union(rect);
-                rect.intersects(input_clip)
+                (rect, block)
             })
+            .collect();
+        let Some(bounds) = placed
+            .iter()
+            .map(|(rect, _)| *rect)
+            .reduce(|a, b| a.union(b))
+        else {
+            *cached = None;
+            return None;
+        };
+        let visible: Vec<_> = placed
+            .into_iter()
+            .filter(|(rect, _)| rect.intersects(input_clip))
+            .map(|(_, block)| block)
             .collect();
         if visible.is_empty() {
             *cached = None;

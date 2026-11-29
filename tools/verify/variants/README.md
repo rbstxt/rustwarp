@@ -103,6 +103,9 @@ Environment: `RUSTWARP_BUILD_DIR`, `TURBOWARP_BUILD_DIR`, `VERIFY_OUT_DIR`,
 3. Run the group in CI (dispatch `verify-variants` with `group=<group>`), then copy the
    suggested ceilings into the case metadata. Ceilings are the worst observed value plus
    0.25 points: run-to-run font rasterization moves individual cases by up to ~0.2 points.
+   Pin to `max(run1, run2) + 0.25` from two runs before calling it done, so a case that
+   drifts upward between the first and second measurement still has headroom. Case groups
+   without a `build-cases.mjs` generator keep their ceilings in `<case>.meta.json` directly.
 
 A project that scratch-blocks rejects (for example a text shadow in a boolean socket) makes
 TurboWarp log `Workspace Update Error` and leave the workspace half loaded; the runner

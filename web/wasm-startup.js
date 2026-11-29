@@ -96,3 +96,7 @@ export async function loadWasmStreaming(init, wasmUrl, wasmGzUrl) {
     }
     await initializeWasm(init, early?.source || fetch(wasmUrl), wasmUrl);
 }
+
+export function hideSplash() {
+    document.getElementById('rustwarp-splash')?.remove();
+}

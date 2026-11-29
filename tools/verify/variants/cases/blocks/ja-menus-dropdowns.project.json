@@ -1,0 +1,747 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {
+        "bcast-message1": "message1"
+      },
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "off",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {
+        "var-score": [
+          "score",
+          0
+        ]
+      },
+      "lists": {
+        "list-items": [
+          "items",
+          [
+            "a",
+            "b",
+            "c"
+          ]
+        ]
+      },
+      "broadcasts": {},
+      "blocks": {
+        "flag": {
+          "opcode": "event_whenflagclicked",
+          "next": "goto",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 48
+        },
+        "goto": {
+          "opcode": "motion_goto",
+          "next": "point",
+          "parent": "flag",
+          "inputs": {
+            "TO": [
+              1,
+              "goto-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "goto-menu": {
+          "opcode": "motion_goto_menu",
+          "next": null,
+          "parent": "goto",
+          "inputs": {},
+          "fields": {
+            "TO": [
+              "_random_"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "point": {
+          "opcode": "motion_pointtowards",
+          "next": "glide",
+          "parent": "goto",
+          "inputs": {
+            "TOWARDS": [
+              1,
+              "point-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "point-menu": {
+          "opcode": "motion_pointtowards_menu",
+          "next": null,
+          "parent": "point",
+          "inputs": {},
+          "fields": {
+            "TOWARDS": [
+              "_mouse_"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "glide": {
+          "opcode": "motion_glideto",
+          "next": "rotation",
+          "parent": "point",
+          "inputs": {
+            "SECS": [
+              1,
+              [
+                4,
+                "1"
+              ]
+            ],
+            "TO": [
+              1,
+              "glide-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "glide-menu": {
+          "opcode": "motion_glideto_menu",
+          "next": null,
+          "parent": "glide",
+          "inputs": {},
+          "fields": {
+            "TO": [
+              "_random_"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "rotation": {
+          "opcode": "motion_setrotationstyle",
+          "next": "costume",
+          "parent": "glide",
+          "inputs": {},
+          "fields": {
+            "STYLE": [
+              "left-right"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "costume": {
+          "opcode": "looks_switchcostumeto",
+          "next": "backdrop",
+          "parent": "rotation",
+          "inputs": {
+            "COSTUME": [
+              1,
+              "costume-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "costume-menu": {
+          "opcode": "looks_costume",
+          "next": null,
+          "parent": "costume",
+          "inputs": {},
+          "fields": {
+            "COSTUME": [
+              "costume1"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "backdrop": {
+          "opcode": "looks_switchbackdropto",
+          "next": "front",
+          "parent": "costume",
+          "inputs": {
+            "BACKDROP": [
+              1,
+              "backdrop-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "backdrop-menu": {
+          "opcode": "looks_backdrops",
+          "next": null,
+          "parent": "backdrop",
+          "inputs": {},
+          "fields": {
+            "BACKDROP": [
+              "backdrop1"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "front": {
+          "opcode": "looks_gotofrontback",
+          "next": "layers",
+          "parent": "backdrop",
+          "inputs": {},
+          "fields": {
+            "FRONT_BACK": [
+              "back"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "layers": {
+          "opcode": "looks_goforwardbackwardlayers",
+          "next": "effect",
+          "parent": "front",
+          "inputs": {
+            "NUM": [
+              1,
+              [
+                4,
+                "3"
+              ]
+            ]
+          },
+          "fields": {
+            "FORWARD_BACKWARD": [
+              "forward"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "effect": {
+          "opcode": "looks_seteffectto",
+          "next": "create-clone",
+          "parent": "layers",
+          "inputs": {
+            "VALUE": [
+              1,
+              [
+                4,
+                "25"
+              ]
+            ]
+          },
+          "fields": {
+            "EFFECT": [
+              "GHOST"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "create-clone": {
+          "opcode": "control_create_clone_of",
+          "next": null,
+          "parent": "effect",
+          "inputs": {
+            "CLONE_OPTION": [
+              1,
+              "clone-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "clone-menu": {
+          "opcode": "control_create_clone_of_menu",
+          "next": null,
+          "parent": "create-clone",
+          "inputs": {},
+          "fields": {
+            "CLONE_OPTION": [
+              "_myself_"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "flag2": {
+          "opcode": "event_whenflagclicked",
+          "next": "drag",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 300,
+          "y": 48
+        },
+        "drag": {
+          "opcode": "sensing_setdragmode",
+          "next": "say-of",
+          "parent": "flag2",
+          "inputs": {},
+          "fields": {
+            "DRAG_MODE": [
+              "draggable"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "say-of": {
+          "opcode": "looks_say",
+          "next": "broadcast",
+          "parent": "drag",
+          "inputs": {
+            "MESSAGE": [
+              3,
+              "of",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "of": {
+          "opcode": "sensing_of",
+          "next": null,
+          "parent": "say-of",
+          "inputs": {
+            "OBJECT": [
+              1,
+              "of-menu"
+            ]
+          },
+          "fields": {
+            "PROPERTY": [
+              "backdrop name"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "of-menu": {
+          "opcode": "sensing_of_object_menu",
+          "next": null,
+          "parent": "of",
+          "inputs": {},
+          "fields": {
+            "OBJECT": [
+              "_stage_"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "broadcast": {
+          "opcode": "event_broadcast",
+          "next": "foreach",
+          "parent": "say-of",
+          "inputs": {
+            "BROADCAST_INPUT": [
+              1,
+              [
+                11,
+                "message1",
+                "bcast-message1"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "foreach": {
+          "opcode": "control_for_each",
+          "next": "if-key",
+          "parent": "broadcast",
+          "inputs": {
+            "VALUE": [
+              1,
+              [
+                4,
+                "10"
+              ]
+            ],
+            "SUBSTACK": [
+              2,
+              "foreach-say"
+            ]
+          },
+          "fields": {
+            "VARIABLE": [
+              "score",
+              "var-score"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "foreach-say": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "foreach",
+          "inputs": {
+            "MESSAGE": [
+              3,
+              "mathop",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "mathop": {
+          "opcode": "operator_mathop",
+          "next": null,
+          "parent": "foreach-say",
+          "inputs": {
+            "NUM": [
+              1,
+              [
+                4,
+                "-3"
+              ]
+            ]
+          },
+          "fields": {
+            "OPERATOR": [
+              "abs"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "if-key": {
+          "opcode": "control_if",
+          "next": null,
+          "parent": "foreach",
+          "inputs": {
+            "CONDITION": [
+              2,
+              "key"
+            ],
+            "SUBSTACK": [
+              2,
+              "key-say"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "key": {
+          "opcode": "sensing_keypressed",
+          "next": null,
+          "parent": "if-key",
+          "inputs": {
+            "KEY_OPTION": [
+              1,
+              "key-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "key-menu": {
+          "opcode": "sensing_keyoptions",
+          "next": null,
+          "parent": "key",
+          "inputs": {},
+          "fields": {
+            "KEY_OPTION": [
+              "right arrow"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "key-say": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "if-key",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "key down"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "flag3": {
+          "opcode": "event_whenflagclicked",
+          "next": "if-touch",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 520
+        },
+        "if-touch": {
+          "opcode": "control_if",
+          "next": null,
+          "parent": "flag3",
+          "inputs": {
+            "CONDITION": [
+              2,
+              "touch"
+            ],
+            "SUBSTACK": [
+              2,
+              "touch-say"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "touch": {
+          "opcode": "sensing_touchingobject",
+          "next": null,
+          "parent": "if-touch",
+          "inputs": {
+            "TOUCHINGOBJECTMENU": [
+              1,
+              "touching-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "touching-menu": {
+          "opcode": "sensing_touchingobjectmenu",
+          "next": null,
+          "parent": "touch",
+          "inputs": {},
+          "fields": {
+            "TOUCHINGOBJECTMENU": [
+              "_edge_"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "touch-say": {
+          "opcode": "looks_say",
+          "next": null,
+          "parent": "if-touch",
+          "inputs": {
+            "MESSAGE": [
+              3,
+              "contains",
+              [
+                10,
+                ""
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "contains": {
+          "opcode": "data_listcontainsitem",
+          "next": null,
+          "parent": "touch-say",
+          "inputs": {
+            "ITEM": [
+              1,
+              [
+                10,
+                "b"
+              ]
+            ]
+          },
+          "fields": {
+            "LIST": [
+              "items",
+              "list-items"
+            ]
+          },
+          "shadow": false,
+          "topLevel": false
+        },
+        "current": {
+          "opcode": "sensing_current",
+          "next": null,
+          "parent": null,
+          "inputs": {},
+          "fields": {
+            "CURRENTMENU": [
+              "YEAR"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 700
+        },
+        "distance": {
+          "opcode": "sensing_distanceto",
+          "next": null,
+          "parent": null,
+          "inputs": {
+            "DISTANCETOMENU": [
+              1,
+              "distance-menu"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 150,
+          "y": 700
+        },
+        "distance-menu": {
+          "opcode": "sensing_distancetomenu",
+          "next": null,
+          "parent": "distance",
+          "inputs": {},
+          "fields": {
+            "DISTANCETOMENU": [
+              "_mouse_"
+            ]
+          },
+          "shadow": true,
+          "topLevel": false
+        },
+        "costumenum": {
+          "opcode": "looks_costumenumbername",
+          "next": null,
+          "parent": null,
+          "inputs": {},
+          "fields": {
+            "NUMBER_NAME": [
+              "name"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 300,
+          "y": 700
+        },
+        "itemof": {
+          "opcode": "data_itemoflist",
+          "next": null,
+          "parent": null,
+          "inputs": {
+            "INDEX": [
+              1,
+              [
+                4,
+                "2"
+              ]
+            ]
+          },
+          "fields": {
+            "LIST": [
+              "items",
+              "list-items"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 450,
+          "y": 700
+        },
+        "length": {
+          "opcode": "data_lengthoflist",
+          "next": null,
+          "parent": null,
+          "inputs": {},
+          "fields": {
+            "LIST": [
+              "items",
+              "list-items"
+            ]
+          },
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 760
+        }
+      },
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}

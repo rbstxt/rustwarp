@@ -1,0 +1,248 @@
+{
+  "targets": [
+    {
+      "isStage": true,
+      "name": "Stage",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {},
+      "comments": {},
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "cd21514d0531fdffb22204e0ec5ed84a",
+          "name": "backdrop1",
+          "md5ext": "cd21514d0531fdffb22204e0ec5ed84a.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 240,
+          "rotationCenterY": 180
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 0,
+      "tempo": 60,
+      "videoTransparency": 50,
+      "videoState": "off",
+      "textToSpeechLanguage": null
+    },
+    {
+      "isStage": false,
+      "name": "Sprite1",
+      "variables": {},
+      "lists": {},
+      "broadcasts": {},
+      "blocks": {
+        "flag": {
+          "opcode": "event_whenflagclicked",
+          "next": "repeat",
+          "parent": null,
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": true,
+          "x": 48,
+          "y": 48,
+          "comment": "zoom-c1"
+        },
+        "repeat": {
+          "opcode": "control_repeat",
+          "next": "say2",
+          "parent": "flag",
+          "inputs": {
+            "TIMES": [
+              1,
+              [
+                6,
+                "10"
+              ]
+            ],
+            "SUBSTACK": [
+              2,
+              "if"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "if": {
+          "opcode": "control_if",
+          "next": null,
+          "parent": "repeat",
+          "inputs": {
+            "CONDITION": [
+              2,
+              "cond"
+            ],
+            "SUBSTACK": [
+              2,
+              "say"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "cond": {
+          "opcode": "sensing_mousedown",
+          "next": null,
+          "parent": "if",
+          "inputs": {},
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "say": {
+          "opcode": "looks_say",
+          "next": "move",
+          "parent": "if",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "zoom"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false,
+          "comment": "zoom-c2"
+        },
+        "move": {
+          "opcode": "motion_movesteps",
+          "next": null,
+          "parent": "say",
+          "inputs": {
+            "STEPS": [
+              1,
+              [
+                4,
+                "10"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "say2": {
+          "opcode": "looks_sayforsecs",
+          "next": "forever",
+          "parent": "repeat",
+          "inputs": {
+            "MESSAGE": [
+              1,
+              [
+                10,
+                "zoom matrix"
+              ]
+            ],
+            "SECS": [
+              1,
+              [
+                4,
+                "2"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "forever": {
+          "opcode": "control_forever",
+          "next": null,
+          "parent": "say2",
+          "inputs": {
+            "SUBSTACK": [
+              2,
+              "turn"
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        },
+        "turn": {
+          "opcode": "motion_turnright",
+          "next": null,
+          "parent": "forever",
+          "inputs": {
+            "DEGREES": [
+              1,
+              [
+                8,
+                "15"
+              ]
+            ]
+          },
+          "fields": {},
+          "shadow": false,
+          "topLevel": false
+        }
+      },
+      "comments": {
+        "zoom-c1": {
+          "blockId": "flag",
+          "x": 330,
+          "y": 48,
+          "width": 220,
+          "height": 120,
+          "minimized": false,
+          "text": "Expanded comment used to check comment typography and corner radii at every zoom."
+        },
+        "zoom-c2": {
+          "blockId": "say",
+          "x": 330,
+          "y": 190,
+          "width": 180,
+          "height": 32,
+          "minimized": true,
+          "text": "minimized comment"
+        },
+        "zoom-wc": {
+          "blockId": null,
+          "x": 300,
+          "y": 120,
+          "width": 160,
+          "height": 80,
+          "minimized": false,
+          "text": "workspace comment for the zoom matrix"
+        }
+      },
+      "currentCostume": 0,
+      "costumes": [
+        {
+          "assetId": "927d672925e7b99f7813735c484c6922",
+          "name": "costume1",
+          "bitmapResolution": 1,
+          "md5ext": "927d672925e7b99f7813735c484c6922.svg",
+          "dataFormat": "svg",
+          "rotationCenterX": 30.74937882782359,
+          "rotationCenterY": 58.864768144346826
+        }
+      ],
+      "sounds": [],
+      "volume": 100,
+      "layerOrder": 1,
+      "visible": true,
+      "x": 0,
+      "y": 0,
+      "size": 100,
+      "direction": 90,
+      "draggable": false,
+      "rotationStyle": "all around"
+    }
+  ],
+  "monitors": [],
+  "extensions": [],
+  "meta": {
+    "semver": "3.0.0",
+    "vm": "0.1.0",
+    "agent": "rustwarp-variants"
+  }
+}

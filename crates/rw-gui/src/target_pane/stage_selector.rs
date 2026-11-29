@@ -273,19 +273,13 @@ pub fn show(
         ),
         count_layout.size,
     );
-    #[cfg(target_arch = "wasm32")]
-    let count_painted = rw_theme::text::paint_opaque(
-        ui.ctx(),
+    if !paint_label_tile(
         &painter,
         count_rect,
         &count_layout,
         theme.text_primary,
         card_bg,
-    )
-    .is_some();
-    #[cfg(not(target_arch = "wasm32"))]
-    let count_painted = false;
-    if !count_painted {
+    ) {
         draw_text(
             &painter,
             Pos2::new(rect.center().x, y + 4.8),
@@ -434,9 +428,8 @@ struct LabelStyle {
 
 /// Centre `text` in `rect`, preferring Chromium's LCD rasterizer over `background`.
 ///
-/// Falls back to the grayscale `widgets::draw_text_truncated` painter for native builds, for
-/// zoomed-in pages where the reference itself drops to grayscale coverage
-/// (`rw_theme::text::lcd_text_enabled`), and when no tile can be allocated.
+/// Falls back to the grayscale `widgets::draw_text_truncated` painter for native builds and when no
+/// tile can be allocated.
 fn paint_label(painter: &egui::Painter, rect: Rect, text: &str, label: LabelStyle) {
     let style = rw_theme::text::TextStyle::gui(label.size);
     let style = if label.bold { style.bold() } else { style };
@@ -451,20 +444,208 @@ fn paint_label(painter: &egui::Painter, rect: Rect, text: &str, label: LabelStyl
         rect.center().y - layout.size.y / 2.0,
     );
     let line_box = Rect::from_min_size(position, layout.size);
-    #[cfg(target_arch = "wasm32")]
-    if rw_theme::text::paint_opaque(
-        painter.ctx(),
-        painter,
-        line_box,
-        &layout,
-        label.color,
-        label.background,
-    )
-    .is_some()
-    {
+    if paint_label_tile(painter, line_box, &layout, label.color, label.background) {
         return;
     }
     widgets::draw_text_truncated(painter, rect, text, label.size, label.color, label.bold);
+}
+
+/// Rasterize one label line box with the antialiasing mode the reference HTML label gets at this
+/// workspace zoom.
+///
+/// Chromium paints `stage-selector.css` labels on the opaque `.header` / `.label` / `.count`
+/// surfaces with LCD (subpixel) coverage, and drops to grayscale coverage as soon as a zoomed-in
+/// workspace switches the page out of LCD text mode (`rw_theme::text::lcd_text_enabled`). The
+/// grayscale tile below keeps the label's exact sub-pixel origin; `rw_theme::text::paint`'s shared
+/// grayscale painter snaps every run to a quarter-pixel phase grid, which biases glyph edges by up
+/// to 0.125px and is measurable in the `stage_selector` region at workspace zoom >= 2.0.
+///
+/// Returns `false` when no tile can be built and the caller must use the painter fallback.
+#[cfg(target_arch = "wasm32")]
+fn paint_label_tile(
+    painter: &egui::Painter,
+    rect: Rect,
+    layout: &rw_theme::text::TextLayout,
+    color: Color32,
+    background: Color32,
+) -> bool {
+    if rw_theme::text::paint_opaque(painter.ctx(), painter, rect, layout, color, background)
+        .is_some()
+    {
+        return true;
+    }
+    grayscale_label::paint(painter, rect, layout, color, background).is_some()
+}
+
+/// Native builds have no browser text rasterizer; `widgets::draw_text_truncated` paints instead.
+#[cfg(not(target_arch = "wasm32"))]
+fn paint_label_tile(
+    _painter: &egui::Painter,
+    _rect: Rect,
+    _layout: &rw_theme::text::TextLayout,
+    _color: Color32,
+    _background: Color32,
+) -> bool {
+    false
+}
+
+/// Grayscale label tile drawn at the label's exact sub-pixel origin.
+///
+/// Mirrors `rw_theme::text::opaque` (the LCD tile) with one difference: the 2D context keeps its
+/// default non-opaque surface, which is what makes Chromium rasterize the glyphs with grayscale
+/// coverage instead of LCD fringes. The tile is pre-filled with the opaque panel colour, so the
+/// uploaded texture stays fully opaque and reproduces `glyph * coverage + panel * (1 - coverage)`.
+#[cfg(target_arch = "wasm32")]
+mod grayscale_label {
+    use egui::{
+        Color32, Pos2, Rect, TextureHandle, TextureOptions, Vec2, cache::FramePublisher, pos2,
+    };
+    use wasm_bindgen::JsCast as _;
+    use web_sys::{CanvasRenderingContext2d, ContextAttributes2d, HtmlCanvasElement};
+
+    type TileCache = FramePublisher<LabelKey, TextureHandle>;
+
+    /// A distinct key type keeps this tile cache out of `rw_theme`'s LCD tile bucket.
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    struct LabelKey(egui::Id);
+
+    pub(super) fn paint(
+        painter: &egui::Painter,
+        rect: Rect,
+        layout: &rw_theme::text::TextLayout,
+        foreground: Color32,
+        background: Color32,
+    ) -> Option<()> {
+        if background.a() != u8::MAX || rect.is_negative() || !rect.is_finite() {
+            return None;
+        }
+        let ppp = painter.pixels_per_point();
+        let min = rect.min.to_vec2() * ppp;
+        let max = rect.max.to_vec2() * ppp;
+        let tile = Rect::from_min_max(
+            pos2(min.x.floor(), min.y.floor()),
+            pos2(max.x.ceil(), max.y.ceil()),
+        );
+        let size = [tile.width() as usize, tile.height() as usize];
+        if size.contains(&0) || size.into_iter().max()? > painter.ctx().input(|i| i.max_texture_side)
+        {
+            return None;
+        }
+        // `layout` is laid out from its line-box top-left, so the offset only carries the sub-pixel
+        // phase of `rect` inside the integer-aligned tile -- exactly what the reference HTML label
+        // keeps and what a quarter-pixel phase grid cannot.
+        let offset = rect.min.to_vec2() * ppp - tile.min.to_vec2();
+        let font = layout.style.canvas_font();
+        let rtl = rw_i18n::is_rtl();
+        let mut id = egui::Id::new((
+            "rw-stage-selector-grayscale-label",
+            font.clone(),
+            rtl,
+            foreground,
+            background,
+            size,
+            ppp.to_bits(),
+            offset.x.to_bits(),
+            offset.y.to_bits(),
+        ));
+        for line in &layout.lines {
+            id = id.with((&line.text, line.baseline.to_bits(), line.height.to_bits()));
+        }
+        let ctx = painter.ctx();
+        let key = LabelKey(id);
+        let cached = ctx.memory_mut(|mem| mem.caches.cache::<TileCache>().get(&key).cloned());
+        let texture = match cached {
+            Some(texture) => texture,
+            None => {
+                let [width, height] = size.map(|edge| edge as u32);
+                let image = rasterize(
+                    width, height, ppp, offset, &font, rtl, layout, foreground, background,
+                )?;
+                ctx.load_texture("stage selector text", image, TextureOptions::NEAREST)
+            }
+        };
+        ctx.memory_mut(|mem| mem.caches.cache::<TileCache>().set(key, texture.clone()));
+        let to_points = |point: Pos2| (point.to_vec2() / ppp).to_pos2();
+        painter.image(
+            texture.id(),
+            Rect::from_min_max(to_points(tile.min), to_points(tile.max)),
+            Rect::from_min_max(Pos2::ZERO, Vec2::splat(1.0).to_pos2()),
+            Color32::WHITE,
+        );
+        Some(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn rasterize(
+        width: u32,
+        height: u32,
+        ppp: f32,
+        offset: Vec2,
+        font: &str,
+        rtl: bool,
+        layout: &rw_theme::text::TextLayout,
+        foreground: Color32,
+        background: Color32,
+    ) -> Option<egui::ColorImage> {
+        let document = web_sys::window()?.document()?;
+        let canvas = document
+            .create_element("canvas")
+            .ok()?
+            .dyn_into::<HtmlCanvasElement>()
+            .ok()?;
+        canvas.set_width(width);
+        canvas.set_height(height);
+        let attributes = ContextAttributes2d::new();
+        // A non-opaque surface keeps Chromium on grayscale coverage; `alpha: false` (the LCD tile)
+        // is what turns subpixel fringes on.
+        attributes.set_alpha(true);
+        // An explicit `willReadFrequently` keeps the same rasterizer across repeated readbacks.
+        attributes.set_will_read_frequently(true);
+        let ctx = canvas
+            .get_context_with_context_options("2d", &attributes)
+            .ok()??
+            .dyn_into::<CanvasRenderingContext2d>()
+            .ok()?;
+        let css_color = |color: Color32| {
+            let [r, g, b, a] = color.to_srgba_unmultiplied();
+            format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+        };
+        ctx.set_fill_style_str(&css_color(background));
+        ctx.fill_rect(0.0, 0.0, f64::from(width), f64::from(height));
+        let ppp = f64::from(ppp);
+        ctx.set_transform(ppp, 0.0, 0.0, ppp, f64::from(offset.x), f64::from(offset.y))
+            .ok()?;
+        ctx.set_font(font);
+        set_direction(&ctx, rtl);
+        ctx.set_text_align("left");
+        ctx.set_text_baseline("alphabetic");
+        ctx.set_fill_style_str(&css_color(foreground));
+        let mut line_top = 0.0;
+        for line in &layout.lines {
+            ctx.fill_text(&line.text, 0.0, line_top + f64::from(line.baseline))
+                .ok()?;
+            line_top += f64::from(line.height);
+        }
+        let data = ctx
+            .get_image_data(0.0, 0.0, f64::from(width), f64::from(height))
+            .ok()?;
+        Some(egui::ColorImage::from_rgba_unmultiplied(
+            [width as usize, height as usize],
+            &data.data().0,
+        ))
+    }
+
+    fn set_direction(ctx: &CanvasRenderingContext2d, rtl: bool) {
+        use wasm_bindgen::prelude::wasm_bindgen;
+        #[wasm_bindgen]
+        extern "C" {
+            type CanvasDirectionExt;
+            #[wasm_bindgen(method, setter = direction)]
+            fn set_direction(this: &CanvasDirectionExt, value: &str);
+        }
+        ctx.unchecked_ref::<CanvasDirectionExt>()
+            .set_direction(if rtl { "rtl" } else { "ltr" });
+    }
 }
 
 /// Blend `background` over the partial pixel columns/rows of a painted image.

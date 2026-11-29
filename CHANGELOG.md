@@ -60,7 +60,7 @@ TurboWarp's own `scratch-vm` in the browser or in an embedded V8 isolate.
 
 - All 81 TurboWarp addon manifest entries appear in the addon settings catalog,
   with their defaults, settings, presets, import/export and lifecycle rules.
-- 21 addons are complete, 41 are partial and 19 are not implemented in the
+- 21 addons are complete, 59 are partial and 1 is not implemented in the
   editor; `docs/addons.md` lists the status of every addon.
 
 #### Parity and verification tooling
@@ -95,7 +95,7 @@ canvas and the native build uses `resvg` + `tiny-skia`.
   through different engines, so glyph edges, dense Bezier block outlines and
   some icon edges keep a structural difference. The menu bar also shows
   "RustWarp GitHub" instead of TurboWarp's Feedback link.
-- 19 addons have no editor effect yet and 41 more have partial behaviour; see
+- 1 addon has no editor effect yet and 59 more have partial behaviour; see
   `docs/addons.md`.
 - Native stage parity and bubble typography still need verification across stage
   sizes, themes and locales. CJK bubbles use a system font fallback, so glyph
