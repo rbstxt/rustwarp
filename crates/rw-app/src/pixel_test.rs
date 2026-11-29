@@ -36,6 +36,8 @@ pub(super) struct Driver {
     reloading: bool,
     project_loaded: bool,
     ready_frames: u8,
+    /// `finish_frame` を呼んだ回数。待ち条件が満たされないまま固まらないための上限。
+    frames_waited: u32,
 }
 
 fn is_loopback_location(location: &web_sys::Location) -> bool {
@@ -148,6 +150,7 @@ impl Driver {
             reloading: false,
             project_loaded: false,
             ready_frames: 0,
+            frames_waited: 0,
         })
     }
 
@@ -331,6 +334,7 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     };
     let name = name.to_owned();
     driver.ready_frames = 0;
+    driver.frames_waited = 0;
     driver.active = Some(request);
     app.apply_theme(ctx, preferences);
     ctx.style_mut_of(ctx.theme(), |style| {
@@ -353,13 +357,16 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
     }
     let name = request.name.as_str();
     let needs_costume = app.state.tab == EditorTab::Costumes;
-    let needs_thumbnails = !matches!(
-        name,
-        "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project"
-    );
     // ホームページは featured 一覧（スタジオ 27205657）を自動で開くので、フィードが
     // 届くまでキャプチャしない（`featuredProjectsLoaded`; rw-core lib.rs:660-676）。
     let needs_featured = name.starts_with("homepage");
+    // プレイヤー画面にはスプライトのサムネイルが無い（`targets` はステージだけ）。
+    // それなのに `thumbnails_ready` を待つと、存在しないサムネイルを永遠に待って
+    // `homepage` のキャプチャがタイムアウトする（2 回目のパスで実際に起きた）。
+    let needs_thumbnails = !matches!(
+        name,
+        "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project"
+    ) && !needs_featured;
     let ready = !ctx.has_pending_images()
         && (!needs_featured || app.state.featured_projects_loaded)
         // A library dialog covers the editor, so `rw-app` skips rendering it (including the paint
@@ -376,7 +383,11 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
     } else {
         0
     };
-    if driver.ready_frames >= 3 {
+    // 待ち条件が永久に満たされない場合でも、シナリオ 1 つでスイート全体を止めない
+    // （`web/tests` 側は 9 秒でタイムアウトする）。十分に描画したら撮る。
+    driver.frames_waited = driver.frames_waited.saturating_add(1);
+    let gave_up = driver.frames_waited >= 240;
+    if driver.ready_frames >= 3 || gave_up {
         driver.queue.borrow_mut().rendered = request.generation;
     }
 }

@@ -1703,9 +1703,9 @@ fn show_player(
     egui::ScrollArea::vertical()
         .id_salt("tw_player_document_scroll")
         .auto_shrink([false, false])
-        // turboWarp の文書スクロールはブラウザ既定のスクロールバーなので、
-        // 常に表示される（Chrome の overlay scrollbar ではない）。
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+        // TurboWarp はブラウザ既定の文書スクロール（`html, body` に `overflow: hidden`
+        // は無い）なので、内容が収まるときはバーが出ない。egui の既定も同じ。
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
         .show_viewport(ui, |ui, view| {
             // この `ui` の座標系はスクロール後の画面座標で、`ui.max_rect().min` が
             // コンテンツ先頭（スクロールで上へ動く）。
