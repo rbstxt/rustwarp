@@ -93,8 +93,8 @@
       "ceilingPct": 0.9
     },
     "context-costume": {
-      "measuredPct": 1.846,
-      "ceilingPct": 1.9
+      "measuredPct": 1.201,
+      "ceilingPct": 1.26
     },
     "context-sound": {
       "measuredPct": 2.247,
@@ -113,92 +113,92 @@
       "ceilingPct": 3.22
     },
     "costumes-bitmap": {
-      "measuredPct": 1.434,
-      "ceilingPct": 1.49
+      "measuredPct": 1.365,
+      "ceilingPct": 1.42
     },
     "costumes-bitmap-brush": {
-      "measuredPct": 1.235,
-      "ceilingPct": 1.29
+      "measuredPct": 1.166,
+      "ceilingPct": 1.22
     },
     "costumes-bitmap-circle": {
-      "measuredPct": 1.291,
-      "ceilingPct": 1.35
+      "measuredPct": 1.222,
+      "ceilingPct": 1.28
     },
     "costumes-bitmap-eraser": {
-      "measuredPct": 1.234,
-      "ceilingPct": 1.29
+      "measuredPct": 1.165,
+      "ceilingPct": 1.22
     },
     "costumes-bitmap-fill": {
-      "measuredPct": 1.219,
-      "ceilingPct": 1.27
+      "measuredPct": 1.151,
+      "ceilingPct": 1.21
     },
     "costumes-bitmap-fill-picker": {
-      "measuredPct": 1.587,
-      "ceilingPct": 1.64
+      "measuredPct": 1.517,
+      "ceilingPct": 1.57
     },
     "costumes-bitmap-line": {
-      "measuredPct": 1.234,
-      "ceilingPct": 1.29
+      "measuredPct": 1.165,
+      "ceilingPct": 1.22
     },
     "costumes-bitmap-rectangle": {
-      "measuredPct": 1.294,
-      "ceilingPct": 1.35
+      "measuredPct": 1.225,
+      "ceilingPct": 1.28
     },
     "costumes-bitmap-select": {
-      "measuredPct": 1.434,
-      "ceilingPct": 1.49
+      "measuredPct": 1.365,
+      "ceilingPct": 1.42
     },
     "costumes-bitmap-text": {
-      "measuredPct": 1.255,
-      "ceilingPct": 1.31
+      "measuredPct": 1.186,
+      "ceilingPct": 1.24
     },
     "costumes-vector": {
-      "measuredPct": 1.889,
-      "ceilingPct": 1.94
+      "measuredPct": 1.179,
+      "ceilingPct": 1.23
     },
     "costumes-vector-brush": {
-      "measuredPct": 1.776,
-      "ceilingPct": 1.83
+      "measuredPct": 1.066,
+      "ceilingPct": 1.12
     },
     "costumes-vector-circle": {
-      "measuredPct": 1.766,
-      "ceilingPct": 1.82
+      "measuredPct": 1.058,
+      "ceilingPct": 1.11
     },
     "costumes-vector-eraser": {
-      "measuredPct": 1.82,
-      "ceilingPct": 1.87
+      "measuredPct": 1.11,
+      "ceilingPct": 1.17
     },
     "costumes-vector-fill": {
-      "measuredPct": 1.723,
-      "ceilingPct": 1.78
+      "measuredPct": 1.013,
+      "ceilingPct": 1.07
     },
     "costumes-vector-fill-picker": {
-      "measuredPct": 2.471,
-      "ceilingPct": 2.53
+      "measuredPct": 1.869,
+      "ceilingPct": 1.92
     },
     "costumes-vector-line": {
-      "measuredPct": 1.741,
-      "ceilingPct": 1.8
+      "measuredPct": 1.031,
+      "ceilingPct": 1.09
     },
     "costumes-vector-outline-picker": {
-      "measuredPct": 2.419,
-      "ceilingPct": 2.47
+      "measuredPct": 1.864,
+      "ceilingPct": 1.92
     },
     "costumes-vector-rectangle": {
-      "measuredPct": 1.766,
-      "ceilingPct": 1.82
+      "measuredPct": 1.057,
+      "ceilingPct": 1.11
     },
     "costumes-vector-reshape": {
-      "measuredPct": 1.8,
-      "ceilingPct": 1.85
+      "measuredPct": 1.09,
+      "ceilingPct": 1.15
     },
     "costumes-vector-select": {
-      "measuredPct": 1.889,
-      "ceilingPct": 1.94
+      "measuredPct": 1.179,
+      "ceilingPct": 1.23
     },
     "costumes-vector-text": {
-      "measuredPct": 1.831,
-      "ceilingPct": 1.89
+      "measuredPct": 1.121,
+      "ceilingPct": 1.18
     },
     "editor-code": {
       "measuredPct": 0.832,
