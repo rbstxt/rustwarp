@@ -79,6 +79,22 @@ pub fn document_title(project_title: &str, is_default: bool, app_name: &str) -> 
 ///
 /// 戻り値は最後のブロックの下端（footer を引く前）。
 #[allow(clippy::too_many_arguments)]
+/// プレイヤー文書の本文色（`color: inherit` の継承元）。
+///
+/// TurboWarp の `.container`（`playground/interface.css:29-34`）は色を指定せず、
+/// ページは `color-scheme` だけを切り替える（`scratch-gui` GUI テーマの
+/// `lib/themes/gui/dark.js:2`）。そこで本文色は UA の既定 `canvastext`、つまり
+/// light は `#000000`、dark は `#ffffff` になる。テーマの `$page-foreground` は
+/// dark が `#eeeeee`（`lib/themes/gui/dark.js:35`）で、`credits.css:12` と
+/// addon settings だけが使う値なのでプレイヤー本文には使わない。
+pub(crate) fn document_foreground(theme: &Theme) -> Color32 {
+    if theme.color_scheme == rw_theme::Mode::Dark {
+        Color32::WHITE
+    } else {
+        theme.page_foreground
+    }
+}
+
 pub fn sections(
     ui: &mut Ui,
     state: &mut AppState,
@@ -117,7 +133,7 @@ pub fn sections(
     );
     let intro_style = TextStyle::gui(16.0).line_height(24.0);
     let intro_layout = text::layout(ui.ctx(), &intro, intro_style, Overflow::Wrap(col_w));
-    intro_layout.paint(ui.painter(), pos2(col_x, y), theme.page_foreground);
+    intro_layout.paint(ui.painter(), pos2(col_x, y), document_foreground(theme));
     probe(|p| {
         p.intro = Some(rect_array(Rect::from_min_size(pos2(col_x, y), intro_layout.size)));
         let mut top = y;
@@ -176,7 +192,7 @@ pub fn pixel_capture_sections(
         TextStyle::gui(23.0).line_height(32.0),
         // `.input:focus { opacity: 1 }` と `.container { color: $page-foreground }`。
         // 参照画像の入力欄は focused なので不透明度 1 の黒。
-        theme.page_foreground,
+        document_foreground(theme),
     );
     tooltip(
         ui,
@@ -200,7 +216,7 @@ pub fn pixel_capture_sections(
         Overflow::Wrap(col_w),
     );
     let intro_y = input.bottom() + SECTION_MARGIN;
-    intro_layout.paint(ui.painter(), pos2(col_x, intro_y), theme.page_foreground);
+    intro_layout.paint(ui.painter(), pos2(col_x, intro_y), document_foreground(theme));
     intro_y + intro_layout.size.y
 }
 
@@ -478,9 +494,9 @@ pub fn project_input(
     // `.input { opacity: 0.5 }` / `.input:focus { opacity: 1 }`（project-input.css:9,12-14）。
     // 色は `.container` から継承した `$page-foreground`（実測: light #000 / dark #fff）。
     let text_color = if focused_before {
-        theme.page_foreground
+        document_foreground(theme)
     } else {
-        theme.page_foreground.gamma_multiply(0.5)
+        document_foreground(theme).gamma_multiply(0.5)
     };
     let resp = ui.add(
         rw_theme::TextInput::unframed(
@@ -762,7 +778,7 @@ fn cloud_variable_badge(
             col_x + PAD + ICON + GAP,
             cy + (row1_h - title_layout.size.y) * 0.5,
         ),
-        theme.page_foreground,
+        document_foreground(theme),
     );
     cy += row1_h + GAP;
 
@@ -777,7 +793,7 @@ fn cloud_variable_badge(
         body_style,
         link_style,
         20.0,
-        theme.page_foreground,
+        document_foreground(theme),
         theme.link_color,
         &mut open_username,
     );
@@ -788,7 +804,7 @@ fn cloud_variable_badge(
     cy += GAP;
 
     if let Some(cl) = &custom_layout {
-        cl.paint(ui.painter(), pos2(col_x + PAD, cy), theme.page_foreground);
+        cl.paint(ui.painter(), pos2(col_x + PAD, cy), document_foreground(theme));
         cy += cl.size.y + GAP;
     }
 
@@ -1267,7 +1283,7 @@ fn description(
                     Align2::LEFT_CENTER,
                     &instructions_heading,
                     bold_style,
-                    theme.page_foreground,
+                    document_foreground(theme),
                 );
                 cy += LINE_H;
                 for (li, runs) in instr_lines.iter().enumerate() {
@@ -1281,7 +1297,7 @@ fn description(
                         plain_style,
                         bold_style,
                         LINE_H,
-                        theme.page_foreground,
+                        document_foreground(theme),
                         theme.link_color,
                         &mut dummy_user,
                     );
@@ -1299,7 +1315,7 @@ fn description(
                     Align2::LEFT_CENTER,
                     &credits_heading,
                     bold_style,
-                    theme.page_foreground,
+                    document_foreground(theme),
                 );
                 cy += LINE_H;
                 for (li, runs) in credit_lines.iter().enumerate() {
@@ -1313,7 +1329,7 @@ fn description(
                         plain_style,
                         bold_style,
                         LINE_H,
-                        theme.page_foreground,
+                        document_foreground(theme),
                         theme.link_color,
                         &mut dummy_user,
                     );
@@ -1395,7 +1411,7 @@ fn featured_projects(
     if !opened {
         // `StudioView.addPlaceholders()` は 9 枚（studioview.js:230, PLACEHOLDER_COUNT = 9）。
         // 155px の枠に収まる行だけ描く。`.studioview-placeholder .studioview-thumbnail { opacity: 0.1 }`。
-        let placeholder_fill = theme.page_foreground.gamma_multiply(0.1);
+        let placeholder_fill = document_foreground(theme).gamma_multiply(0.1);
         for c in 0..cols {
             let cx = box_rect.left() + c as f32 * CARD_OUTER_W + CARD_PAD;
             let cy = box_rect.top() + CARD_PAD;
@@ -1464,7 +1480,7 @@ fn featured_projects(
             &opener_label,
             opener_style,
             // `.opener-content` は色を継承する（`$page-foreground`）。
-            theme.page_foreground,
+            document_foreground(theme),
         );
         if opener_resp.clicked() {
             opened = true;
@@ -1520,7 +1536,7 @@ fn featured_projects(
                     //  { background-color: currentColor; opacity: 0.1 }`
                     // （studioview.css:128-135）。title は 20px・radius 2px 2px 2px 0、
                     // author は 18px・radius 0 0 2px 2px・幅 50%（同 137-148）。
-                    let placeholder_fill = theme.page_foreground.gamma_multiply(0.1);
+                    let placeholder_fill = document_foreground(theme).gamma_multiply(0.1);
                     let rows = 2;
                     for r in 0..rows {
                         for c in 0..cols {
@@ -1675,10 +1691,10 @@ fn paint_project_card(
     // （studioview.css:74-86）。`:active` は 0.2。
     if resp.is_pointer_button_down_on() {
         ui.painter()
-            .rect_filled(card_rect, 0.0, theme.page_foreground.gamma_multiply(0.2));
+            .rect_filled(card_rect, 0.0, document_foreground(theme).gamma_multiply(0.2));
     } else if resp.hovered() {
         ui.painter()
-            .rect_filled(card_rect, 0.0, theme.page_foreground.gamma_multiply(0.1));
+            .rect_filled(card_rect, 0.0, document_foreground(theme).gamma_multiply(0.1));
     }
 
     let thumb_rect = Rect::from_min_size(
@@ -1694,7 +1710,7 @@ fn paint_project_card(
         egui::Image::new(featured_thumbnail_src(&proj.thumbnail)).paint_at(ui, thumb_rect);
     }
     ui.painter()
-        .rect_filled(thumb_rect, 0.0, theme.page_foreground.gamma_multiply(0.1));
+        .rect_filled(thumb_rect, 0.0, document_foreground(theme).gamma_multiply(0.1));
 
     // `.studioview-title { height: 20px; margin-top: 2px; font-size: 0.8em; font-weight: bold }`
     // 0.8em は親の 16px 基準 → 12.8px（studioview.css:96-99,111-114）。`line-height` は
@@ -1710,7 +1726,7 @@ fn paint_project_card(
         ),
         &title_layout.lines[0].text,
         title_style,
-        theme.page_foreground,
+        document_foreground(theme),
     );
 
     // `.studioview-author { height: 18px; font-size: 0.75em }` → 12px。
@@ -1734,7 +1750,7 @@ fn paint_project_card(
         ),
         &author_layout.lines[0].text,
         author_style,
-        theme.page_foreground,
+        document_foreground(theme),
     );
 
     probe(|p| p.cards.push((rect_array(card_rect), proj.id.clone())));

@@ -172,7 +172,9 @@ fn footer_content(ui: &mut Ui, theme: &Theme, x: f32, width: f32, y: f32) -> f32
     // 継承した `line-height: normal`。`TextStyle` の既定（line_height: None）が
     // ブラウザの "normal" をそのまま測る。
     let body_style = TextStyle::gui(16.0);
-    let color = theme.page_foreground;
+    // `.footer` は `.container` の中（`render-interface.jsx:302`）で、色を指定しない
+    // `<div>` なので本文色（UA の `canvastext`）を継承する。
+    let color = crate::project_page::document_foreground(theme);
 
     let disclaimer = rw_i18n::t_args(
         "tw.footer.disclaimer",
