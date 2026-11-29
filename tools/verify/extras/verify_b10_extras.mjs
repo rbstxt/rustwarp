@@ -462,10 +462,10 @@ function makeResult(id, title, pass, details, failureReason = null) {
 // ===========================================================================
 // CHECK 1: 100-Sprite Visible-Only Thumbnails & Scroll Perf
 // ===========================================================================
-async function check1_100SpritesThumbsAndScrollPerf(baseUrl, browser) {
+async function check1_100SpritesThumbsAndScrollPerf({ editorUrl }, browser) {
     const sb3Buffer = build100SpritesSb3Buffer();
 
-    const {context, page, errors} = await openEditor(browser, baseUrl);
+    const {context, page, errors} = await openEditor(browser, editorUrl);
     try {
         // Clear counters right before loading 100-sprite project
         await page.evaluate(() => {
@@ -600,7 +600,7 @@ async function check1_100SpritesThumbsAndScrollPerf(baseUrl, browser) {
 // ===========================================================================
 // CHECK 2: Sprite Info Small Stage (240px), Constrained (1024x768) & Sequential Edits
 // ===========================================================================
-async function check2_SpriteInfoLayoutsAndSequentialEdits(baseUrl, browser) {
+async function check2_SpriteInfoLayoutsAndSequentialEdits({ editorUrl }, browser) {
     const mod = process.platform === 'darwin' ? 'Meta' : 'Control';
 
     // Part A & B at 1280x720 (Full sequential edits + Small Stage 240px)
@@ -608,7 +608,7 @@ async function check2_SpriteInfoLayoutsAndSequentialEdits(baseUrl, browser) {
     let smallResult = {};
     let pageErrors = [];
     {
-        const {context, page, errors} = await openEditor(browser, baseUrl);
+        const {context, page, errors} = await openEditor(browser, editorUrl);
         try {
             const fullPng = await capturePng(page, 'c2_full_stage_initial');
             const stageBox = await page.locator('#stage').boundingBox();
@@ -709,7 +709,7 @@ async function check2_SpriteInfoLayoutsAndSequentialEdits(baseUrl, browser) {
     // (2C) Constrained Stage at 1024x768 (stage width = 408px, Sprite Info height = 99px, 0 x/y icons, zero Row 1 / Row 2 overlap)
     let constrainedResult = {};
     {
-        const {context, page, errors} = await openEditor(browser, baseUrl, {viewport: {width: 1024, height: 768}});
+        const {context, page, errors} = await openEditor(browser, editorUrl, {viewport: {width: 1024, height: 768}});
         try {
             const cPng = await capturePng(page, 'c2_constrained_1024x768');
             const stageBoxC = await page.locator('#stage').boundingBox();
@@ -789,8 +789,8 @@ async function check2_SpriteInfoLayoutsAndSequentialEdits(baseUrl, browser) {
 // ===========================================================================
 // CHECK 3: Asset List Reorder/Duplicate emitTargetsUpdate & Paint New Costume Sync
 // ===========================================================================
-async function check3_AssetListSyncAndTargetsUpdate(baseUrl, browser) {
-    const {context, page, errors} = await openEditor(browser, baseUrl);
+async function check3_AssetListSyncAndTargetsUpdate({ editorUrl }, browser) {
+    const {context, page, errors} = await openEditor(browser, editorUrl);
     try {
         // Seed Sprite1 with a single bright-red SVG costume ("costume1") so Paint Canvas is unmistakably red
         await page.evaluate(async () => {
@@ -1020,7 +1020,7 @@ async function check3_AssetListSyncAndTargetsUpdate(baseUrl, browser) {
 // ===========================================================================
 // CHECK 4: ActionMenu FAB Timing, Snap-Close, Stationary Leave, Paint Auto-Switch & paint-by-default
 // ===========================================================================
-async function check4_ActionMenuFabParity(baseUrl, browser) {
+async function check4_ActionMenuFabParity({ editorUrl }, browser) {
     let defaultFabIconPng = null;
     let fabPt = null;
     let expand160Result = {};
@@ -1029,7 +1029,7 @@ async function check4_ActionMenuFabParity(baseUrl, browser) {
     let pageErrors = [];
 
     {
-        const {context, page, errors} = await openEditor(browser, baseUrl);
+        const {context, page, errors} = await openEditor(browser, editorUrl);
         try {
             const baselinePng = await capturePng(page, 'c4_fab_baseline');
             const fabScan = scanRegion(
@@ -1146,7 +1146,7 @@ async function check4_ActionMenuFabParity(baseUrl, browser) {
     // (4D) paint-by-default preserves main FAB icon while still painting on main click!
     let pbdResult = {};
     {
-        const pbdUrl = new URL(baseUrl);
+        const pbdUrl = new URL(editorUrl);
         pbdUrl.searchParams.set('addons', 'paint-by-default');
         const {context, page, errors} = await openEditor(browser, pbdUrl.href);
         try {
@@ -1331,7 +1331,7 @@ function installLibraryMockRoutes({abbyDelayMs = 0} = {}) {
     };
 }
 
-async function check5_LibrariesAndBackpackParity(baseUrl, browser) {
+async function check5_LibrariesAndBackpackParity({ editorUrl }, browser) {
     let soundLibResult = {};
     let spriteLibResult = {};
     let extLibDarkResult = {};
@@ -1340,7 +1340,7 @@ async function check5_LibrariesAndBackpackParity(baseUrl, browser) {
 
     // (5A) Sound Library: stationary hover plays ONCE + typing in search stops preview
     {
-        const {context, page, errors} = await openEditor(browser, baseUrl, {
+        const {context, page, errors} = await openEditor(browser, editorUrl, {
             routes: installLibraryMockRoutes(),
         });
         try {
@@ -1405,7 +1405,7 @@ async function check5_LibrariesAndBackpackParity(baseUrl, browser) {
 
     // (5B) Sprite Library: stationary hover cycles frames with 0 blank white flashes (200ms delay on frames 1..3)
     {
-        const {context, page, errors} = await openEditor(browser, baseUrl, {
+        const {context, page, errors} = await openEditor(browser, editorUrl, {
             routes: installLibraryMockRoutes({abbyDelayMs: 200}),
         });
         try {
@@ -1447,7 +1447,7 @@ async function check5_LibrariesAndBackpackParity(baseUrl, browser) {
 
     // (5C) Extension Library Dark Mode: metadata readable & row heights stretched
     {
-        const {context, page, errors} = await openEditor(browser, baseUrl, {
+        const {context, page, errors} = await openEditor(browser, editorUrl, {
             localStorageInit: {'tw:theme': JSON.stringify({gui: 'dark', accent: 'red', blocks: 'three'})},
             routes: installLibraryMockRoutes(),
         });
@@ -1557,7 +1557,7 @@ async function check5_LibrariesAndBackpackParity(baseUrl, browser) {
 
     // (5D) Backpack Arabic RTL card flow right-to-left & TurboWarp styled context menu
     {
-        const {context, page, errors} = await openEditor(browser, `${baseUrl}?locale=ar`, {
+        const {context, page, errors} = await openEditor(browser, `${editorUrl}?locale=ar`, {
             locale: 'ar',
             localStorageInit: {'tw:language': 'ar'},
         });
@@ -1739,11 +1739,14 @@ async function main() {
 
     try {
         await withStaticSite(OPTS.build, async baseUrl => {
+            // `web/index.html` (`/`) is the player-only homepage since PR #102
+            // (`web/routing.js`). Every check here drives the editor.
+            const site = { baseUrl, editorUrl: new URL('editor.html', baseUrl).href };
             for (const [num, fn] of runList) {
                 if (OPTS.only && !OPTS.only.has(num)) continue;
                 console.log(`[b10-extras] Running check ${num}...`);
                 try {
-                    const res = await fn(baseUrl, browser);
+                    const res = await fn(site, browser);
                     checks.push(res);
                     console.log(`[b10-extras] Check ${num} (${res.id}): ${res.pass ? 'PASS' : 'FAIL'}${res.failureReason ? ' — ' + res.failureReason : ''}`);
                 } catch (err) {

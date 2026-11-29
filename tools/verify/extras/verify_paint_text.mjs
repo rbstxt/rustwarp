@@ -263,6 +263,6 @@ async function withEditor(url, dir, entry, callback) {
     return withStaticSite(dir, base => callback(new URL(entry, base).href));
 }
 
-await withEditor(args.get('--rw-url'), args.get('--build-dir') ?? DEFAULT_BUILD_DIR, '',
+await withEditor(args.get('--rw-url'), args.get('--build-dir') ?? DEFAULT_BUILD_DIR, 'editor.html',
     rw => withEditor(args.get('--ref-url'), args.get('--ref-build-dir') ?? DEFAULT_REF_BUILD_DIR, 'editor.html',
         ref => measure(rw, ref)));

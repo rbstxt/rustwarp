@@ -410,7 +410,11 @@ async function openHost(browser, url) {
         localStorage.setItem('tw:addons', JSON.stringify(storage));
     }, DISABLED_ADDONS);
     const diag = attachPageDiagnostics(page);
-    await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    // Called with the RustWarp site root (the editor document is `editor.html` since PR #102,
+    // `web/routing.js`) and, for the reference, with the pinned scratch-gui `editor.html` URL.
+    const target = new URL(url);
+    if (!target.pathname.endsWith('.html')) target.pathname = 'editor.html';
+    await page.goto(target.href, { waitUntil: 'domcontentloaded', timeout: 30000 });
     return { ctx, page, diag };
 }
 

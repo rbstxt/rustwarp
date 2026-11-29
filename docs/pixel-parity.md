@@ -209,7 +209,7 @@ The reference was recorded on arm64 macOS 27.2.1 with Chromium 159.0.8154.6. CDP
 
 ## RustWarp test hook
 
-Build the production site with `npm run build` in `web/`. Then run `npm run capture-rustwarp` and `npm run diff` in `tools/pixeldiff/`. The capture serves `web/dist/` on loopback for the duration of the run. Use `RUSTWARP_BUILD` for another production directory or `RUSTWARP_URL` for a running server. If the production directory is absent, the runner tries the dev server at `http://127.0.0.1:5173/`.
+Build the production site with `npm run build` in `web/`. Then run `npm run capture-rustwarp` and `npm run diff` in `tools/pixeldiff/`. The capture serves `web/dist/` on loopback for the duration of the run. Use `RUSTWARP_BUILD` for another production directory or `RUSTWARP_URL` for a running server. If the production directory is absent, the runner tries the dev server at `http://127.0.0.1:5173/`. The capture opens the editor document: `capture-rustwarp.mjs` resolves `editor.html` from that address (`/` is the player-only homepage since PR #102), and `?pixeltest=1` selects the scenario driver (`crates/rw-app/src/pixel_test.rs`).
 
 The runner adds `?pixeltest=1` and calls this hook after the canvas starts.
 

@@ -162,7 +162,9 @@ async function checkRowParity(baseUrl, refUrl, browser, { theme, locale }) {
     try {
         await context.addInitScript(contextScript({ addons: BOTH_ADDONS, theme, locale }));
         const page = await context.newPage();
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
+        // every check here drives the RustWarp editor document.
+        await page.goto(new URL('editor.html', baseUrl).href, { waitUntil: 'domcontentloaded', timeout: 30000 });
         await waitForEditorReady(page);
         await openCostumeTab(page);
         const rwPng = await captureRow(
@@ -278,7 +280,9 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
     try {
         await context.addInitScript(contextScript({ addons: BOTH_ADDONS, theme, locale }));
         const page = await context.newPage();
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
+        // every check here drives the RustWarp editor document.
+        await page.goto(new URL('editor.html', baseUrl).href, { waitUntil: 'domcontentloaded', timeout: 30000 });
         await waitForEditorReady(page);
         await openCostumeTab(page);
         await open(page);
@@ -365,7 +369,9 @@ async function checkPopoverOpensFromSettingsButton(baseUrl, browser) {
     try {
         await context.addInitScript(contextScript({ addons: BOTH_ADDONS, theme: 'light', locale: 'en' }));
         const page = await context.newPage();
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+        // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
+        // every check here drives the RustWarp editor document.
+        await page.goto(new URL('editor.html', baseUrl).href, { waitUntil: 'domcontentloaded', timeout: 30000 });
         await waitForEditorReady(page);
         await openCostumeTab(page);
         // Click the settings half of each addon group and confirm a popover paints above the row.

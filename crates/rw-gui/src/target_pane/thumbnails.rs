@@ -311,6 +311,27 @@ pub(crate) fn load(
     egui::Image::new(source).load_for_size(ctx, size)
 }
 
+/// Number of library/target thumbnails the deferred loader still has queued.
+///
+/// The wasm loader above renders a tile as [`egui::load::TexturePoll::Pending`] while its job is in
+/// the frame-budgeted queue, and that queue is invisible to
+/// [`egui::Context::has_pending_images`]. `rw-app`'s pixel-test driver has to poll this so it does not
+/// screenshot a library grid full of empty cards (`tools/pixeldiff/common.mjs` `settle()` reads the
+/// same number through `window.rustwarpTest.thumbnailsPending()`).
+///
+/// Native builds load through egui's own loader, so they always report `0`.
+pub fn pending_count(ctx: &egui::Context) -> usize {
+    #[cfg(target_arch = "wasm32")]
+    {
+        deferred::pending_count(ctx)
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = ctx;
+        0
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 mod deferred {
     use std::{
@@ -349,6 +370,13 @@ mod deferred {
     const MAX_BYTES: usize = MAX_TILES * TILE_BUDGET_BYTES;
 
     const LOAD_BUDGET_MS: f64 = 4.0;
+    /// How long a tile may count as in flight before [`pending_count`] stops reporting it.
+    ///
+    /// A healthy decode finishes in well under a second; this only exists so a stalled or
+    /// never-resolving URI cannot keep the capture driver waiting forever. It is shorter than both
+    /// the pixel-test driver's `goto` budget (9 s) and `settle()`'s own thumbnail deadline (15 s),
+    /// so the driver always wins the race and takes the shot.
+    const INFLIGHT_TIMEOUT_MS: f64 = 6_000.0;
 
     struct Job {
         key: Id,
@@ -366,6 +394,10 @@ mod deferred {
     struct Cache {
         entries: HashMap<Id, Tile>,
         jobs: VecDeque<Job>,
+        /// Keys the loader has enqueued but not finished, with the `performance.now()` they were
+        /// first enqueued at. `pending_count` ignores entries older than its own timeout so a tile
+        /// egui's loader never resolves cannot stall a capture forever.
+        inflight: HashMap<Id, f64>,
         loaded: VecDeque<(Id, usize)>,
         /// Pass number in which a tile was last handed to the UI, for second-chance eviction.
         used: HashMap<Id, u64>,
@@ -374,6 +406,26 @@ mod deferred {
     }
 
     type SharedCache = Arc<Mutex<Cache>>;
+
+    /// Every thumbnail key the loader has not finished yet.
+    ///
+    /// A job that is handed back to egui's own image loader leaves `entries` and is not re-enqueued
+    /// (egui retries the URI itself), but it stays in `inflight` until
+    /// [`INFLIGHT_TIMEOUT_MS`] expires, so the count is non-zero exactly while library tiles are
+    /// still on their way. This is the queue [`egui::Context::has_pending_images`] cannot see, and
+    /// what made the canonical `library-backdrop` capture screenshot a grid of empty cards.
+    pub(crate) fn pending_count(ctx: &Context) -> usize {
+        let cache = ctx.data_mut(|data| {
+            data.get_temp_mut_or_default::<SharedCache>(Id::new("rw-thumbnail-textures"))
+                .clone()
+        });
+        // Same accessor shape as `drain` below, so both read one clock.
+        let clock = web_sys::window().and_then(|window| window.performance());
+        let now = clock.as_ref().map_or(0.0, web_sys::Performance::now);
+        let mut cache = cache.lock().unwrap();
+        cache.inflight.retain(|_, since| now - *since < INFLIGHT_TIMEOUT_MS);
+        cache.inflight.len()
+    }
 
     pub(super) fn load(ctx: &Context, source: ImageSource<'_>, size: Vec2) -> TextureLoadResult {
         let (uri, bytes) = match source {
@@ -434,6 +486,11 @@ mod deferred {
                 }
             }
             cache.entries.insert(key, Tile::Queued);
+            let clock = web_sys::window().and_then(|window| window.performance());
+            let now = clock.as_ref().map_or(0.0, web_sys::Performance::now);
+            // Keep the first enqueue time: a tile handed back to egui's loader is re-enqueued on
+            // every frame, and refreshing the stamp would make `INFLIGHT_TIMEOUT_MS` never expire.
+            cache.inflight.entry(key).or_insert(now);
             cache.jobs.push_back(Job { key, uri: uri.into_owned(), hint });
             if cache.scheduled {
                 return Ok(TexturePoll::Pending { size: None });
@@ -494,8 +551,15 @@ mod deferred {
                 let image = match ctx.try_load_image(&uri, hint) {
                     Ok(ImagePoll::Ready { image }) => Ok(image),
                     Ok(ImagePoll::Pending { .. }) => {
-                        // The image loader will request a repaint on completion.
+                        // egui's own loader will request a repaint when this URI resolves. Drop the
+                        // cache entry (so a later frame retries through the same code path as
+                        // before) but leave the key in `inflight`, which is what keeps the capture
+                        // driver waiting for this tile.
                         cache.lock().unwrap().entries.remove(&key);
+                        repaint = true;
+                        if clock.as_ref().is_none_or(|clock| clock.now() - start >= LOAD_BUDGET_MS) {
+                            break;
+                        }
                         continue;
                     }
                     Err(error) => Err(error),
@@ -538,6 +602,7 @@ mod deferred {
         }
         // Dropping the previous handle frees that texture after this pass.
         cache.entries.insert(key, tile);
+        cache.inflight.remove(&key);
         cache.loaded.push_back((key, bytes));
         cache.bytes += bytes;
         evict(&mut cache, ctx.cumulative_pass_nr());

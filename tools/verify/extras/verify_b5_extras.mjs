@@ -218,14 +218,14 @@ async function hasRenderedText(page, needle) {
 // ============================================================================
 // CHECK 1: Modal & Green-Flag Overlay Z-Index + Stage Click Blocking
 // ============================================================================
-async function runCheck1(baseUrl, browser) {
+async function runCheck1({ baseUrl, editorUrl }, browser) {
     // Part 1A: Editor + Advanced Settings modal over Stage & visible monitor + when stage clicked
     let partA = {};
     const ctxA = await createContext(browser);
     try {
         const page = await ctxA.newPage();
         const diag = attachPageDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         await page.evaluate(() => {
@@ -626,7 +626,7 @@ async function testNoEditorDragOrMonitorEdit(page, label) {
     };
 }
 
-async function runCheck2(baseUrl, browser) {
+async function runCheck2({ baseUrl, editorUrl }, browser) {
     let playerRes = {};
     let fullscreenRes = {};
 
@@ -654,7 +654,7 @@ async function runCheck2(baseUrl, browser) {
     try {
         const page = await ctxFs.newPage();
         const diag = attachPageDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
         // Enter Fullscreen via top-right stage-header button (1255, 70)
         await page.mouse.click(1255, 70);
@@ -699,12 +699,12 @@ async function runCheck2(baseUrl, browser) {
 // ============================================================================
 // CHECK 3: Off-Stage mouse x/y Clamping + Simultaneous Left+Right Buttons
 // ============================================================================
-async function runCheck3(baseUrl, browser) {
+async function runCheck3({ editorUrl }, browser) {
     const ctx = await createContext(browser);
     try {
         const page = await ctx.newPage();
         const diag = attachPageDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         const stageBox = await page.locator('#stage').boundingBox();
@@ -893,14 +893,14 @@ async function getBlockVmPos(page, blockId) {
     }, blockId);
 }
 
-async function runCheck4(baseUrl, browser) {
+async function runCheck4({ editorUrl }, browser) {
     // 4A: window.blur mid-drag -> move mouse with buttons: 0 -> verify block NOT stuck under pointer
     let blurRes = {};
     const ctxBlur = await createContext(browser);
     try {
         const page = await ctxBlur.newPage();
         const diag = attachPageDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
         await setupSingleWorkspaceBlock(page, 'ex4_blur_block');
 
@@ -993,7 +993,7 @@ async function runCheck4(baseUrl, browser) {
     try {
         const page = await ctxTouch.newPage();
         const diag = attachPageDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
         await setupSingleWorkspaceBlock(page, 'ex4_touch_block');
 
@@ -1102,12 +1102,12 @@ async function runCheck4(baseUrl, browser) {
 // ============================================================================
 // CHECK 5: Fullscreen Escape After Interacting with .monitor / #question
 // ============================================================================
-async function runCheck5(baseUrl, browser) {
+async function runCheck5({ editorUrl }, browser) {
     const ctx = await createContext(browser);
     try {
         const page = await ctx.newPage();
         const diag = attachPageDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         const normalStageBox = await page.locator('#stage').boundingBox();
@@ -1234,7 +1234,7 @@ async function runCheck5(baseUrl, browser) {
 // ============================================================================
 // CHECK 6: Slider Range Modal + Built-in/Extension Monitor Labels & Rounding
 // ============================================================================
-async function runCheck6(baseUrl, browser) {
+async function runCheck6({ editorUrl }, browser) {
     // Part 6A: Slider Range Modal in Dark Mode (readability, Tab trap, x close, backdrop close, Enter confirms, 0.01 step)
     let sliderRes = {};
     const ctxDark = await createContext(browser, {
@@ -1244,7 +1244,7 @@ async function runCheck6(baseUrl, browser) {
     try {
         const page = await ctxDark.newPage();
         const diag = attachPageDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         const varId = await page.evaluate(() => {
@@ -1456,7 +1456,7 @@ async function runCheck6(baseUrl, browser) {
     try {
         const page = await ctxLabels.newPage();
         const diag = attachPageDiagnostics(page);
-        await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+        await page.goto(editorUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
         await waitForEditorReady(page);
 
         // Load built-in Music extension so `music_getTempo` is registered in VM
@@ -1627,6 +1627,10 @@ async function main() {
     const checks = [];
 
     await withStaticSite(cli.build, async baseUrl => {
+        // `web/index.html` (`/`) is the player-only homepage since PR #102
+        // (`web/routing.js`). Every check here drives the editor except the
+        // explicit `?player=1` cases, which stay on the site root.
+        const site = { baseUrl, editorUrl: new URL('editor.html', baseUrl).href };
         const browser = await chromium.launch(getChromiumLaunchOptions());
         try {
             const runners = [
@@ -1639,7 +1643,7 @@ async function main() {
             ];
             for (const [id, fn] of runners) {
                 try {
-                    checks.push(await fn(baseUrl, browser));
+                    checks.push(await fn(site, browser));
                 } catch (err) {
                     checks.push(checkResult(id, id, false, { stack: err?.stack || String(err) }, `Script error: ${err?.message || err}`));
                 }

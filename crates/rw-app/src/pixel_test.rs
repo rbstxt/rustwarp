@@ -31,6 +31,7 @@ struct Queue {
 pub(super) struct Driver {
     queue: Rc<RefCell<Queue>>,
     _goto: Closure<dyn FnMut(JsValue, JsValue) -> Promise>,
+    _pending: Closure<dyn FnMut() -> f64>,
     active: Option<Request>,
     reloading: bool,
     project_loaded: bool,
@@ -127,10 +128,22 @@ impl Driver {
         };
         let hook = Object::new();
         Reflect::set(&hook, &JsString::from("goto"), goto.as_ref()).ok()?;
+        // `tools/pixeldiff/common.mjs` `settle()` polls this before the screenshot. The wasm
+        // thumbnail loader renders `TexturePoll::Pending` from its own frame-budgeted queue, which
+        // `Context::has_pending_images()` never reports, so a library scenario used to capture a
+        // grid of empty cards (`library-backdrop` measured 18-21 % >16 against a 6.43 % ceiling).
+        // `0` means settled; the loader drops a stuck entry after `INFLIGHT_TIMEOUT_MS` so this
+        // can never wedge a capture.
+        let pending_ctx = ctx.clone();
+        let pending = Closure::<dyn FnMut() -> f64>::new(move || {
+            rw_gui::pending_thumbnail_count(&pending_ctx) as f64
+        });
+        Reflect::set(&hook, &JsString::from("thumbnailsPending"), pending.as_ref()).ok()?;
         Reflect::set(window.as_ref(), &JsString::from("rustwarpTest"), &hook).ok()?;
         Some(Self {
             queue,
             _goto: goto,
+            _pending: pending,
             active: None,
             reloading: false,
             project_loaded: false,
@@ -342,7 +355,13 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
         "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project"
     );
     let ready = !ctx.has_pending_images()
-        && (!needs_costume || app.paint.test_ready())
+        // A library dialog covers the editor, so `rw-app` skips rendering it (including the paint
+        // editor) while it is open: `crates/rw-app/src/lib.rs` `library_covers_editor`. Requiring
+        // the paint editor for a costume library capture then waits for something the app
+        // deliberately never draws, and `library-costume` timed out for 9 s on every run.
+        && (!needs_costume
+            || app.state.modals.library_kind.is_some()
+            || app.paint.test_ready())
         && app.sound.test_ready()
         && (!needs_thumbnails || thumbnails_ready(&app.state, needs_costume));
     driver.ready_frames = if ready {

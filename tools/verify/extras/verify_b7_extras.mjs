@@ -344,7 +344,9 @@ async function openRustWarp(browser, baseUrl, { addons = {} } = {}) {
         localStorage.setItem('tw:language', 'en');
         localStorage.setItem('tw:addons', JSON.stringify(storage));
     }, { ...DISABLED_ADDONS, ...addons });
-    await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 25000 });
+    // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
+    // the costume/sound/text checks here all drive the editor document.
+    await page.goto(new URL('editor.html', baseUrl).href, { waitUntil: 'domcontentloaded', timeout: 25000 });
     await page.waitForFunction(
         () => {
             const c = document.getElementById('rustwarp-canvas');

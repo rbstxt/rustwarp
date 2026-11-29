@@ -130,7 +130,9 @@ async function openEditor(browser, baseUrl, {
     page.on('console', msg => {
         if (msg.type() === 'error') consoleErrors.push(msg.text());
     });
-    await page.goto(baseUrl, { waitUntil: 'domcontentloaded', timeout: 20000 });
+    // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
+    // every check in this file drives the editor, so it loads `editor.html`.
+    await page.goto(new URL('editor.html', baseUrl).href, { waitUntil: 'domcontentloaded', timeout: 20000 });
     await page.waitForFunction(() => {
         const c = document.getElementById('rustwarp-canvas');
         return Boolean(

@@ -258,14 +258,20 @@ fn draw_tab(
                 icons::paint(ui, icon, filter, theme.looks_secondary, icon_rect);
             }
         } else {
+            // The variable-manager addon's icon is a plain `<img>` like the built-in tab icons:
+            // `addon.tab.recolorable()` replaces its `#855cd6` with `--looks-secondary`
+            // (addons/api.js:678-697, addons/variable-manager/userscript.js:52-60), then
+            // `.tab img { filter: grayscale(100%) }` / `.tab.is-selected img { filter: none }`
+            // (components/gui/gui.css:137-161) decide between gray and the accent.
             let tint = if selected {
                 theme.looks_secondary
             } else {
-                theme.text_primary.gamma_multiply(0.6)
+                Theme::css_grayscale(theme.looks_secondary)
             };
-            rw_addons::variable_manager::tab_icon()
-                .tint(tint)
-                .paint_at(ui, icon_rect.shrink(3.0));
+            // The variable-manager addon's tab is `display: flex` too and its `<img>` keeps the
+            // same `width: 1.375rem = 22px` (userscript.js:46-60 + gui.css:137-144); the 20-unit
+            // glyph fills that box because `preserveAspectRatio` fits it exactly (measured 22×22).
+            rw_addons::variable_manager::paint_tab_icon(ui, icon_rect, tint);
         }
         text_pos
     };

@@ -2743,7 +2743,10 @@ async function runSuite(cli) {
     const runWithServers = async (rwBaseUrl, refBaseUrl) => {
         for (const group of groups.values()) {
             const { theme, locale, items } = group;
-            const rwUrl = new URL(rwBaseUrl);
+            // `web/index.html` (`/`) is the player-only homepage since PR #102
+            // (`web/routing.js`); the RustWarp editor document is `editor.html`, which
+            // is the file the static server answers (Cloudflare Pages uses `/editor`).
+            const rwUrl = new URL('editor.html', rwBaseUrl);
             rwUrl.searchParams.set('locale', locale.id);
 
             const rwCtx = await createIsolatedContext(browser, {
