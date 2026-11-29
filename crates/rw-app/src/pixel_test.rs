@@ -242,7 +242,13 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     });
 
     let state = &mut app.state;
+    // ランタイム設定を保持する（`web/host.js:546-549` は起動時に
+    // `setCompilerOptions({enabled: true, warpTimer: !isPlayerOnly})` を呼ぶので、
+    // エディタのキャプチャでは Warp Timer が既定でオンになる）。`Default::default()` で
+    // 丸ごと戻すとその値まで消えてしまう。
+    let runtime_settings = state.modals.settings.clone();
     state.modals = Default::default();
+    state.modals.settings = runtime_settings;
     // Every scenario starts from a clean page state; a crash screen from an earlier capture must
     // not leak into the next one.
     rw_core::clear_crash();

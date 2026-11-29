@@ -6,7 +6,7 @@
 //! - 左右のヘッダー項目は 20rem (320px) で、タイトルは画面中央
 
 use egui::{
-    Align2, Color32, CornerRadius, Id, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Align2, Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
 };
 use rw_theme::{
     Theme,
@@ -44,11 +44,14 @@ const CLOSE_RING_HOVER: f32 = 4.0;
 /// `.large .close-icon { width: 0.75rem; height: 0.75rem; }` = 12px.
 // scratch-gui components/close-button/close-button.css:64-65
 const CLOSE_ICON_HALF: f32 = 6.0;
+/// `icon--close.svg` の `stroke-width: 2px` を 12px ボックスへ写像した太さ
+/// （viewBox 7.48 単位 -> 12px）。参考画像の X は x 981..988 の 8px 幅。
+// scratch-gui components/close-button/icon--close.svg:1
+const CLOSE_ICON_STROKE: f32 = 2.0 * 12.0 / 7.48;
 /// `.checkbox:focus, .checkbox:active { box-shadow: 0 0 0 3px $looks-transparent }`.
 // scratch-gui components/tw-fancy-checkbox/checkbox.css:7,12,19
 const CHECKBOX_RADIUS: u8 = 4;
 const CHECKBOX_FOCUS_SPREAD: f32 = 3.0;
-
 /// scratch-gui の CSS 変数のうち `rw_theme::Theme` にまだ無いもの。
 #[derive(Clone, Copy, Debug)]
 pub struct Palette {
@@ -181,8 +184,7 @@ pub fn modal<R>(
     let width = if fullscreen {
         screen.width()
     } else {
-        (spec.width.unwrap_or(750.0) + BORDER * 2.0)
-            .min((screen.width() - BORDER * 2.0).max(120.0))
+        (spec.width.unwrap_or(750.0) + BORDER * 2.0).min((screen.width() - BORDER * 2.0).max(120.0))
     };
     let top = if fullscreen {
         0.0
@@ -239,7 +241,7 @@ pub fn modal<R>(
             ui.painter()
                 .rect_filled(header, radius, pal.header_background);
 
-            let center = pos2(header.center().x, header.center().y);
+            let center = pos2(header.center().x, header.center().y.round());
 
             // タイトル（左右 320px を無視して画面中央に置く）
             // `components/modal/modal.css:100-107` (`.header-item-title { letter-spacing: 0.4px }`).
@@ -480,23 +482,30 @@ pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool 
     } else {
         CLOSE_RING_DEFAULT
     };
-    let center = button.center();
+    let center = pos2(cx, header.center().y.round());
+    // `background-color: $looks-secondary` と `box-shadow: 0 0 0 2px $looks-secondary`
+    // （hover で 4px）は同じ色なので、半径 `14 + ring` の 1 枚の円として描く。
+    // 2 枚に分けるとリングの内側と塗りの外側の AA が重なって 1px の継ぎ目が残る。
+    // scratch-gui components/close-button/close-button.css:18-20,36-38
     ui.painter()
-        .circle_filled(center, size * 0.5, pal.ui_black_transparent);
-    ui.painter().circle_stroke(
-        center,
-        size * 0.5 + ring_width * 0.5,
-        Stroke::new(ring_width, pal.ui_black_transparent),
-    );
+        .circle_filled(center, size * 0.5 + ring_width, pal.ui_black_transparent);
 
-    // icon--close.svg は「＋」で、CSS で 45° 回転される。12x12 の × を直接描く。
-    // scratch-gui components/close-button/close-button.css:51,64-65
-    let r = CLOSE_ICON_HALF;
-    let stroke = Stroke::new(2.0, pal.header_foreground);
-    ui.painter()
-        .line_segment([center + vec2(-r, -r), center + vec2(r, r)], stroke);
-    ui.painter()
-        .line_segment([center + vec2(r, -r), center + vec2(-r, r)], stroke);
+    // `components/close-button/icon--close.svg`: viewBox 7.48、縦 `y1=6.48 -> y2=1`、
+    // 横 `x1=1 -> x2=6.48`、`stroke-width: 2px`、`stroke-linecap: round`。CSS で 45° 回転し、
+    // `.large .close-icon { width: 0.75rem; height: 0.75rem }` = 12px に収まる
+    // （scratch-gui components/close-button/close-button.css:31,51,64-65）。
+    // 回転前の腕は中心から ±0.75 単位ぶん内側で止まるので、回転後の対角線の半長は
+    // (3.74 - 1) * 12 / 7.48 / √2 ≈ 3.11px、丸い線端（1.2px 半径）を足して約 4.3px。
+    let half = (3.74 - 1.0) * 12.0 / 7.48 / std::f32::consts::SQRT_2;
+    let stroke = Stroke::new(CLOSE_ICON_STROKE, pal.header_foreground);
+    ui.painter().line_segment(
+        [center + vec2(-half, -half), center + vec2(half, half)],
+        stroke,
+    );
+    ui.painter().line_segment(
+        [center + vec2(half, -half), center + vec2(-half, half)],
+        stroke,
+    );
     resp.clicked()
 }
 
@@ -511,11 +520,12 @@ pub fn checkbox(ui: &mut Ui, rect: Rect, checked: bool, pal: &Palette, id: &str)
         .interact(rect, ui.scope_id().with(id), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     // scratch-gui components/tw-fancy-checkbox/checkbox.css:12,15-17
-    let stroke_color = if checked || resp.hovered() || resp.has_focus() || resp.is_pointer_button_down_on() {
-        pal.looks_secondary
-    } else {
-        pal.ui_black_transparent
-    };
+    let stroke_color =
+        if checked || resp.hovered() || resp.has_focus() || resp.is_pointer_button_down_on() {
+            pal.looks_secondary
+        } else {
+            pal.ui_black_transparent
+        };
     let fill = if checked {
         pal.looks_secondary // scratch-gui components/tw-fancy-checkbox/checkbox.css:22
     } else {
@@ -537,12 +547,20 @@ pub fn checkbox(ui: &mut Ui, rect: Rect, checked: bool, pal: &Palette, id: &str)
         StrokeKind::Inside,
     );
     if checked {
-        // checkbox.svg 相当（白いチェック）
+        // `checkbox.svg`（akaricons のチェック）は 24 単位の viewBox に
+        // `M4 12l6 6L20 6` を `stroke-width: 2`, `linecap: round`, `linejoin: round` で描く。
+        // `background-size: 100%` で 18px に収まる（scratch-gui
+        // components/tw-fancy-checkbox/checkbox.css:5-7,22-23）。白インクは
+        // 参考画像で y 385..392 / x 322..331（チェックボックス y 379..396, x 317..334 の内側）。
         let s = rect.width();
         let p = |x: f32, y: f32| pos2(rect.left() + x * s, rect.top() + y * s);
         ui.painter().add(egui::Shape::line(
-            vec![p(0.22, 0.52), p(0.42, 0.72), p(0.78, 0.30)],
-            Stroke::new(2.0, Color32::WHITE),
+            vec![
+                p(4.0 / 24.0, 12.0 / 24.0),
+                p(10.0 / 24.0, 18.0 / 24.0),
+                p(20.0 / 24.0, 6.0 / 24.0),
+            ],
+            Stroke::new(2.0 * s / 24.0, Color32::WHITE),
         ));
     }
     resp.clicked()

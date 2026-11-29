@@ -3,6 +3,27 @@
 //! 設定値は `rw_core::SettingsState` に保持し、変更時に scratch-vm のメソッドを
 //! `Command::Raw` / `Command::SetFramerate` / `Command::SetInterpolation` で送る。
 //! メソッド名の一覧は `modals.rs` の冒頭にある。
+//!
+//! レイアウトは scratch-gui `components/tw-settings-modal/settings-modal.css` をそのまま写す:
+//!
+//! ```text
+//! .modal-content { max-width: 750px }                                  :5-7
+//! .body { padding: 1.5rem 2.25rem; min-height: 150px;
+//!         max-height: calc(100vh - 250px); overflow-y: auto }           :9-16
+//! .header { margin: 0.5rem 0 0; font-weight: bold }                     :91-96
+//! .divider { flex-grow: 1; margin-left: 1rem;
+//!            border-top: 1px dashed $ui-tertiary }                      :97-101
+//! .setting { padding: 0.5rem 1rem; margin: 0.25rem 0;
+//!            border-radius: 4px }                                       :28-33
+//! .setting.active { background: $badge-background }                     :34-36
+//! .setting:hover, .setting:focus-within { background: $badge-border }   :37-40
+//! .label { height: 32px; display: flex; align-items: center }           :42-47
+//! .checkbox { margin-right: 0.5rem }                                    :60-62
+//! .help-icon { width: 20px; height: 20px; margin-left: 0.5rem }         :64-72
+//! ```
+//!
+//! 縦の間隔は CSS のマージン折りたたみに従う。隣り合う `.setting` の `margin: 0.25rem 0`
+//! は 4px に折りたたまれ、`.setting` と `.header`（`margin-top: 0.5rem`）の間は 8px になる。
 
 use egui::{Align2, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use rw_bridge::Runtime;
@@ -14,20 +35,78 @@ use rw_theme::{
 
 use super::frame::{self, Palette};
 
-pub const WIDTH: f32 = 750.0; // scratch-gui components/tw-settings-modal/settings-modal.css:6 (max-width: 750px)
-const SIDE_PADDING: f32 = 36.0; // scratch-gui components/tw-settings-modal/settings-modal.css:11 (padding: 1.5rem 2.25rem)
-const TOP_PADDING: f32 = 24.0; // scratch-gui components/tw-settings-modal/settings-modal.css:11 (1.5rem = 24px)
-const SETTING_PAD_X: f32 = 16.0; // scratch-gui components/tw-settings-modal/settings-modal.css:30 (padding: 0.5rem 1rem)
-const SETTING_PAD_Y: f32 = 8.0; // scratch-gui components/tw-settings-modal/settings-modal.css:30 (0.5rem = 8px)
-const SETTING_MARGIN_Y: f32 = 4.0; // scratch-gui components/tw-settings-modal/settings-modal.css:31 (margin: 0.25rem 0)
-const SETTING_RADIUS: u8 = 4; // scratch-gui components/tw-settings-modal/settings-modal.css:32,116,128 (border-radius: 4px)
-const LABEL_HEIGHT: f32 = 32.0; // scratch-gui components/tw-settings-modal/settings-modal.css:43 (height: 32px)
-const CHECKBOX_SIZE: f32 = 18.0; // scratch-gui components/tw-fancy-checkbox/checkbox.css:5-6 (18px x 18px)
-const HELP_ICON_SIZE: f32 = 20.0; // scratch-gui components/tw-settings-modal/settings-modal.css:68-69 (20px x 20px)
-const ITEM_GAP: f32 = 8.0; // scratch-gui components/tw-settings-modal/settings-modal.css:61,71,85 (0.5rem = 8px)
-const STAGE_INPUT_WIDTH: f32 = 80.0; // scratch-gui components/tw-settings-modal/settings-modal.css:88 (width: 80px)
-const WARNING_BG: Color32 = Color32::from_rgb(233, 233, 53); // scratch-gui components/tw-settings-modal/settings-modal.css:129 (rgb(233, 233, 53))
-const WARNING_TEXT: Color32 = Color32::from_rgb(87, 94, 117); // scratch-gui components/tw-settings-modal/settings-modal.css:130 ($text-primary-default = #575E75)
+/// `.modal-content { max-width: 750px }`.
+// scratch-gui components/tw-settings-modal/settings-modal.css:5-7
+pub const WIDTH: f32 = 750.0;
+/// `.body { padding: 1.5rem 2.25rem }` -> `24px 36px`.
+// scratch-gui components/tw-settings-modal/settings-modal.css:11
+const BODY_PAD_Y: f32 = 24.0;
+const BODY_PAD_X: f32 = 36.0;
+/// `.body { min-height: 150px; max-height: calc(100vh - 250px) }`.
+// scratch-gui components/tw-settings-modal/settings-modal.css:13-15
+const BODY_MIN_HEIGHT: f32 = 150.0;
+const BODY_MAX_HEIGHT_OFFSET: f32 = 250.0;
+/// `@media (max-height: 600px) { .body { max-height: calc(100vh - 150px) } }`.
+// scratch-gui components/tw-settings-modal/settings-modal.css:17-24
+const COMPACT_QUERY_HEIGHT: f32 = 600.0;
+const COMPACT_BODY_MAX_HEIGHT_OFFSET: f32 = 150.0;
+/// `.setting { padding: 0.5rem 1rem; margin: 0.25rem 0; border-radius: 4px }`.
+// scratch-gui components/tw-settings-modal/settings-modal.css:28-33
+const SETTING_PAD_X: f32 = 16.0;
+const SETTING_PAD_Y: f32 = 8.0;
+const SETTING_MARGIN_Y: f32 = 4.0;
+const SETTING_RADIUS: u8 = 4;
+/// `.label { height: 32px }`.
+// scratch-gui components/tw-settings-modal/settings-modal.css:42-47
+const LABEL_HEIGHT: f32 = 32.0;
+/// `.checkbox { width: 18px; height: 18px }`（tw-fancy-checkbox/checkbox.css:5-6）と
+/// `.checkbox { margin-right: 0.5rem }`（settings-modal.css:60-62）。
+const CHECKBOX_SIZE: f32 = 18.0;
+const CHECKBOX_MARGIN: f32 = 8.0;
+/// `.help-icon { width: 20px; height: 20px; margin-left: 0.5rem }`.
+// scratch-gui components/tw-settings-modal/settings-modal.css:64-72
+const HELP_ICON_SIZE: f32 = 20.0;
+const HELP_ICON_MARGIN: f32 = 8.0;
+/// `.header { margin: 0.5rem 0 0 }` / `.divider { margin-left: 1rem }`.
+// scratch-gui components/tw-settings-modal/settings-modal.css:91-101
+const HEADER_MARGIN_TOP: f32 = 8.0;
+const DIVIDER_MARGIN_LEFT: f32 = 16.0;
+/// `.custom-stage-size-input { width: 80px }` / `.custom-stage-size > * { margin-right: 0.5rem }`.
+// scratch-gui components/tw-settings-modal/settings-modal.css:81-89
+const STAGE_INPUT_WIDTH: f32 = 80.0;
+const STAGE_CONTROL_GAP: f32 = 8.0;
+/// `.input-form { height: 2rem; padding: 0 0.75rem; font-size: 0.625rem;
+/// font-weight: bold; border-radius: 2rem }`.
+// scratch-gui components/forms/input.css:4-20
+const INPUT_HEIGHT: f32 = 32.0;
+const INPUT_PAD_X: f32 = 12.0;
+const INPUT_FONT_SIZE: f32 = 10.0;
+const INPUT_RADIUS: u8 = 32;
+/// `.warning { padding: 0.5rem 1rem; margin: 0.25rem 0; border-radius: 4px;
+/// background: rgb(233, 233, 53); color: $text-primary-default }`.
+// scratch-gui components/tw-settings-modal/settings-modal.css:123-131
+const WARNING_BG: Color32 = Color32::from_rgb(233, 233, 53);
+const WARNING_TEXT: Color32 = Color32::from_rgb(87, 94, 117); // $text-primary #575E75
+/// `.button { font-size: 14px; background-color: $looks-secondary; color: white;
+/// padding: 0.5rem 1rem; border-radius: 4px; font-weight: bold }`.
+// scratch-gui components/tw-settings-modal/settings-modal.css:103-113
+const BUTTON_FONT_SIZE: f32 = 14.0;
+const BUTTON_PAD_X: f32 = 16.0;
+const BUTTON_PAD_Y: f32 = 8.0;
+/// `p { font-size: 1rem; line-height: 1.5em }`.
+// scratch-gui css/typography.css:10-13
+const PARAGRAPH_LINE_HEIGHT: f32 = 24.0;
+/// `body { font-family: "Helvetica Neue", Helvetica, Arial, sans-serif }` とブラウザ既定の
+/// 1rem = 16px。`.modal-content` は `font-size` を上書きしないので、`.label` も `.header` も
+/// 16px を継承する。
+// scratch-gui css/typography.css:1-4, components/modal/modal.css:27-28
+const BODY_FONT_SIZE: f32 = 16.0;
+/// `<p>` のブラウザ既定マージン `1em 0`（`normalize.css:1` は `p` の margin を消していない）。
+// scratch-gui components/normalize.css:1
+const PARAGRAPH_MARGIN: f32 = 16.0;
+/// `.body { background: $ui-modal-background }` = `#FFFFFF`。
+// scratch-gui lib/themes/gui/light.js:10
+const BODY_BG: Color32 = Color32::WHITE;
 
 struct SettingText {
     label: String,
@@ -95,7 +174,10 @@ fn texts() -> [SettingText; 9] {
             slug: "remove-fencing",
         },
         SettingText {
-            label: rw_i18n::t("tw.settingsModal.removeMiscLimits", "Remove Miscellaneous Limits"),
+            label: rw_i18n::t(
+                "tw.settingsModal.removeMiscLimits",
+                "Remove Miscellaneous Limits",
+            ),
             help: rw_i18n::t(
                 "tw.settingsModal.removeMiscLimitsHelp",
                 "Removes sound effect limits and pen size limits.",
@@ -144,13 +226,22 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     }
 
     let pal = frame::palette(theme);
+    // `ModalSpec::width` は枠の内側（`.body` の白い面）の幅。参考画像の外形は 758px で、
+    // `.modal-content` の 4px ボーダーが外側に付く（`* { box-sizing: border-box }` は
+    // `.modal-content *` にしか効かず、自身は content-box のまま）。`frame::modal` は
+    // 与えられた幅にボーダー 8px を足して描くので、ここでは 8px を引いた 742 を渡す。
+    // scratch-gui components/tw-settings-modal/settings-modal.css:5-7,
+    // components/modal/modal.css:15-27
     let spec = frame::ModalSpec::new(rw_i18n::t("tw.settingsModal.title", "Advanced Settings"))
-        .width(WIDTH);
+        .width(WIDTH - frame::BORDER * 2.0);
     let screen_h = ctx.content_rect().height();
-    let max_body_height = if screen_h <= 600.0 {
-        (screen_h - 150.0).max(120.0)
+    // `* { box-sizing: border-box }`（scratch-gui components/modal/modal.css:15-17）なので
+    // `.body` の `max-height` は padding を含む外形の上限になる。
+    // scratch-gui components/tw-settings-modal/settings-modal.css:13-24
+    let max_body_height = if screen_h <= COMPACT_QUERY_HEIGHT {
+        (screen_h - COMPACT_BODY_MAX_HEIGHT_OFFSET).max(BODY_MIN_HEIGHT)
     } else {
-        (screen_h - 250.0).max(150.0)
+        (screen_h - BODY_MAX_HEIGHT_OFFSET).max(BODY_MIN_HEIGHT)
     };
 
     let close;
@@ -158,133 +249,154 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     {
         let settings = &mut state.modals.settings;
         let frame = frame::modal(ctx, theme, "settings-modal", &spec, |ui, body| {
-            let content_width = body.width() - SIDE_PADDING * 2.0;
-            let content_rect = Rect::from_min_size(
-                pos2(body.left() + SIDE_PADDING, body.top() + TOP_PADDING),
-                vec2(content_width, body.height() - TOP_PADDING),
-            );
-            ui.scope_builder(egui::UiBuilder::new().max_rect(content_rect), |ui| {
+            let content_width = body.width() - BODY_PAD_X * 2.0;
+            let scroll_rect = Rect::from_min_size(body.min, vec2(body.width(), max_body_height));
+            ui.scope_builder(egui::UiBuilder::new().max_rect(scroll_rect), |ui| {
+                // Chromium はスクロール要素の端を白くフェードさせない。egui 既定の
+                // 20px / 50% のフェードは本文下端の 20px（参考画像では `Danger Zone`
+                // の行）を白く洗い流してしまうので切る。
+                ui.spacing_mut().scroll.fade.strength = 0.0;
                 egui::ScrollArea::vertical()
                     .max_height(max_body_height)
-                    .auto_shrink([false, false])
+                    // Chromium の overlay スクロールバーはレイアウト幅を取らない
+                    // （参考画像でも本文の右端は `.body` の padding box のまま）。
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        ui.set_width(content_width);
-                        let t = texts();
-                        let mut wants_framerate_prompt = false;
+                        ui.add_space(BODY_PAD_Y);
+                        // `.body { padding: 1.5rem 2.25rem }`: 左 36px のインセットを作り、
+                        // 中身は 1 列に積む。
+                        ui.horizontal_top(|ui| {
+                            ui.add_space(BODY_PAD_X);
+                            ui.vertical(|ui| {
+                                ui.set_width(content_width);
+                                let t = texts();
+                                let mut wants_framerate_prompt = false;
 
-                        header(
-                            ui,
-                            content_width,
-                            &pal,
-                            &rw_i18n::t("tw.settingsModal.featured", "Featured"),
-                        );
-                        wants_framerate_prompt |= boolean_setting(
-                            ui,
-                            content_width,
-                            settings,
-                            0,
-                            &t[0],
-                            &pal,
-                            theme,
-                            rt,
-                            SettingKind::Framerate,
-                        );
-                        boolean_setting(
-                            ui,
-                            content_width,
-                            settings,
-                            1,
-                            &t[1],
-                            &pal,
-                            theme,
-                            rt,
-                            SettingKind::Interpolation,
-                        );
-                        boolean_setting(
-                            ui,
-                            content_width,
-                            settings,
-                            2,
-                            &t[2],
-                            &pal,
-                            theme,
-                            rt,
-                            SettingKind::HighQualityPen,
-                        );
-                        boolean_setting(
-                            ui,
-                            content_width,
-                            settings,
-                            3,
-                            &t[3],
-                            &pal,
-                            theme,
-                            rt,
-                            SettingKind::WarpTimer,
-                        );
+                                header(
+                                    ui,
+                                    content_width,
+                                    &pal,
+                                    &rw_i18n::t("tw.settingsModal.featured", "Featured"),
+                                );
+                                wants_framerate_prompt |= boolean_setting(
+                                    ui,
+                                    content_width,
+                                    settings,
+                                    0,
+                                    &t[0],
+                                    &pal,
+                                    theme,
+                                    rt,
+                                    SettingKind::Framerate,
+                                );
+                                boolean_setting(
+                                    ui,
+                                    content_width,
+                                    settings,
+                                    1,
+                                    &t[1],
+                                    &pal,
+                                    theme,
+                                    rt,
+                                    SettingKind::Interpolation,
+                                );
+                                boolean_setting(
+                                    ui,
+                                    content_width,
+                                    settings,
+                                    2,
+                                    &t[2],
+                                    &pal,
+                                    theme,
+                                    rt,
+                                    SettingKind::HighQualityPen,
+                                );
+                                boolean_setting(
+                                    ui,
+                                    content_width,
+                                    settings,
+                                    3,
+                                    &t[3],
+                                    &pal,
+                                    theme,
+                                    rt,
+                                    SettingKind::WarpTimer,
+                                );
 
-                        header(
-                            ui,
-                            content_width,
-                            &pal,
-                            &rw_i18n::t("tw.settingsModal.removeLimits", "Remove Limits"),
-                        );
-                        boolean_setting(
-                            ui,
-                            content_width,
-                            settings,
-                            4,
-                            &t[4],
-                            &pal,
-                            theme,
-                            rt,
-                            SettingKind::InfiniteClones,
-                        );
-                        boolean_setting(
-                            ui,
-                            content_width,
-                            settings,
-                            5,
-                            &t[5],
-                            &pal,
-                            theme,
-                            rt,
-                            SettingKind::RemoveFencing,
-                        );
-                        boolean_setting(
-                            ui,
-                            content_width,
-                            settings,
-                            6,
-                            &t[6],
-                            &pal,
-                            theme,
-                            rt,
-                            SettingKind::RemoveLimits,
-                        );
+                                header(
+                                    ui,
+                                    content_width,
+                                    &pal,
+                                    &rw_i18n::t("tw.settingsModal.removeLimits", "Remove Limits"),
+                                );
+                                boolean_setting(
+                                    ui,
+                                    content_width,
+                                    settings,
+                                    4,
+                                    &t[4],
+                                    &pal,
+                                    theme,
+                                    rt,
+                                    SettingKind::InfiniteClones,
+                                );
+                                boolean_setting(
+                                    ui,
+                                    content_width,
+                                    settings,
+                                    5,
+                                    &t[5],
+                                    &pal,
+                                    theme,
+                                    rt,
+                                    SettingKind::RemoveFencing,
+                                );
+                                boolean_setting(
+                                    ui,
+                                    content_width,
+                                    settings,
+                                    6,
+                                    &t[6],
+                                    &pal,
+                                    theme,
+                                    rt,
+                                    SettingKind::RemoveLimits,
+                                );
 
-                        header(
-                            ui,
-                            content_width,
-                            &pal,
-                            &rw_i18n::t("tw.settingsModal.dangerZone", "Danger Zone"),
-                        );
+                                header(
+                                    ui,
+                                    content_width,
+                                    &pal,
+                                    &rw_i18n::t("tw.settingsModal.dangerZone", "Danger Zone"),
+                                );
 
-                        custom_stage_size(ui, content_width, settings, &t[7], &pal, theme, rt);
-                        boolean_setting(
-                            ui,
-                            content_width,
-                            settings,
-                            8,
-                            &t[8],
-                            &pal,
-                            theme,
-                            rt,
-                            SettingKind::DisableCompiler,
-                        );
-                        store_project_options(ui, content_width, &pal, rt);
+                                custom_stage_size(
+                                    ui,
+                                    content_width,
+                                    settings,
+                                    &t[7],
+                                    &pal,
+                                    theme,
+                                    rt,
+                                );
+                                boolean_setting(
+                                    ui,
+                                    content_width,
+                                    settings,
+                                    8,
+                                    &t[8],
+                                    &pal,
+                                    theme,
+                                    rt,
+                                    SettingKind::DisableCompiler,
+                                );
+                                store_project_options(ui, content_width, &pal, rt);
 
-                        needs_framerate_prompt = wants_framerate_prompt;
+                                needs_framerate_prompt = wants_framerate_prompt;
+                            });
+                        });
+                        ui.add_space(BODY_PAD_Y);
                     });
             });
         });
@@ -396,31 +508,66 @@ fn raw(rt: &mut dyn Runtime, method: &str, args: serde_json::Value) {
     });
 }
 
+/// 本文のテキストを描く。HTML のテキストは不透明な面の上にあるので、Chromium は LCD
+/// (subpixel) カバレッジで描く。`text::paint_opaque` で同じラスタライザを通し、使えない
+/// 環境では通常のグレースケール描画へ落とす。
+fn paint_text(
+    ui: &Ui,
+    position: egui::Pos2,
+    layout: &text::TextLayout,
+    color: Color32,
+    background: Color32,
+) {
+    #[cfg(target_arch = "wasm32")]
+    if text::paint_opaque(
+        ui.ctx(),
+        ui.painter(),
+        Rect::from_min_size(position, layout.size),
+        layout,
+        color,
+        background,
+    )
+    .is_some()
+    {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = background;
+    layout.paint(ui.painter(), position, color);
+}
+
+/// `.header` の 1 行: 太字の見出しと、その右へ伸びる 1px の破線。
+///
+/// `.header { display: flex; align-items: center; margin: 0.5rem 0 0 0; font-weight: bold }`、
+/// `.divider { flex-grow: 1; margin-left: 1rem; border-top: 1px dashed $ui-tertiary }`
+/// （scratch-gui components/tw-settings-modal/settings-modal.css:91-101）。
+/// Chromium の `dashed` は 3px 塗り / 3px 空き。
 fn header(ui: &mut Ui, width: f32, pal: &Palette, text: &str) {
     let rtl = rw_i18n::is_rtl();
-    let (rect, _) = ui.allocate_exact_size(vec2(width, 26.0), Sense::hover());
-    let label_rect = Rect::from_min_size(
-        pos2(rect.left(), rect.top() + 4.0),
-        vec2(rect.width(), 20.0),
-    );
-    let heading = text::layout(
-        ui.ctx(),
-        text,
-        TextStyle::gui(16.0).bold(),
-        Overflow::Visible,
-    );
-    let width_used = heading.size.x;
-    let heading_x = if rtl {
-        label_rect.right() - width_used
+    let style = TextStyle::gui(BODY_FONT_SIZE).bold();
+    let galley = text::layout(ui.ctx(), text, style, Overflow::Visible);
+    ui.add_space(HEADER_MARGIN_TOP);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, galley.size.y), Sense::hover());
+    let ink_x = if rtl {
+        rect.right() - galley.size.x
     } else {
-        label_rect.left()
+        rect.left()
     };
-    heading.paint(ui.painter(), pos2(heading_x, label_rect.top()), pal.text_primary);
-    let y = label_rect.center().y;
+    paint_text(
+        ui,
+        pos2(ink_x, rect.top()),
+        &galley,
+        pal.text_primary,
+        BODY_BG,
+    );
+    let y = rect.center().y.floor() + 0.5;
     let (start, end_x) = if rtl {
-        (rect.left(), (heading_x - 16.0).max(rect.left()))
+        (rect.left(), (ink_x - DIVIDER_MARGIN_LEFT).max(rect.left()))
     } else {
-        (label_rect.left() + width_used + 16.0, rect.right())
+        (
+            rect.left() + galley.size.x + DIVIDER_MARGIN_LEFT,
+            rect.right(),
+        )
     };
     let mut x = start;
     while x < end_x {
@@ -429,8 +576,30 @@ fn header(ui: &mut Ui, width: f32, pal: &Palette, text: &str) {
             [pos2(x, y), pos2(seg_end, y)],
             Stroke::new(1.0, pal.ui_tertiary),
         );
-        x += 6.0;
+        // 参考画像の破線は 3px 塗り / 2px 空き（周期 5px, y=195 で 385-387, 390-392, ...）。
+        x += 5.0;
     }
+}
+
+/// `.setting` の角丸矩形を描き、その padding box を返す。
+///
+/// `.setting { padding: 0.5rem 1rem; margin: 0.25rem 0; border-radius: 4px }`。隣り合う
+/// `.setting` の上下マージンは 4px に折りたたまれるので、呼び出し側は先に 4px だけ空ける
+/// （scratch-gui components/tw-settings-modal/settings-modal.css:28-40）。
+fn setting_box(ui: &mut Ui, width: f32, height: f32, active: bool, pal: &Palette) -> Rect {
+    ui.add_space(SETTING_MARGIN_Y);
+    let (row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    let hovered = ui.rect_contains_pointer(row);
+    let fill = if hovered {
+        pal.badge_border // .setting:hover, .setting:focus-within { background: $badge-border }
+    } else if active {
+        pal.badge_background // .setting.active { background: $badge-background }
+    } else {
+        Color32::TRANSPARENT
+    };
+    ui.painter()
+        .rect_filled(row, CornerRadius::same(SETTING_RADIUS), fill);
+    row.shrink2(vec2(SETTING_PAD_X, SETTING_PAD_Y))
 }
 
 fn help_icon_source(theme: &Theme) -> egui::ImageSource<'static> {
@@ -453,6 +622,171 @@ fn help_icon_source(theme: &Theme) -> egui::ImageSource<'static> {
     }
 }
 
+/// 本文中のリンク。色は `$link-color: #2255dd`
+/// （scratch-gui lib/themes/gui/light.js:78）で、ホバー時に下線を引く。
+fn paint_link(
+    ui: &mut Ui,
+    position: egui::Pos2,
+    galley: &text::TextLayout,
+    pal: &Palette,
+    background: Color32,
+    id: egui::Id,
+) -> egui::Response {
+    let rect = Rect::from_min_size(position, galley.size);
+    paint_text(ui, position, galley, pal.link_color, background);
+    let resp = ui
+        .interact(rect, id, Sense::click())
+        .on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.hovered() {
+        let y = (rect.bottom() - 1.0).floor() + 0.5;
+        ui.painter().line_segment(
+            [pos2(rect.left(), y), pos2(rect.right(), y)],
+            Stroke::new(1.0, pal.link_color),
+        );
+    }
+    resp
+}
+
+/// `.label` の 1 行ぶんの配置。`display: flex; align-items: center` なので、18px の
+/// チェックボックスと 16px のラベル、20px のヘルプアイコンが 32px の帯の中央に並ぶ。
+/// `.checkbox { margin-right: 0.5rem }` と `.help-icon { margin-left: 0.5rem }`
+/// （scratch-gui components/tw-settings-modal/settings-modal.css:42-47,60-72）。
+fn label_row(label_rect: Rect, label_size: egui::Vec2, rtl: bool) -> (Rect, Rect, Rect) {
+    let cy = label_rect.center().y;
+    let content_w = CHECKBOX_SIZE + CHECKBOX_MARGIN + label_size.x;
+    let check = Rect::from_min_size(
+        pos2(
+            if rtl {
+                label_rect.right() - content_w
+            } else {
+                label_rect.left()
+            },
+            cy - CHECKBOX_SIZE * 0.5,
+        ),
+        egui::Vec2::splat(CHECKBOX_SIZE),
+    );
+    let label = Rect::from_min_size(
+        pos2(
+            if rtl {
+                label_rect.right() - label_size.x
+            } else {
+                check.right() + CHECKBOX_MARGIN
+            },
+            cy - label_size.y * 0.5,
+        ),
+        label_size,
+    );
+    let help = Rect::from_min_size(
+        pos2(
+            if rtl {
+                check.left() - HELP_ICON_MARGIN - HELP_ICON_SIZE
+            } else {
+                label.right() + HELP_ICON_MARGIN
+            },
+            cy - HELP_ICON_SIZE * 0.5,
+        ),
+        egui::Vec2::splat(HELP_ICON_SIZE),
+    );
+    (check, label, help)
+}
+
+/// `.detail` の中身。ヘルプ本文のあとに、インラインで `{' '}<a>Learn more.</a>` が続き、
+/// カスタム FPS だけは本文の `{customFramerate}` の位置にリンクが入る
+/// （scratch-gui components/tw-settings-modal/settings-modal.jsx:31-38,168-201）。
+///
+/// 位置は `.detail` ブロックの左上からの相対座標で持つ（行の確保後に絶対座標が決まるため）。
+struct Detail {
+    help: text::TextLayout,
+    extra: Option<(text::TextLayout, egui::Pos2)>,
+    learn: (text::TextLayout, egui::Pos2),
+    /// `.detail` ブロックの高さ。
+    height: f32,
+}
+
+struct DetailPaint {
+    extra_clicked: bool,
+    learn_clicked: bool,
+}
+
+impl Detail {
+    fn new(ctx: &egui::Context, width: f32, help: &str, extra: Option<&str>, learn: &str) -> Self {
+        let style = TextStyle::gui(BODY_FONT_SIZE);
+        let space = text::measure_width(ctx, " ", style);
+        let help = text::layout(ctx, help, style, Overflow::Wrap(width));
+        // 続きのテキストは最終行のインライン位置から始まる。
+        let (mut cursor_x, mut line_top, mut line_height) = help
+            .lines
+            .last()
+            .map_or((0.0, 0.0, help.line_height), |line| {
+                (line.width, help.size.y - line.height, line.height)
+            });
+        let mut bottom = help.size.y;
+        let mut place = |value: &str| {
+            let galley = text::layout(ctx, value, style, Overflow::Visible);
+            let mut x = cursor_x + space;
+            // 行に収まらなければ次の行頭へ回る。
+            if cursor_x > 0.0 && x + galley.size.x > width + 0.01 {
+                line_top += line_height;
+                x = 0.0;
+                bottom += line_height;
+            }
+            let position = pos2(x, line_top);
+            cursor_x = x + galley.size.x;
+            line_height = line_height.max(galley.size.y);
+            bottom = bottom.max(line_top + line_height);
+            (galley, position)
+        };
+        let extra = match extra {
+            Some(value) => Some(place(value)),
+            None => None,
+        };
+        let learn = place(learn);
+        Self {
+            help,
+            extra,
+            learn,
+            height: bottom,
+        }
+    }
+
+    /// ブロックを `origin.x` を左端、`top` を上端として描く。
+    fn paint(
+        &self,
+        ui: &mut Ui,
+        origin: egui::Pos2,
+        top: f32,
+        pal: &Palette,
+        background: Color32,
+        extra_id: egui::Id,
+        learn_id: egui::Id,
+    ) -> DetailPaint {
+        let at = |offset: egui::Pos2| pos2(origin.x + offset.x, top + offset.y);
+        paint_text(
+            ui,
+            pos2(origin.x, top),
+            &self.help,
+            pal.text_primary,
+            background,
+        );
+        let extra_clicked = self.extra.as_ref().is_some_and(|(galley, offset)| {
+            paint_link(ui, at(*offset), galley, pal, background, extra_id).clicked()
+        });
+        let learn_clicked = paint_link(
+            ui,
+            at(self.learn.1),
+            &self.learn.0,
+            pal,
+            background,
+            learn_id,
+        )
+        .clicked();
+        DetailPaint {
+            extra_clicked,
+            learn_clicked,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn boolean_setting(
     ui: &mut Ui,
@@ -466,118 +800,68 @@ fn boolean_setting(
     kind: SettingKind,
 ) -> bool {
     let rtl = rw_i18n::is_rtl();
-    let mut wants_framerate_prompt = false;
     let on = value(settings, kind);
     let help_open = settings.help_open[index];
     let inner_w = (width - SETTING_PAD_X * 2.0).max(80.0);
-    let max_label_w = (inner_w - CHECKBOX_SIZE - ITEM_GAP - ITEM_GAP - HELP_ICON_SIZE).max(60.0);
-    // scratch-gui components/tw-settings-modal/settings-modal.css:42-47 (.label inherits normal weight, 1rem = 16px)
+    // ラベルは 1 行に収まる幅で折り返す（`.setting` の padding box が上限）。
+    let max_label_w =
+        (inner_w - CHECKBOX_SIZE - CHECKBOX_MARGIN - HELP_ICON_MARGIN - HELP_ICON_SIZE).max(60.0);
     let label_galley = text::layout(
         ui.ctx(),
         &text.label,
-        TextStyle::gui(16.0),
+        TextStyle::gui(BODY_FONT_SIZE),
         Overflow::Wrap(max_label_w),
     );
     let header_h = label_galley.size.y.max(LABEL_HEIGHT);
-    let fps_link_label = if index == 0 {
-        Some(rw_i18n::t(
+    let background = if on { pal.badge_background } else { BODY_BG };
+
+    // カスタム FPS は本文の `{customFramerate}` の位置にリンクを差し込む。英語の文面では
+    // プレースホルダが文末にあるので、本文のあとにリンクが続く
+    // （scratch-gui components/tw-settings-modal/settings-modal.jsx:168-201）。
+    let fps_extra = (index == 0).then(|| {
+        rw_i18n::t(
             "tw.settingsModal.fpsHelp.customFramerate",
             "Click to use a framerate other than 30 or 60",
-        ))
-    } else {
-        None
-    };
-    let fps_link_galley = fps_link_label.as_ref().map(|label| {
-        text::layout(
-            ui.ctx(),
-            label,
-            TextStyle::gui(16.0),
-            Overflow::Wrap(inner_w),
         )
     });
+    let help_body = match fps_extra.as_deref() {
+        Some(extra) => text.help.replacen(extra, "", 1).trim_end().to_owned(),
+        None => text.help.clone(),
+    };
     let learn_label = rw_i18n::t("gui.alerts.cloudInfoLearnMore", "Learn more.");
-    let learn_size = text::measure(ui.ctx(), &learn_label, TextStyle::gui(16.0));
-    let help_text_galley = if help_open {
-        Some(text::layout(
-            ui.ctx(),
-            &text.help,
-            TextStyle::gui(16.0),
-            Overflow::Wrap(inner_w),
-        ))
-    } else {
-        None
-    };
-    let detail_height = if let Some(ref g) = help_text_galley {
-        g.size.y
-            + 4.0
-            + fps_link_galley.as_ref().map_or(0.0, |fg| fg.size.y + 4.0)
-            + learn_size.y.max(20.0)
-            + 4.0
-    } else {
-        0.0
-    };
-    let row_height = 16.0 + header_h + detail_height + if help_open { 8.0 } else { 0.0 };
-    ui.add_space(4.0);
-    let (row, _) = ui.allocate_exact_size(vec2(width, row_height), Sense::hover());
-    let hovered = ui.rect_contains_pointer(row);
-    let fill = if hovered {
-        pal.badge_border
-    } else if on {
-        pal.badge_background
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(row, CornerRadius::same(4), fill);
 
-    let label_rect = Rect::from_min_size(
-        pos2(row.left() + 16.0, row.top() + 8.0),
-        vec2(inner_w, header_h),
+    // `.detail` は行の確保前に高さだけ測る（`row_height` に含めるため）。
+    let detail = help_open.then(|| {
+        Detail::new(
+            ui.ctx(),
+            inner_w,
+            &help_body,
+            fps_extra.as_deref(),
+            &learn_label,
+        )
+    });
+    let detail_height = detail.as_ref().map_or(0.0, |detail| detail.height);
+    let row_height = SETTING_PAD_Y * 2.0 + header_h + detail_height;
+    let content = setting_box(ui, width, row_height, on, pal);
+    let label_rect = Rect::from_min_size(content.min, vec2(inner_w, header_h));
+    let (check, label_rect, help_rect) = label_row(label_rect, label_galley.size, rtl);
+    let hit = Rect::from_min_max(
+        pos2(check.left(), label_rect.top()),
+        pos2(label_rect.right().max(check.right()), label_rect.bottom()),
     );
-    let (check, text_x, hit_rect, help_rect) = if rtl {
-        let check = Rect::from_center_size(
-            pos2(label_rect.right() - 9.0, label_rect.center().y),
-            vec2(18.0, 18.0),
-        );
-        let text_x = check.left() - 8.0 - label_galley.size.x;
-        let hit = Rect::from_min_size(
-            pos2(text_x, label_rect.top()),
-            vec2(check.right() - text_x, header_h),
-        );
-        let help = Rect::from_center_size(
-            pos2((text_x - 8.0 - 10.0).max(label_rect.left() + 10.0), label_rect.center().y),
-            vec2(20.0, 20.0),
-        );
-        (check, text_x, hit, help)
-    } else {
-        let check = Rect::from_center_size(
-            pos2(label_rect.left() + 9.0, label_rect.center().y),
-            vec2(18.0, 18.0),
-        );
-        let text_x = check.right() + 8.0;
-        let hit = Rect::from_min_size(
-            pos2(check.left(), label_rect.top()),
-            vec2(text_x + label_galley.size.x - check.left(), header_h),
-        );
-        let help = Rect::from_center_size(
-            pos2(
-                (text_x + label_galley.size.x + 8.0 + 10.0).min(label_rect.right() - 10.0),
-                label_rect.center().y,
-            ),
-            vec2(20.0, 20.0),
-        );
-        (check, text_x, hit, help)
-    };
     let mut clicked = ui
-        .interact(hit_rect, ui.scope_id().with(("setting", index)), Sense::click())
+        .interact(hit, ui.scope_id().with(("setting", index)), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();
     if frame::checkbox(ui, check, on, pal, &format!("setting-check-{index}")) {
         clicked = true;
     }
-    label_galley.paint(
-        ui.painter(),
-        pos2(text_x, label_rect.center().y - label_galley.size.y / 2.0),
+    paint_text(
+        ui,
+        label_rect.min,
+        &label_galley,
         pal.text_primary,
+        background,
     );
     egui::Image::new(help_icon_source(theme)).paint_at(ui, help_rect);
     let help_resp = ui
@@ -592,79 +876,19 @@ fn boolean_setting(
         settings.help_open[index] = !settings.help_open[index];
     }
 
-    if let Some(ref help_galley) = help_text_galley {
-        let detail = Rect::from_min_size(
-            pos2(row.left() + 16.0, label_rect.bottom() + 2.0),
-            vec2(inner_w, detail_height),
+    let mut wants_framerate_prompt = false;
+    if let Some(detail) = &detail {
+        let painted = detail.paint(
+            ui,
+            content.min,
+            label_rect.bottom(),
+            pal,
+            background,
+            ui.scope_id().with(("custom-fps-link", index)),
+            ui.scope_id().with(("learn-more", index)),
         );
-        let help_x = if rtl {
-            detail.right() - help_galley.size.x
-        } else {
-            detail.left()
-        };
-        help_galley.paint(ui.painter(), pos2(help_x, detail.top()), pal.text_primary);
-        let mut y = detail.top() + help_galley.size.y + 4.0;
-        if let Some(ref fg) = fps_link_galley {
-            let fx = if rtl {
-                detail.right() - fg.size.x
-            } else {
-                detail.left()
-            };
-            let link_rect = Rect::from_min_size(pos2(fx, y), vec2(fg.size.x.min(inner_w), fg.size.y.max(20.0)));
-            let resp = ui
-                .interact(
-                    link_rect,
-                    ui.scope_id().with(("custom-fps-link", index)),
-                    Sense::click(),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            fg.paint(ui.painter(), pos2(fx, y), pal.link_color);
-            if resp.hovered() {
-                ui.painter().line_segment(
-                    [
-                        pos2(link_rect.left(), link_rect.bottom() - 2.0),
-                        pos2(link_rect.right(), link_rect.bottom() - 2.0),
-                    ],
-                    Stroke::new(1.0, pal.link_color),
-                );
-            }
-            if resp.clicked() {
-                wants_framerate_prompt = true;
-            }
-            y += fg.size.y + 4.0;
-        }
-        let learn_w = learn_size.x.min(inner_w);
-        let learn_x = if rtl {
-            detail.right() - learn_w
-        } else {
-            detail.left()
-        };
-        let link_rect = Rect::from_min_size(pos2(learn_x, y), vec2(learn_w, learn_size.y.max(20.0)));
-        let resp = ui
-            .interact(
-                link_rect,
-                ui.scope_id().with(("learn-more", index)),
-                Sense::click(),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        text::paint_aligned(
-            ui.painter(),
-            if rtl { pos2(link_rect.right(), link_rect.top()) } else { link_rect.min },
-            if rtl { Align2::RIGHT_TOP } else { Align2::LEFT_TOP },
-            &learn_label,
-            TextStyle::gui(16.0),
-            pal.link_color,
-        );
-        if resp.hovered() {
-            ui.painter().line_segment(
-                [
-                    pos2(link_rect.left(), link_rect.bottom() - 2.0),
-                    pos2(link_rect.right(), link_rect.bottom() - 2.0),
-                ],
-                Stroke::new(1.0, pal.link_color),
-            );
-        }
-        if resp.clicked() {
+        wants_framerate_prompt |= painted.extra_clicked;
+        if painted.learn_clicked {
             open_url(rt, &format!("https://docs.turbowarp.org/{}", text.slug));
         }
     }
@@ -686,6 +910,13 @@ fn open_url(rt: &mut dyn Runtime, url: &str) {
     });
 }
 
+/// `CustomStageSize`（scratch-gui components/tw-settings-modal/settings-modal.jsx:311-372）。
+///
+/// `.label` は 32px の 1 行で、`Custom Stage Size:` のテキスト、80px の数値入力、`×`、
+/// 80px の数値入力、ヘルプアイコンが左から並ぶ。`.custom-stage-size > *` の
+/// `margin-right: 0.5rem` が各要素の後ろに 8px を足し、ヘルプアイコンの `margin-left: 0.5rem`
+/// と合わせて最後の入力との間は 16px になる
+/// （scratch-gui components/tw-settings-modal/settings-modal.css:64-72,81-89）。
 fn custom_stage_size(
     ui: &mut Ui,
     width: f32,
@@ -699,107 +930,93 @@ fn custom_stage_size(
     let on = settings.custom_stage_size_enabled();
     let help_open = settings.help_open[7];
     let inner_w = (width - SETTING_PAD_X * 2.0).max(80.0);
-    // scratch-gui components/tw-settings-modal/settings-modal.css:42-47 (.label inherits normal weight, 1rem = 16px)
     let label_galley = text::layout(
         ui.ctx(),
         &text.label,
-        TextStyle::gui(16.0),
-        Overflow::Wrap(inner_w),
+        TextStyle::gui(BODY_FONT_SIZE),
+        Overflow::Visible,
     );
-    const CONTROLS_W: f32 =
-        STAGE_INPUT_WIDTH + ITEM_GAP + 16.0 + STAGE_INPUT_WIDTH + ITEM_GAP + HELP_ICON_SIZE;
-    let wrap_controls = label_galley.size.x + 8.0 + CONTROLS_W > inner_w;
+    let times_galley = text::layout(
+        ui.ctx(),
+        "×",
+        TextStyle::gui(BODY_FONT_SIZE),
+        Overflow::Visible,
+    );
+    let controls_w = label_galley.size.x
+        + STAGE_CONTROL_GAP
+        + STAGE_INPUT_WIDTH
+        + STAGE_CONTROL_GAP
+        + times_galley.size.x
+        + STAGE_CONTROL_GAP
+        + STAGE_INPUT_WIDTH
+        + STAGE_CONTROL_GAP
+        + HELP_ICON_MARGIN
+        + HELP_ICON_SIZE;
+    let wrap_controls = controls_w > inner_w;
     let header_h = if wrap_controls {
-        label_galley.size.y.max(24.0) + 8.0 + 32.0
+        LABEL_HEIGHT + INPUT_HEIGHT + STAGE_CONTROL_GAP
     } else {
-        label_galley.size.y.max(32.0)
+        LABEL_HEIGHT
     };
+    let background = if on { pal.badge_background } else { BODY_BG };
+    let learn_label = rw_i18n::t("gui.alerts.cloudInfoLearnMore", "Learn more.");
+    let detail = help_open.then(|| Detail::new(ui.ctx(), inner_w, &text.help, None, &learn_label));
+    let detail_height = detail.as_ref().map_or(0.0, |detail| detail.height);
     let warning = settings.stage_width >= 1000 || settings.stage_height >= 1000;
     let warning_msg = rw_i18n::t(
         "tw.settingsModal.largeStageWarning",
         "Using a custom stage size this large is not recommended! Instead, use a lower size with the same aspect ratio and let fullscreen mode upscale it to match the user's display.",
     );
-    let learn_label = rw_i18n::t("gui.alerts.cloudInfoLearnMore", "Learn more.");
-    let learn_size = text::measure(ui.ctx(), &learn_label, TextStyle::gui(16.0));
-    let help_text_galley = if help_open {
-        Some(text::layout(
-            ui.ctx(),
-            &text.help,
-            TextStyle::gui(16.0),
-            Overflow::Wrap(inner_w),
-        ))
-    } else {
-        None
-    };
-    let detail_height = if let Some(ref g) = help_text_galley {
-        g.size.y + 4.0 + learn_size.y.max(20.0) + 4.0
-    } else {
-        0.0
-    };
-    let warning_height = if warning {
-        let g = text::layout(
+    // `.warning` は `.setting` の内側のブロックなので、親の padding 16px の内側にさらに
+    // `padding: 0.5rem 1rem` が入る（scratch-gui
+    // components/tw-settings-modal/settings-modal.css:123-131）。
+    let warning_inner_w = (inner_w - SETTING_PAD_X * 2.0).max(60.0);
+    let warning_galley = warning.then(|| {
+        text::layout(
             ui.ctx(),
             &warning_msg,
-            TextStyle::gui(16.0),
-            Overflow::Wrap((width - 64.0).max(60.0)),
-        );
-        g.size.y + 16.0
+            TextStyle::gui(BODY_FONT_SIZE).line_height(PARAGRAPH_LINE_HEIGHT),
+            Overflow::Wrap(warning_inner_w),
+        )
+    });
+    let warning_height = warning_galley.as_ref().map_or(0.0, |g| {
+        g.size.y + SETTING_PAD_Y * 2.0 + SETTING_MARGIN_Y * 2.0
+    });
+    let row_height = SETTING_PAD_Y * 2.0 + header_h + detail_height + warning_height;
+    let content = setting_box(ui, width, row_height, on, pal);
+    let label_rect = Rect::from_min_size(content.min, vec2(inner_w, header_h));
+    let controls_cy = if wrap_controls {
+        label_rect.top() + LABEL_HEIGHT + INPUT_HEIGHT * 0.5
     } else {
-        0.0
+        label_rect.center().y
     };
-    let row_height = 16.0
-        + header_h
-        + detail_height
-        + warning_height
-        + if warning { 8.0 } else { 0.0 }
-        + if help_open { 8.0 } else { 0.0 };
-    ui.add_space(4.0);
-    let (row, _) = ui.allocate_exact_size(vec2(width, row_height), Sense::hover());
-    let hovered = ui.rect_contains_pointer(row);
-    let fill = if hovered {
-        pal.badge_border
-    } else if on {
-        pal.badge_background
-    } else {
-        Color32::TRANSPARENT
-    };
-    ui.painter().rect_filled(row, CornerRadius::same(4), fill);
-
-    let label_rect = Rect::from_min_size(
-        pos2(row.left() + 16.0, row.top() + 8.0),
-        vec2(inner_w, header_h),
-    );
     let label_y = if wrap_controls {
-        label_rect.top()
+        label_rect.top() + (LABEL_HEIGHT - label_galley.size.y) * 0.5
     } else {
-        label_rect.center().y - label_galley.size.y / 2.0
+        label_rect.center().y - label_galley.size.y * 0.5
     };
     let label_x = if rtl {
         label_rect.right() - label_galley.size.x
     } else {
         label_rect.left()
     };
-    label_galley.paint(ui.painter(), pos2(label_x, label_y), pal.text_primary);
-    let controls_cy = if wrap_controls {
-        label_rect.bottom() - 16.0
-    } else {
-        label_rect.center().y
-    };
-    let mut x = if wrap_controls {
-        if rtl {
-            (label_rect.right() - CONTROLS_W).max(label_rect.left())
-        } else {
-            label_rect.left()
-        }
-    } else if rtl {
-        (label_x - 8.0 - CONTROLS_W).max(label_rect.left())
-    } else {
-        label_rect.left() + label_galley.size.x + 8.0
-    };
-    let input =
-        |x: f32| Rect::from_center_size(pos2(x + 40.0, controls_cy), vec2(80.0, 32.0));
+    paint_text(
+        ui,
+        pos2(label_x, label_y),
+        &label_galley,
+        pal.text_primary,
+        background,
+    );
 
-    let width_rect = input(x);
+    let mut x = if wrap_controls || rtl {
+        label_rect.left()
+    } else {
+        label_x + label_galley.size.x + STAGE_CONTROL_GAP
+    };
+    let width_rect = Rect::from_min_size(
+        pos2(x, controls_cy - INPUT_HEIGHT * 0.5),
+        vec2(STAGE_INPUT_WIDTH, INPUT_HEIGHT),
+    );
     let width_commit = stage_size_input(
         ui,
         width_rect,
@@ -807,17 +1024,20 @@ fn custom_stage_size(
         pal,
         "stage-width-input",
     );
-    x += 80.0 + 8.0;
+    x += STAGE_INPUT_WIDTH + STAGE_CONTROL_GAP;
     text::paint_aligned(
         ui.painter(),
         pos2(x, controls_cy),
         Align2::LEFT_CENTER,
         "×",
-        TextStyle::gui(16.0),
+        TextStyle::gui(BODY_FONT_SIZE),
         pal.text_primary,
     );
-    x += 16.0;
-    let height_rect = input(x);
+    x += times_galley.size.x + STAGE_CONTROL_GAP;
+    let height_rect = Rect::from_min_size(
+        pos2(x, controls_cy - INPUT_HEIGHT * 0.5),
+        vec2(STAGE_INPUT_WIDTH, INPUT_HEIGHT),
+    );
     let height_commit = stage_size_input(
         ui,
         height_rect,
@@ -825,7 +1045,7 @@ fn custom_stage_size(
         pal,
         "stage-height-input",
     );
-    x += 80.0 + 8.0;
+    x += STAGE_INPUT_WIDTH + STAGE_CONTROL_GAP + HELP_ICON_MARGIN;
 
     if width_commit || height_commit {
         let was_custom = settings.custom_stage_size_enabled();
@@ -842,7 +1062,10 @@ fn custom_stage_size(
         }
         send_stage_size(settings, rt);
     }
-    let help_rect = Rect::from_center_size(pos2(x + 10.0, controls_cy), vec2(20.0, 20.0));
+    let help_rect = Rect::from_min_size(
+        pos2(x, controls_cy - HELP_ICON_SIZE * 0.5),
+        egui::Vec2::splat(HELP_ICON_SIZE),
+    );
     egui::Image::new(help_icon_source(theme)).paint_at(ui, help_rect);
     let help_resp = ui
         .interact(
@@ -857,71 +1080,38 @@ fn custom_stage_size(
     }
 
     let mut bottom = label_rect.bottom();
-    if let Some(ref help_galley) = help_text_galley {
-        let detail = Rect::from_min_size(
-            pos2(row.left() + 16.0, bottom + 2.0),
-            vec2(inner_w, detail_height),
+    if let Some(detail) = &detail {
+        let painted = detail.paint(
+            ui,
+            content.min,
+            bottom,
+            pal,
+            background,
+            ui.scope_id().with("stage-fps-link"),
+            ui.scope_id().with("stage-learn-more"),
         );
-        let hx = if rtl {
-            detail.right() - help_galley.size.x
-        } else {
-            detail.left()
-        };
-        help_galley.paint(ui.painter(), pos2(hx, detail.top()), pal.text_primary);
-        let ly = detail.top() + help_galley.size.y + 4.0;
-        let learn_w = learn_size.x.min(inner_w);
-        let learn_x = if rtl {
-            detail.right() - learn_w
-        } else {
-            detail.left()
-        };
-        let link_rect = Rect::from_min_size(pos2(learn_x, ly), vec2(learn_w, learn_size.y.max(20.0)));
-        let resp = ui
-            .interact(
-                link_rect,
-                ui.scope_id().with("stage-learn-more"),
-                Sense::click(),
-            )
-            .on_hover_cursor(egui::CursorIcon::PointingHand);
-        text::paint_aligned(
-            ui.painter(),
-            if rtl { pos2(link_rect.right(), link_rect.top()) } else { link_rect.min },
-            if rtl { Align2::RIGHT_TOP } else { Align2::LEFT_TOP },
-            &learn_label,
-            TextStyle::gui(16.0),
-            pal.link_color,
-        );
-        if resp.hovered() {
-            ui.painter().line_segment(
-                [
-                    pos2(link_rect.left(), link_rect.bottom() - 2.0),
-                    pos2(link_rect.right(), link_rect.bottom() - 2.0),
-                ],
-                Stroke::new(1.0, pal.link_color),
-            );
-        }
-        if resp.clicked() {
+        if painted.learn_clicked {
             open_url(rt, &format!("https://docs.turbowarp.org/{}", text.slug));
         }
-        bottom = ly + learn_size.y.max(20.0) + 4.0;
+        bottom += detail.height;
     }
 
-    if warning {
+    if let Some(warning_galley) = warning_galley {
         let warning_rect = Rect::from_min_size(
-            pos2(row.left() + SETTING_PAD_X, bottom + SETTING_MARGIN_Y),
-            vec2(row.width() - SETTING_PAD_X * 2.0, warning_height),
+            pos2(content.left() + SETTING_PAD_X, bottom + SETTING_MARGIN_Y),
+            vec2(warning_inner_w, warning_galley.size.y + SETTING_PAD_Y * 2.0),
         );
-        ui.painter().rect_filled(
-            warning_rect,
-            CornerRadius::same(SETTING_RADIUS),
-            WARNING_BG,
-        );
-        frame::text_wrapped(
+        ui.painter()
+            .rect_filled(warning_rect, CornerRadius::same(SETTING_RADIUS), WARNING_BG);
+        paint_text(
             ui,
-            warning_rect.shrink2(vec2(SETTING_PAD_X, SETTING_PAD_Y)),
-            &warning_msg,
-            16.0,
+            pos2(
+                warning_rect.left() + SETTING_PAD_X,
+                warning_rect.top() + SETTING_PAD_Y,
+            ),
+            &warning_galley,
             WARNING_TEXT,
+            WARNING_BG,
         );
     }
 }
@@ -937,7 +1127,7 @@ fn send_stage_size(settings: &SettingsState, rt: &mut dyn Runtime) {
 fn stage_size_input(ui: &mut Ui, rect: Rect, text: &mut String, pal: &Palette, id: &str) -> bool {
     ui.painter().rect(
         rect,
-        CornerRadius::same(16),
+        CornerRadius::same(INPUT_RADIUS),
         pal.input_background,
         Stroke::new(1.0, pal.ui_black_transparent),
         StrokeKind::Inside,
@@ -945,23 +1135,27 @@ fn stage_size_input(ui: &mut Ui, rect: Rect, text: &mut String, pal: &Palette, i
     let resp = ui.add(
         TextInput::unframed(
             text,
-            rect.shrink2(vec2(8.0, 0.0)),
-            TextStyle::gui(10.0).bold(),
+            rect.shrink2(vec2(INPUT_PAD_X, 0.0)),
+            TextStyle::gui(INPUT_FONT_SIZE).bold(),
             pal.text_primary,
         )
         .id(egui::Id::unique(id))
         .centered(true),
     );
-    resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) || resp.lost_focus()
+    resp.lost_focus()
 }
 
+/// `StoreProjectOptions`（scratch-gui components/tw-settings-modal/settings-modal.jsx:383-412）。
 fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Runtime) {
     let rtl = rw_i18n::is_rtl();
-    let inner_w = (width - 32.0).max(80.0);
+    let inner_w = (width - SETTING_PAD_X * 2.0).max(80.0);
     let label = rw_i18n::t(
         "tw.settingsModal.storeProjectOptions",
         "Store settings in project",
     );
+    let btn_style = TextStyle::gui(BUTTON_FONT_SIZE).bold();
+    let btn_galley = text::layout(ui.ctx(), &label, btn_style, Overflow::Visible);
+    let btn_w = (btn_galley.size.x + BUTTON_PAD_X * 2.0).min(inner_w);
     let help_text = rw_i18n::t(
         "tw.settingsModal.storeProjectOptionsHelp",
         "Stores the selected settings in the project so they will be automatically applied when RustWarp loads this project. Warp timer and disable compiler will not be saved.",
@@ -969,25 +1163,22 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
     let help_galley = text::layout(
         ui.ctx(),
         &help_text,
-        TextStyle::gui(16.0),
+        TextStyle::gui(BODY_FONT_SIZE).line_height(PARAGRAPH_LINE_HEIGHT),
         Overflow::Wrap(inner_w),
     );
-    let row_h = 8.0 + 34.0 + 12.0 + help_galley.size.y + 8.0;
-    ui.add_space(4.0);
+    // `<div className={styles.setting}><div><button/><p/></div></div>`: `.setting` の
+    // padding の内側で button の下に `<p>`（上下 1em マージン）が続く。
+    let btn_h = btn_galley.size.y + BUTTON_PAD_Y * 2.0;
+    let row_h = SETTING_PAD_Y * 2.0 + btn_h + PARAGRAPH_MARGIN * 2.0 + help_galley.size.y;
+    ui.add_space(SETTING_MARGIN_Y);
     let (row, _) = ui.allocate_exact_size(vec2(width, row_h), Sense::hover());
-    ui.painter()
-        .rect_filled(row, CornerRadius::same(4), Color32::TRANSPARENT);
-    // scratch-gui components/tw-settings-modal/settings-modal.css:108-120 (.button: font-size: 14px; padding: 0.5rem 1rem; border-radius: 4px; font-weight: bold)
-    let btn_style = TextStyle::gui(14.0).bold();
-    let btn_w = (text::measure(ui.ctx(), &label, btn_style).x + SETTING_PAD_X * 2.0)
-        .max(120.0)
-        .min(inner_w);
+    let content = row.shrink2(vec2(SETTING_PAD_X, SETTING_PAD_Y));
     let btn_x = if rtl {
-        row.right() - SETTING_PAD_X - btn_w
+        content.right() - btn_w
     } else {
-        row.left() + SETTING_PAD_X
+        content.left()
     };
-    let button = Rect::from_min_size(pos2(btn_x, row.top() + SETTING_PAD_Y), vec2(btn_w, 34.0));
+    let button = Rect::from_min_size(pos2(btn_x, content.top()), vec2(btn_w, btn_h));
     let resp = ui
         .interact(
             button,
@@ -995,8 +1186,11 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
             Sense::click(),
         )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter()
-        .rect_filled(button, CornerRadius::same(SETTING_RADIUS), pal.looks_secondary);
+    ui.painter().rect_filled(
+        button,
+        CornerRadius::same(SETTING_RADIUS),
+        pal.looks_secondary,
+    );
     text::paint_aligned(
         ui.painter(),
         button.center(),
@@ -1009,11 +1203,17 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
         raw(rt, "storeProjectOptions", serde_json::json!([]));
     }
     let help_x = if rtl {
-        row.right() - 16.0 - help_galley.size.x
+        content.right() - help_galley.size.x
     } else {
-        row.left() + 16.0
+        content.left()
     };
-    help_galley.paint(ui.painter(), pos2(help_x, button.bottom() + 12.0), pal.text_primary);
+    paint_text(
+        ui,
+        pos2(help_x, button.bottom() + PARAGRAPH_MARGIN),
+        &help_galley,
+        pal.text_primary,
+        BODY_BG,
+    );
 }
 
 /// 「カスタム FPS」リンクから呼ぶ。プロンプトを開く。
