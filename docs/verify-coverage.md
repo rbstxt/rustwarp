@@ -124,9 +124,9 @@ with `settingsOpened: true` and a 0px paint delta), `Verify Extras (b9)` is gree
 
 ## Measured results
 
-Final run: [46235923136](https://github.com/rbstxt/rustwarp/actions/runs/46235923136) (dispatch on
-`fix/vreg10-block-count-label`, merged `origin/integration` `6055b0e`). `Verify Extras (vreg)`:
-**11/11 passed**.
+Final run: [46243649317](https://github.com/rbstxt/rustwarp/actions/runs/46243649317) (dispatch on
+`fix/vreg10-block-count-label` at `cba9ac8`, merged `origin/integration` `9e80e7b`).
+`Verify Extras (vreg)`: **11/11 passed**.
 
 | Check | Result | Measured |
 | --- | --- | --- |
@@ -143,8 +143,9 @@ Final run: [46235923136](https://github.com/rbstxt/rustwarp/actions/runs/4623592
 
 ### Branch vs integration (Verify)
 
-Integration push run [46231262783](https://github.com/rbstxt/rustwarp/actions/runs/46231262783)
-against this branch's dispatch [46235923136](https://github.com/rbstxt/rustwarp/actions/runs/46235923136):
+Integration push run [46235960051](https://github.com/rbstxt/rustwarp/actions/runs/46235960051)
+against this branch's final dispatch
+[46243649317](https://github.com/rbstxt/rustwarp/actions/runs/46243649317) (`cba9ac8`):
 
 | Job | Integration | This branch |
 | --- | --- | --- |
@@ -157,6 +158,9 @@ against this branch's dispatch [46235923136](https://github.com/rbstxt/rustwarp/
 | `Verify Multi-Zoom Pixeldiff` | failure | failure (same regions) |
 | `Verify Extras (b5..b10, b12, w4, glow, paint-text)` | success | success |
 | PR `CI` (`Native`, `Web`, `CI gate`) | — | success |
+
+Note that `Verify` reports `success` overall on integration too: every job is `continue-on-error`,
+so the per-job conclusions above — not the run status, and not `gh pr checks` — are the signal.
 
 ### `vreg_10` — why it failed on `integration` (check bug, not a product bug)
 
