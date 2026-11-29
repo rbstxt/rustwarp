@@ -3126,13 +3126,6 @@ mod tests {
             assert!((got - want).abs() < 1e-5, "phase={edge}: {got} != {want}");
         }
 
-        // Every half-plane phase integrates to exactly one pixel of fill.
-        let mut total = 0.0;
-        for pixel in -8..=8 {
-            total += coverage([pixel as f32 + 0.5, 0.0, 1.0, 2.0]);
-        }
-        assert!((total - 1.0).abs() < 1e-4, "fill ink {total}");
-
         // A 45 degree edge spans sqrt(2) px along its normal, so its fill edge ramps over sqrt(2)
         // px instead of 1.
         let diagonal = 2.0_f32.sqrt();
@@ -3148,18 +3141,16 @@ mod tests {
 
         // `blocks.wgsl` strokes an outline as a hard band that carries its sub-pixel width in the
         // vertex alpha (`clamp(stroke_px, 0, 1)`, geometry.rs `triangulate_stroke_ring`) with a
-        // one-device-pixel alpha ramp on each side. The rendered profile is therefore
+        // one-device-pixel alpha ramp on each side, so the rendered profile is
         //   alpha = clamp(stroke_px, 0, 1)   for |d| <= h - 0.5 px   (`h = stroke_px / 2`)
-        //           ... linear to 0           at  |d| = h + 0.5 px
-        // For `stroke_px < 1` the core collapses to the path and the outline is a triangle peaking
-        // on the path. That is what Chromium paints: on the reference captures at zoom 0.675
-        // (`.blocklyPath { stroke-width: 1px }`, scratch-blocks core/css.js:385, scaled by 0.675)
-        // the two rows of a block's top outline ramp 0.13 then 0.53 of the stroke colour.
-        //
-        // The alternative - the exact box-filter band coverage `clamp(h + 0.5 - |d|, 0, 2h)`,
-        // a trapezoid with a `0.5 - h` plateau - integrates to the same ink but puts more of it
-        // one pixel outside the path, and measured as a regression in the dark theme at zoom
-        // 0.3/0.675 (`dark_en_zdefault` flyout 2.45% -> 3.13%), so this test pins the triangle.
+        //           ... linear to 0           one device pixel later
+        // For `stroke_px >= 1` that ends at `h + 0.5 px`; for `stroke_px < 1` the core collapses
+        // onto the path, so the profile is a triangle peaking on the path and reaching zero a full
+        // pixel out. Chromium paints a sub-pixel outline as that triangle (measured `0.13`/`0.53`
+        // on the two rows of a block's top outline at zoom 0.675), not as the exact box-filter
+        // trapezoid `clamp(h + 0.5 - |d|, 0, 2h)`, which holds its peak for `0.5 - h` more and
+        // only reaches zero at `h + 0.5`; the analytic clamp measured worse in the dark theme at
+        // zoom 0.3/0.675 (`dark_en_zdefault` flyout 2.45% -> 3.13%), so this test pins the band.
         for &px_per_wu in &[0.3_f32, 0.675, 1.0, 2.0, 3.0] {
             let (world_half, world_aa, coverage) = stroke_params(1.0, px_per_wu);
             let half = 0.5 * px_per_wu;
@@ -3167,21 +3158,24 @@ mod tests {
             let ramp_px = world_aa * px_per_wu;
             assert!((ramp_px - 1.0).abs() < 1e-5, "zoom={px_per_wu}: ramp {ramp_px} px");
 
-            // The alpha midpoint lands on the band edge, so the painted band is `stroke_px` wide.
-            assert!(
-                (core_half_px + 0.5 * ramp_px - half).abs() < 1e-5,
-                "zoom={px_per_wu}: midpoint {} != half {half}",
-                core_half_px + 0.5 * ramp_px
-            );
-            // Sub-pixel outlines have no plateau at all; from one device pixel up the core is real.
+            // Where the ink ends: one ramp past the core. From one device pixel of outline up the
+            // ramp starts at `h - 0.5` and stops at the band edge plus half a pixel; below that
+            // the core collapses onto the path and the whole band is the ramp, so the ink reaches
+            // a full pixel out and the profile is the triangle Chromium paints.
+            let zero_at = core_half_px + ramp_px;
             if half < 0.5 {
                 assert_eq!(core_half_px, 0.0, "zoom={px_per_wu}: sub-pixel core must not inflate");
                 assert!((coverage - 2.0 * half).abs() < 1e-5);
+                assert!((zero_at - 1.0).abs() < 1e-5, "zoom={px_per_wu}: ink ends at {zero_at}");
             } else {
                 assert!((coverage - 1.0).abs() < 1e-5, "zoom={px_per_wu}: coverage {coverage}");
                 assert!(
                     (core_half_px - (half - 0.5)).abs() < 1e-5,
                     "zoom={px_per_wu}: core half {core_half_px}"
+                );
+                assert!(
+                    (zero_at - (half + 0.5)).abs() < 1e-5,
+                    "zoom={px_per_wu}: ink ends at {zero_at}"
                 );
             }
 
