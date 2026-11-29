@@ -252,6 +252,88 @@ node tools/verify/extras/verify_user_regressions.mjs \
 
 In CI: workflow `Verify`, job `Verify Extras (vreg)` (`.github/workflows/verify.yml`).
 
+## Paint addon row + sprite list (`paint-addons`, `spl`)
+
+`tools/verify/extras/verify_paint_addon_row.mjs` (job `Verify Extras (paint-addons)`) diffs the
+costume editor's bottom row — the `paint-snap` and `onion-skinning` button groups
+(`reference/scratch-gui/src/addons/addons/paint-snap/ui.js:31-78`,
+`addons/onion-skinning/userscript.js:582-606`) — against the Reference build for light/dark ×
+en/ja, then diffs both addon settings popovers and checks that the settings half of each group
+opens one. `tools/verify/extras/verify_sprite_list_behaviour.mjs` (job `Verify Extras (spl)`)
+covers sprite card selection/hover, the add-button drawer animation (`CLOSE_DELAY` 300ms then the
+1s `max-height` collapse, `action-menu.css:76-80`), the right-click menu rows, delete,
+drag-reorder, add-sprite and keyboard navigation.
+
+Both jobs failed on every integration push for a long time. All four causes were harness bugs, not
+product bugs:
+
+- **RustWarp's chrome is an egui canvas, not DOM.** `paint-addons` clicked
+  `[class*="gui_tab_"]` and `.sa-paint-snap-group` / `.sa-onion-group` to switch tabs and open the
+  popovers. Those elements only exist in the Reference build, so on RustWarp every click was a
+  no-op: the block workspace got captured as the "paint row" and the popover region never
+  contained a popover. Every RustWarp click now uses the geometry the Reference DOM reports for
+  the same theme/locale (`referenceChrome`, `clickRustWarp`), falling back to the documented
+  1280×720 positions (`--no-ref`) — the measurements `crates/rw-addons/src/paint.rs:33-40`
+  records for the addon `.button-group`s.
+- **The Reference paint editor mounts on demand.** `scratch-gui` renders the costume editor only
+  while the Costumes tab is active, so waiting for
+  `[class*="paint-editor_canvas-controls"]` *before* clicking the tab could never resolve. The
+  reference flow is now `waitForReferenceReady` → click Costumes → wait for the paint editor
+  (`openReferenceCostumes`).
+- **`spl_3` left both editors at once.** The 300ms `CLOSE_DELAY` and the 1s collapse are
+  wall-clock, and a SwiftShader screenshot costs about a second, so the second capture always
+  landed after the collapse: the reference measured 0px while RustWarp's earlier capture still saw
+  the open drawer. The leave/wait/capture sequence now runs per editor (`closeTiming`).
+- **`spl_4` counted every mounted context menu.** `react-contextmenu` keeps one `<ContextMenu>` per
+  sprite tile mounted and hides the others with inline `opacity: 0; pointer-events: none`
+  (`ContextMenu.componentDidUpdate`), so the document-wide query returned 3 rows per sprite (12
+  for four sprites) instead of the opened menu's three. `readReferenceMenu` keeps only the menu
+  whose `pointer-events` is not `none`, and both the first menu and the re-opened one are read
+  through it.
+
+The first runs after that fix found four more harness bugs and two product bugs:
+
+- **The boot script never ran.** `context.addInitScript(contextScript({...}))` handed Playwright a
+  function whose *parameter* was destructured, but `addInitScript` is called without an argument
+  (and Playwright serializes callbacks with `toString()`, so a closure loses its variables), so
+  every page threw `TypeError: Cannot destructure property 'addons' of 'undefined'` and both
+  editors booted on defaults: addons off, light theme, browser locale. Only `onion-skinning`
+  appeared, because it is the one addon with `enabledByDefault`. The data now goes through
+  `addInitScript(fn, arg)`, `tw:theme` is written in TurboWarp's object form
+  (`lib/themes/themePersistance.js:84-92` only migrates the raw strings), so light/dark and en/ja
+  are real for the first time.
+- **The reference page was the project page.** `refUrl` is the site root; the editor (menu bar,
+  sprite pane, costume editor) is `editor.html` (`scratch-gui` `webpack.config.js:189-192`), the
+  entry `verify_paint_text.mjs` and `verify_sprite_list_behaviour.mjs` already used.
+- **The structural scans read the wrong rects.** `ADDON_BAND_RECT` is in page coordinates while
+  the capture is clipped to `ROW_RECT`, so `rwAccentPx`/`rwBorderPx` were always 0.
+- **The row's fallback origins** are the reference DOM's own rects at 1280×720
+  (`paint-snap` 475.5, `onion-skinning` 548.875, y = 638), and the settings click point is a few
+  px inside each settings button's left edge (`sa-onion-group` is 65.375px: toggle then settings).
+- **Product: the addon icons were `⚠️`.** The icon URI had no `.svg` extension, so
+  `egui_extras`' `SvgLoader` (which claims by extension) never loaded it and `egui::Image` painted
+  its error glyph. The four icons also carried the reference's `width="1em"` root.
+- **Product: the settings popover never stayed open.** `addon_popup` builds an `egui::Popup` with
+  `OpenKind::Open`, which does not refresh the popup's `Memory` entry, so `Memory::end_pass`
+  dropped it after the frame that painted it.
+
+`Verify` can run just these jobs (see the workflow header):
+
+```sh
+gh workflow run verify.yml --ref <branch> -f only=extras -f extras="paint-addons spl"
+```
+
+Locally:
+
+```sh
+node tools/verify/extras/verify_paint_addon_row.mjs \
+  --build=web/dist --ref=tools/pixeldiff/out/scratch-gui/build \
+  --out=tools/verify/out/extras/paint-addons/report.json [--no-shots]
+node tools/verify/extras/verify_sprite_list_behaviour.mjs \
+  --build=web/dist --ref-build=tools/pixeldiff/out/scratch-gui/build \
+  --out=tools/verify/out/extras/spl/report.json [--shots]
+```
+
 ## hide-flyout animation parity (`hf`)
 
 `tools/verify/extras/verify_hide_flyout.mjs` (workflow job `Verify Extras (hf)`) enables the

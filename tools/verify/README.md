@@ -86,8 +86,21 @@ gh run download -n verify-zoom-pixeldiff -D tools/verify/out/zoom-pixeldiff
 cat tools/verify/out/zoom-pixeldiff/summary.md
 ```
 
-`only` is a `choice` input (`all` | `zoom-pixeldiff`) and defaults to `all`, so a dispatch without
-it keeps the full suite. `build-reference` is always built for `only=zoom-pixeldiff` because the
-pixeldiff compares against the reference bundle. Pushes to `integration` are unchanged and always
-run the full suite.
+`only` is a `choice` input (`all` | `extras` | `zoom-pixeldiff`) and defaults to `all`, so a
+dispatch without it keeps the full suite. `build-reference` is always built for
+`only=zoom-pixeldiff` because the pixeldiff compares against the reference bundle. Pushes to
+`integration` are unchanged and always run the full suite.
+
+### Running a single extras job (reduced dispatch)
+
+`only=extras` keeps `build-web`, `build-reference`, `extras-plan` and the `verify-extras` matrix,
+and skips the batch suites and the zoom pixeldiff. The `extras` input narrows the matrix to the
+ids you name (unknown ids fail `extras-plan` before any runner is spent on them):
+
+```sh
+gh workflow run verify.yml --ref <your-branch> -f only=extras -f extras="paint-addons spl"
+
+# then read the reports
+gh run download <run-id> -n verify-extras-spl -D /tmp/spl
+```
 

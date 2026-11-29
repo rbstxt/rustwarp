@@ -300,7 +300,11 @@ impl PaintAddons {
         if settings_clicked {
             egui::Popup::toggle_id(ui.ctx(), settings_id);
         }
-        let open = egui::Popup::is_id_open(ui.ctx(), settings_id);
+        // The popup is shown from the state read *before* the click: `addon_popup` builds an
+        // `egui::Popup` with `CloseOnClickOutside`, and the click that opened it is outside the
+        // popup's rect, so showing it on the same frame closes it again immediately (the popover
+        // never appeared — see `verify_paint_addon_row.mjs`). One frame later the click is over
+        // and the popup stays open.
         addon_popup(
             ui,
             settings_id,
@@ -383,7 +387,8 @@ impl PaintAddons {
         if settings_clicked {
             egui::Popup::toggle_id(ui.ctx(), settings_id);
         }
-        let open = egui::Popup::is_id_open(ui.ctx(), settings_id);
+        // Same one-frame deferral as `show_snap_controls`: showing the popup on the click frame
+        // makes `CloseOnClickOutside` treat the opening click as an outside click.
         addon_popup(
             ui,
             settings_id,
@@ -629,9 +634,14 @@ fn paint_addon_icon(
         }),
         _ => source.into_owned(),
     };
+    // The URI has to end in `.svg`: `egui_extras`' `SvgLoader` claims a URI by extension
+    // (`egui_extras-0.37.0/src/loaders/svg_loader.rs` `is_supported` -> `has_extension(uri,
+    // "svg")`), and every other `bytes://` icon URI in the workspace ends in `.svg`
+    // (`rw-paint/src/toolbar.rs`, `rw-gui/src/menu_bar/browser_icon.rs`). Without it the icons
+    // fell through to `egui::Image`'s ⚠️ error glyph (paint-addon row, run 46314072810).
     egui::Image::from_bytes(
         format!(
-            "bytes://addon-paint/{key}/{}/{}",
+            "bytes://addon-paint/{key}/{}/{}.svg",
             svg.len(),
             rect.left().to_bits()
         ),
@@ -709,6 +719,14 @@ fn addon_popup(
     if !open {
         return;
     }
+    // `egui::Popup` with `OpenKind::Open` does not re-arm its `Memory` entry each frame
+    // (`containers/popup.rs` only calls `keep_popup_open` on the memory-driven path), and
+    // `Memory::end_pass` drops an entry whose `open_this_frame` is false — so the popover was
+    // painted for exactly one frame and the paint-addon popover checks measured a 0.00% change a
+    // second after the click. Re-opening the id every frame we show it keeps the entry alive;
+    // `CloseOnClickOutside` still closes it (that removes the entry, `open` turns false and this
+    // stops re-arming it).
+    egui::Popup::open_id(ui.ctx(), id);
     let wrapper = 1.95 * rw_theme::REM; // 31.2px
     let center_x = if rtl {
         group.left() + ADDON_BUTTON_REST / 2.0

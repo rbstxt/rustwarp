@@ -13,6 +13,12 @@ name: Verify
 # `Verify Multi-Zoom Pixeldiff`; `verify-batches` and `verify-extras` are skipped. The
 # `build-reference` toggle is forced on for that mode because the pixeldiff compares against the
 # Reference TurboWarp build. Artifacts: `verify-zoom-pixeldiff` (report.json, summary.md, shots/).
+#
+# `only=extras` runs `build-web`, `build-reference` and only the `verify-extras` matrix (the batch
+# suites and the zoom pixeldiff are skipped), and `extras` narrows that matrix to the ids listed:
+#
+#   gh workflow run verify.yml --ref <branch> -f only=extras -f extras="paint-addons spl"
+#
 # `only` defaults to `all`, so a dispatch without the input keeps the full suite.
 #
 # `only=crash` is the same shape for the crash/load-error extra:
@@ -28,14 +34,19 @@ on:
   workflow_dispatch:
     inputs:
       only:
-        description: "Job subset to run: all (full suite), zoom-pixeldiff (build + multi-zoom pixeldiff only) or crash (build + Verify Extras (crash) only)"
+        description: "Job subset to run: all (full suite), extras (build + verify-extras only), zoom-pixeldiff (build + multi-zoom pixeldiff only) or crash (build + Verify Extras (crash) only)"
         type: choice
         required: false
         default: "all"
         options:
           - all
+          - extras
           - zoom-pixeldiff
           - crash
+      extras:
+        description: "Extras ids for only=extras (space or comma separated, e.g. 'paint-addons spl'); empty runs every extras job"
+        required: false
+        default: ""
       suite:
         description: "Batch suite for verify-batches (all or batch1..batch12)"
         required: false
@@ -114,7 +125,7 @@ jobs:
     # The multi-zoom pixeldiff and the crash extra always need the reference build, even when the
     # dispatch turned the toggle off by habit; `verify-batches`/other extras respect the toggle as
     # before.
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.only == 'zoom-pixeldiff' || inputs.only == 'crash' || inputs.build_reference != false }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.only == 'zoom-pixeldiff' || inputs.only == 'crash' || inputs.only == 'extras' || inputs.build_reference != false }}
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
@@ -236,72 +247,63 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  extras-plan:
+    name: Plan extras matrix
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    # `strategy.matrix` cannot be filtered by a job-level `if` (`matrix` is not in scope there),
+    # so the extras list lives here and `verify-extras` consumes the selected subset.
+    outputs:
+      matrix: ${{ steps.plan.outputs.matrix }}
+    steps:
+      - name: Select extras
+        id: plan
+        env:
+          WANTED: ${{ inputs.extras }}
+        run: |
+          node - >> "$GITHUB_OUTPUT" <<'JS'
+          const all = [
+            { id: 'b4', needs_ref: true, cmd: 'node tools/verify/extras/verify_b4_extras.mjs --out=tools/verify/out/extras/b4.json' },
+            { id: 'b5', needs_ref: false, cmd: 'node tools/verify/extras/verify_b5_extras.mjs --out tools/verify/out/extras/b5.json' },
+            { id: 'b6', needs_ref: false, cmd: 'node tools/verify/extras/verify_b6_extras.mjs --out tools/verify/out/extras/b6.json --no-screenshots' },
+            { id: 'b7', needs_ref: true, cmd: 'node tools/verify/extras/verify_b7_extras.mjs --out tools/verify/out/extras/b7.json' },
+            { id: 'b8', needs_ref: false, cmd: 'node tools/verify/extras/verify_b8_extras.mjs --out tools/verify/out/extras/b8.json' },
+            { id: 'b9', needs_ref: false, cmd: 'node tools/verify/extras/verify_b9_extras.mjs --out tools/verify/out/extras/b9.json' },
+            { id: 'b10', needs_ref: false, cmd: 'node tools/verify/extras/verify_b10_extras.mjs --out tools/verify/out/extras/b10.json --no-shots' },
+            { id: 'b11', needs_ref: false, cmd: 'node tools/verify/extras/verify_b11_extras.mjs --out tools/verify/out/extras/b11.json' },
+            { id: 'b12', needs_ref: false, cmd: 'node tools/verify/extras/verify_b12_extras.mjs --out tools/verify/out/extras/b12.json --no-shots' },
+            { id: 'w4', needs_ref: false, cmd: 'node tools/verify/extras/verify_w4_extras.mjs --out tools/verify/out/extras/w4.json --no-shots' },
+            { id: 'paint-addons', needs_ref: true, cmd: 'node tools/verify/extras/verify_paint_addon_row.mjs --out tools/verify/out/extras/paint-addons/report.json' },
+            { id: 'vreg', needs_ref: true, cmd: 'node tools/verify/extras/verify_user_regressions.mjs --out=tools/verify/out/extras/vreg.json --shots' },
+            { id: 'paint-text', needs_ref: true, cmd: 'node tools/verify/extras/verify_paint_text.mjs --out=tools/verify/out/extras/paint-text.json --shots-dir=tools/verify/out/extras/paint-text-shots' },
+            { id: 'crash', needs_ref: true, cmd: 'node tools/verify/extras/verify_crash_screens.mjs --out=tools/verify/out/extras/crash.json' },
+            { id: 'glow', needs_ref: true, cmd: 'node tools/verify/extras/verify_glow_parity.mjs --out=tools/verify/out/extras/glow.json' },
+            { id: 'spl', needs_ref: true, cmd: 'node tools/verify/extras/verify_sprite_list_behaviour.mjs --out=tools/verify/out/extras/spl/report.json --shots' },
+            { id: 'drag', needs_ref: true, cmd: 'node tools/verify/extras/verify_drag_parity.mjs --out tools/verify/out/extras/drag.json' },
+            { id: 'hf', needs_ref: true, cmd: 'node tools/verify/extras/verify_hide_flyout.mjs --build=web/dist --ref-build=tools/pixeldiff/out/scratch-gui/build --out=tools/verify/out/extras/hf.json' },
+          ];
+          const wanted = (process.env.WANTED || '').split(/[\s,]+/).filter(Boolean);
+          const unknown = wanted.filter(id => !all.some(extra => extra.id === id));
+          if (unknown.length > 0) {
+            console.error(`unknown extras ids: ${unknown.join(', ')} (known: ${all.map(e => e.id).join(', ')})`);
+            process.exit(1);
+          }
+          const selected = wanted.length > 0 ? all.filter(extra => wanted.includes(extra.id)) : all;
+          console.log(`matrix=${JSON.stringify({ extra: selected })}`);
+          JS
+
   verify-extras:
     name: Verify Extras (${{ matrix.extra.id }})
-    needs: [build-web, build-reference]
-    # Same subset rule as verify-batches: skipped for pixeldiff-only dispatches.
-    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == '') && always() && needs.build-web.result == 'success' }}
+    needs: [extras-plan, build-web, build-reference]
+    # Same subset rule as verify-batches: skipped for only=zoom-pixeldiff dispatches, and the
+    # selected matrix comes from `extras-plan` so `only=extras -f extras="…"` runs just those.
+    if: ${{ (github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == '' || inputs.only == 'extras') && always() && needs.build-web.result == 'success' && needs.extras-plan.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
     continue-on-error: true
     strategy:
       fail-fast: false
-      matrix:
-        extra:
-          - id: b4
-            needs_ref: true
-            cmd: node tools/verify/extras/verify_b4_extras.mjs --out=tools/verify/out/extras/b4.json
-          - id: b5
-            needs_ref: false
-            cmd: node tools/verify/extras/verify_b5_extras.mjs --out tools/verify/out/extras/b5.json
-          - id: b6
-            needs_ref: false
-            cmd: node tools/verify/extras/verify_b6_extras.mjs --out tools/verify/out/extras/b6.json --no-screenshots
-          - id: b7
-            needs_ref: true
-            cmd: node tools/verify/extras/verify_b7_extras.mjs --out tools/verify/out/extras/b7.json
-          - id: b8
-            needs_ref: false
-            cmd: node tools/verify/extras/verify_b8_extras.mjs --out tools/verify/out/extras/b8.json
-          - id: b9
-            needs_ref: false
-            cmd: node tools/verify/extras/verify_b9_extras.mjs --out tools/verify/out/extras/b9.json
-          - id: b10
-            needs_ref: false
-            cmd: node tools/verify/extras/verify_b10_extras.mjs --out tools/verify/out/extras/b10.json --no-shots
-          - id: b11
-            needs_ref: false
-            cmd: node tools/verify/extras/verify_b11_extras.mjs --out tools/verify/out/extras/b11.json
-          - id: b12
-            needs_ref: false
-            cmd: node tools/verify/extras/verify_b12_extras.mjs --out tools/verify/out/extras/b12.json --no-shots
-          - id: w4
-            needs_ref: false
-            cmd: node tools/verify/extras/verify_w4_extras.mjs --out tools/verify/out/extras/w4.json --no-shots
-          - id: paint-addons
-            needs_ref: true
-            cmd: node tools/verify/extras/verify_paint_addon_row.mjs --out tools/verify/out/extras/paint-addon-row.json --no-shots
-          - id: vreg
-            needs_ref: true
-            cmd: node tools/verify/extras/verify_user_regressions.mjs --out=tools/verify/out/extras/vreg.json --shots
-          - id: paint-text
-            needs_ref: true
-            cmd: node tools/verify/extras/verify_paint_text.mjs --out=tools/verify/out/extras/paint-text.json --shots-dir=tools/verify/out/extras/paint-text-shots
-          - id: crash
-            needs_ref: true
-            cmd: node tools/verify/extras/verify_crash_screens.mjs --out=tools/verify/out/extras/crash.json
-          - id: glow
-            needs_ref: true
-            cmd: node tools/verify/extras/verify_glow_parity.mjs --out=tools/verify/out/extras/glow.json
-          - id: spl
-            needs_ref: true
-            cmd: node tools/verify/extras/verify_sprite_list_behaviour.mjs --out=tools/verify/out/extras/spl/report.json --shots
-          - id: drag
-            needs_ref: true
-            cmd: node tools/verify/extras/verify_drag_parity.mjs --out tools/verify/out/extras/drag.json
-          - id: hf
-            needs_ref: true
-            cmd: node tools/verify/extras/verify_hide_flyout.mjs --build=web/dist --ref-build=tools/pixeldiff/out/scratch-gui/build --out=tools/verify/out/extras/hf.json
+      matrix: ${{ fromJSON(needs.extras-plan.outputs.matrix) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -351,6 +353,9 @@ jobs:
           ${{ matrix.extra.cmd }}
       - name: Upload extra report
         if: always()
+        # Artifact storage flakes (run 46312132064: five `CreateArtifact` request timeouts) must
+        # not turn a green verdict red: the step above is the check, this only keeps the report.
+        continue-on-error: true
         uses: actions/upload-artifact@v4
         with:
           name: verify-extras-${{ matrix.extra.id }}
@@ -423,7 +428,8 @@ jobs:
   verify-zoom-pixeldiff:
     name: Verify Multi-Zoom Pixeldiff
     needs: [build-web, build-reference]
-    # Runs for the full suite and for `only=zoom-pixeldiff` dispatches; both build the reference.
+    # Runs for the full suite and for `only=zoom-pixeldiff` dispatches (both build the reference);
+    # `only=extras` dispatches skip it like the batch suites.
     if: ${{ (github.event_name != 'workflow_dispatch' || inputs.only == 'all' || inputs.only == '' || inputs.only == 'zoom-pixeldiff') && always() && needs.build-web.result == 'success' && needs.build-reference.result == 'success' }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
