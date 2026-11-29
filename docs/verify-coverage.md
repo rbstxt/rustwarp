@@ -124,8 +124,8 @@ with `settingsOpened: true` and a 0px paint delta), `Verify Extras (b9)` is gree
 
 ## Measured results
 
-Final run: [46243649317](https://github.com/rbstxt/rustwarp/actions/runs/46243649317) (dispatch on
-`fix/vreg10-block-count-label` at `cba9ac8`, merged `origin/integration` `9e80e7b`).
+Final run: [46245563855](https://github.com/rbstxt/rustwarp/actions/runs/46245563855) (dispatch on
+`fix/vreg10-block-count-label` at `6d8a6cc`, merged `origin/integration` `9e80e7b`).
 `Verify Extras (vreg)`: **11/11 passed**.
 
 | Check | Result | Measured |
@@ -150,7 +150,7 @@ against this branch's final dispatch
 | Job | Integration | This branch |
 | --- | --- | --- |
 | `Verify Extras (vreg)` | failure (`vreg_10`) | **success** (11/11) |
-| `Verify Batches (b10-b12)` | failure | **success** |
+| `Verify Batches (b10-b12)` | failure (`b10_sound_lib_hover_spinner_and_backpack_rtl`: spinner `visible=false`) | flaky, same check: **pass** in `46243649317`, the same spinner reason in `46245563855` |
 | `Verify Batches (b1-b3)` | failure | failure (same batch checks) |
 | `Verify Batches (b4-b6)` | failure | failure (same batch checks) |
 | `Verify Batches (b7-b9)` | success | success |
@@ -160,7 +160,9 @@ against this branch's final dispatch
 | PR `CI` (`Native`, `Web`, `CI gate`) | — | success |
 
 Note that `Verify` reports `success` overall on integration too: every job is `continue-on-error`,
-so the per-job conclusions above — not the run status, and not `gh pr checks` — are the signal.
+so the per-job conclusions above — not the run status, and not `gh pr checks` — are the signal. The
+`b10-b12` spinner check drives a loading spinner in the Sound Library and depends on catching it
+mid-rotation; it is unrelated to the menu bar and fails the same way on integration.
 
 ### `vreg_10` — why it failed on `integration` (check bug, not a product bug)
 
