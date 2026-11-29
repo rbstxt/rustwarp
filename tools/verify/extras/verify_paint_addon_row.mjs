@@ -276,7 +276,13 @@ async function checkRowParity(baseUrl, refUrl, browser, { theme, locale }) {
             });
             await refContext.addInitScript(contextScript({ addons: BOTH_ADDONS, theme, locale }));
             refPage = await refContext.newPage();
-            await refPage.goto(refUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+            // The pinned TurboWarp build's root is the project page; the editor (and therefore
+            // the menu bar, sprite pane and costume editor) is `editor.html`, same entry
+            // `verify_paint_text.mjs:266-268` and `verify_sprite_list_behaviour.mjs:184` use.
+            await refPage.goto(new URL('editor.html', refUrl).href, {
+                waitUntil: 'domcontentloaded',
+                timeout: 30000,
+            });
             await waitForReferenceReady(refPage);
             await openReferenceCostumes(refPage);
             chrome = await referenceChrome(refPage, []);
@@ -401,7 +407,13 @@ async function checkSettingsPopover(baseUrl, refUrl, browser, { theme, locale, a
             });
             await refContext.addInitScript(contextScript({ addons: BOTH_ADDONS, theme, locale }));
             refPage = await refContext.newPage();
-            await refPage.goto(refUrl, { waitUntil: 'domcontentloaded', timeout: 30000 });
+            // The pinned TurboWarp build's root is the project page; the editor (and therefore
+            // the menu bar, sprite pane and costume editor) is `editor.html`, same entry
+            // `verify_paint_text.mjs:266-268` and `verify_sprite_list_behaviour.mjs:184` use.
+            await refPage.goto(new URL('editor.html', refUrl).href, {
+                waitUntil: 'domcontentloaded',
+                timeout: 30000,
+            });
             await waitForReferenceReady(refPage);
             await openReferenceCostumes(refPage);
             chrome = await referenceChrome(refPage, [addon]);
@@ -531,7 +543,7 @@ async function main() {
     await mkdir(dirname(OPTS.out), { recursive: true });
     if (OPTS.shots) await mkdir(SHOTS_DIR, { recursive: true });
 
-    const refAvailable = OPTS.useRef && existsSync(join(OPTS.ref, 'index.html'));
+    const refAvailable = OPTS.useRef && existsSync(join(OPTS.ref, 'editor.html'));
     const browser = await launchBrowser();
     try {
         // Nest the two servers so the reference page can be opened while the RustWarp site is live.

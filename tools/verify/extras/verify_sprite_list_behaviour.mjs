@@ -797,7 +797,7 @@ async function checkContextMenu(browser, urls) {
             if (refMenu2.length !== 3) {
                 failures.push(`re-opened reference menu has ${refMenu2.length} rows, expected 3`);
             } else {
-                const deleteRow = center(refMenu2[2]);
+                const deleteRow = center(refMenu2[2].rect);
                 for (const editor of [rw, ref]) {
                     if (!editor) continue;
                     await editor.page.mouse.click(deleteRow.x, deleteRow.y);
