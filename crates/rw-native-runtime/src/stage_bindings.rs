@@ -444,21 +444,29 @@ fn cb_text_skin(
     };
     let text = args.get(2).to_rust_string_lossy(scope);
     let points_left = args.get(3).boolean_value(scope);
-    // Two texels per Scratch unit keep the text crisp at high DPI.
-    const DENSITY: u32 = 2;
+    // `TextBubbleSkin.getTexture` rasterizes the bubble at the drawn scale, not at a fixed
+    // density (`scratch-render src/TextBubbleSkin.js:265-292`). The initial texture is the 1x
+    // one; the renderer re-rasterizes through this rasterizer on the first draw at another scale
+    // (`StageRenderer::set_text_bubble_skin`).
+    const INITIAL_SCALE: f64 = 1.0;
+    let Ok(size) = NativeTextRasterizer.text_bubble_size(&text) else {
+        rv.set_int32(ID_NONE);
+        return;
+    };
     let Ok(mut image) =
-        NativeTextRasterizer.rasterize_text_bubble(kind, &text, points_left, DENSITY as f32)
+        NativeTextRasterizer.rasterize_text_bubble(kind, &text, points_left, INITIAL_SCALE as f32)
     else {
         rv.set_int32(ID_NONE);
         return;
     };
     straighten_alpha(&mut image);
+    let texture_scale = Some(INITIAL_SCALE as u32);
     let id = if existing.is_null() {
         stage_mut(scope).create_bitmap_skin(
             image.width,
             image.height,
             image.rgba8,
-            Some(DENSITY),
+            texture_scale,
             Some([0.0, 0.0]),
         )
     } else {
@@ -468,11 +476,20 @@ fn cb_text_skin(
             image.width,
             image.height,
             image.rgba8,
-            Some(DENSITY),
+            texture_scale,
             Some([0.0, 0.0]),
         );
         id
     };
+    stage_mut(scope).set_text_bubble_skin(
+        id,
+        kind,
+        text,
+        points_left,
+        size,
+        INITIAL_SCALE,
+        std::sync::Arc::new(NativeTextRasterizer),
+    );
     rv.set_int32(id);
 }
 
