@@ -1312,12 +1312,7 @@ fn ordinary_item(
         // the line box in `NGLineBreaker`), so `text-align: center` ignores them.
         // `backdrops.json:13` is `"Blue Sky 2 "` with a trailing space: measuring it with the
         // space pushed the label 2px left of the capture.
-        let trimmed = item.name.trim_end_matches([' ', '\t']);
-        let advance = if trimmed.len() == item.name.len() {
-            name.size.x
-        } else {
-            text::measure_width(ui.ctx(), trimmed, TextStyle::gui(16.0))
-        };
+        let advance = name_centring_advance(ui.ctx(), &item.name, &name);
         pos2(
             name_rect.center().x - advance / 2.0,
             name_rect.center().y - name.size.y / 2.0,
@@ -1476,6 +1471,23 @@ fn paint_text_on_card(
     #[cfg(not(target_arch = "wasm32"))]
     let _ = background;
     layout.paint(ui.painter(), position, color);
+}
+
+/// The advance `text-align: center` uses for a `.library-item-name`.
+///
+/// CSS hangs trailing spaces at the end of a line (CSS Text 3 §4.1; Blink drops them from the
+/// line box in `NGLineBreaker`), so the reference centres `"Blue Sky 2 "` (`backdrops.json:13`)
+/// on the visible `Blue Sky 2`. Measuring the raw string with
+/// `CanvasRenderingContext2D.measureText`, which does count the space, pushed the label half a
+/// space to the left. The label is still painted with its full string; only this advance skips the
+/// hanging whitespace.
+fn name_centring_advance(ctx: &egui::Context, name: &str, layout: &text::TextLayout) -> f32 {
+    let trimmed = name.trim_end_matches(|c: char| c == ' ' || c == '\t');
+    if trimmed.len() == name.len() {
+        layout.size.x
+    } else {
+        text::measure_width(ctx, trimmed, TextStyle::gui(16.0))
+    }
 }
 
 /// The `PlayButton` circle inside a sound-library card.
@@ -2304,6 +2316,28 @@ mod tests {
         assert_eq!(placed[1].outer.height(), 380.0);
         assert_eq!(placed[0].row_bottom, 388.0);
         assert_eq!(placed[1].row_bottom, 388.0);
+    }
+
+    #[test]
+    fn name_centring_ignores_a_hanging_trailing_space() {
+        let ctx = egui::Context::default();
+        Theme::default().install(&ctx);
+        let style = TextStyle::gui(16.0);
+        let padded = text::layout(&ctx, "Blue Sky 2 ", style, Overflow::Visible);
+        let trimmed = text::layout(&ctx, "Blue Sky 2", style, Overflow::Visible);
+        // `backdrops.json:13` has a trailing space; CSS hangs it, so the centring advance matches
+        // the trimmed run. `measureText` (and egui's fallback) still counts it, which is what
+        // `padded` carries.
+        assert!(
+            (name_centring_advance(&ctx, "Blue Sky 2 ", &padded)
+                - name_centring_advance(&ctx, "Blue Sky 2", &trimmed))
+            .abs()
+                < 0.01
+        );
+        // A name without trailing whitespace keeps its own layout width.
+        assert!(
+            (name_centring_advance(&ctx, "Blue Sky 2", &trimmed) - trimmed.size.x).abs() < 0.01
+        );
     }
 
     #[test]
