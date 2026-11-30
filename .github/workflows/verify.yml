@@ -96,6 +96,10 @@ jobs:
         with:
           shared-key: wasm
           save-if: ${{ github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main' }}
+          # Dependency artifacts only (see pixeldiff-scenarios.yml): the key tracks the lockfiles,
+          # so the cache must not carry workspace crate artifacts. The SHA guard keeps the pixel
+          # jobs honest even if it ever does.
+          cache-workspace-crates: false
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
@@ -115,6 +119,10 @@ jobs:
         run: |
           npm ci
           npm run build
+      # Everything downstream measures/downloads this `web/dist`, so fail here if the restored
+      # build cache produced a wasm from another commit (tools/ci/check-build-sha.sh).
+      - name: Guard the wasm build SHA
+        run: sh tools/ci/check-build-sha.sh "${{ github.sha }}" web/dist
       - uses: actions/upload-artifact@v4
         with:
           name: verify-web-dist
