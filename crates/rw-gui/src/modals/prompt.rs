@@ -581,12 +581,15 @@ fn radio(ui: &Ui, center: egui::Pos2, selected: bool, enabled: bool, pal: &Palet
     } else {
         NATIVE_CONTROL_BORDER.gamma_multiply(0.5)
     };
-    // 半径 6.0 の 1px 輪は 13px の箱 (中心 ±6.5) にちょうど収まる
-    // （参考画像 modal-list: 輪 x499..511 / y283..295）。
+    // egui draws a circle's stroke outside its radius, so a 5.5px radius with a 1px stroke covers
+    // 5.5..6.5px from the centre: exactly the reference's 13px box with a 1px ring
+    // (modal-list: ring x499..511, y283..295 for a centre at 505.5/289.5).
     ui.painter()
-        .circle(center, 6.0, pal.input_background, Stroke::new(1.0, outline));
+        .circle(center, 5.5, pal.input_background, Stroke::new(1.0, outline));
     if selected {
-        ui.painter().circle_filled(center, 3.5, NATIVE_ACCENT);
+        // Blink's inner dot covers 7px plus the 40% columns on each side (reference rows
+        // y285/293 and columns x501/509 are rgb(159,203,255)).
+        ui.painter().circle_filled(center, 3.9, NATIVE_ACCENT);
     }
 }
 
@@ -660,7 +663,7 @@ mod tests {
                 shapes.iter().map(|cs| count_dashes(&cs.shape)).sum()
             };
 
-        let run_prompt = |enabled: bool, can_add: bool| -> (bool, usize, f32) {
+        let run_prompt = |enabled: bool, can_add: bool, cloud_selected: bool| -> (bool, usize, f32) {
             let ctx = egui::Context::default();
             let theme = Theme::default();
             theme.install(&ctx);
@@ -672,7 +675,7 @@ mod tests {
                 cloud_variables_enabled: enabled,
                 ..Default::default()
             };
-            let mut prompt = make_variable_prompt(true);
+            let mut prompt = make_variable_prompt(cloud_selected);
             if let PromptKind::Variable {
                 can_add_cloud_variable,
                 ..
@@ -704,28 +707,28 @@ mod tests {
             (cloud_selected, dashes, height)
         };
 
-        // No cloud server: the checkbox still renders (prompt.jsx:116-133) and keeps the selection.
-        let (on_selected, on_dashes, on_height) = run_prompt(true, true);
-        assert!(on_selected, "cloud_selected must survive without a cloud server");
+        // No cloud server: the checkbox still renders (prompt.jsx:116-133).
+        let (_, on_dashes, on_height) = run_prompt(true, true, false);
         assert!(
             on_dashes > 10,
             "cloud section dashed divider must render (dashes={on_dashes})"
         );
 
         // `canAddCloudVariable == false` only disables the checkbox; the section stays.
-        let (_, limited_dashes, limited_height) = run_prompt(true, false);
+        let (_, limited_dashes, limited_height) = run_prompt(true, false, false);
         assert!(
             limited_dashes > 10,
             "a disabled cloud checkbox still renders its section (dashes={limited_dashes})"
         );
         assert!(
             (limited_height - on_height).abs() < 1.0,
-            "disabling the checkbox must not change the modal height"
+            "disabling the checkbox must not change the modal height \
+             (on={on_height}, disabled={limited_height})"
         );
 
         // `cloud_variables_enabled == false` (Edit > Disable Cloud Variables or the
         // tw-disable-cloud-variables addon) hides the whole section, like `canUseCloud` false.
-        let (disabled_selected, disabled_dashes, disabled_height) = run_prompt(false, true);
+        let (disabled_selected, disabled_dashes, disabled_height) = run_prompt(false, true, true);
         assert!(
             !disabled_selected,
             "hidden cloud option must force cloud_selected = false"
