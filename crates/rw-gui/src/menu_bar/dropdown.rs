@@ -535,73 +535,7 @@ fn paint_label(
     {
         return;
     }
-    if paint_label_snapped(painter, pos, align, label, color) {
-        return;
-    }
     text::paint_aligned(painter, pos, align, label, menu_font(), color);
-}
-
-/// メニュー項目のラベルをグリフ単位で整数画素に吸着させて描く。
-///
-/// Blink は DPR < 1.5 の DOM テキストを 1 グリフずつ整数画素に置いてラスタライズする
-/// （`rw-theme/src/text.rs` `hidpi_centered_offset` のコメント参照）が、Canvas2D の
-/// `fillText` はラン先頭からの累積小数位置のままグリフを置く。そのため同じ文字列でも
-/// 先頭の語は一致し、小数部分が溜まった後半のグリフだけ AA が変わる
-/// （`menu-settings-block-colors` の "Customize in Addon Settings" は "Customize" まで
-/// 完全一致、続く "in Addon Settings" が ~540px ずれる）。
-///
-/// グリフ `i` の左端は `width(先頭..i) - width(グリフ i)` で求まる
-/// （カーニング `kern(i-1, i)` は前者に含まれる）。これを整数に丸めて 1 グリフずつ
-/// `fillText` すると、Blink と同じ「整数位置のグリフ ビットマップ」になる。
-///
-/// 合字（"ff" / "fi" / "fl"）を含むランはグリフ分割で字形が変わるため従来経路に任せる。
-/// 複数行・非 ASCII・RTL も同様に従来経路。
-fn paint_label_snapped(
-    painter: &egui::Painter,
-    pos: Pos2,
-    align: Align2,
-    label: &str,
-    color: Color32,
-) -> bool {
-    if align != Align2::LEFT_CENTER
-        || !label.is_ascii()
-        || label.contains("ff")
-        || label.contains("fi")
-        || label.contains("fl")
-    {
-        return false;
-    }
-    let style = menu_font();
-    let ctx = painter.ctx();
-    let layout = text::layout(ctx, label, style, text::Overflow::Visible);
-    let Some(line) = layout.lines.first() else {
-        return false;
-    };
-    if layout.lines.len() != 1 {
-        return false;
-    }
-    // `text::aligned_position` と同じ配置（中央寄せの行ボックス上端は CSS ピクセルに丸める）。
-    let position = align.anchor_size(pos, layout.size).min;
-    let baseline = position.y.round() + line.baseline;
-    let mut measured = Vec::with_capacity(label.len());
-    for (i, ch) in label.char_indices() {
-        let end = i + ch.len_utf8();
-        let advance = text::measure_width(ctx, &label[..end], style);
-        let glyph = &label[i..end];
-        let cursor = advance - text::measure_width(ctx, glyph, style);
-        measured.push((position.x + cursor).round());
-    }
-    for (x, (i, ch)) in measured.iter().zip(label.char_indices()) {
-        let end = i + ch.len_utf8();
-        text::paint_baseline(
-            painter,
-            Pos2::new(*x, baseline),
-            &label[i..end],
-            style,
-            color,
-        );
-    }
-    true
 }
 
 /// 1 行を描画する。

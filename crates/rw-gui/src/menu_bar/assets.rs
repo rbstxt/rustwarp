@@ -149,16 +149,10 @@ impl Icon {
 /// `settings-menu.css` の `.accent-icon-outer` に相当する丸を描く。
 /// 24×24 のレイアウト枠に白い 3px リング、内側にアクセント色。全体を 90% に縮小する。
 ///
-/// Rainbow は `<img src=tw-accent-rainbow.svg>`（tw-theme-accent.jsx:44-53）で、
-/// `border-radius: 100%` が置換要素の内容を内側の円で切り抜く
-/// （settings-menu.css:71-79: 24px 枠・3px ボーダー・`box-sizing: border-box`・scale(90%)）。
-/// ブラウザではこの 1 枚を canvas で同じ手順（円クリップ → 画像 → 3px リング）で描く。
+/// Rainbow は `<img src=tw-accent-rainbow.svg>`（tw-theme-accent.jsx:44-53）を
+/// 内容ボックス（24px - 3px × 2 = 18px、settings-menu.css:71-79 の
+/// `box-sizing: border-box` と scale(90%)）に貼る。
 fn paint_accent(ui: &Ui, rect: Rect, accent: Accent, tint: Option<Color32>) {
-    if accent == Accent::Rainbow
-        && super::browser_icon::paint_accent_rainbow(ui, rect, tint)
-    {
-        return;
-    }
     let painter = ui.painter();
     let outer = rect.shrink(rect.width() * 0.05);
     let radius = outer.width() / 2.0;
