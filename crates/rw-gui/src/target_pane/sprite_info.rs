@@ -972,14 +972,28 @@ fn popover(
     let direction = state.live_direction.unwrap_or(target.direction);
     let ctx = ui.ctx().clone();
 
+    // components/direction-picker/dial.jsx:151-154 (`radius: 56` px default).
     let dial_size = 112.0;
-    let padding = 16.0;
-    let body_w = dial_size + padding * 2.0;
+    // components/direction-picker/dial.css:4 (`.container { padding: 1rem }`).
+    let dial_padding = 16.0;
+    // components/direction-picker/direction-picker.css:1-4 (`margin-bottom: 1rem`).
     let button_row_margin = 16.0;
-    let body_h = padding + dial_size + TOGGLE_SIZE + button_row_margin;
+    // lib/themes/global-styles.css:18 (`border: 1px solid $ui-black-transparent`).
+    let border = 1.0;
+    // The dial container is padding + 112 + padding tall, then the 34px button row and its
+    // 16px bottom margin (reference box tree: outer div 144x178 = 144 dial container + 34
+    // buttons, body 196 = 1 + 194 + 1).
+    let content_w = dial_size + dial_padding * 2.0;
+    let content_h = dial_padding * 2.0 + dial_size + TOGGLE_SIZE + button_row_margin;
+    let body_w = content_w + border * 2.0;
+    let body_h = content_h + border * 2.0;
+    // react-popover's default `tipSize` is 7px (`Popover-tip` is 14x7) and it leaves a 4px gap
+    // to the anchor: the reference body ends at y=507, the tip at y=514, the field starts at 518.
+    let tip_h = 7.0;
+    let tip_gap = 4.0;
     let mut pos = Pos2::new(
         (anchor.center().x - body_w / 2.0).round(),
-        (anchor.top() - 6.0 - body_h).round(),
+        (anchor.top() - tip_gap - tip_h - body_h).round(),
     );
     if pos.y < 4.0 {
         pos.y = 4.0;
@@ -989,89 +1003,94 @@ fn popover(
         .order(egui::Order::Foreground)
         .fixed_pos(pos)
         .show(&ctx, |ui| {
-            egui::Frame::NONE
-                // scratch-gui lib/themes/global-styles.css:15-23 (.Popover-body).
-                .fill(theme.popover_background)
-                .corner_radius(4.0)
-                .stroke(Stroke::new(1.0, theme.ui_black_transparent))
-                .shadow(egui::epaint::Shadow {
-                    offset: [0, 0],
-                    blur: 8,
-                    spread: 1,
-                    color: theme.shadow,
-                })
-                .show(ui, |ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(body_w, body_h), Sense::hover());
-                    let dial_rect = Rect::from_min_size(
-                        rect.min + Vec2::splat(padding),
-                        Vec2::splat(dial_size),
-                    );
-                    draw_dial(ui, dial_rect, direction, theme, &mut state, rt);
-                    let buttons_rect = Rect::from_min_size(
-                        Pos2::new(
-                            rect.center().x - TOGGLE_SIZE * 1.5,
-                            dial_rect.bottom(),
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(body_w, body_h + tip_h), Sense::hover());
+            let body = Rect::from_min_size(rect.min, Vec2::new(body_w, body_h));
+            let painter = ui.painter().clone();
+            // lib/themes/global-styles.css:19 (`box-shadow: 0px 0px 8px 1px $shadow`).
+            paint_popover_shadow(&painter, body, theme);
+            // lib/themes/global-styles.css:21-24 (`$popover-background` fill, `$ui-black-transparent`
+            // stroke). The tip's 14x7 triangle is drawn first so its base meets the body edge.
+            paint_popover_tip(&painter, body, theme);
+            // lib/themes/global-styles.css:15-20 (.Popover-body): opaque background under the 1px
+            // border, no border radius (computed `border-radius: 0px` in the reference layout).
+            painter.rect_filled(body, CornerRadius::ZERO, theme.popover_background);
+            painter.rect_stroke(
+                body,
+                CornerRadius::ZERO,
+                Stroke::new(border, theme.ui_black_transparent),
+                egui::StrokeKind::Inside,
+            );
+            let content = body.shrink(border);
+            let dial_rect = Rect::from_min_size(
+                content.min + Vec2::splat(dial_padding),
+                Vec2::splat(dial_size),
+            );
+            draw_dial(ui, dial_rect, direction, theme, &mut state, rt);
+            let buttons_rect = Rect::from_min_size(
+                Pos2::new(
+                    content.center().x - TOGGLE_SIZE * 1.5,
+                    content.min.y + dial_padding * 2.0 + dial_size,
+                ),
+                Vec2::new(TOGGLE_SIZE * 3.0, TOGGLE_SIZE),
+            );
+            let accent = theme.looks_secondary;
+            // scratch-gui components/toggle-buttons/toggle-buttons.css:29 (filter: $filter-icon-gray)
+            let gray = theme.apply_filter_icon_gray(accent);
+            let mk = |name: &'static str, selected: bool| {
+                let bytes: &'static [u8] = match name {
+                    "all-around" => include_bytes!(
+                        "../../../../assets/gui/components/direction-picker/icon--all-around.svg"
+                    ),
+                    "left-right" => include_bytes!(
+                        "../../../../assets/gui/components/direction-picker/icon--left-right.svg"
+                    ),
+                    _ => include_bytes!(
+                        "../../../../assets/gui/components/direction-picker/icon--dont-rotate.svg"
+                    ),
+                };
+                ToggleButton {
+                    title: match name {
+                        "all-around" => rw_i18n::t(
+                            "gui.directionPicker.rotationStyles.allAround",
+                            "All Around",
                         ),
-                        Vec2::new(TOGGLE_SIZE * 3.0, TOGGLE_SIZE),
-                    );
-                    let accent = theme.looks_secondary;
-                    // scratch-gui components/toggle-buttons/toggle-buttons.css:29 (filter: $filter-icon-gray)
-                    let gray = theme.apply_filter_icon_gray(accent);
-                    let mk = |name: &'static str, selected: bool| {
-                        let bytes: &'static [u8] = match name {
-                            "all-around" => include_bytes!(
-                                "../../../../assets/gui/components/direction-picker/icon--all-around.svg"
-                            ),
-                            "left-right" => include_bytes!(
-                                "../../../../assets/gui/components/direction-picker/icon--left-right.svg"
-                            ),
-                            _ => include_bytes!(
-                                "../../../../assets/gui/components/direction-picker/icon--dont-rotate.svg"
-                            ),
-                        };
-                        ToggleButton {
-                            title: match name {
-                                "all-around" => rw_i18n::t(
-                                    "gui.directionPicker.rotationStyles.allAround",
-                                    "All Around",
-                                ),
-                                "left-right" => rw_i18n::t(
-                                    "gui.directionPicker.rotationStyles.leftRight",
-                                    "Left/Right",
-                                ),
-                                _ => rw_i18n::t(
-                                    "gui.directionPicker.rotationStyles.dontRotate",
-                                    "Do not rotate",
-                                ),
-                            },
-                            icon: widgets::recolored_svg(
-                                bytes,
-                                name,
-                                if selected { accent } else { gray },
-                            ),
-                            selected,
-                        }
-                    };
-                    let buttons = [
-                        mk("all-around", target.rotation_style == ALL_AROUND),
-                        mk("left-right", target.rotation_style == LEFT_RIGHT),
-                        mk("dont-rotate", target.rotation_style == DONT_ROTATE),
-                    ];
-                    if let Some(clicked) =
-                        toggle_buttons(ui, buttons_rect, &buttons, 20.0, disabled, theme)
-                    {
-                        let style = [ALL_AROUND, LEFT_RIGHT, DONT_ROTATE][clicked];
-                        rt.send(raw(
-                            "postSpriteInfo",
-                            format!("{{\"rotationStyle\":{}}}", json_string(style)),
-                        ));
-                    }
-                });
+                        "left-right" => rw_i18n::t(
+                            "gui.directionPicker.rotationStyles.leftRight",
+                            "Left/Right",
+                        ),
+                        _ => rw_i18n::t(
+                            "gui.directionPicker.rotationStyles.dontRotate",
+                            "Do not rotate",
+                        ),
+                    },
+                    icon: widgets::recolored_svg(
+                        bytes,
+                        name,
+                        if selected { accent } else { gray },
+                    ),
+                    selected,
+                }
+            };
+            let buttons = [
+                mk("all-around", target.rotation_style == ALL_AROUND),
+                mk("left-right", target.rotation_style == LEFT_RIGHT),
+                mk("dont-rotate", target.rotation_style == DONT_ROTATE),
+            ];
+            if let Some(clicked) =
+                toggle_buttons(ui, buttons_rect, &buttons, 20.0, disabled, theme)
+            {
+                let style = [ALL_AROUND, LEFT_RIGHT, DONT_ROTATE][clicked];
+                rt.send(raw(
+                    "postSpriteInfo",
+                    format!("{{\"rotationStyle\":{}}}", json_string(style)),
+                ));
+            }
         });
-    let body = area.response.rect;
+    let popover_rect = area.response.rect;
     let inside = ctx
         .input(|i| i.pointer.interact_pos())
-        .map(|p| body.contains(p) || anchor.contains(p))
+        .map(|p| popover_rect.contains(p) || anchor.contains(p))
         .unwrap_or(false);
     if ctx.input(|i| i.pointer.any_click()) && !inside {
         close = true;
@@ -1087,6 +1106,53 @@ fn popover(
     ui.data_mut(|d| d.insert_temp(popover_id, state));
 }
 
+/// `box-shadow: 0px 0px 8px 1px $shadow` (lib/themes/global-styles.css:19), composited the way
+/// Chromium does under an opaque element: only the part outside the border box is visible. Same
+/// band model as `target_pane::widgets::context_menu_underlay`, with the popover's blur and spread.
+fn paint_popover_shadow(painter: &egui::Painter, body: Rect, theme: &Theme) {
+    // lib/themes/global-styles.css:19 (`0px 0px 8px 1px`).
+    const BLUR: f32 = 8.0;
+    const SPREAD: f32 = 1.0;
+    let sigma = BLUR / 2.0;
+    let alpha = f32::from(theme.shadow.a()) / 255.0;
+    let [r, g, b, _] = theme.shadow.to_srgba_unmultiplied();
+    // At 15% alpha the falloff rounds to nothing ten px past the spread edge.
+    for k in (1..=10).rev() {
+        let d = k as f32 - 0.5 - SPREAD;
+        let a = (alpha * 0.5 * (1.0 - widgets::erf(d / (sigma * std::f32::consts::SQRT_2)))
+            * 255.0)
+            .round()
+            .clamp(0.0, 255.0) as u8;
+        if a == 0 {
+            continue;
+        }
+        painter.rect_stroke(
+            body.expand(k as f32),
+            CornerRadius::ZERO,
+            Stroke::new(1.0, Color32::from_rgba_unmultiplied(r, g, b, a)),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+/// react-popover's downward tip (`Popover-tip` is 14x7; lib/themes/global-styles.css:21-24 fills
+/// it with `$popover-background` and strokes it with `$ui-black-transparent`). Only the two lower
+/// edges are stroked; the base meets the body border without a seam.
+fn paint_popover_tip(painter: &egui::Painter, body: Rect, theme: &Theme) {
+    let cx = body.center().x;
+    let left = Pos2::new(cx - 7.0, body.bottom());
+    let right = Pos2::new(cx + 7.0, body.bottom());
+    let apex = Pos2::new(cx, body.bottom() + 7.0);
+    painter.add(egui::Shape::convex_polygon(
+        vec![left, apex, right],
+        theme.popover_background,
+        Stroke::NONE,
+    ));
+    let stroke = Stroke::new(1.0, theme.ui_black_transparent);
+    painter.line_segment([left, apex], stroke);
+    painter.line_segment([apex, right], stroke);
+}
+
 fn draw_dial(
     ui: &mut Ui,
     rect: Rect,
@@ -1095,25 +1161,25 @@ fn draw_dial(
     state: &mut PopoverState,
     rt: &mut dyn Runtime,
 ) {
-    let painter = ui.painter();
+    // Clone the painter so `paint_at(ui, …)` does not fight a live `ui.painter()` borrow.
+    let painter = ui.painter().clone();
     let center = rect.center();
     let radius = rect.width() / 2.0;
     let accent = theme.looks_secondary;
-    let face = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 64);
-    painter.circle_filled(center, radius - 0.5, face);
-    painter.circle_stroke(center, radius - 0.5, Stroke::new(1.0, face));
-
-    // 目盛り（半径 35.4 -> 41.1、不透明度 15% の黒）
-    let tick_color = Color32::from_rgba_unmultiplied(0, 0, 0, 38);
-    for i in 0..24 {
-        let angle = (i as f32 * 15.0 - 90.0).to_radians();
-        let dir = Vec2::new(angle.cos(), angle.sin());
-        let inner = center + dir * (radius - 20.6);
-        let outer = center + dir * (radius - 14.9);
-        painter.line_segment([inner, outer], Stroke::new(0.5, tick_color));
+    // components/direction-picker/dial.jsx:113-117 (`<img src={dialFace()} />`): the face SVG
+    // carries the 25% accent disc and ring, the 15% black tick marks and the #ccb3ff centre dot.
+    let face = widgets::recolored_svg(
+        include_bytes!("../../../../assets/gui/components/direction-picker/icon--dial.svg"),
+        "dial-face",
+        accent,
+    );
+    if let Some(texture) = load_texture(ui, face, rect.width()) {
+        egui::Image::new(egui::ImageSource::Texture(texture)).paint_at(ui, rect);
     }
 
-    // ゲージ（上から時計回りに direction 度）
+    // components/direction-picker/dial.jsx:58-67 (gaugePath): a pie slice from 12 o'clock
+    // clockwise by `direction` degrees; dial.css:37-41 fills it with `$looks-transparent` and
+    // strokes the outline with `$looks-secondary` at 1px.
     let segments = 96;
     let mut points = Vec::with_capacity(segments + 2);
     points.push(center);
@@ -1121,22 +1187,16 @@ fn draw_dial(
         let a = (-90.0 + direction as f32 * i as f32 / segments as f32).to_radians();
         points.push(center + Vec2::new(a.cos(), a.sin()) * radius);
     }
-    let fill = looks_transparent(theme);
+    let stroke = Stroke::new(1.0, accent);
     if direction.abs() > 0.01 {
         painter.add(egui::Shape::convex_polygon(
-            points.clone(),
-            fill,
-            Stroke::NONE,
+            points,
+            looks_transparent(theme),
+            stroke,
         ));
+    } else {
+        painter.line_segment([center, center + Vec2::new(0.0, -radius)], stroke);
     }
-    for pair in points.windows(2).skip(1) {
-        painter.line_segment([pair[0], pair[1]], Stroke::new(1.0, accent));
-    }
-    painter.line_segment([center, points[1]], Stroke::new(1.0, accent));
-    painter.line_segment([center, *points.last().unwrap()], Stroke::new(1.0, accent));
-
-    // 中心の点
-    painter.circle_filled(center, 2.0, Color32::from_rgb(0xCC, 0xB3, 0xFF));
 
     // ハンドル
     let dir = (direction as f32).to_radians();
@@ -1171,16 +1231,20 @@ fn draw_dial(
         "dial-handle",
         accent,
     );
-    if let Some(texture) = load_texture(ui, source) {
+    if let Some(texture) = load_texture(ui, source, 40.0) {
         egui::Image::new(egui::ImageSource::Texture(texture))
             .rotate(dir, Vec2::splat(0.5))
             .paint_at(ui, handle_rect);
     }
 }
 
-fn load_texture(ui: &Ui, source: egui::ImageSource<'static>) -> Option<egui::load::SizedTexture> {
+fn load_texture(
+    ui: &Ui,
+    source: egui::ImageSource<'static>,
+    size: f32,
+) -> Option<egui::load::SizedTexture> {
     let image = egui::Image::new(source);
-    match image.load_for_size(ui.ctx(), Vec2::splat(40.0)) {
+    match image.load_for_size(ui.ctx(), Vec2::splat(size)) {
         Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture),
         Ok(egui::load::TexturePoll::Pending { .. }) => {
             ui.ctx().request_repaint();

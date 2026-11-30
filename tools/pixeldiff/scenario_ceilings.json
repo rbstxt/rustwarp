@@ -269,16 +269,16 @@
       "ceilingPct": 0.33
     },
     "modal-list": {
-      "measuredPct": 1.074,
-      "ceilingPct": 1.13
+      "measuredPct": 0.44,
+      "ceilingPct": 0.5
     },
     "modal-make-a-block": {
       "measuredPct": 0.973,
       "ceilingPct": 0.99
     },
     "modal-variable": {
-      "measuredPct": 3.678,
-      "ceilingPct": 3.73
+      "measuredPct": 0.444,
+      "ceilingPct": 0.5
     },
     "sounds": {
       "measuredPct": 2.267,
@@ -329,8 +329,8 @@
       "ceilingPct": 2.32
     },
     "sprite-info-focus-direction": {
-      "measuredPct": 2.095,
-      "ceilingPct": 2.14
+      "measuredPct": 0.598,
+      "ceilingPct": 0.65
     },
     "sprite-info-focus-hide": {
       "measuredPct": 0.846,
