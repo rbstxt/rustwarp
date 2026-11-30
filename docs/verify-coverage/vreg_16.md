@@ -45,10 +45,12 @@ Out of scope: pages that need a text input focused, resize/rotate handles, and t
 
 ## Measured result
 
-**Pass** on `test/verify-paint-keyboard`, run
-[46532110265](https://github.com/rbstxt/rustwarp/actions/runs/46532110265) (`only=extras -f extras=vreg`,
-14/14 checks green for that run; `vreg_16` in 17.9s). The same numbers were measured on
-[46527416684](https://github.com/rbstxt/rustwarp/actions/runs/46527416684):
+**Pass** on `test/verify-paint-keyboard` at the head merged with `origin/integration`
+(`10787eb9`, modular layout): run
+[46538084168](https://github.com/rbstxt/rustwarp/actions/runs/46538084168) (`only=extras -f extras=vreg`,
+16/16 checks green; `vreg_16` in 23.7s). The same numbers were measured before the modular move on
+[46527416684](https://github.com/rbstxt/rustwarp/actions/runs/46527416684) and
+[46532110265](https://github.com/rbstxt/rustwarp/actions/runs/46532110265):
 
 | step | RustWarp | Reference TurboWarp |
 | --- | --- | --- |
