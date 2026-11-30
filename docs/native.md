@@ -173,13 +173,18 @@ Capture runs need Playwright from `tools/pixeldiff`, the Reference build, and a 
   0.072–0.078 % on both backends at both sizes; the remaining edge pixels are `resvg` +
   `tiny-skia` coverage against the browser's canvas antialiasing, the same 0.02–0.15 % band the
   bitmap fixtures sit in.
-- **Mosaic block seams.** `effect-mosaic` is the largest remaining non-bubble case (0.412 % at
-  480×360 CPU, 0.310 % at 960×720 GPU, 0.000 % at 480×360 GPU). Every `>16/255` pixel sits on a
-  mosaic block boundary, where `fract(u_mosaic * texcoord0)` (`scratch-render
-  src/shaders/sprite.frag:121-123`) puts a pixel on one side of the discontinuity or the other. The
-  effect value and transform agree — the same fixture is exact through the GPU rasterizer at
-  480×360 — so this is sub-pixel tie-breaking between Chromium's interpolated `v_texCoord` and
-  native's per-pixel inverse matrix, not a wrong effect value (`ShaderManager.js:136-140`).
+- **Mosaic block seams.** `effect-mosaic` used to be the largest remaining non-bubble case (0.412 %
+  at 480×360 CPU, 0.310 % at 960×720 GPU, 0.078 % at 960×720 CPU), with every `>16/255` pixel on a
+  mosaic block boundary. Both native paths recovered the sprite texture coordinate differently from
+  Chromium: the CPU rasterizer from the inverse model matrix and the GPU pass from the hardware
+  interpolant, while `fract(u_mosaic * texcoord0)` (`scratch-render src/shaders/sprite.frag:121-123`)
+  ties exactly on every seam, so an off-by-one-ulp side sampled the texel across it. Both now solve
+  the quad-corner basis the rasterizer's `v_texCoord` interpolation (`sprite.vert:79-80`,
+  `RenderWebGL.js:2006-2024`) defines, with divisions instead of a reciprocal, and the fixture
+  measures 0.000 % on both backends at both sizes.
+- **Remaining non-bubble cases.** After the mosaic fix the largest non-bubble measurement is
+  `vector-layering` at 0.072–0.078 % (the `resvg`/`tiny-skia` edge coverage above) followed by
+  `bitmap-layering` at 0.001–0.048 %; the rest of the non-bubble fixtures sit at the metric floor.
 - **Bubble glyph antialiasing.** Native bubbles rasterize at the drawn scale exactly like
   `TextBubbleSkin.getTexture` (`scratch-render src/TextBubbleSkin.js:265-292`, `MAX_SCALE = 10` at
   `:26`): the renderer asks the rasterizer for a `ceil(_size * scale)` texture from the
