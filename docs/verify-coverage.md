@@ -310,6 +310,11 @@ Measured by `vreg_17` on run
 [46534723687](https://github.com/rbstxt/rustwarp/actions/runs/46534723687): the `switch costume to`
 frame is 209×42 at y=172 in RustWarp and 209×42 at y=172 in the reference (div rect 208.47), the
 `play sound` frame 194×74 at y=281 vs 194×74 at y=280, and the diff bbox 222×58 vs 221×57.
+On the merged head (run
+[46537030871](https://github.com/rbstxt/rustwarp/actions/runs/46537030871), `only=extras -f
+extras=vreg`) the suite is **15/15** including `vreg_15`: its `of [sprite]` popup is now 191×91
+instead of the 173×91 recorded above, i.e. the same `7em` width fix, and it still lists
+`Stage` + `Robot 2` and commits the value.
 
 ### Branch vs integration (Verify)
 
