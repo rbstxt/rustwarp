@@ -29,8 +29,8 @@
       "ceilingPct": 0.63
     },
     "addon-settings": {
-      "measuredPct": 0.836,
-      "ceilingPct": 0.89
+      "measuredPct": 0.180,
+      "ceilingPct": 0.24
     },
     "alert-importing": {
       "measuredPct": 0.586,
@@ -205,20 +205,20 @@
       "ceilingPct": 0.63
     },
     "homepage": {
-      "measuredPct": 0.849,
-      "ceilingPct": 0.9
+      "measuredPct": 0.720,
+      "ceilingPct": 0.78
     },
     "homepage-dark": {
-      "measuredPct": 0.863,
-      "ceilingPct": 0.92
+      "measuredPct": 0.735,
+      "ceilingPct": 0.79
     },
     "library-backdrop": {
       "measuredPct": 0.507,
       "ceilingPct": 0.56
     },
     "library-costume": {
-      "measuredPct": 0.942,
-      "ceilingPct": 1.00
+      "measuredPct": 0.862,
+      "ceilingPct": 0.92
     },
     "library-extension": {
       "measuredPct": 0.378,
@@ -241,8 +241,8 @@
       "ceilingPct": 0.63
     },
     "menu-edit": {
-      "measuredPct": 0.595,
-      "ceilingPct": 0.65
+      "measuredPct": 0.583,
+      "ceilingPct": 0.64
     },
     "menu-file": {
       "measuredPct": 0.528,
@@ -257,16 +257,16 @@
       "ceilingPct": 0.65
     },
     "menu-settings-block-colors": {
-      "measuredPct": 0.704,
-      "ceilingPct": 0.76
+      "measuredPct": 0.626,
+      "ceilingPct": 0.68
     },
     "menu-settings-language": {
       "measuredPct": 0.551,
       "ceilingPct": 0.61
     },
     "modal-advanced-settings": {
-      "measuredPct": 0.272,
-      "ceilingPct": 0.33
+      "measuredPct": 0.246,
+      "ceilingPct": 0.30
     },
     "modal-list": {
       "measuredPct": 0.11,
@@ -369,8 +369,8 @@
       "ceilingPct": 0.63
     },
     "stage-player": {
-      "measuredPct": 0.849,
-      "ceilingPct": 0.9
+      "measuredPct": 0.700,
+      "ceilingPct": 0.75
     },
     "stage-running": {
       "measuredPct": 0.707,
