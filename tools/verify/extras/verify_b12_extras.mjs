@@ -964,8 +964,16 @@ async function check3_CursorsAndGlobalTooltips(baseUrl, browser) {
             const soundLightPng = await capturePng(page, 'c3_sound_light');
             // "Sound" label sits at left of row 1 in the sound editor (x=130..205, y=108..156)
             const soundLabelRect = { x: 130, y: 108, w: 75, h: 48 };
-            const pureBlackPx = scanRegion(soundLightPng, soundLabelRect, (r, g, b) => r <= 24 && g <= 24 && b <= 24);
-            const slatePrimaryPx = scanRegion(soundLightPng, soundLabelRect, (r, g, b) => r >= 68 && r <= 130 && b - r >= 16);
+            // CanvasText glyphs are black. Test the darkest channel: subpixel antialiasing
+            // (Chrome's and rw-theme's LCD rasterizer) drives a single channel to ~0 on a
+            // covered pixel, so requiring all three channels <= 24 undercounts a correctly
+            // black label.
+            const pureBlackPx = scanRegion(soundLightPng, soundLabelRect, (r, g, b) => Math.min(r, g, b) <= 40);
+            // $text-primary is #575e75 (lib/themes/gui/light.js:21): a desaturated blue-gray.
+            // Match only near-neutral pixels so the saturated blue/orange LCD fringes around
+            // black stems do not read as slate text.
+            const slatePrimaryPx = scanRegion(soundLightPng, soundLabelRect, (r, g, b) =>
+                r >= 68 && r <= 130 && Math.abs(g - r) <= 16 && b - g >= 6 && b - r >= 16);
             const soundLabelUsesCanvasTextLight = pureBlackPx.matches >= 12 && slatePrimaryPx.matches < 8;
             // Locate Sound Play button (accent circle at bottom-left of sound editor, x=140..250, y=340..490)
             const playBtnScan = scanRegion(soundLightPng, { x: 130, y: 330, w: 120, h: 160 }, (r, g, b) => r > 210 && g < 110 && b < 110);

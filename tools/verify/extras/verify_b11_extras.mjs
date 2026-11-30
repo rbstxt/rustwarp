@@ -1746,7 +1746,14 @@ async function checkDisableCloudVariables({ editorUrl }, browser) {
         await page.keyboard.press('Escape');
         await waitForFrames(page, 6);
 
-        // 2. Click Edit menu in menu bar to verify cloud variables toggle is omitted
+        // 2. Click Edit menu in menu bar to verify the cloud variables row.
+        // The reference never hides it: scratch-gui components/menu-bar/menu-bar.jsx:803-841
+        // always renders the row, and containers/tw-cloud-toggler.jsx:57 makes
+        // `canUseCloudVariables` false in the web editor (reducers/mode.js:8 sets
+        // `hasEverEnteredEditor: true`), so it is the disabled "Cloud Variables are not
+        // Available" item. The addon only dispatches `tw/SET_CLOUD {cloud:false}`
+        // (addons/addons/tw-disable-cloud-variables/userscript.js:1-6) and its manifest says
+        // "You can still re-enable them using the Edit > Enable cloud variables menu".
         // Menu bar items: Settings (~50), File (~140), Edit (~205)
         const menuBarPng = await capturePng(page);
         await clearTextTelemetry(page);
@@ -1762,7 +1769,12 @@ async function checkDisableCloudVariables({ editorUrl }, browser) {
             }
         }
         const editTexts = allTexts(await getTextTelemetry(page));
-        const cloudMenuShown = editTexts.some(t => /cloud variables/i.test(t));
+        const cloudMenuRows = editTexts.filter(t => /cloud variables/i.test(t));
+        // The row must still be there, disabled, with the reference's unavailable label.
+        const cloudMenuUnavailable = cloudMenuRows.some(t => /not available/i.test(t));
+        // ...and it must not become an actionable Enable/Disable toggle: in the web editor
+        // `canUseCloudVariables` is false regardless of the addon.
+        const cloudMenuToggle = cloudMenuRows.some(t => /\b(enable|disable) cloud variables\b/i.test(t));
         void menuBarPng;
 
         const pass =
@@ -1770,25 +1782,29 @@ async function checkDisableCloudVariables({ editorUrl }, browser) {
             modalOpened &&
             !cloudCheckboxShown &&
             editOpened &&
-            !cloudMenuShown &&
+            cloudMenuUnavailable &&
+            !cloudMenuToggle &&
             diag.pageErrors.length === 0;
         const reasons = [];
         if (!hasHostApi) reasons.push('window.rustwarpHost.setCloudEnabled missing');
         if (!modalOpened) reasons.push('Make a Variable modal did not open');
         if (cloudCheckboxShown) reasons.push('Make a Variable modal still showed Cloud variable option');
         if (!editOpened) reasons.push('Edit menu did not open');
-        if (cloudMenuShown) reasons.push('Edit menu still showed Cloud Variables toggle');
+        if (!cloudMenuUnavailable) reasons.push('Edit menu lost the disabled "Cloud Variables are not Available" row');
+        if (cloudMenuToggle) reasons.push('Edit menu showed an actionable Enable/Disable Cloud Variables row in the web editor');
 
         return checkResult(
             'b11x_tw_disable_cloud_variables',
-            'tw-disable-cloud-variables: host API + hides cloud checkbox in modal & Edit menu',
+            'tw-disable-cloud-variables: host API + hides cloud checkbox in modal, keeps the disabled Edit-menu row',
             pass,
             {
                 hasHostApi,
                 modalOpened,
                 cloudCheckboxShown,
                 editOpened,
-                cloudMenuShown,
+                cloudMenuRows,
+                cloudMenuUnavailable,
+                cloudMenuToggle,
                 pageErrors: diag.pageErrors,
             },
             reasons.join('; ') || null
