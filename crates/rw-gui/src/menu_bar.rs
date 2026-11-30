@@ -1565,7 +1565,10 @@ fn draw_title(
             )
             .id(id)
             .right_aligned(rtl)
-            .char_limit(100),
+            .char_limit(100)
+            // `project-title-input.css:45-46` (`:focus { background-color: $ui-white }`): the
+            // focused field is opaque, so Chromium keeps LCD coverage for the value.
+            .background(theme.ui_white),
         )
     } else {
         hit

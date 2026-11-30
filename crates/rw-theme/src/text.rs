@@ -47,7 +47,7 @@ pub(crate) use web::register_fonts as register_web_fonts;
 #[cfg(target_arch = "wasm32")]
 mod opaque;
 #[cfg(target_arch = "wasm32")]
-pub use opaque::paint_opaque_raw;
+pub use opaque::{paint_opaque_into, paint_opaque_raw};
 
 /// Whether Blink would currently use LCD (subpixel) text coverage for chrome painted over an
 /// opaque panel.
@@ -611,7 +611,7 @@ pub fn paint_aligned(
     layout.paint(painter, position, color);
 }
 
-fn aligned_position(anchor: Pos2, align: Align2, size: Vec2) -> Pos2 {
+pub(crate) fn aligned_position(anchor: Pos2, align: Align2, size: Vec2) -> Pos2 {
     let mut position = align.anchor_size(anchor, size).min;
     if align.y() == egui::Align::Center {
         // Match Blink Flexbox `align-items: center` CSS-pixel rounding (`16.5 -> 17.0`).

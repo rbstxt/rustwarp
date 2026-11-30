@@ -43,6 +43,48 @@ pub fn paint_opaque_raw(
     foreground: Color32,
     background: Color32,
 ) -> Option<()> {
+    let (texture, dst) = tile(painter, rect, layout, foreground, background)?;
+    painter.image(
+        texture.id(),
+        dst,
+        Rect::from_min_max(Pos2::ZERO, Vec2::splat(1.0).to_pos2()),
+        Color32::WHITE,
+    );
+    Some(())
+}
+
+/// Build the opaque LCD tile and install it into an already-reserved shape slot.
+///
+/// Widgets that draw a text caret after the run reserve a slot before the editor paints,
+/// so the tile lands under the caret instead of covering it.
+pub fn paint_opaque_into(
+    painter: &egui::Painter,
+    idx: egui::layers::ShapeIdx,
+    rect: Rect,
+    layout: &TextLayout,
+    foreground: Color32,
+    background: Color32,
+) -> Option<()> {
+    let (texture, dst) = tile(painter, rect, layout, foreground, background)?;
+    painter.set(
+        idx,
+        egui::Shape::image(
+            texture.id(),
+            dst,
+            Rect::from_min_max(Pos2::ZERO, Vec2::splat(1.0).to_pos2()),
+            Color32::WHITE,
+        ),
+    );
+    Some(())
+}
+
+fn tile(
+    painter: &egui::Painter,
+    rect: Rect,
+    layout: &TextLayout,
+    foreground: Color32,
+    background: Color32,
+) -> Option<(TextureHandle, Rect)> {
     if background.a() != u8::MAX || rect.is_negative() || !rect.is_finite() {
         return None;
     }
@@ -83,13 +125,10 @@ pub fn paint_opaque_raw(
         }
     };
     let to_points = |point: Pos2| (point.to_vec2() / ppp).to_pos2();
-    painter.image(
-        texture.id(),
+    Some((
+        texture,
         Rect::from_min_max(to_points(tile.min), to_points(tile.max)),
-        Rect::from_min_max(Pos2::ZERO, Vec2::splat(1.0).to_pos2()),
-        Color32::WHITE,
-    );
-    Some(())
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]

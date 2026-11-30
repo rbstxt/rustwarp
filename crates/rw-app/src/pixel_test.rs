@@ -414,17 +414,22 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
         return;
     }
     let name = request.name.as_str();
-    let needs_costume = app.state.tab == EditorTab::Costumes;
+    // The library covers the editor, so it skips painting the costume editor and requesting
+    // project thumbnails from the target pane. Library tiles have their own wait in settle().
+    let library_open = app.state.modals.library_kind.is_some();
+    let needs_costume = !library_open && app.state.tab == EditorTab::Costumes;
     // ホームページは featured 一覧（スタジオ 27205657）を自動で開くので、フィードが
     // 届くまでキャプチャしない（`featuredProjectsLoaded`; rw-core lib.rs:660-676）。
     let needs_featured = name.starts_with("homepage");
     // プレイヤー画面にはスプライトのサムネイルが無い（`targets` はステージだけ）。
     // それなのに `thumbnails_ready` を待つと、存在しないサムネイルを永遠に待って
     // `homepage` のキャプチャがタイムアウトする（2 回目のパスで実際に起きた）。
-    let needs_thumbnails = !matches!(
-        name,
-        "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project" | "crash-message"
-    ) && !needs_featured;
+    let needs_thumbnails = !library_open
+        && !needs_featured
+        && !matches!(
+            name,
+            "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project" | "crash-message"
+        );
     // ホームページの featured サムネイルは egui のテクスチャローダーが読み込む
     // ネットワーク画像で、`has_pending_images` が 9 秒の JS 期限まで落ち着かないこと
     // があった（キャプチャ欠落の原因）。撮影側の `settle()` は
@@ -434,13 +439,7 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
         && (!app.state.featured_projects.is_empty() || app.state.featured_projects_done);
     let images_settled = !needs_featured && !ctx.has_pending_images();
     let ready = (!needs_featured || featured_ready) && images_settled
-        // A library dialog covers the editor, so `rw-app` skips rendering it (including the paint
-        // editor) while it is open: `crates/rw-app/src/lib.rs` `library_covers_editor`. Requiring
-        // the paint editor for a costume library capture then waits for something the app
-        // deliberately never draws, and `library-costume` timed out for 9 s on every run.
-        && (!needs_costume
-            || app.state.modals.library_kind.is_some()
-            || app.paint.test_ready())
+        && (!needs_costume || app.paint.test_ready())
         && app.sound.test_ready()
         && (!needs_thumbnails || thumbnails_ready(&app.state, needs_costume));
     driver.ready_frames = if ready {

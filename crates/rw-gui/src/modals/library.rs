@@ -655,7 +655,10 @@ fn filter_bar(
             TextStyle::gui(14.0),
         )
         .hint_inset(4.0)
-        .hint_alpha(0.5),
+        .hint_alpha(0.5)
+        // `.filter-input` sits on the opaque `$ui-white` pill painted above; the placeholder
+        // keeps its grayscale run because `opacity: .5` composites it on a translucent layer.
+        .background(pal.ui_white),
     );
     if response.changed() {
         filter_changed = true;
