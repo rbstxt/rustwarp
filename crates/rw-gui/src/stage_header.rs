@@ -46,6 +46,24 @@ const BORDER_WIDTH: f32 = 1.0;
 // (components/toggle-buttons/toggle-buttons.css:79-81). Painting the icon at its full content box
 // on every frame is therefore what the reference shows.
 
+/// `.button:focus::before` (components/toggle-buttons/toggle-buttons.css:41-49) の対象のボタンを
+/// 撮影時だけ focus させるための egui temp-data キー。
+///
+/// pixeldiff の RustWarp 側ドライバはシナリオのクリックを再現せず `stage_size` を直接設定する
+/// （`crates/rw-app/src/pixel_test.rs`）。リファレンスはトグルを実際にクリックするので、その
+/// DOM ボタンが `:focus` を持ち、1px `$looks-secondary` のリングが写る。撮影時だけ同じ
+/// フォーカス状態を作る。
+const CAPTURE_FOCUS_ID: &str = "rw_stage_size_toggle_capture_focus";
+
+/// ステージサイズのトグルに撮影用のフォーカスを与える（撮影ドライバ専用）。
+pub fn focus_size_toggle_for_capture(ctx: &egui::Context, mode: StageSizeMode) {
+    let id = egui::Id::new(CAPTURE_FOCUS_ID);
+    if ctx.data(|data| data.get_temp::<StageSizeMode>(id)) != Some(mode) {
+        ctx.data_mut(|data| data.insert_temp(id, mode));
+    }
+}
+
+
 /// ステージヘッダーを描くための矩形と状態。
 #[derive(Clone, Copy, Debug)]
 pub struct StageHeaderLayout {
@@ -540,7 +558,16 @@ fn show_editor_buttons(
         // (scratch-gui components/toggle-buttons/toggle-buttons.css:41-49) paints the
         // 1px `$looks-secondary` ring over the button's border box even for pointer
         // focus (`:focus`, not `:focus-visible`). egui only focuses on request.
-        if response.clicked() {
+        // The pixeldiff driver sets `stage_size` directly instead of clicking, so the
+        // matching toggle takes the same focus through `focus_size_toggle_for_capture`.
+        let capture_focus = ui
+            .ctx()
+            .data(|data| data.get_temp::<StageSizeMode>(egui::Id::new(CAPTURE_FOCUS_ID)));
+        let focus_requested = match *item {
+            ToggleItem::Size(mode, _) => capture_focus == Some(mode),
+            ToggleItem::HideStage => false,
+        };
+        if response.clicked() || focus_requested {
             response.request_focus();
         }
         let (selected, icon) = match *item {
