@@ -174,7 +174,10 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     input_rect.shrink2(vec2(INPUT_PAD_X, 0.0)),
                     TextStyle::gui(INPUT_FONT_SIZE),
                     pal.text_primary,
-                ).id(input_id));
+                ).id(input_id)
+                    // prompt.css `.variable-name-text-input` inherits the opaque
+                    // `$input-background` fill painted just above (components/forms/input.css:12).
+                    .background(theme.input_background));
                 if first_frame {
                     ui.ctx().data_mut(|data| data.insert_temp(input_id, true));
                     response.request_focus();

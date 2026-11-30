@@ -180,6 +180,12 @@ pub struct TextInput<'a> {
     /// `::placeholder { opacity: .5 }` (scratch-gui components/filter/filter.css:125-131)
     /// overrides it for the library search field.
     hint_alpha: f32,
+    /// Whether the placeholder is composited on a translucent layer (CSS `opacity < 1`).
+    /// Chromium drops LCD coverage there, so the run stays grayscale.
+    hint_translucent: bool,
+    /// Opaque fill behind the text (`<input>` `background-color`). When set, the committed run
+    /// and an opaque placeholder are painted through the LCD rasterizer.
+    background: Option<Color32>,
     width: Option<f32>,
     rows: usize,
     char_limit: usize,
@@ -222,6 +228,8 @@ impl<'a> TextInput<'a> {
             hint_style: None,
             hint_inset: 0.0,
             hint_alpha: 0.65,
+            hint_translucent: false,
+            background: None,
             width: Some(rect.width()),
             rows: 1,
             char_limit: usize::MAX,
@@ -302,6 +310,20 @@ impl<'a> TextInput<'a> {
     /// (scratch-gui components/filter/filter.css:125-131).
     pub fn hint_alpha(mut self, alpha: f32) -> Self {
         self.hint_alpha = alpha;
+        // The reference uses `opacity` here, which composites the run on a translucent layer;
+        // Chromium therefore rasterizes it without LCD coverage.
+        self.hint_translucent = alpha < 1.0;
+        self
+    }
+
+    /// The opaque fill behind the text (`<input>` `background-color`).
+    ///
+    /// The reference paints input values and placeholders as DOM text on that fill, so Chromium
+    /// uses LCD (subpixel) coverage. Passing the exact fill colour routes the run through
+    /// [`text::paint_opaque`]; omitting it keeps the grayscale painter (translucent fills,
+    /// `opacity` layers, and fields that sit on a gradient).
+    pub fn background(mut self, color: Color32) -> Self {
+        self.background = Some(color);
         self
     }
 
@@ -690,6 +712,14 @@ impl Widget for TextInput<'_> {
         }
 
         let background = theme.map(|_| ui.painter().add(Shape::Noop));
+        // Slot for a focused single-line value's LCD tile. It is reserved before the editor
+        // paints, so the tile lands after the field fill but under the caret the editor draws.
+        let focused_tile = ui.painter().add(Shape::Noop);
+        // `<input>` `background-color` (scratch-gui components/forms/input.css:12) or the fill the
+        // caller painted under an unframed field.
+        let fill = self.background.or_else(|| theme.map(|theme| theme.input_background));
+        #[cfg(not(target_arch = "wasm32"))]
+        let _ = (fill, focused_tile);
         let mut edit = if self.multiline {
             TextEdit::multiline(self.value)
         } else {
@@ -816,6 +846,8 @@ impl Widget for TextInput<'_> {
                 output.state.store(ui.ctx(), id);
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        let ime_active = ime_state.active;
         store_ime_state(ui.ctx(), id, ime_state);
 
         if let (Some(theme), Some(background)) = (theme, background) {
@@ -857,25 +889,49 @@ impl Widget for TextInput<'_> {
         };
         let ink = ui.painter_at(clip_rect);
         if output.galley.text().is_empty() && !self.hint.is_empty() && !focused {
-            text::paint_aligned(
-                &ink,
-                pos2(
-                    if self.right_aligned {
-                        clip_rect.right() - self.hint_inset
-                    } else {
-                        clip_rect.left() + self.hint_inset
-                    },
-                    response.rect.center().y,
-                ),
+            let hint_style = self.hint_style.unwrap_or(style).weight(text::Weight::Regular);
+            let layout = text::layout(ui.ctx(), &self.hint, hint_style, Overflow::Visible);
+            let anchor = pos2(
                 if self.right_aligned {
-                    Align2::RIGHT_CENTER
+                    clip_rect.right() - self.hint_inset
                 } else {
-                    Align2::LEFT_CENTER
+                    clip_rect.left() + self.hint_inset
                 },
-                &self.hint,
-                self.hint_style.unwrap_or(style).weight(text::Weight::Regular),
-                self.color.gamma_multiply(self.hint_alpha),
+                response.rect.center().y,
             );
+            let align = if self.right_aligned {
+                Align2::RIGHT_CENTER
+            } else {
+                Align2::LEFT_CENTER
+            };
+            let color = self.color.gamma_multiply(self.hint_alpha);
+            let position = text::aligned_position(anchor, align, layout.size);
+            // A placeholder without `opacity` is DOM text on the opaque field fill, so Chromium
+            // uses LCD coverage; `opacity < 1` (`filter.css:125-131`) composites it on a
+            // translucent layer and stays grayscale.
+            #[cfg(target_arch = "wasm32")]
+            if let Some(background) = fill
+                && !self.hint_translucent
+                && text::paint_opaque(
+                    ui.ctx(),
+                    &ink,
+                    Rect::from_min_size(position, layout.size),
+                    &layout,
+                    color,
+                    background,
+                )
+                .is_some()
+            {
+                // Already painted.
+            } else {
+                layout.paint(&ink, position, color);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                // Native has no LCD rasterizer; the field only selects the web tile.
+                let _ = self.hint_translucent;
+                layout.paint(&ink, position, color);
+            }
         } else if overlay && !self.multiline && !focused {
             let layout = text::layout(
                 ui.ctx(),
@@ -902,14 +958,14 @@ impl Widget for TextInput<'_> {
             // Reference inputs are HTML text on the opaque `$input-background` pill
             // (scratch-gui components/forms/input.css:12), so Chromium uses LCD coverage.
             #[cfg(target_arch = "wasm32")]
-            if let Some(theme) = theme
+            if let Some(background) = fill
                 && text::paint_opaque(
                     ui.ctx(),
                     &ink,
                     Rect::from_min_size(position, layout.size),
                     &layout,
                     self.color,
-                    theme.input_background,
+                    background,
                 )
                 .is_some()
             {
@@ -921,10 +977,60 @@ impl Widget for TextInput<'_> {
             layout.paint(&ink, position, self.color);
         } else if overlay {
             let origin = output.galley_pos - vec2(output.galley.rect.left(), 0.0);
-            for row in &output.galley.rows {
-                if let Some(glyph) = row.glyphs.first() {
-                    let baseline = origin + row.pos.to_vec2() + vec2(0.0, glyph.pos.y);
-                    text::paint_baseline(&ink, baseline, &row.text(), style, self.color);
+            // A focused field is still DOM text on the opaque fill, so the reference keeps LCD
+            // coverage while the caret blinks over it. The tile is installed into the slot
+            // reserved before the editor painted, which leaves the caret on top; a selection is
+            // left to the grayscale run so its highlight stays exactly as egui paints it.
+            #[cfg(target_arch = "wasm32")]
+            let lcd = {
+                let mut painted = false;
+                let selection_empty = output
+                    .state
+                    .cursor
+                    .char_range()
+                    .is_none_or(|range| range.primary.index == range.secondary.index);
+                if focused
+                    && !self.multiline
+                    && !ime_active
+                    && selection_empty
+                    && let Some(background) = fill
+                    && let Some(row) = output.galley.rows.first()
+                    && let Some(glyph) = row.glyphs.first()
+                    && !row.text().is_empty()
+                {
+                    let layout =
+                        text::layout(ui.ctx(), &row.text(), style, Overflow::Visible);
+                    if let Some(line) = layout.lines.first() {
+                        let baseline = origin + row.pos.to_vec2() + vec2(0.0, glyph.pos.y);
+                        let rect = Rect::from_min_size(
+                            pos2(baseline.x, baseline.y - line.baseline),
+                            layout.size,
+                        );
+                        if clip_rect.contains_rect(rect)
+                            && text::paint_opaque_into(
+                                &ui.painter(),
+                                focused_tile,
+                                rect,
+                                &layout,
+                                self.color,
+                                background,
+                            )
+                            .is_some()
+                        {
+                            painted = true;
+                        }
+                    }
+                }
+                painted
+            };
+            #[cfg(not(target_arch = "wasm32"))]
+            let lcd = false;
+            if !lcd {
+                for row in &output.galley.rows {
+                    if let Some(glyph) = row.glyphs.first() {
+                        let baseline = origin + row.pos.to_vec2() + vec2(0.0, glyph.pos.y);
+                        text::paint_baseline(&ink, baseline, &row.text(), style, self.color);
+                    }
                 }
             }
         }
