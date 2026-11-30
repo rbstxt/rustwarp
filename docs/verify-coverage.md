@@ -439,3 +439,4 @@ idle, mid-drag and post-drop frames.
 | `ac6e7bf` (PR #129) | Block-count label: `N blocks` plural one 8px bar gap after the Feedback item | `vreg_10_block_count_label` (check fixed here: telemetry poll + label-relative pixel assertions) |
 | `35b889b` / `ac1b098` | Zoom-scaled strokes, atlas text, dropdown pill at zoom | `verify_zoom_pixeldiff.mjs` (20-case matrix) |
 | `381d2a5` | Same-frame modifier races, text focus leaks | `b4_extra_4_canvas_mod_shift_f` + `b3_find_bar` |
+| (this branch) | Dragging a deletable block over the category rail kept the row's `pointer` cursor instead of the toolbox handdelete cursor; scratch-blocks tags `.blocklyToolboxDiv` with `.blocklyToolboxDelete` for the whole drag (`core/block_dragger.js:182-187`, `core/css.js:440-446`) | `verify_drag_parity.mjs` — "drag over category rail: delete cursor + deletion" |
