@@ -13,7 +13,10 @@
 //       this file adds the "selected-shape paint screenshot" reliability probe that failed
 //       Verify Extras (b4) on integration dde28c3;
 //   (i) undo/redo of a block gesture — drag a block, Ctrl+Z restores the position,
-//       Ctrl+Shift+Z re-applies it (check 12), against Reference TurboWarp.
+//       Ctrl+Shift+Z re-applies it (check 12), against Reference TurboWarp;
+//   (j) renaming a sprite through the sprite-info name field — the new name must reach the VM,
+//       the name field itself and the sprite-pane tile label (check 13), against Reference
+//       TurboWarp.
 //
 // Checks that compare pixels take the Reference TurboWarp build as the source of truth
 // (the same pinned scratch-gui build the Verify workflow already builds). Checks that do not
@@ -41,8 +44,10 @@ import {
     diffRegion,
     getChromiumLaunchOptions,
     getTextTelemetry,
+    hasPaintedText,
     installTelemetryScript,
     scanRegion,
+    SELECTED_TILE_LABEL_LIGHT,
     waitForEditorReady,
     waitForFrames,
 } from '../helpers.mjs';
@@ -1909,6 +1914,288 @@ async function checkUndoRedoBlockEdit(browser, rwUrl, refUrl) {
 }
 
 // ---------------------------------------------------------------------------
+// CHECK 13: renaming a sprite through the sprite-info name field
+// ---------------------------------------------------------------------------
+
+// `components/forms/input.css:4-17` — an input is a 1px `$ui-black-transparent` border around
+// `$input-background` (`#ffffff` in the light theme) with a `2rem` pill radius. The sprite name
+// field is `.sprite-input` (`components/sprite-info/sprite-info.css:75-77` `width: 8rem`), i.e.
+// 128 CSS px of fill plus the two border columns. It is the only 8rem input in the sprite-info
+// panel, so it is located from the rendered pixels instead of hard-coding its position.
+const NAME_INPUT_WIDTH = 8 * 16; // 8rem
+const NAME_INPUT_HEIGHT = 32; // `components/forms/input.css` height: 2rem
+// `sprite_info` / `sprite_list` region bounds (tools/verify/region_diff.mjs:45-55).
+const SPRITE_INFO_RECT = { x: 782, y: 464, w: 426, h: 96 };
+const FIRST_SPRITE_TILE_RECT = {
+    x: SPRITE_LIST_RECT.x,
+    y: SPRITE_LIST_RECT.y,
+    w: 110,
+    h: SPRITE_LIST_RECT.h,
+};
+// The sprite tile label is `0.625rem` white on the accent footer
+// (`sprite-selector-item.css:64-72,90-93`); only the first line is the name, the `0.5rem`
+// `.sprite-details` row below it (sprite-selector-item.jsx) must not contribute ink.
+const TILE_NAME_ROW_HEIGHT = 16;
+
+function isAccentPixel(r, g, b) {
+    return (
+        Math.abs(r - ACCENT_RED[0]) <= 30 &&
+        Math.abs(g - ACCENT_RED[1]) <= 30 &&
+        Math.abs(b - ACCENT_RED[2]) <= 30
+    );
+}
+
+// Accent footer of the selected tile. `helpers.selectedTileFooterRect` needs 50% of a row to be
+// accent, which stops early at the name row as soon as the label covers most of the footer (a long
+// or ellipsized name). A quarter is enough: the thumbnail rows above the footer only carry the
+// tile's 2px accent side borders (~5% of the width).
+function selectedTileAccentFooter(png, tile) {
+    const x0 = Math.max(0, Math.floor(tile.x));
+    const x1 = Math.min(png.width, Math.floor(tile.x + tile.w));
+    const width = x1 - x0;
+    if (width < 10) return null;
+    const bottom = Math.min(png.height - 1, Math.floor(tile.y + tile.h) - 1);
+    let top = null;
+    for (let y = bottom; y >= Math.max(0, Math.floor(tile.y)); y--) {
+        let accent = 0;
+        for (let x = x0; x < x1; x++) {
+            const idx = (y * png.width + x) * 4;
+            if (isAccentPixel(png.data[idx], png.data[idx + 1], png.data[idx + 2])) accent++;
+        }
+        if (accent < width * 0.25) break;
+        top = y;
+    }
+    return top === null ? null : { x: x0, y: top, w: width, h: bottom - top + 1 };
+}
+
+// Width of the `Sprite1` / `Sprite Bot` ink painted on the selected sprite tile's footer.
+function spriteTileNameInk(png) {
+    const accent = scanRegion(png, FIRST_SPRITE_TILE_RECT, isAccentPixel);
+    if (!accent.bbox) return null;
+    const footer = selectedTileAccentFooter(png, accent.bbox);
+    if (!footer) return null;
+    // The selected tile paints a red delete badge overhanging its top-right corner, so the accent
+    // bbox (and with it the tile width) is wider than the footer. Take the footer's own columns
+    // from its two top rows, which sit above the glyphs: the badge overhang, the 4px
+    // `$looks-transparent` ring and the `$ui-secondary` list background are then outside the
+    // measurement window and cannot be mistaken for the white label ink.
+    const body = scanRegion(png, { x: footer.x, y: footer.y, w: footer.w, h: 2 }, isAccentPixel).bbox;
+    if (!body) return null;
+    const labelRect = {
+        x: body.x + 2,
+        y: footer.y,
+        w: Math.max(10, body.w - 4),
+        h: Math.min(TILE_NAME_ROW_HEIGHT, footer.h),
+    };
+    const ink = scanRegion(png, labelRect, SELECTED_TILE_LABEL_LIGHT);
+    return { footer, labelRect, ink: ink.bbox, inkPx: ink.matches };
+}
+
+function isInputBorderPixel(r, g, b) {
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    return max - min <= 18 && min >= 160 && max <= 248;
+}
+
+// Find the 8rem sprite-name input in the sprite-info panel from the rendered pixels: the two
+// vertical border columns of the pill are 128±8px apart and share a few rows around its vertical
+// centre (the 2rem radius makes the side borders vertical only there). The primary row is the
+// first row of the panel, so the topmost such pair is the name field.
+function findSpriteNameInput(png) {
+    const runs = [];
+    const xEnd = SPRITE_INFO_RECT.x + SPRITE_INFO_RECT.w;
+    const yEnd = SPRITE_INFO_RECT.y + SPRITE_INFO_RECT.h;
+    for (let x = SPRITE_INFO_RECT.x; x < xEnd; x++) {
+        let start = null;
+        for (let y = SPRITE_INFO_RECT.y; y <= yEnd; y++) {
+            const idx = (y * png.width + x) * 4;
+            const border = y < yEnd && isInputBorderPixel(png.data[idx], png.data[idx + 1], png.data[idx + 2]);
+            if (border) {
+                if (start === null) start = y;
+            } else if (start !== null) {
+                if (y - start >= 4) runs.push({ x, y0: start, y1: y - 1 });
+                start = null;
+            }
+        }
+    }
+    let best = null;
+    for (const left of runs) {
+        for (const right of runs) {
+            const width = right.x - left.x;
+            if (width < NAME_INPUT_WIDTH - 8 || width > NAME_INPUT_WIDTH + 8) continue;
+            const overlap = Math.min(left.y1, right.y1) - Math.max(left.y0, right.y0);
+            if (overlap < 3) continue;
+            const y = Math.round((Math.max(left.y0, right.y0) + Math.min(left.y1, right.y1)) / 2);
+            if (!best || y < best.y || (y === best.y && Math.abs(width - NAME_INPUT_WIDTH) < Math.abs(best.width - NAME_INPUT_WIDTH))) {
+                best = { left: left.x, right: right.x, y, width };
+            }
+        }
+    }
+    if (!best) return null;
+    return {
+        x: best.left,
+        y: best.y - NAME_INPUT_HEIGHT / 2,
+        w: best.right - best.left + 1,
+        h: NAME_INPUT_HEIGHT,
+        click: { x: best.left + 12, y: best.y },
+    };
+}
+
+const RENAMED_SPRITE = 'Sprite Bot';
+
+async function spriteRenameScenario(browser, url, isRef) {
+    const prefix = isRef ? 'ref' : 'rw';
+    const { context, page, diag } = await openHost(browser, url, { isRef });
+    const state = { pageErrors: diag.pageErrors };
+    try {
+        const readName = () =>
+            page.evaluate(isRef => {
+                const vm = isRef ? window.__vregGetVm() : window.vm;
+                return vm?.editingTarget?.getName?.() ?? null;
+            }, isRef);
+        state.nameBefore = await readName();
+
+        const beforePng = await capturePngSafe(page, { savePath: shot(`${prefix}_rename_before`) });
+        state.tileBefore = spriteTileNameInk(beforePng);
+
+        let input;
+        if (isRef) {
+            // The reference is DOM: take the field's real rect and value.
+            const dom = await page.evaluate(() => {
+                const el = document.querySelector('[class*="sprite-info_sprite-input"]');
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                return { x: r.x, y: r.y, w: r.width, h: r.height, value: el.value };
+            });
+            if (!dom) {
+                return { ...state, missingInput: true };
+            }
+            input = { ...dom, click: { x: dom.x + 12, y: dom.y + dom.h / 2 } };
+            state.inputBefore = dom.value;
+        } else {
+            input = findSpriteNameInput(beforePng);
+            if (!input) {
+                return { ...state, missingInput: true };
+            }
+        }
+        state.input = { x: Math.round(input.x), y: Math.round(input.y), w: Math.round(input.w), h: Math.round(input.h) };
+
+        await page.mouse.click(input.click.x, input.click.y);
+        await waitForFrames(page, 4);
+        await page.keyboard.press(`${modKey}+a`);
+        await page.keyboard.type(RENAMED_SPRITE);
+        await waitForFrames(page, 3);
+        await page.keyboard.press('Enter');
+
+        try {
+            await page.waitForFunction(
+                ({ isRef, expected }) => {
+                    const vm = isRef ? window.__vregGetVm() : window.vm;
+                    return vm?.editingTarget?.getName?.() === expected;
+                },
+                { isRef, expected: RENAMED_SPRITE },
+                { timeout: 8000 }
+            );
+            state.committed = true;
+        } catch {
+            state.committed = false;
+        }
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(250);
+
+        state.nameAfter = await readName();
+        const afterPng = await capturePngSafe(page, { savePath: shot(`${prefix}_rename_after`) });
+        state.tileAfter = spriteTileNameInk(afterPng);
+
+        const inputRect = {
+            x: Math.max(0, input.x - 3),
+            y: Math.max(0, input.y - 3),
+            w: input.w + 6,
+            h: input.h + 6,
+        };
+        state.inputDiffPx = diffRegion(beforePng, afterPng, inputRect, 18).changed;
+        state.spriteListDiffPx = diffRegion(beforePng, afterPng, SPRITE_LIST_RECT, 18).changed;
+
+        if (isRef) {
+            state.inputAfter = await page.evaluate(
+                () => document.querySelector('[class*="sprite-info_sprite-input"]')?.value ?? null
+            );
+            state.tileText = await page.evaluate(() =>
+                [...document.querySelectorAll('[class*="sprite-selector-item_sprite-name"]')].map(
+                    el => el.textContent
+                )
+            );
+        } else {
+            // A brand-new string has to be rasterized, so Canvas2D telemetry records it the first
+            // time the sprite list / name field paints it (static runs stay cached in the atlas).
+            state.paintedNew = await hasPaintedText(page, RENAMED_SPRITE);
+        }
+        return state;
+    } finally {
+        await context.close();
+    }
+}
+
+async function checkSpriteRenamePropagates(browser, rwUrl, refUrl) {
+    const id = 'vreg_13_sprite_rename_propagates';
+    const title =
+        'Renaming a sprite in the name field repaints the name field and the sprite pane tile in both editors';
+    const failures = [];
+    const rw = await spriteRenameScenario(browser, rwUrl, false);
+    const ref = await spriteRenameScenario(browser, refUrl, true);
+
+    for (const [name, side] of [
+        ['rustwarp', rw],
+        ['reference', ref],
+    ]) {
+        if (side.missingInput) {
+            failures.push(`${name}: could not locate the sprite-info name input`);
+        }
+        if (!side.committed) failures.push(`${name}: Enter did not commit the new sprite name to the VM`);
+        if (side.nameBefore !== 'Sprite1') failures.push(`${name}: editing target started as ${JSON.stringify(side.nameBefore)}, expected Sprite1`);
+        if (side.nameAfter !== RENAMED_SPRITE) failures.push(`${name}: VM sprite name is ${JSON.stringify(side.nameAfter)} after the rename`);
+        if (!side.tileBefore?.ink) failures.push(`${name}: no sprite tile label ink before the rename`);
+        if (!side.tileAfter?.ink) failures.push(`${name}: no sprite tile label ink after the rename`);
+        if (side.tileBefore?.ink && side.tileAfter?.ink && !(side.tileAfter.ink.w > side.tileBefore.ink.w + 8)) {
+            failures.push(
+                `${name}: the tile label did not widen for ${JSON.stringify(RENAMED_SPRITE)} (${side.tileBefore.ink.w}px -> ${side.tileAfter.ink.w}px)`
+            );
+        }
+        if (!(side.inputDiffPx >= 10)) failures.push(`${name}: the name field pixels did not repaint (${side.inputDiffPx}px)`);
+        if (!(side.spriteListDiffPx >= 40)) failures.push(`${name}: the sprite pane did not repaint (${side.spriteListDiffPx}px)`);
+        if (side.pageErrors.length) failures.push(...side.pageErrors.map(e => `${name} pageError: ${e}`));
+    }
+
+    if (ref.inputBefore !== 'Sprite1') failures.push(`reference: name field showed ${JSON.stringify(ref.inputBefore)}, expected Sprite1`);
+    if (ref.inputAfter !== RENAMED_SPRITE) failures.push(`reference: name field shows ${JSON.stringify(ref.inputAfter)} after the rename`);
+    if (ref.tileText && !ref.tileText.includes(RENAMED_SPRITE)) {
+        failures.push(`reference: sprite pane labels are ${JSON.stringify(ref.tileText)}`);
+    }
+    if (ref.tileText && ref.tileText.includes('Sprite1')) {
+        failures.push('reference: the sprite pane still lists Sprite1');
+    }
+    if (!rw.paintedNew && !rw.missingInput) failures.push('rustwarp: the new name was never rasterized/painted');
+
+    // Cross-build: the same string must measure the same on the accent footer. `Sprite Bot` is
+    // longer than `Sprite1` but still fits the tile (an ellipsized label measures differently in
+    // the two builds), so the ~same ink width is what makes the pixel match meaningful: a stale
+    // tile label would keep the old box and a different string would not measure the same.
+    for (const [when, before, after] of [
+        ['before', rw.tileBefore?.ink, ref.tileBefore?.ink],
+        ['after', rw.tileAfter?.ink, ref.tileAfter?.ink],
+    ]) {
+        if (before && after && Math.abs(before.w - after.w) > 6) {
+            failures.push(`tile label ink width ${when} differs: rustwarp ${before.w}px vs reference ${after.w}px`);
+        }
+        if (before && after && Math.abs(before.h - after.h) > 4) {
+            failures.push(`tile label ink height ${when} differs: rustwarp ${before.h}px vs reference ${after.h}px`);
+        }
+    }
+
+    return checkResult(id, title, failures.length === 0, { rustwarp: rw, reference: ref }, failures.join('; ') || null);
+}
+
+// ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
 
@@ -1962,6 +2249,7 @@ async function main() {
                     await run('vreg_10_block_count_label', () => checkBlockCountLabel(browser, rwUrl, refUrl));
                     await run('vreg_11_no_extra_menu_animation', () => checkNoExtraAnimations(browser, rwUrl));
                     await run('vreg_12_undo_redo_block_edit', () => checkUndoRedoBlockEdit(browser, rwUrl, refUrl));
+                    await run('vreg_13_sprite_rename_propagates', () => checkSpriteRenamePropagates(browser, rwUrl, refUrl));
                 });
             } else {
                 await run('vreg_1_block_field_commit', () => checkBlockFieldInput(browser, rwUrl));
