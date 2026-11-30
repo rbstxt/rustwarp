@@ -26,10 +26,39 @@ const SECTION_MARGIN_BOTTOM: f32 = 24.0; // scratch-gui components/prompt/prompt
 const BUTTON_FONT_SIZE: f32 = 13.6; // scratch-gui components/prompt/prompt.css:65 (font-size: 0.85rem = 13.6px)
 const BUTTON_RADIUS: u8 = 4; // scratch-gui components/prompt/prompt.css:60 (border-radius: 0.25rem = 4px)
 const BUTTON_GAP: f32 = 8.0; // scratch-gui components/prompt/prompt.css:75,79 (margin-left/right: 0.5rem = 8px)
+/// `.button-row button { padding: 0.75rem 1rem }` → 12px vertical padding; the line box of
+/// `font-size: 0.85rem` with `line-height: normal` is 15px, so a button is 39px tall without a
+/// border and 41px with one (scratch-gui components/prompt/prompt.css:58-72). The reference
+/// capture modal-list shows Cancel at y324..364 and OK at y325..363.
+const BUTTON_HEIGHT: f32 = 39.0;
+const BUTTON_HEIGHT_BORDERED: f32 = 41.0;
 /// `<input type="radio">` is 13px wide with `margin: 3px` on each side (scratch-gui
-/// components/prompt/prompt.css:15-17), and the text is painted 20px into the label box
-/// (see the `+ 20.0` text offsets below, which leave 1px of slack after the control).
-const SCOPE_TEXT_INSET: f32 = 20.0;
+/// components/prompt/prompt.css:15-17). Blink places the following text box after the 13px
+/// control and its right margin, so the text starts 19px into the label (reference capture
+/// modal-list: radio box x499..511, text ink at x516).
+const SCOPE_TEXT_INSET: f32 = 19.0;
+/// The two labels form a 20px line box: the 13px control plus its 3px vertical margins, and the
+/// text sits 2px below the line box top (reference capture: radio box y283..295, text ink
+/// y284..298 for a row starting at y280).
+const SCOPE_ROW_HEIGHT: f32 = 20.0;
+const SCOPE_TEXT_OFFSET_Y: f32 = 2.0;
+/// Native form controls are not styled by scratch-gui beyond `margin: 3px`
+/// (components/prompt/prompt.css:15-17), so Blink paints them with its UA colours: a 13x13 box
+/// with a 1px `#767676` border and the `#0075FF` accent (reference capture modal-list:
+/// unchecked radio border rgb(118,118,118), selected ring and dot rgb(0,117,255); modal-variable:
+/// check box border RGB 118).
+const NATIVE_CONTROL_BORDER: Color32 = Color32::from_rgb(118, 118, 118);
+const NATIVE_ACCENT: Color32 = Color32::from_rgb(0, 117, 255);
+const NATIVE_CONTROL_SIZE: f32 = 13.0;
+const NATIVE_CONTROL_RADIUS: u8 = 2;
+/// Blink's `:focus-visible` ring on an auto-focused text input is 2px `rgb(16,16,16)` drawn
+/// inside the border box (reference capture: input border rows y208..209 are rgb(16,16,16) on
+/// all four sides). scratch-gui adds no `:focus` rule of its own (prompt.css:27-37).
+const INPUT_FOCUS_RING: Color32 = Color32::from_rgb(16, 16, 16);
+/// `.label` is 16px text with `line-height: normal`; Blink's line box is 18px, which puts the
+/// input's top edge at y208 for a body starting at y178 (reference capture modal-list:
+/// label ink y180..191, input border y208..255).
+const LABEL_LINE_HEIGHT: f32 = 18.0;
 
 /// `.options-row { display: flex; justify-content: space-between; margin-bottom: 1.5rem }`
 /// (scratch-gui components/prompt/prompt.css:44-49) with two `<label>` children that each hold a
@@ -86,11 +115,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
         return;
     };
     let spec = frame::ModalSpec::new(request.title.clone()).width(WIDTH - 2.0 * frame::BORDER);
-    // scratch-gui containers/blocks.jsx:602 gates the cloud option on `props.canUseCloud`, which is
-    // false when the cloud host is unavailable or cloud variables are disabled. The
-    // `tw-disable-cloud-variables` addon clears both flags in `Addons::before_frame_settings`
-    // (`crates/rw-addons/src/lib.rs`), so this also hides the checkbox for that addon.
-    let cloud_disabled = !state.can_use_cloud_variables || !state.cloud_variables_enabled;
+    // `props.showCloudOption` (scratch-gui containers/blocks.jsx:602) is the ported
+    // `PromptKind::Variable::show_cloud_option`; `canUseCloud` is false when the user disabled
+    // cloud variables (lib/cloud-manager-hoc.jsx:78-87), which RustWarp tracks as
+    // `cloud_variables_enabled`. The `tw-disable-cloud-variables` addon clears that flag in
+    // `Addons::before_frame_settings`, so it hides the option too. A missing cloud *server* only
+    // stops syncing: TurboWarp still lets you create the variable (tw.cantUseCloud message).
+    let cloud_hidden = !state.cloud_variables_enabled;
 
     let mut ok = false;
     let mut cancel = false;
@@ -106,15 +137,18 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 ui.set_width(content.width());
 
                 // scratch-gui components/prompt/prompt.css:18-21 (.label)
-                let label_height = 19.0;
-                text::paint_aligned(ui.painter(),
-                    content.min,
-                    Align2::LEFT_TOP,
+                let label_style = TextStyle::gui(16.0).weight(text::Weight::Medium);
+                let label_galley = text::layout(
+                    ui.ctx(),
                     &request.label,
-                    TextStyle::gui(16.0).weight(text::Weight::Medium),
-                    pal.text_primary,
+                    label_style,
+                    Overflow::Visible,
                 );
-                let mut y = content.top() + label_height + LABEL_MARGIN_BOTTOM;
+                // `.label` is plain text in the opaque `.body`, so Blink rasterizes it with LCD
+                // (subpixel) coverage; the reference capture has colour fringes up to chroma 112
+                // that the grayscale painter would drop.
+                paint_opaque_text(ui, content.min, &label_galley, pal.text_primary, pal.modal_background);
+                let mut y = content.top() + LABEL_LINE_HEIGHT + LABEL_MARGIN_BOTTOM;
 
                 // scratch-gui components/prompt/prompt.css:27-37 (.variable-name-text-input)
                 let input_rect = Rect::from_min_size(pos2(content.left(), y), vec2(content.width(), INPUT_HEIGHT));
@@ -128,7 +162,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     CornerRadius::same(INPUT_RADIUS),
                     theme.input_background,
                     if focused {
-                        Stroke::new(2.0, pal.looks_secondary)
+                        // prompt.css adds no focus style; this is Blink's own focus-visible ring.
+                        Stroke::new(2.0, INPUT_FOCUS_RING)
                     } else {
                         Stroke::new(1.0, pal.ui_black_transparent)
                     },
@@ -212,7 +247,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     scope_style,
                                     Overflow::Wrap(text_w),
                                 );
-                                let row_h = global_galley.size.y.max(local_galley.size.y).max(19.0);
+                                let row_h = global_galley
+                                    .size
+                                    .y
+                                    .max(local_galley.size.y)
+                                    .max(SCOPE_ROW_HEIGHT);
                                 let global_col = Rect::from_min_size(global_col.min, vec2(global_col.width(), row_h));
                                 let local_col = Rect::from_min_size(local_col.min, vec2(local_col.width(), row_h));
 
@@ -252,11 +291,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     ui.painter().circle_stroke(global_radio_center, 9.0, focus_ring);
                                 }
                                 let global_text_x = if rtl {
-                                    global_col.right() - 20.0 - global_galley.size.x
+                                    global_col.right() - SCOPE_TEXT_INSET - global_galley.size.x
                                 } else {
-                                    global_col.left() + 20.0
+                                    global_col.left() + SCOPE_TEXT_INSET
                                 };
-                                global_galley.paint(ui.painter(), pos2(global_text_x, global_col.top()), pal.text_primary);
+                                global_galley.paint(ui.painter(), pos2(global_text_x, global_col.top() + SCOPE_TEXT_OFFSET_Y), pal.text_primary);
 
                                 let local_radio_center = if rtl {
                                     pos2(local_col.right() - 9.5, local_col.top() + 9.5)
@@ -274,13 +313,13 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     ui.painter().circle_stroke(local_radio_center, 9.0, focus_ring);
                                 }
                                 let local_text_x = if rtl {
-                                    local_col.right() - 20.0 - local_galley.size.x
+                                    local_col.right() - SCOPE_TEXT_INSET - local_galley.size.x
                                 } else {
-                                    local_col.left() + 20.0
+                                    local_col.left() + SCOPE_TEXT_INSET
                                 };
                                 local_galley.paint(
                                     ui.painter(),
-                                    pos2(local_text_x, local_col.top()),
+                                    pos2(local_text_x, local_col.top() + SCOPE_TEXT_OFFSET_Y),
                                     pal.text_primary.gamma_multiply(if request.cloud_selected { 0.5 } else { 1.0 }),
                                 );
 
@@ -288,10 +327,12 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             }
                         }
 
-                        if cloud_disabled {
+                        if cloud_hidden {
                             request.cloud_selected = false;
                         }
-                        if *show_cloud_option && !cloud_disabled {
+                        if *show_cloud_option && !cloud_hidden {
+                            // `.cloud-option { border-top: 1px dashed }` (prompt.css:82-89): the
+                            // dashed top border is the first pixel row of the section.
                             for dash in egui::Shape::dashed_line(
                                 &[pos2(content.left(), y + 0.5), pos2(content.right(), y + 0.5)],
                                 Stroke::new(1.0, pal.ui_black_transparent),
@@ -306,15 +347,24 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 "Cloud variable (stored on server)",
                             );
                             let label_style = TextStyle::gui(16.0);
-                            let width = 19.0 + text::measure(ui.ctx(), &label, label_style).x;
+                            let width = SCOPE_TEXT_INSET + text::measure(ui.ctx(), &label, label_style).x;
+                            // `padding: 1rem 0` puts the control 16px below the border; the 13px
+                            // control keeps its 3px margin (reference capture modal-variable:
+                            // box x499..511, y344..356) and the text ink starts at y345.
                             let (check_rect, label_pos, label_align, target) = if rtl {
-                                let chk = Rect::from_min_size(pos2(content.right() - 16.0, y + 20.0), vec2(13.0, 13.0));
+                                let chk = Rect::from_min_size(
+                                    pos2(content.right() - 3.0 - NATIVE_CONTROL_SIZE, y + 20.0),
+                                    vec2(NATIVE_CONTROL_SIZE, NATIVE_CONTROL_SIZE),
+                                );
                                 let tgt = Rect::from_min_size(pos2(content.right() - width.min(content.width()), y + 17.0), vec2(width.min(content.width()), 20.0));
-                                (chk, pos2(content.right() - 19.0, y + 26.5), Align2::RIGHT_CENTER, tgt)
+                                (chk, pos2(content.right() - SCOPE_TEXT_INSET, y + 19.0), Align2::RIGHT_TOP, tgt)
                             } else {
-                                let chk = Rect::from_min_size(pos2(content.left() + 3.0, y + 20.0), vec2(13.0, 13.0));
+                                let chk = Rect::from_min_size(
+                                    pos2(content.left() + 3.0, y + 20.0),
+                                    vec2(NATIVE_CONTROL_SIZE, NATIVE_CONTROL_SIZE),
+                                );
                                 let tgt = Rect::from_min_size(pos2(content.left(), y + 17.0), vec2(width.min(content.width()), 20.0));
-                                (chk, pos2(content.left() + 19.0, y + 26.5), Align2::LEFT_CENTER, tgt)
+                                (chk, pos2(content.left() + SCOPE_TEXT_INSET, y + 19.0), Align2::LEFT_TOP, tgt)
                             };
                             let mut cloud_resp =
                                 ui.interact(target, ui.scope_id().with("prompt-cloud"), Sense::click());
@@ -331,21 +381,37 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             if cloud_resp.has_focus() {
                                 ui.painter().rect_stroke(check_rect.expand(2.0), CornerRadius::same(3), focus_ring, StrokeKind::Outside);
                             }
+                            // Native Blink checkbox: 13x13, 1px #767676, radius 2, accent fill when
+                            // checked. `.disabled-label { opacity: .5 }` (prompt.css:23-25) dims the
+                            // whole label when canAddCloudVariable is false.
+                            let dim = if can { 1.0 } else { 0.5 };
                             ui.painter().rect(
-                                check_rect, 2.0,
-                                if request.cloud_selected { pal.looks_secondary } else { pal.input_background },
-                                Stroke::new(1.0, if request.cloud_selected { pal.looks_secondary } else { pal.ui_black_transparent }),
+                                check_rect,
+                                CornerRadius::same(NATIVE_CONTROL_RADIUS),
+                                if request.cloud_selected { NATIVE_ACCENT } else { pal.input_background },
+                                Stroke::new(
+                                    1.0,
+                                    (if request.cloud_selected { NATIVE_ACCENT } else { NATIVE_CONTROL_BORDER })
+                                        .gamma_multiply(dim),
+                                ),
                                 StrokeKind::Inside,
                             );
                             if request.cloud_selected {
+                                let p = |x: f32, y: f32| {
+                                    pos2(
+                                        check_rect.left() + x * NATIVE_CONTROL_SIZE / 24.0,
+                                        check_rect.top() + y * NATIVE_CONTROL_SIZE / 24.0,
+                                    )
+                                };
                                 ui.painter().add(egui::Shape::line(
-                                    vec![check_rect.min + vec2(3.0, 7.0), check_rect.min + vec2(5.5, 9.5), check_rect.min + vec2(10.0, 4.0)],
-                                    Stroke::new(1.5, Color32::WHITE),
+                                    vec![p(4.0, 12.0), p(10.0, 18.0), p(20.0, 6.0)],
+                                    Stroke::new(2.0 * NATIVE_CONTROL_SIZE / 24.0, Color32::WHITE),
                                 ));
                             }
                             text::paint_aligned(ui.painter(), label_pos, label_align, &label, label_style,
-                                pal.text_primary.gamma_multiply(if can { 1.0 } else { 0.5 }));
-                            y += 52.0;
+                                pal.text_primary.gamma_multiply(dim));
+                            // `border-top 1px + padding 1rem + 20px line box + padding 1rem` = 53px.
+                            y += 53.0;
 
                             if request.cloud_selected && !*is_adding_cloud_variable_scratch_safe {
                                 y += info_message(
@@ -384,13 +450,18 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let ok_width = text::measure(ui.ctx(), &ok_label, button_style).x + 32.0;
                 let cancel_width = text::measure(ui.ctx(), &cancel_label, button_style).x + 34.0;
                 let button_y = content.top().max(y) + 1.0;
+                // `.button-row button { padding: 0.75rem 1rem }` gives 41px with the 1px border of
+                // the cancel button; `.ok-button { border: $looks-secondary }` resets
+                // border-style to none, so the OK button is 2px shorter and baseline alignment
+                // leaves it 1px lower (prompt.css:58-72). Reference capture modal-list:
+                // Cancel y324..364, OK y325..363.
                 let (cancel_rect, ok_rect) = if rtl {
-                    let ok_r = Rect::from_min_size(pos2(content.left(), button_y), vec2(ok_width, 40.0));
-                    let cancel_r = Rect::from_min_size(pos2(ok_r.right() + BUTTON_GAP, button_y - 1.0), vec2(cancel_width, 42.0));
+                    let ok_r = Rect::from_min_size(pos2(content.left(), button_y), vec2(ok_width, BUTTON_HEIGHT));
+                    let cancel_r = Rect::from_min_size(pos2(ok_r.right() + BUTTON_GAP, button_y - 1.0), vec2(cancel_width, BUTTON_HEIGHT_BORDERED));
                     (cancel_r, ok_r)
                 } else {
-                    let ok_r = Rect::from_min_size(pos2(content.right() - ok_width, button_y), vec2(ok_width, 40.0));
-                    let cancel_r = Rect::from_min_size(pos2(ok_r.left() - BUTTON_GAP - cancel_width, button_y - 1.0), vec2(cancel_width, 42.0));
+                    let ok_r = Rect::from_min_size(pos2(content.right() - ok_width, button_y), vec2(ok_width, BUTTON_HEIGHT));
+                    let cancel_r = Rect::from_min_size(pos2(ok_r.left() - BUTTON_GAP - cancel_width, button_y - 1.0), vec2(cancel_width, BUTTON_HEIGHT_BORDERED));
                     (cancel_r, ok_r)
                 };
 
@@ -400,7 +471,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 ui.painter().rect(
                     cancel_rect,
                     CornerRadius::same(BUTTON_RADIUS),
-                    pal.input_background,
+                    Color32::WHITE, // prompt.css:61 (background: white)
                     Stroke::new(1.0, pal.ui_black_transparent),
                     StrokeKind::Inside,
                 );
@@ -412,7 +483,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     Align2::CENTER_CENTER,
                     &cancel_label,
                     button_style,
-                    pal.text_primary,
+                    Color32::BLACK, // prompt.css:62 (color: black)
                 );
 
                 let ok_resp = ui
@@ -441,7 +512,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 if cancel_resp.clicked() || (cancel_resp.has_focus() && (enter || space)) {
                     cancel = true;
                 }
-                let used_height = (button_y + 41.0 + 24.0 - content.top()).max(0.0);
+                let used_height = (cancel_rect.bottom() + 24.0 - content.top()).max(0.0);
                 ui.allocate_rect(
                     Rect::from_min_size(content.min, vec2(content.width(), used_height)),
                     Sense::hover(),
@@ -499,21 +570,55 @@ fn info_message(ui: &Ui, content: Rect, y: f32, text: &str, pal: &Palette) -> f3
     height + SECTION_MARGIN_BOTTOM
 }
 
-/// CSS のラジオボタン風。選択状態なら中心に点を描く。
+/// Blink の native radio (`accent-color: auto`)。13px の輪 1px と、選択時の 7px の点。
+/// scratch-gui は radio に色を与えない（prompt.css:15-17 は margin のみ）ので、
+/// 参考画像の rgb(0,117,255) / rgb(118,118,118) がそのまま UA の色になる。
 fn radio(ui: &Ui, center: egui::Pos2, selected: bool, enabled: bool, pal: &Palette) {
-    let accent = pal.looks_secondary;
     let outline = if selected {
-        accent
+        NATIVE_ACCENT
     } else if enabled {
-        pal.ui_black_transparent
+        NATIVE_CONTROL_BORDER
     } else {
-        pal.ui_black_transparent.gamma_multiply(0.5)
+        NATIVE_CONTROL_BORDER.gamma_multiply(0.5)
     };
+    // egui draws a circle's stroke outside its radius, so a 5.5px radius with a 1px stroke covers
+    // 5.5..6.5px from the centre: exactly the reference's 13px box with a 1px ring
+    // (modal-list: ring x499..511, y283..295 for a centre at 505.5/289.5).
     ui.painter()
-        .circle(center, 6.5, pal.input_background, Stroke::new(1.0, outline));
+        .circle(center, 5.5, pal.input_background, Stroke::new(1.0, outline));
     if selected {
-        ui.painter().circle_filled(center, 3.5, accent);
+        // Blink's inner dot covers 7px plus the 40% columns on each side (reference rows
+        // y285/293 and columns x501/509 are rgb(159,203,255)).
+        ui.painter().circle_filled(center, 3.9, NATIVE_ACCENT);
     }
+}
+
+/// 本文のテキストを Blink の LCD (subpixel) カバレッジで描く。プロンプトの `.body` は
+/// 不透明な `$ui-modal-background` なので、Chromium はラベルの文字をサブピクセルで
+/// ラスタライズする（参考画像 modal-list の `.label` は chroma 112 の色フリンジを持つ）。
+fn paint_opaque_text(
+    ui: &Ui,
+    position: egui::Pos2,
+    layout: &text::TextLayout,
+    color: Color32,
+    background: Color32,
+) {
+    #[cfg(target_arch = "wasm32")]
+    if text::paint_opaque(
+        ui.ctx(),
+        ui.painter(),
+        Rect::from_min_size(position, layout.size),
+        layout,
+        color,
+        background,
+    )
+    .is_some()
+    {
+        return;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = background;
+    layout.paint(ui.painter(), position, color);
 }
 
 #[cfg(test)]
@@ -543,7 +648,7 @@ mod tests {
     }
 
     #[test]
-    fn cloud_option_only_renders_when_cloud_variables_are_usable() {
+    fn cloud_option_follows_the_cloud_setting_and_disables_the_checkbox() {
         let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
 
         fn count_dashes(shape: &egui::Shape) -> usize {
@@ -558,17 +663,27 @@ mod tests {
                 shapes.iter().map(|cs| count_dashes(&cs.shape)).sum()
             };
 
-        let run_prompt = |can_use: bool, enabled: bool| -> (bool, usize, f32) {
+        let run_prompt = |enabled: bool, can_add: bool, cloud_selected: bool| -> (bool, usize, f32) {
             let ctx = egui::Context::default();
             let theme = Theme::default();
             theme.install(&ctx);
             let mut rt = NullRuntime::default();
+            // A standalone editor has no cloud server (available=false) but still lets you create
+            // cloud variables, like the reference playground (`playground/render-gui.jsx:10`).
             let mut state = AppState {
-                can_use_cloud_variables: can_use,
+                can_use_cloud_variables: false,
                 cloud_variables_enabled: enabled,
                 ..Default::default()
             };
-            state.modals.prompt = Some(make_variable_prompt(true));
+            let mut prompt = make_variable_prompt(cloud_selected);
+            if let PromptKind::Variable {
+                can_add_cloud_variable,
+                ..
+            } = &mut prompt.kind
+            {
+                *can_add_cloud_variable = can_add;
+            }
+            state.modals.prompt = Some(prompt);
             state.modals.open(rw_core::ModalKind::Prompt);
             let mut dashes = 0;
             // Run 2 frames so anchored egui::Modal completes its sizing pass and paints.
@@ -592,41 +707,41 @@ mod tests {
             (cloud_selected, dashes, height)
         };
 
-        // Cloud variables usable: checkbox section renders and keeps the selection.
-        let (on_selected, on_dashes, on_height) = run_prompt(true, true);
-        assert!(on_selected, "cloud_selected must survive when cloud variables are usable");
+        // No cloud server: the checkbox still renders (prompt.jsx:116-133).
+        let (_, on_dashes, on_height) = run_prompt(true, true, false);
         assert!(
             on_dashes > 10,
-            "cloud section dashed divider must render when cloud variables are usable (dashes={on_dashes})"
+            "cloud section dashed divider must render (dashes={on_dashes})"
         );
 
-        // `can_use_cloud_variables == false` (e.g. tw-disable-cloud-variables addon).
-        let (unavailable_selected, unavailable_dashes, unavailable_height) = run_prompt(false, true);
+        // `canAddCloudVariable == false` only disables the checkbox; the section stays.
+        let (_, limited_dashes, limited_height) = run_prompt(true, false, false);
         assert!(
-            !unavailable_selected,
-            "hidden cloud option must force cloud_selected = false"
+            limited_dashes > 10,
+            "a disabled cloud checkbox still renders its section (dashes={limited_dashes})"
         );
         assert!(
-            on_dashes >= unavailable_dashes + 30,
-            "cloud section must be omitted when cloud variables are unavailable \
-             (on={on_dashes}, off={unavailable_dashes})"
-        );
-        assert!(
-            unavailable_height + 40.0 < on_height,
-            "modal must shrink when the cloud section is omitted \
-             (on={unavailable_height}, off={on_height})"
+            (limited_height - on_height).abs() < 1.0,
+            "disabling the checkbox must not change the modal height \
+             (on={on_height}, disabled={limited_height})"
         );
 
-        // `cloud_variables_enabled == false` (user disabled cloud variables in the Edit menu).
-        let (disabled_selected, disabled_dashes, _) = run_prompt(true, false);
+        // `cloud_variables_enabled == false` (Edit > Disable Cloud Variables or the
+        // tw-disable-cloud-variables addon) hides the whole section, like `canUseCloud` false.
+        let (disabled_selected, disabled_dashes, disabled_height) = run_prompt(false, true, true);
         assert!(
             !disabled_selected,
-            "disabled cloud variables must force cloud_selected = false"
+            "hidden cloud option must force cloud_selected = false"
         );
         assert!(
             on_dashes >= disabled_dashes + 30,
             "cloud section must be omitted when cloud variables are disabled \
              (on={on_dashes}, off={disabled_dashes})"
+        );
+        assert!(
+            disabled_height + 40.0 < on_height,
+            "modal must shrink when the cloud section is omitted \
+             (on={on_height}, off={disabled_height})"
         );
     }
 
