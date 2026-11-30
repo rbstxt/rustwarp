@@ -2,8 +2,8 @@
   "schema": "rustwarp-scenario-pixeldiff-ceilings/v1",
   "policy": "Per-scenario ceilings for the canonical set in tools/pixeldiff/scenarios.json. ceil(measured + 0.05 pt to 0.01), minimum 0.01. The table is a ratchet: `--init-ceilings` never raises a value. `unimplemented` lists scenarios RustWarp cannot capture yet; each entry must name why, and the run fails once such a scenario starts producing a capture. Entries marked `seededFromNoisyCapture` were measured before capture-reference.mjs waited for the flyout scroll to settle and carry a one-time noise band; the first settled measurement replaces them outright, after which they ratchet. Rebuild from a measured run with `node tools/pixeldiff/scenarios-ci.mjs --init-ceilings --from-report=<report.json>`.",
   "source": {
-    "generatedAt": "2026-11-30T11:13:13.674Z",
-    "runUrl": "https://github.com/rbstxt/rustwarp/actions/runs/46405396369",
+    "generatedAt": "2026-11-30T14:56:42.818Z",
+    "runUrl": "https://github.com/rbstxt/rustwarp/actions/runs/46442168630",
     "workflow": "pixeldiff-scenarios",
     "profile": "canonical"
   },
@@ -13,7 +13,7 @@
       "ceilingPct": 0.61
     },
     "accent-purple": {
-      "measuredPct": 0.555,
+      "measuredPct": 0.552,
       "ceilingPct": 0.61
     },
     "accent-rainbow": {
@@ -21,11 +21,11 @@
       "ceilingPct": 0.62
     },
     "accent-red": {
-      "measuredPct": 0.578,
+      "measuredPct": 0.575,
       "ceilingPct": 0.63
     },
     "addon-pause": {
-      "measuredPct": 0.578,
+      "measuredPct": 0.575,
       "ceilingPct": 0.63
     },
     "addon-settings": {
@@ -33,27 +33,27 @@
       "ceilingPct": 0.89
     },
     "alert-importing": {
-      "measuredPct": 0.586,
+      "measuredPct": 0.597,
       "ceilingPct": 0.64
     },
     "alert-saved": {
-      "measuredPct": 0.585,
+      "measuredPct": 0.582,
       "ceilingPct": 0.64
     },
     "alert-saving": {
-      "measuredPct": 0.603,
+      "measuredPct": 0.606,
       "ceilingPct": 0.66
     },
     "alert-success": {
-      "measuredPct": 0.644,
+      "measuredPct": 0.641,
       "ceilingPct": 0.7
     },
     "alert-warning": {
-      "measuredPct": 0.668,
+      "measuredPct": 0.666,
       "ceilingPct": 0.72
     },
     "code-control": {
-      "measuredPct": 0.549,
+      "measuredPct": 0.541,
       "ceilingPct": 0.6
     },
     "code-events": {
@@ -65,7 +65,7 @@
       "ceilingPct": 0.6
     },
     "code-motion": {
-      "measuredPct": 0.604,
+      "measuredPct": 0.602,
       "ceilingPct": 0.66
     },
     "code-my-blocks": {
@@ -101,11 +101,11 @@
       "ceilingPct": 0.62
     },
     "context-sprite": {
-      "measuredPct": 0.576,
+      "measuredPct": 0.573,
       "ceilingPct": 0.63
     },
     "context-workspace": {
-      "measuredPct": 0.578,
+      "measuredPct": 0.575,
       "ceilingPct": 0.63
     },
     "costumes-bitmap": {
@@ -197,11 +197,11 @@
       "ceilingPct": 0.72
     },
     "crash-message": {
-      "measuredPct": 1.235,
+      "measuredPct": 1.231,
       "ceilingPct": 1.29
     },
     "editor-code": {
-      "measuredPct": 0.578,
+      "measuredPct": 0.575,
       "ceilingPct": 0.63
     },
     "homepage": {
@@ -213,12 +213,12 @@
       "ceilingPct": 0.98
     },
     "library-backdrop": {
-      "measuredPct": 0.507,
+      "measuredPct": 0.531,
       "ceilingPct": 0.56
     },
     "library-costume": {
-      "measuredPct": 1.257,
-      "ceilingPct": 1.31
+      "measuredPct": 1.104,
+      "ceilingPct": 1.16
     },
     "library-extension": {
       "measuredPct": 1.087,
@@ -229,11 +229,11 @@
       "ceilingPct": 1.04
     },
     "library-sprite": {
-      "measuredPct": 1.4,
-      "ceilingPct": 1.45
+      "measuredPct": 1.138,
+      "ceilingPct": 1.19
     },
     "loading-project": {
-      "measuredPct": 0.409,
+      "measuredPct": 0.412,
       "ceilingPct": 0.46
     },
     "menu-compiler-errors": {
@@ -329,7 +329,7 @@
       "ceilingPct": 0.62
     },
     "sprite-info-focus-direction": {
-      "measuredPct": 0.589,
+      "measuredPct": 0.586,
       "ceilingPct": 0.64
     },
     "sprite-info-focus-hide": {
@@ -337,23 +337,23 @@
       "ceilingPct": 0.63
     },
     "sprite-info-focus-name": {
-      "measuredPct": 0.578,
+      "measuredPct": 0.575,
       "ceilingPct": 0.63
     },
     "sprite-info-focus-show": {
-      "measuredPct": 0.58,
+      "measuredPct": 0.577,
       "ceilingPct": 0.63
     },
     "sprite-info-focus-size": {
-      "measuredPct": 0.578,
+      "measuredPct": 0.575,
       "ceilingPct": 0.63
     },
     "sprite-info-focus-x": {
-      "measuredPct": 0.578,
+      "measuredPct": 0.575,
       "ceilingPct": 0.63
     },
     "sprite-info-focus-y": {
-      "measuredPct": 0.578,
+      "measuredPct": 0.575,
       "ceilingPct": 0.63
     },
     "stage-full": {
@@ -365,7 +365,7 @@
       "ceilingPct": 0.52
     },
     "stage-large": {
-      "measuredPct": 0.579,
+      "measuredPct": 0.577,
       "ceilingPct": 0.63
     },
     "stage-player": {
@@ -373,15 +373,15 @@
       "ceilingPct": 0.96
     },
     "stage-running": {
-      "measuredPct": 0.707,
+      "measuredPct": 0.704,
       "ceilingPct": 0.76
     },
     "stage-small": {
-      "measuredPct": 0.785,
+      "measuredPct": 0.782,
       "ceilingPct": 0.84
     },
     "theme-dark": {
-      "measuredPct": 0.559,
+      "measuredPct": 0.557,
       "ceilingPct": 0.61
     }
   }
