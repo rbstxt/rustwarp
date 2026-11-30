@@ -223,6 +223,16 @@ Final run: [46245563855](https://github.com/rbstxt/rustwarp/actions/runs/4624556
 | `vreg_10_block_count_label` | pass | all four combinations: label `0 blocks` / `0 ブロック` equal to the reference, ink gap 9px after the button (ref 9–10), ink box identical, ink-mass ratio 0.993–1.006, glyph-coverage L1 0.083–0.140 at a 0.40–0.45px phase — see *`vreg_10` — why it failed on `integration`* |
 | `vreg_12_undo_redo_block_edit` | pass | run [46508958843](https://github.com/rbstxt/rustwarp/actions/runs/46508958843) (12/12): both builds start at ink `(339,121)` 99×36, drop at `(489,271)`, undo back to `(339,121)`, redo to `(489,271)`; VM `(40,40)` → `(262,262)` → `(40,40)` → `(262,262)` (reference drops at `262.222`); the undo frame is 0px from the pre-drag frame in both and 6964 (RustWarp) / 6971 (reference) px from the redo frame |
 | `vreg_13_sprite_rename_propagates` | pass | run [46516577957](https://github.com/rbstxt/rustwarp/actions/runs/46516577957) (13/13): both builds rename `Sprite1` → `Sprite Bot`; the name field repaints (388 / 496 px), the sprite pane 304 / 303 px, and the tile label ink widens `30×8` → `43×8` (RustWarp) and `30×10` → `43×10` (reference) at the same `x=813`, with the reference's tile text reading `Sprite Bot` |
+| `vreg_16_paint_keyboard_actions` | pass | run [46527416684](https://github.com/rbstxt/rustwarp/actions/runs/46527416684) (14/14): both builds locate the same `#ff1744` shape at `(372,342)` 309×185 and derive canvas zoom 0.77 (reference `paper.view.zoom` 0.775); ArrowRight moves the VM costume `+1.29` project px and the canvas `+1px` (expected `1/zoom`), Shift+ArrowRight `+19.35` project px / `+15px` (ratio 15, expected `15/zoom`); Delete leaves 0 costume ink and 0 painted shape px (reference paper 2 → 1 items); Ctrl/Cmd+Z restores the pre-delete bounds `(300.65..700.65, 240..480)` with `dx=0` in both (paper 1 → 2 items); Escape drops the selection overlay 1394 → 0 guide px after the pointer leaves the shape (reference paper 0 selected) |
+
+`vreg_16` was dispatched on `test/verify-paint-keyboard` with `only=extras -f extras=vreg`
+([46527416684](https://github.com/rbstxt/rustwarp/actions/runs/46527416684), 14/14). The first dispatch
+([46525146833](https://github.com/rbstxt/rustwarp/actions/runs/46525146833)) failed for harness reasons, not
+because of a RustWarp bug: the artboard is a transparent checkerboard (so the white-rect locator matched the whole
+paint panel), paper keeps a guide item (so "0 items after Delete" was wrong), and RustWarp's hover outline around an
+unselected item was counted as selection ink. The keyboard contract itself already matched on that run: nudge
+`1px` / `+1.29` project px and Shift `15px` / `+19.35` in both builds, Delete → 0 ink, undo → the exact pre-delete
+bounds.
 
 The new `vreg_12` check was dispatched on `test/verify-coverage-gap` with
 `only=extras -f extras="vreg"`; that run is 12/12 (the table above keeps the earlier 11-check run
