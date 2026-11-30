@@ -254,7 +254,12 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     // JSON escaping unless external listeners are explicitly attached to `workspaceUpdate`.
     const origEmitWorkspaceUpdate = vm.emitWorkspaceUpdate.bind(vm);
     // Set once a malicious/invalid graph was reported, so the workspace is not retried on every
-    // VM tick (the guard would reject it again, and the error dialog must stay a single event).
+    // VM event (the guard would reject it again, and the error dialog must stay a single event).
+    // Cleared only when a new project starts loading (`beginProjectLoad`), before scratch-vm's
+    // first `emitWorkspaceUpdate` (`installTargets`, virtual-machine.js). `BLOCKS_NEED_UPDATE`
+    // also fires for sensing-dropdown edits inside one project (blocks.js `requestBlocksUpdate`),
+    // and `PROJECT_LOADED` fires for the load that just installed, so neither may clear a
+    // rejection raised during that same load.
     let workspaceRejected = false;
     vm.emitWorkspaceUpdate = function fastEmitWorkspaceUpdate() {
         const inEditor = inEditorMode();
@@ -301,8 +306,9 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
                         }
                     } catch (error) {
                         if (!(error instanceof ProjectRejected)) throw error;
-                        // Leave `workspaceRejected` set so the guard does not run on every VM
-                        // tick: BLOCKS_NEED_UPDATE and a project reload both clear it.
+                        // Stay latched for later workspace events in this project, including
+                        // `BLOCKS_NEED_UPDATE` and `PROJECT_LOADED`. A new load clears it
+                        // first (`beginProjectLoad`).
                         workspaceRejected = true;
                         onWorkspaceRejected(error.message);
                     }
@@ -324,13 +330,26 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         workspaceRejected = false;
         encodedWorkspaceCache.clear();
     };
+    // `deserializeProject` calls this as its first act, before `clear` / `installTargets`,
+    // so the latch is down before scratch-vm emits the new project's first workspace update.
+    // A reload of the same project is a new load and clears it too.
+    // `PROJECT_CHANGED` is not that signal: edits inside one project emit it too.
+    const beginProjectLoad = () => {
+        resetWorkspaceRejection();
+    };
+    if (typeof vm.deserializeProject === 'function') {
+        const origDeserializeProject = vm.deserializeProject.bind(vm);
+        vm.deserializeProject = function deserializeProject(projectJSON, zip) {
+            beginProjectLoad();
+            return origDeserializeProject(projectJSON, zip);
+        };
+    }
 
     vm.on('PROJECT_CHANGED', () => {
+        // In-project edits emit this too. Drop the cached frame only. Leave the latch so a
+        // rejected graph is not re-checked on every change.
         encodedWorkspaceCache.clear();
         emit('projectChanged');
-    });
-    runtime.on('BLOCKS_NEED_UPDATE', () => {
-        resetWorkspaceRejection();
     });
     let lastAssetProgressAt = 0;
     runtime.on('ASSET_PROGRESS', (finished, total) => {
@@ -421,7 +440,9 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     let lastVisibleMonitorsKey = null;
     runtime.on('PROJECT_LOADED', () => {
         cachedBlocksJson = null;
-        resetWorkspaceRejection();
+        // Same load that `installTargets` may just have rejected. Drop the cached
+        // frame only. Clearing the latch here would raise the dialog again.
+        encodedWorkspaceCache.clear();
         lastTargetsSignature = null;
         lastVisibleMonitorsKey = null;
         flushPendingTargets();
@@ -506,6 +527,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     return {
         updateToolbox,
         invalidateWorkspaceCache: () => encodedWorkspaceCache.clear(),
+        beginProjectLoad,
         respondUnknownPlatform,
         invalidateBlocksJson: () => { cachedBlocksJson = null; },
         evaluateExtensionMenu,
