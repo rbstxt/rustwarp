@@ -109,6 +109,7 @@ fn tile(
         layout.style.letter_spacing.to_bits(),
     ));
     id = id.with((offset.x.to_bits(), offset.y.to_bits()));
+    // The text and font key also determine the DOM word offsets.
     for line in &layout.lines {
         id = id.with((&line.text, line.baseline.to_bits(), line.height.to_bits()));
     }
@@ -180,8 +181,12 @@ fn rasterize(
     ctx.set_fill_style_str(&css_color(foreground));
     let mut line_top = 0.0;
     for line in &layout.lines {
-        ctx.fill_text(&line.text, 0.0, line_top + f64::from(line.baseline))
-            .ok()?;
+        super::web::fill_run(
+            &ctx,
+            &line.text,
+            layout.style,
+            line_top + f64::from(line.baseline),
+        )?;
         line_top += f64::from(line.height);
     }
     let data: ImageData = ctx

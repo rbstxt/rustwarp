@@ -17,6 +17,8 @@
 //!   resolution, so at DPR 1 the tile is rasterized at the exact fractional origin the reference
 //!   DOM text uses rather than a rounded one (PR #201); the tile itself is blitted on whole
 //!   device pixels.
+//! - Chromium's DOM shaper keeps kern pairs that cross a space. Both coverage modes draw
+//!   words at the cached DOM caret positions for the run (PR #220).
 //! - Tiles hold **premultiplied sRGB** texels (`ColorImage::from_rgba_unmultiplied`) and are
 //!   sampled with `TextureOptions::NEAREST` 1:1 at device scale, so egui's gamma-space
 //!   `src + dst * (1 - alpha)` blend reproduces Skia's 8-bit sRGB coverage blend: no
@@ -24,12 +26,13 @@
 //! - Text on an opaque surface uses [`super::paint_opaque`] instead, which lets Chromium add LCD
 //!   subpixel coverage (see `opaque.rs`).
 
-use std::{cell::RefCell, collections::HashMap};
+use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
 
 use egui::{
     Color32, ColorImage, Painter, Pos2, Rect, TextureHandle, TextureOptions,
     pos2, vec2,
 };
+use unicode_segmentation::UnicodeSegmentation as _;
 use wasm_bindgen::JsCast as _;
 use web_sys::{
     CanvasRenderingContext2d, ContextAttributes2d, FontFace, HtmlCanvasElement, TextMetrics,
@@ -77,6 +80,7 @@ impl RunKey {
 
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct TextureKey {
+    // Text, font, spacing and direction also determine the cached DOM word offsets.
     run: RunKey,
     color: Color32,
     scale: u32,
@@ -100,6 +104,22 @@ struct Measurements {
     ink_descent: f64,
 }
 
+struct PositionedWord {
+    bytes: Range<usize>,
+    x: f64,
+}
+
+struct DomRun {
+    width: f32,
+    words: Vec<PositionedWord>,
+}
+
+#[derive(Default)]
+struct DomRuns {
+    entries: HashMap<RunKey, Rc<DomRun>>,
+    text_bytes: usize,
+}
+
 type LineMetricsCache = HashMap<(RunKey, Option<u32>), (f32, f32)>;
 
 struct Canvas {
@@ -115,9 +135,7 @@ thread_local! {
     static ATLAS_CANVAS: RefCell<Option<Canvas>> = const { RefCell::new(None) };
     static MEASUREMENTS: RefCell<HashMap<RunKey, Measurements>> = RefCell::new(HashMap::new());
     static LINE_METRICS: RefCell<LineMetricsCache> = RefCell::new(HashMap::new());
-    /// Word x offsets, keyed by the run; `None` when the run is a single word.
-    static WORD_OFFSETS: RefCell<HashMap<RunKey, Option<Vec<f32>>>> = RefCell::new(HashMap::new());
-    static DOM_WIDTHS: RefCell<HashMap<RunKey, Option<f32>>> = RefCell::new(HashMap::new());
+    static DOM_RUNS: RefCell<DomRuns> = RefCell::new(DomRuns::default());
     static FONTS_INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -136,6 +154,7 @@ pub(crate) fn register_fonts() {
         }
         MEASUREMENTS.with_borrow_mut(HashMap::clear);
         LINE_METRICS.with_borrow_mut(HashMap::clear);
+        DOM_RUNS.with_borrow_mut(|cache| *cache = DomRuns::default());
         installed.set(true);
     });
 }
@@ -233,10 +252,10 @@ fn with_canvas<R>(run: impl FnOnce(&mut Canvas) -> Option<R>) -> Option<R> {
     })
 }
 
-fn measurements(key: RunKey, style: TextStyle) -> Option<Measurements> {
+fn measurements(key: &RunKey, style: TextStyle) -> Option<Measurements> {
     // One cache per browser thread. Layout can ask for many prefixes of a single large run.
     let cacheable = key.text.len() <= 256;
-    if cacheable && let Some(cached) = MEASUREMENTS.with_borrow(|cache| cache.get(&key).copied()) {
+    if cacheable && let Some(cached) = MEASUREMENTS.with_borrow(|cache| cache.get(key).copied()) {
         return Some(cached);
     }
 
@@ -251,7 +270,7 @@ fn measurements(key: RunKey, style: TextStyle) -> Option<Measurements> {
             if cache.len() >= 32768 {
                 cache.clear();
             }
-            cache.insert(key, result);
+            cache.insert(key.clone(), result);
         });
     }
     Some(result)
@@ -336,11 +355,16 @@ pub(super) fn line_metrics(
 }
 
 pub(super) fn measure(value: &str, style: TextStyle) -> Option<RunMetrics> {
-    measurements(RunKey::new(value, style), style).map(|result| result.metrics)
+    let key = RunKey::new(value, style);
+    let mut metrics = measurements(&key, style)?.metrics;
+    if let Some(run) = shared_dom_run(&key, style) {
+        metrics.width = run.width;
+    }
+    Some(metrics)
 }
 
 pub(super) fn measure_ink(value: &str, style: TextStyle) -> Option<super::TextInk> {
-    let m = measurements(RunKey::new(value, style), style)?;
+    let m = measurements(&RunKey::new(value, style), style)?;
     let (line_height, baseline) = line_metrics(value, style, style.line_height)
         .unwrap_or_else(|| {
             let natural = m.metrics.ascent + m.metrics.descent;
@@ -357,45 +381,9 @@ pub(super) fn measure_ink(value: &str, style: TextStyle) -> Option<super::TextIn
     })
 }
 
-/// Blink's own x offset for every space-separated word of `value`, in CSS px from the run's
-/// left edge.
-///
-/// Chromium's canvas text shapes a run word by word and drops the `kern` pairs that straddle a
-/// space, while its DOM text keeps them: with Helvetica's (`A`, space) = -112/2048 em at 16px,
-/// `A Bass` paints 0.88px narrower as DOM text than as a canvas run. Caret positions come from
-/// the same text-run `ShapeResult` Blink paints, so measuring them on a hidden copy of the
-/// label yields the positions the reference uses, while the canvas still supplies the advances
-/// *inside* a word (which already match). Returns `None` for single-word runs and when the
-/// document is unavailable, so callers can fall back to painting the whole run.
 pub(super) fn word_offsets(value: &str, style: TextStyle) -> Option<Vec<f32>> {
-    // Word starts in UTF-16 code units, the index unit `Range::set_start` takes.
-    let mut starts = Vec::new();
-    let mut after_space = true;
-    for (offset, ch) in value.char_indices() {
-        if ch == ' ' {
-            after_space = true;
-        } else if after_space {
-            starts.push(value[..offset].encode_utf16().count() as u32);
-            after_space = false;
-        }
-    }
-    if starts.len() < 2 {
-        return None;
-    }
-    let key = RunKey::new(value, style);
-    if let Some(cached) = WORD_OFFSETS.with_borrow(|cache| cache.get(&key).cloned()) {
-        return cached;
-    }
-    let result = measure_word_offsets(value, style, &starts);
-    if value.len() <= 256 {
-        WORD_OFFSETS.with_borrow_mut(|cache| {
-            if cache.len() >= 4096 {
-                cache.clear();
-            }
-            cache.insert(key, result.clone());
-        });
-    }
-    result
+    let run = shared_dom_run(&RunKey::new(value, style), style)?;
+    (run.words.len() >= 2).then(|| run.words.iter().map(|word| word.x as f32).collect())
 }
 
 /// Width of `value` as one line of DOM text, in CSS px.
@@ -409,69 +397,143 @@ pub(super) fn dom_width(value: &str, style: TextStyle) -> Option<f32> {
     if value.is_empty() {
         return None;
     }
-    let key = RunKey::new(value, style);
-    if let Some(cached) = DOM_WIDTHS.with_borrow(|cache| cache.get(&key).copied()) {
-        return cached;
-    }
-    let width = measure_dom_width(value, style);
-    if value.len() <= 256 {
-        DOM_WIDTHS.with_borrow_mut(|cache| {
-            if cache.len() >= 8192 {
-                cache.clear();
-            }
-            cache.insert(key, width);
-        });
-    }
-    width
+    Some(dom_run(&RunKey::new(value, style), style)?.width)
 }
 
-fn measure_dom_width(value: &str, style: TextStyle) -> Option<f32> {
-    let document = web_sys::window()?.document()?;
-    let row = document
-        .create_element("div")
-        .ok()?
-        .dyn_into::<web_sys::HtmlElement>()
-        .ok()?;
-    row.style().set_css_text(&format!(
-        "all:initial;position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre;display:inline-block;font:{};letter-spacing:{}px",
-        style.canvas_font(),
-        style.letter_spacing,
-    ));
-    row.set_text_content(Some(value));
-    document.body()?.append_child(&row).ok()?;
-    let width = row.get_bounding_client_rect().width() as f32;
-    row.remove();
-    width.is_finite().then_some(width)
+fn can_position_words(key: &RunKey) -> bool {
+    // Canvas normalizes these control characters to spaces, while CSS `white-space: pre`
+    // preserves line breaks and gives tabs their own advance. Keep the existing canvas behavior.
+    // RTL and reordered words also need whole-run bidi shaping.
+    !key.rtl && key.text.contains(' ') && !key.text.contains(['\t', '\n', '\r', '\x0c'])
 }
 
-fn measure_word_offsets(value: &str, style: TextStyle, starts: &[u32]) -> Option<Vec<f32>> {
-    let document = web_sys::window()?.document()?;
-    let row = document
-        .create_element("div")
-        .ok()?
-        .dyn_into::<web_sys::HtmlElement>()
-        .ok()?;
-    row.style().set_css_text(&format!(
-        "all:initial;position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre;display:block;font:{};letter-spacing:{}px",
-        style.canvas_font(),
-        style.letter_spacing,
-    ));
-    row.set_text_content(Some(value));
-    document.body()?.append_child(&row).ok()?;
-    let base = row.get_bounding_client_rect().left();
-    let node = row.first_child();
-    let range = document.create_range().ok();
-    let mut offsets = Vec::with_capacity(starts.len());
-    if let (Some(node), Some(range)) = (node, range) {
-        for &start in starts {
-            if range.set_start(&node, start).is_err() || range.set_end(&node, start).is_err() {
-                break;
+fn shared_dom_run(key: &RunKey, style: TextStyle) -> Option<Rc<DomRun>> {
+    if !can_position_words(key) {
+        return None;
+    }
+    let run = dom_run(key, style)?;
+    (!run.words.is_empty()).then_some(run)
+}
+
+fn dom_run(key: &RunKey, style: TextStyle) -> Option<Rc<DomRun>> {
+    if let Some(run) = DOM_RUNS.with_borrow(|cache| cache.entries.get(key).cloned()) {
+        return Some(run);
+    }
+    let run = Rc::new(measure_dom_run(key, style)?);
+    DOM_RUNS.with_borrow_mut(|cache| {
+        // Match the old WORD_OFFSETS entry and string limits in aggregate, so a long line can
+        // stay cached without letting user-provided text grow the cache without bound.
+        const MAX_RUNS: usize = 4096;
+        const MAX_TEXT_BYTES: usize = MAX_RUNS * 256;
+        let len = key.text.len();
+        if len <= MAX_TEXT_BYTES {
+            if cache.entries.len() >= MAX_RUNS || cache.text_bytes + len > MAX_TEXT_BYTES {
+                *cache = DomRuns::default();
             }
-            offsets.push((range.get_bounding_client_rect().left() - base) as f32);
+            cache.entries.insert(key.clone(), Rc::clone(&run));
+            cache.text_bytes += len;
         }
-    }
+    });
+    Some(run)
+}
+
+fn measure_dom_run(key: &RunKey, style: TextStyle) -> Option<DomRun> {
+    let document = web_sys::window()?.document()?;
+    let row = document
+        .create_element("div")
+        .ok()?
+        .dyn_into::<web_sys::HtmlElement>()
+        .ok()?;
+    let spacing = if style.letter_spacing == 0.0 {
+        "normal".into()
+    } else {
+        format!("{}px", style.letter_spacing)
+    };
+    let direction = if key.rtl { "rtl" } else { "ltr" };
+    row.style().set_css_text(&format!(
+        "all:initial;position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre;display:inline-block;font:{};letter-spacing:{spacing};direction:{direction}",
+        style.canvas_font(),
+    ));
+    row.set_text_content(Some(&key.text));
+    document.body()?.append_child(&row).ok()?;
+    let rect = row.get_bounding_client_rect();
+    let width = rect.width() as f32;
+    let words = if can_position_words(key) {
+        measure_words(&document, &row, &key.text, rect.left()).unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     row.remove();
-    (offsets.len() == starts.len()).then_some(offsets)
+    width.is_finite().then_some(DomRun { width, words })
+}
+
+fn measure_words(
+    document: &web_sys::Document,
+    row: &web_sys::HtmlElement,
+    value: &str,
+    left: f64,
+) -> Option<Vec<PositionedWord>> {
+    let node = row.first_child()?;
+    let range = document.create_range().ok()?;
+    let mut words = Vec::<PositionedWord>::new();
+    // Range offsets count UTF-16 units. Split only at standalone ASCII space graphemes,
+    // so (for example) a combining mark attached to a space stays in its original run.
+    if !value.is_ascii()
+        && value.graphemes(true).any(|grapheme| grapheme != " " && grapheme.contains(' '))
+    {
+        return None;
+    }
+    let mut byte = 0;
+    let mut offset = 0;
+    for word in value.split(' ') {
+        let end = byte + word.len();
+        let end_offset = offset + word.encode_utf16().count() as u32;
+        if !word.is_empty() {
+            // Blink's visual caret position includes any kerning across the preceding space.
+            range.set_start(&node, offset).ok()?;
+            range.set_end(&node, offset).ok()?;
+            let x = range.get_bounding_client_rect().left() - left;
+            if !x.is_finite() || words.last().is_some_and(|prev| prev.x > x) {
+                return None;
+            }
+            if !word.is_ascii() {
+                range.set_end(&node, end_offset).ok()?;
+                if range.get_bounding_client_rect().left() - left < x {
+                    return None;
+                }
+            }
+            words.push(PositionedWord { bytes: byte..end, x });
+        }
+        byte = end + 1;
+        offset = end_offset + 1;
+    }
+    Some(words)
+}
+
+pub(super) fn fill_run(
+    ctx: &CanvasRenderingContext2d,
+    value: &str,
+    style: TextStyle,
+    y: f64,
+) -> Option<()> {
+    let run = shared_dom_run(&RunKey::new(value, style), style);
+    fill_words(ctx, value, run.as_deref(), y)
+}
+
+fn fill_words(
+    ctx: &CanvasRenderingContext2d,
+    value: &str,
+    run: Option<&DomRun>,
+    y: f64,
+) -> Option<()> {
+    if let Some(run) = run {
+        for word in &run.words {
+            ctx.fill_text(&value[word.bytes.clone()], word.x, y).ok()?;
+        }
+    } else {
+        ctx.fill_text(value, 0.0, y).ok()?;
+    }
+    Some(())
 }
 
 fn draw_atlas_into_canvas(
@@ -610,7 +672,7 @@ pub(super) fn paint(
     let texture = match cached {
         Some(cached) => cached,
         None => {
-            let Some(ink) = measurements(key.run.clone(), style) else {
+            let Some(ink) = measurements(&key.run, style) else {
                 return false;
             };
             if ink.ink_left + ink.ink_right <= 0.0 || ink.ink_ascent + ink.ink_descent <= 0.0 {
@@ -662,11 +724,26 @@ fn pixel_phase_y(coordinate: f32) -> (i32, u8) {
 }
 
 fn rasterize(
-    ink: Measurements,
+    mut ink: Measurements,
     key: &TextureKey,
     style: TextStyle,
     max_side: usize,
 ) -> Option<(ColorImage, [i32; 2])> {
+    let run = shared_dom_run(&key.run, style);
+    if let Some(run) = &run {
+        // A kern pair can move a word either way. Use each word's translated ink bounds to
+        // allocate the tile so a word moved past the original run's bounds won't be clipped.
+        ink.ink_left = f64::NEG_INFINITY;
+        ink.ink_right = f64::NEG_INFINITY;
+        for word in &run.words {
+            let key = RunKey::new(&key.run.text[word.bytes.clone()], style);
+            let word_ink = measurements(&key, style)?;
+            ink.ink_left = ink.ink_left.max(word_ink.ink_left - word.x);
+            ink.ink_right = ink.ink_right.max(word_ink.ink_right + word.x);
+            ink.ink_ascent = ink.ink_ascent.max(word_ink.ink_ascent);
+            ink.ink_descent = ink.ink_descent.max(word_ink.ink_descent);
+        }
+    }
     let scale = f64::from(f32::from_bits(key.scale));
     let x = f64::from(key.phase[0]) / f64::from(X_PHASES);
     let y = f64::from(key.phase[1]) / f64::from(Y_PHASES);
@@ -682,6 +759,8 @@ fn rasterize(
     }
 
     with_canvas(|canvas| {
+        // Restore the default letter spacing before sizing. That transition replaces the canvas.
+        canvas.set_font(style);
         if canvas.element.width() < width as u32 {
             canvas.element.set_width(width.next_power_of_two() as u32);
             canvas.last_font = None;
@@ -712,7 +791,7 @@ fn rasterize(
         ctx.set_text_baseline("alphabetic");
         let [r, g, b, a] = key.color.to_srgba_unmultiplied();
         ctx.set_fill_style_str(&format!("#{r:02x}{g:02x}{b:02x}{a:02x}"));
-        ctx.fill_text(&key.run.text, 0.0, 0.0).ok()?;
+        fill_words(ctx, &key.run.text, run.as_deref(), 0.0)?;
         let pixels = ctx
             .get_image_data(0.0, 0.0, width as f64, height as f64)
             .ok()?
