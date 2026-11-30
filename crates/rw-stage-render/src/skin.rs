@@ -15,12 +15,13 @@
 // License: GPL-3.0-only (ported from LLK/TurboWarp scratch-render).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use crate::effects::effect_mask;
 use crate::math::clamp_u8_round;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::platform::NativeSvgRasterizer;
-use crate::platform::{RasterizedImage, SvgRasterizer};
+use crate::platform::{RasterizedImage, SvgRasterizer, TextBubbleKind, TextRasterizer};
 
 /// Unique identifier for a skin (`scratch-render src/Skin.js:18`).
 pub type SkinId = i32;
@@ -314,9 +315,50 @@ pub struct BitmapSkin {
     texture_size: [u32; 2],
     rotation_center: [f64; 2],
     silhouette: Silhouette,
+    /// Exact logical size in Scratch units when it is not `texture_size / costume_resolution`.
+    ///
+    /// Text bubbles keep their float `_size` (`TextBubbleSkin.js:159-167`) while their texture
+    /// resolution follows the drawn scale, so the pixel count must not quantise the geometry.
+    logical_size: Option<[f64; 2]>,
+    /// Text bubble rasterization state, when this skin is a say/think bubble.
+    text_bubble: Option<TextBubbleRedraw>,
     /// Incremented on every pixel update so GPU texture caches know to re-upload.
     revision: u64,
     pub private: bool,
+}
+
+/// `TextBubbleSkin.getTexture` re-rasterizes the bubble whenever the drawn scale changes
+/// (`scratch-render src/TextBubbleSkin.js:265-292`), so the texture has roughly one texel per
+/// screen pixel instead of a fixed density. The bubble's text is kept here for that redraw.
+#[derive(Clone)]
+pub struct TextBubbleRedraw {
+    kind: TextBubbleKind,
+    text: String,
+    points_left: bool,
+    /// Platform rasterizer that produced (and can reproduce) the bubble pixels.
+    rasterizer: Arc<dyn TextRasterizer + Send + Sync>,
+    /// Scale the current texture was rasterized at (`TextBubbleSkin._renderedScale`).
+    rendered_scale: f64,
+}
+
+impl std::fmt::Debug for TextBubbleRedraw {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TextBubbleRedraw")
+            .field("kind", &self.kind)
+            .field("text", &self.text)
+            .field("points_left", &self.points_left)
+            .field("rendered_scale", &self.rendered_scale)
+            .finish_non_exhaustive()
+    }
+}
+
+/// `TextBubbleSkin.getTexture`: `Math.min(MAX_SCALE, Math.max(|scale[0]|, |scale[1]|) / 100)`
+/// (`scratch-render src/TextBubbleSkin.js:26, 265-268`).
+fn text_bubble_scale(scale: [f64; 2]) -> f64 {
+    /// `MAX_SCALE` (`TextBubbleSkin.js:26`).
+    const MAX_SCALE: f64 = 10.0;
+    let scale_max = scale[0].abs().max(scale[1].abs());
+    (scale_max / 100.0).clamp(1e-3, MAX_SCALE)
 }
 
 impl BitmapSkin {
@@ -329,6 +371,8 @@ impl BitmapSkin {
             texture_size: [0, 0],
             rotation_center: [0.0, 0.0],
             silhouette,
+            logical_size: None,
+            text_bubble: None,
             revision: 0,
             private: false,
         }
@@ -392,10 +436,76 @@ impl BitmapSkin {
     /// Native size in Scratch units (`BitmapSkin.js:36-38`).
     #[inline]
     pub fn size(&self) -> [f64; 2] {
+        if let Some(size) = self.logical_size {
+            return size;
+        }
         [
             self.texture_size[0] as f64 / self.costume_resolution,
             self.texture_size[1] as f64 / self.costume_resolution,
         ]
+    }
+
+    /// Turn this bitmap skin into a say/think bubble that re-rasterizes at the drawn scale.
+    ///
+    /// `size` is `TextBubbleSkin.get size()` in Scratch units and stays exact: the texture is
+    /// `ceil(size * scale)` pixels (`TextBubbleSkin.js:179-180`) while the drawable keeps the
+    /// float geometry. `rendered_scale` is the density of the pixels passed to `set_bitmap`.
+    pub fn set_text_bubble(
+        &mut self,
+        kind: TextBubbleKind,
+        text: String,
+        points_left: bool,
+        size: [f64; 2],
+        rendered_scale: f64,
+        rasterizer: Arc<dyn TextRasterizer + Send + Sync>,
+    ) {
+        self.logical_size = Some(size);
+        self.text_bubble = Some(TextBubbleRedraw {
+            kind,
+            text,
+            points_left,
+            rasterizer,
+            rendered_scale,
+        });
+    }
+
+    /// Re-rasterize the bubble when the drawn scale changed (`TextBubbleSkin.getTexture`).
+    ///
+    /// Called from the draw paths with the framebuffer-space drawable scale, which is the same
+    /// value `RenderWebGL` passes to `skin.getTexture` (`RenderWebGL.js:2137-2150`).
+    pub fn ensure_text_scale(&mut self, scale: [f64; 2]) {
+        let Some(bubble) = self.text_bubble.as_ref() else {
+            return;
+        };
+        let requested_scale = text_bubble_scale(scale);
+        if (requested_scale - bubble.rendered_scale).abs() < 1e-9 {
+            return;
+        }
+        let (kind, points_left, text, rasterizer) = (
+            bubble.kind,
+            bubble.points_left,
+            bubble.text.clone(),
+            Arc::clone(&bubble.rasterizer),
+        );
+        let Ok(image) =
+            rasterizer.rasterize_text_bubble(kind, &text, points_left, requested_scale as f32)
+        else {
+            return;
+        };
+        if let Some(bubble) = self.text_bubble.as_mut() {
+            bubble.rendered_scale = requested_scale;
+        }
+        self.apply_texture(image.width, image.height, image.rgba8, image.premultiplied);
+    }
+
+    /// Replace the texture pixels, keeping the logical size and rotation center.
+    fn apply_texture(&mut self, width: u32, height: u32, rgba8: Vec<u8>, is_premultiplied: bool) {
+        if width == 0 || height == 0 || rgba8.len() < (width as usize * height as usize * 4) {
+            return;
+        }
+        self.texture_size = [width, height];
+        self.silhouette.update(width, height, rgba8, is_premultiplied);
+        self.revision = self.revision.wrapping_add(1);
     }
 
     #[inline]
@@ -1197,6 +1307,18 @@ impl Skin {
         }
     }
 
+    /// Let scale-aware skins (text bubbles) re-rasterize at the drawn scale.
+    ///
+    /// Only the draw paths call this, with framebuffer-space scales — the same value
+    /// `RenderWebGL` hands to `skin.getTexture(drawableScale)` (`RenderWebGL.js:2137-2150`).
+    /// Bounds and touching queries pass the drawable's own scale, which must not change a
+    /// bubble's texture, so they go through [`Skin::update_silhouette`] instead.
+    pub fn ensure_draw_scale(&mut self, scale: [f64; 2]) {
+        if let Self::Bitmap(s) = self {
+            s.ensure_text_scale(scale);
+        }
+    }
+
     pub fn silhouette(&self) -> &Silhouette {
         match self {
             Self::Bitmap(s) => s.silhouette(),
@@ -1209,6 +1331,7 @@ impl Skin {
     pub fn premultiplied_texture_data(&mut self, scale: [f64; 2]) -> (u32, u32, Vec<u8>) {
         match self {
             Self::Bitmap(s) => {
+                s.ensure_text_scale(scale);
                 let sil = s.silhouette();
                 (
                     sil.width().max(1),
@@ -1233,7 +1356,7 @@ impl Skin {
 
 #[cfg(test)]
 mod tests {
-    use super::Silhouette;
+    use super::{BitmapSkin, RasterizedImage, Silhouette, TextBubbleKind};
 
     /// Two transparent columns then two opaque columns, so edge clamping and texel choice are visible.
     fn half_opaque() -> Silhouette {
@@ -1277,5 +1400,80 @@ mod tests {
         assert_eq!(sil.texel_linear([0.9, 0.5]), [200, 40, 10, 255]);
         // Outside [0, 1] clamps to the edge texel, matching GL_CLAMP_TO_EDGE.
         assert_eq!(sil.texel_linear([1.4, 0.5]), [200, 40, 10, 255]);
+    }
+
+    /// A rasterizer that records the scales it was asked for and returns `ceil(size * scale)`
+    /// pixels, like `TextBubbleSkin._renderTextBubble`.
+    #[derive(Clone)]
+    struct RecordingTextRasterizer {
+        size: [f64; 2],
+        scales: std::sync::Arc<std::sync::Mutex<Vec<f32>>>,
+    }
+
+    impl crate::platform::TextRasterizer for RecordingTextRasterizer {
+        fn rasterize_text_bubble(
+            &self,
+            _kind: TextBubbleKind,
+            _text: &str,
+            _points_left: bool,
+            scale: f32,
+        ) -> Result<RasterizedImage, String> {
+            self.scales.lock().unwrap().push(scale);
+            let width = ((self.size[0] as f32 * scale).ceil() as u32).max(1);
+            let height = ((self.size[1] as f32 * scale).ceil() as u32).max(1);
+            Ok(RasterizedImage {
+                width,
+                height,
+                rgba8: vec![255; (width * height * 4) as usize],
+                premultiplied: true,
+            })
+        }
+
+        fn text_bubble_size(&self, _text: &str) -> Result<[f64; 2], String> {
+            Ok(self.size)
+        }
+    }
+
+    /// `TextBubbleSkin.getTexture` re-rasterizes only when the drawn scale changes, and the skin
+    /// keeps the exact float size instead of deriving it from the pixel count.
+    #[test]
+    fn text_bubble_rerasterizes_at_the_drawn_scale_and_keeps_the_float_size() {
+        let size = [20.4, 11.5];
+        let recorder = std::sync::Arc::new(RecordingTextRasterizer {
+            size,
+            scales: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        });
+        let handle: std::sync::Arc<dyn crate::platform::TextRasterizer + Send + Sync> =
+            recorder.clone();
+        let requested = || recorder.scales.lock().unwrap().clone();
+        let mut skin = BitmapSkin::new(1);
+        skin.set_bitmap(21, 12, vec![0; 21 * 12 * 4], Some(1), Some([0.0, 0.0]));
+        skin.set_text_bubble(TextBubbleKind::Say, "hi".to_owned(), false, size, 1.0, handle);
+
+        // Same scale as the initial texture: no redraw (`_renderedScale` unchanged).
+        skin.ensure_text_scale([100.0, 100.0]);
+        assert!(requested().is_empty());
+
+        // A different drawn scale re-rasterizes once, at `scale / 100`.
+        skin.ensure_text_scale([133.0, 133.0]);
+        skin.ensure_text_scale([133.0, 133.0]);
+        assert_eq!(requested(), vec![1.33]);
+        assert_eq!(skin.texture_size(), [28, 16]);
+
+        // `MAX_SCALE` caps the texture density (`TextBubbleSkin.js:26`).
+        skin.ensure_text_scale([2000.0, 2000.0]);
+        assert_eq!(requested(), vec![1.33, 10.0]);
+
+        // The drawable geometry stays the wrapped bubble size, never the pixel count.
+        assert_eq!(skin.size(), size);
+    }
+
+    /// A plain bitmap costume keeps `BitmapSkin.js:36-38`'s `textureSpace / resolution` size.
+    #[test]
+    fn bitmap_skin_size_still_comes_from_the_texture_and_resolution() {
+        let mut skin = BitmapSkin::new(1);
+        skin.set_bitmap(100, 50, vec![0; 100 * 50 * 4], Some(2), None);
+        assert_eq!(skin.size(), [50.0, 25.0]);
+        assert_eq!(skin.rotation_center(), [25.0, 12.5]);
     }
 }

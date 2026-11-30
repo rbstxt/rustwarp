@@ -60,6 +60,9 @@ pub trait SvgRasterizer {
 /// - Web: Canvas2D text measurement & rendering.
 pub trait TextRasterizer {
     /// Rasterize a Scratch `say` or `think` bubble at `scale`.
+    ///
+    /// The returned image must be `ceil(size * scale)` pixels on each axis, where `size` is
+    /// [`TextRasterizer::text_bubble_size`] (`scratch-render src/TextBubbleSkin.js:179-180`).
     fn rasterize_text_bubble(
         &self,
         kind: TextBubbleKind,
@@ -67,6 +70,14 @@ pub trait TextRasterizer {
         points_left: bool,
         scale: f32,
     ) -> Result<RasterizedImage, String>;
+
+    /// Logical size of the bubble in Scratch units after wrapping (`TextBubbleSkin._size`,
+    /// `scratch-render src/TextBubbleSkin.js:144-168`).
+    ///
+    /// The skin keeps this exact float size for its geometry; the texture resolution follows the
+    /// drawn scale instead (`TextBubbleSkin.getTexture`), so the size must not be derived from a
+    /// rasterized pixel count.
+    fn text_bubble_size(&self, text: &str) -> Result<[f64; 2], String>;
 }
 
 /// Platform trait for encoded bitmap image decoding (PNG, JPEG, WebP, etc.).

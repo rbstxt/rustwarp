@@ -17,7 +17,7 @@ use crate::bounds::{Rectangle, fence_position};
 use crate::drawable::{Drawable, DrawableId};
 use crate::effects::{DrawMode, EffectTransform, GraphicEffect, effect_mask};
 use crate::math::{Mat4, clamp_u8_round};
-use crate::platform::{RasterizedImage, SvgRasterizer};
+use crate::platform::{RasterizedImage, SvgRasterizer, TextBubbleKind, TextRasterizer};
 use crate::skin::{
     BitmapSkin, ID_NONE, PenAttributes, PenSkin, Skin, SkinId, SvgRasterizeOptions, SvgSkin,
 };
@@ -566,6 +566,27 @@ impl StageRenderer {
             self.skins.insert(skin_id, Skin::Bitmap(skin));
         }
         self.skin_was_altered(skin_id);
+    }
+
+    /// Mark an existing bitmap skin as a say/think bubble.
+    ///
+    /// `TextBubbleSkin.getTexture` re-rasterizes the bubble at the drawn scale
+    /// (`scratch-render src/TextBubbleSkin.js:265-292`); the renderer does the same on both the
+    /// CPU and GPU draw paths, and the skin keeps the exact float size from `_size`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_text_bubble_skin(
+        &mut self,
+        skin_id: SkinId,
+        kind: TextBubbleKind,
+        text: String,
+        points_left: bool,
+        size: [f64; 2],
+        rendered_scale: f64,
+        rasterizer: std::sync::Arc<dyn TextRasterizer + Send + Sync>,
+    ) {
+        if let Some(Skin::Bitmap(skin)) = self.skins.get_mut(&skin_id) {
+            skin.set_text_bubble(kind, text, points_left, size, rendered_scale, rasterizer);
+        }
     }
 
     /// Create a `PenSkin` matching the current stage native size (`RenderWebGL.js:597-606`).
@@ -1262,6 +1283,7 @@ impl StageRenderer {
             };
             let dscale = [drawable.scale()[0] * scale_x, drawable.scale()[1] * scale_y];
             skin.update_silhouette(dscale);
+            skin.ensure_draw_scale(dscale);
             let (_, inv) = drawable.update_matrix(Some(skin));
             let aabb = drawable.get_aabb(Some(skin));
             let use_nearest =
@@ -1644,6 +1666,9 @@ impl GpuStageRenderer {
         // texture the first rendered size happened to need, so a stage rendered at 480x360 and
         // then at 960x720 would draw every vector costume from the 480x360 texture.
         skin.update_silhouette(scale);
+        // A text bubble re-rasterizes at the drawn scale (`TextBubbleSkin.getTexture`), which
+        // changes the revision, so let the skin react before the cache check below.
+        skin.ensure_draw_scale(scale);
         let rev = skin.revision();
         if let Some(existing) = self.skin_cache.get(&skin_id)
             && existing.revision == rev
