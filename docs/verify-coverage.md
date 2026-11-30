@@ -40,6 +40,7 @@ source location written next to the assertion.
 | (i) Bundled addon chrome — a Scratch Addons UI element that RustWarp draws itself (block-count label in the menu bar) | — | The block-count addon had no check at all: nothing asserted the label's text, its slot in `.menu-bar_main-menu`, or that RustWarp's painted label matches TurboWarp's | The addon's label was invented as `Blocks: N` flush against the right edge of the bar; nothing tied the Rust menu-bar painter to the addon's `msg("blocks", {num})` plural span | `vreg_10_block_count_label` |
 | (j) Undo / redo of a block gesture — Ctrl+Z restores a moved block, Ctrl+Shift+Z re-applies it | — | Nothing exercised the block workspace's undo/redo stack at all: no check dragged a block and pressed the shortcut, so a missing history entry, a lost block, or a redo that restored the wrong coordinates would have shipped silently | The workspace history was never compared with TurboWarp's `Blockly.onKeyDown_` undo/redo path, and no rendered assertion tied the VM coordinates to the pixels | `vreg_12_undo_redo_block_edit` |
 | (k) Renaming a sprite through the sprite-info name field — the new name reaches the VM, the field itself and the sprite-pane tile | — | Nothing renamed a sprite through its name field and then checked that the rest of the chrome followed: the VM could rename while the field or the tile kept the old string, and no check tied the committed `renameSprite` to any rendered surface | `b12_extra_4` types into the same field but only asserts cursor/IME semantics (the field's own text, never the tile); no check compared the tile label or the field's repaint with TurboWarp | `vreg_13_sprite_rename_propagates` |
+| (l) Costume-editor keyboard — arrow-key nudge (1px, Shift 15x), Delete, Ctrl/Cmd+Z, Escape on a selected vector shape | — | Nothing in `tools/verify` pressed a paint shortcut and then read both the VM costume and the canvas: a nudge of the wrong size, a Delete that never reached the VM, an undo that lost the shape, or an Escape that left the selection painted could all ship silently | `verify_paint_tools.mjs :: paint_select_bbox_and_nudge` asserts the selection box and the 1x/15x nudge on the rendered canvas only; no check deleted, undid or deselected the shape, and none compared the exported VM costume | `vreg_16_paint_keyboard_actions` |
 | Screenshot reliability (Part 2) | `tools/verify/verify_batches.mjs` :: `b9_settings_modal_dark_and_uploads` | Dark Advanced Settings + sprite uploads | Timed out at `page.screenshot` on `dde28c3` | harness fix in `helpers.mjs` + `vreg_9_selected_shape_screenshot` |
 
 ## What the new checks assert
@@ -126,6 +127,35 @@ source location written next to the assertion.
   Out of scope: the `of [sprite]` block dropdown, because upstream `spriteMenu`
   (`reference/scratch-gui/src/lib/blocks.js:119-133`) excludes the editing target, so it needs a
   second target and an editing-target switch.
+
+- **`vreg_16_paint_keyboard_actions`** — opens the Costumes tab on a seeded vector costume (480×360
+  SVG with a 200×120 `#ff1744` rectangle, imported at 2x into the 960×720 project artboard,
+  `scratch-paint helper/layer.js:5-10`) and drives the keyboard contract of
+  `reference/scratch-paint/src/hocs/keyboard-shortcuts-hoc.jsx:53-70` in both editors:
+  1. **Located, not hard-coded** — the white artboard is found from the screenshot (rows/columns that
+     are mostly `#ffffff` inside the paint panel) and gives the project→screen mapping; the shape is
+     the `#ff1744` mask inside it (`g ≤ 60` keeps the `#ff4c4c` accent out), and it must map back to
+     the seeded rectangle within 12 project px. The click that selects it is the shape's own centre.
+  2. **ArrowRight** — `helper/selection-tools/nudge-tool.js:6,28-31`: `1 / paper.view.zoom` project px,
+     i.e. 2 project px = 1 screen px at the 0.5 default zoom (`helper/view.js:157-158`). Both builds
+     must export a VM costume whose ink box moved by the same amount and paint the shape 1px further
+     right (rejected above 4px, and when the builds differ by more than 1px).
+  3. **Shift+ArrowRight** — `NUDGE_MORE_MULTIPLIER = 15`, so 15 screen px. Each build must show a
+     ratio in 10–20x the plain nudge and the builds must agree within 2px; the reference's
+     `window.paper` item bounds (`containers/paint-editor.jsx:32`) must move by the painted amount.
+  4. **Delete** — `deleteSelection()` (`helper/selection.js:253-264`): the VM costume has no ink left,
+     the canvas paints no `#ff1744` pixel, and the reference's paper layer has 0 items.
+  5. **Ctrl/Cmd+Z** — `hocs/undo-hoc.jsx` / `keyboard-shortcuts-hoc.jsx:70-71`: the shape comes back.
+     The restored VM bounds must match the pre-delete bounds within 2 project px in each build (6
+     project px across builds, the same tolerance `verify_paint_tools.mjs` uses for costume ink),
+     the painted shape returns to ≥85% of its pixel count, and the reference's paper has its item
+     back.
+  6. **Escape** — `clearSelection()` (`helper/selection.js:140-143`): after re-selecting the shape
+     (≥100 `#009dec` guide px, `helper/guides.js:5`), Escape must remove the selection box from the
+     canvas (≤10% of its guide pixels, at most 20) and the reference's paper must report 0 selected
+     items.
+  Out of scope: pages that need a text input focused, resize/rotate handles, and the bitmap editor's
+  `Ctrl/Cmd+A` select-all.
 
 ## Screenshot timeout (integration `dde28c3`, run 46147554222)
 
