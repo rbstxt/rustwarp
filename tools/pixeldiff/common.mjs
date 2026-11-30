@@ -39,10 +39,10 @@ export async function writeJson(path, data) {
     await writeFile(path, JSON.stringify(data, null, 2) + '\n');
 }
 
-export function launchBrowser() {
+export function launchBrowser(extraArgs = []) {
     return chromium.launch({
         channel: 'chromium',
-        args: ['--enable-unsafe-swiftshader', '--enable-unsafe-webgpu']
+        args: ['--enable-unsafe-swiftshader', '--enable-unsafe-webgpu', ...extraArgs]
     });
 }
 
