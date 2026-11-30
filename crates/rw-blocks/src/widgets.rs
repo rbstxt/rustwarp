@@ -5749,9 +5749,11 @@ mod dropdown_ui {
     pub(super) const ITEM_PAD_LEFT: f32 = 28.0;
     /// `.blocklyDropDownDiv .goog-menu-noaccel .goog-menuitem` minimum right padding (`20px`).
     pub(super) const ITEM_PAD_RIGHT: f32 = 20.0;
-    /// Extra right padding for dropdown auto-sizing matching `.goog-menuitem` (`padding-right: 7em`)
-    /// so localized rows like `リスト「! List」を削除する` fit comfortably without truncation.
-    pub(super) const MENU_RIGHT_PAD: f32 = 56.0;
+    /// `.blocklyDropDownDiv .goog-menuitem` right padding: `padding: 4px 7em 4px 28px` at the
+    /// `font: normal 13px` item font (`scratch-blocks/core/css.js:1106-1115`) — 7em = 91px, which is
+    /// the widest part of a row, so the `.goog-menu` is `label + 28 + 91` wide and the div grows by
+    /// the frame insets. Rows use the same formula for every menu (see `sound_content_width`).
+    pub(super) const MENU_RIGHT_PAD: f32 = ITEM_RIGHT_EM * ITEM_FONT_SIZE;
     /// `.blocklyDropDownDiv .goog-menuitem` top padding (`4px`).
     const ITEM_PAD_TOP: f32 = 4.0;
     /// `Blockly.DropDownDiv.ARROW_SIZE = 16`.
@@ -5766,9 +5768,9 @@ mod dropdown_ui {
     }
 
     pub(super) fn sound_content_width(widest_label: f32) -> f32 {
-        // Checkable entries retain both CSS paddings (scratch-blocks core/field_dropdown.js:200–204,
-        // core/css.js:1112–1142).
-        (widest_label + ITEM_PAD_LEFT + ITEM_RIGHT_EM * ITEM_FONT_SIZE).round()
+        // Checkable entries retain both CSS paddings (`padding: 4px 7em 4px 28px`,
+        // scratch-blocks core/field_dropdown.js:191-208, core/css.js:1106-1115).
+        (widest_label + ITEM_PAD_LEFT + MENU_RIGHT_PAD).round()
     }
 
     pub(super) fn sound_field_anchor(
