@@ -163,6 +163,8 @@ const ALERT_WARN_BORDER: Color32 = Color32::from_rgb(0xFF, 0x8C, 0x1A); // scrat
 const CLOSE_CONTAINER_SIZE: f32 = 30.0; // scratch-gui components/alerts/alert.css:69-70 (30px x 30px)
 const CLOSE_CIRCLE_RADIUS: f32 = 14.0; // scratch-gui components/close-button/close-button.css:36-37 (1.75rem = 28px -> r = 14px)
 const CLOSE_RING_WIDTH: f32 = 2.0; // scratch-gui components/close-button/close-button.css:38,43 (box-shadow: 0 0 0 2px)
+const CLOSE_HOVER_RING_WIDTH: f32 = 4.0; // scratch-gui components/close-button/close-button.css:27,29 (hover box-shadow: 0 0 0 4px)
+const CLOSE_HOVER_SCALE: f32 = 1.1; // scratch-gui components/close-button/close-button.css:26,28 (hover transform: scale(1.1))
 const CLOSE_ICON_SIZE: f32 = 12.0; // scratch-gui components/close-button/close-button.css:60-63 (.large .close-icon: 0.75rem = 12px)
 const CLOSE_ICON_ORANGE_SCALE: f32 = 1.4; // scratch-gui components/close-button/close-button.css:47-50 (.close-icon.orange: transform: scale(1.4))
 const SPINNER_OUTER_SIZE: f32 = 26.0; // scratch-gui components/spinner/spinner.css:3-8 (1.25rem + 2 * .1875rem border)
@@ -207,6 +209,19 @@ fn measure_button_width(ctx: &egui::Context, label: &str) -> f32 {
     (text_w + ACTION_BUTTON_PAD_X * 2.0)
         .ceil()
         .max(ACTION_BUTTON_MIN_WIDTH)
+}
+
+/// Width of `.alert-message`'s inline content, i.e. the run's max-content advance.
+///
+/// At devicePixelRatio 1 Blink lays HTML text out with hinted, whole-pixel glyph advances, so
+/// `max-content` of a run is an integer number of CSS px. Canvas2D (which `text::measure` uses)
+/// positions glyphs with the unhinted fractional advances instead, and its total comes out up to
+/// a pixel short: the reference's "Project could not save." is 143px, "New project created."
+/// 128px and "Importing…" 116px, matching the `.alert` border boxes of 366/240/234px. Rounding
+/// the advance up restores the integer flex basis Blink uses.
+fn alert_message_advance(ctx: &egui::Context, text: &str) -> f32 {
+    let style = TextStyle::gui(ALERT_MSG_FONT_SIZE).bold();
+    text::measure(ctx, text, style).x.ceil()
 }
 
 fn buttons_total_width(widths: &[f32], has_close: bool) -> f32 {
@@ -321,7 +336,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 Some(l) => format!("{msg} {l}"),
                 None => msg,
             };
-            let msg_w = text::measure(ctx, &full_msg, TextStyle::gui(ALERT_MSG_FONT_SIZE).bold()).x;
+            let msg_w = alert_message_advance(ctx, &full_msg);
             let icon_w = icon_slot_width(alert);
             let btns = buttons_for(alert);
             let btn_widths: Vec<f32> = btns
@@ -463,6 +478,12 @@ fn alert_content_height(
     buttons: &[LaidOutButton],
 ) -> f32 {
     let mut height = ALERT_MIN_CONTENT_HEIGHT.max(icon_slot_height(alert)).max(msg.size.y);
+    // `.alert-close-button-container { width: 30px; height: 30px }` (alert.css:69-70) is a
+    // flex item of `.alert-buttons`, so it lifts the alert's content box to 30px when it is the
+    // tallest child.
+    if alert.close_button {
+        height = height.max(CLOSE_CONTAINER_SIZE);
+    }
     for button in buttons {
         height = height.max(button.height);
     }
@@ -605,10 +626,12 @@ fn alert_card(
     let msg_top = content_top + (content_h - msg_layout.size.y) / 2.0;
     // `.alert-message` is a flex item: it takes its max-content width and shrinks to the space
     // left by the icon section and the buttons when the card hits `max-width` (alert.css:46,53).
+    // The flex basis is the hinted whole-pixel run width (`alert_message_advance`), not the
+    // fractional canvas advance, so the trailing buttons start on the column the reference uses.
     let message_w = if msg_layout.lines.len() > 1 {
         msg_width
     } else {
-        msg_layout.size.x
+        alert_message_advance(ui.ctx(), &msg_layout.lines[0].text)
     };
     let msg_x = if rtl { msg_right - message_w } else { msg_left };
     // `.alert { overflow: hidden; border-radius: $space }` (alert.css:6-11) puts the text inside a
@@ -702,38 +725,54 @@ fn alert_card(
     }
 
     if alert.close_button {
-        let half_container = CLOSE_CONTAINER_SIZE * 0.5;
-        let btn_center_x = if rtl {
-            cursor - half_container
+        let container_left = if rtl {
+            cursor - CLOSE_CONTAINER_SIZE
         } else {
-            cursor + half_container
+            cursor
         };
-        // `.alert-close-button-container { align-self: center }` (alert.css:68-71).
-        let button = Rect::from_center_size(
-            pos2(btn_center_x, content_top + content_h / 2.0),
+        // `.alert-close-button-container { width: 30px; height: 30px; align-self: center }`
+        // (alert.css:68-71). The 1.75rem CloseButton is a plain block child of that box, so it
+        // sits at the container's top-left corner rather than its centre: the circle's centre is
+        // 14px in from both container edges.
+        let container = Rect::from_min_size(
+            pos2(
+                container_left,
+                content_top + (content_h - CLOSE_CONTAINER_SIZE) / 2.0,
+            ),
             vec2(CLOSE_CONTAINER_SIZE, CLOSE_CONTAINER_SIZE),
         );
         let resp = ui
             .interact(
-                button,
+                container,
                 ui.scope_id().with(("alert-close", index)),
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
+        // `.close-button { background-color: $ui-black-transparent }` (close-button.css:12) plus
+        // `.large { box-shadow: 0 0 0 2px $ui-black-transparent }` (close-button.css:40);
+        // `.large.orange` overrides both with `hsla(29, 100%, 54%, 0.2)` (close-button.css:41-44).
         let color = match alert.level {
             AlertLevel::Warn => close_orange_bg(),
-            AlertLevel::Success => pal.extensions_transparent,
-            AlertLevel::Info => pal.ui_black_transparent,
+            AlertLevel::Success | AlertLevel::Info => pal.ui_black_transparent,
         };
-        // scratch-gui components/close-button/close-button.css:35-44 (1.75rem = 28px circle + 2px box-shadow)
-        let ring = if resp.hovered() { 4.0 } else { CLOSE_RING_WIDTH };
-        ui.painter()
-            .circle_filled(button.center(), CLOSE_CIRCLE_RADIUS, color);
-        ui.painter().circle_stroke(
-            button.center(),
-            CLOSE_CIRCLE_RADIUS + ring * 0.5,
-            Stroke::new(ring, color),
+        let center = pos2(
+            container.left() + CLOSE_CIRCLE_RADIUS,
+            container.top() + CLOSE_CIRCLE_RADIUS,
         );
+        // The box-shadow spread uses the same colour as the fill, so the two form a single
+        // (1.75rem + 2 * 2px) disc. Drawing the ring as a separate stroke leaves a lighter seam
+        // where the fill's antialiased edge and the stroke's inner edge meet.
+        let (radius, icon_scale) = if resp.hovered() {
+            // `.close-button.large:hover { transform: scale(1.1); box-shadow: 0 0 0 4px }`
+            // (close-button.css:26-29): the 4px ring and the circle both scale with the transform.
+            (
+                (CLOSE_CIRCLE_RADIUS + CLOSE_HOVER_RING_WIDTH) * CLOSE_HOVER_SCALE,
+                CLOSE_HOVER_SCALE,
+            )
+        } else {
+            (CLOSE_CIRCLE_RADIUS + CLOSE_RING_WIDTH, 1.0)
+        };
+        ui.painter().circle_filled(center, radius, color);
         // `icon--close.svg` is a `+` that `.close-icon` rotates 45deg into `×`, but
         // `.close-icon.orange` overrides `transform` with `scale(1.4)` (close-button.css:41-50),
         // and `icon--close-orange.svg` already draws an `×`, so the orange icon is drawn
@@ -742,7 +781,8 @@ fn alert_card(
             AlertLevel::Warn => (CLOSE_ICON_SIZE * CLOSE_ICON_ORANGE_SCALE, false),
             AlertLevel::Success | AlertLevel::Info => (CLOSE_ICON_SIZE, true),
         };
-        let icon_rect = Rect::from_center_size(button.center(), vec2(icon_size, icon_size));
+        let icon_rect =
+            Rect::from_center_size(center, vec2(icon_size * icon_scale, icon_size * icon_scale));
         let close_icon = match alert.level {
             AlertLevel::Warn => {
                 rw_theme::gui_asset!("components/close-button/icon--close-orange.svg")
@@ -866,6 +906,29 @@ mod tests {
             assert!(
                 34.0 + 36.0 + 8.0 + trailing + 60.0 <= 482.01,
                 "buttons trailing width {trailing} overflows 482px card"
+            );
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn close_button_container_sets_the_minimum_content_height() {
+        let ctx = egui::Context::default();
+        Theme::default().install(&ctx);
+        ctx.run_ui(Default::default(), |ui| {
+            let mut alert = Alert::warn("x");
+            alert.close_button = true;
+            let msg = text::layout(
+                ui.ctx(),
+                "x",
+                TextStyle::gui(ALERT_MSG_FONT_SIZE),
+                Overflow::Visible,
+            );
+            // `.alert-close-button-container { height: 30px }` (alert.css:69-70) is the tallest
+            // child of a short close-only alert, so the content box is 30px, not `min-height`.
+            assert_eq!(
+                alert_content_height(&alert, &msg, &[]),
+                CLOSE_CONTAINER_SIZE
             );
         })
         .drop_without_applying_deltas();

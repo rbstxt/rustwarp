@@ -45,12 +45,12 @@
       "ceilingPct": 0.67
     },
     "alert-success": {
-      "measuredPct": 0.662,
-      "ceilingPct": 0.72
+      "measuredPct": 0.644,
+      "ceilingPct": 0.7
     },
     "alert-warning": {
-      "measuredPct": 0.721,
-      "ceilingPct": 0.78
+      "measuredPct": 0.668,
+      "ceilingPct": 0.72
     },
     "code-control": {
       "measuredPct": 0.549,
@@ -369,8 +369,8 @@
       "ceilingPct": 0.63
     },
     "stage-player": {
-      "measuredPct": 1.203,
-      "ceilingPct": 1.26
+      "measuredPct": 0.921,
+      "ceilingPct": 0.98
     },
     "stage-running": {
       "measuredPct": 0.707,
