@@ -351,18 +351,6 @@ pub(crate) fn load_boxed(
     egui::Image::new(source).load_for_size(ctx, rect.size())
 }
 
-/// Temporary debug: geometry of the last SVG tiles.
-pub(crate) fn debug_svg() -> Vec<String> {
-    #[cfg(target_arch = "wasm32")]
-    {
-        deferred::debug_svg()
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        Vec::new()
-    }
-}
-
 /// Number of library/target thumbnails the deferred loader still has queued.
 ///
 /// The wasm loader above renders a tile as [`egui::load::TexturePoll::Pending`] while its job is in
@@ -372,7 +360,8 @@ pub(crate) fn debug_svg() -> Vec<String> {
 /// same number through `window.rustwarpTest.thumbnailsPending()`).
 ///
 /// Native builds load through egui's own loader, so they always report `0`.
-pub fn pending_count(ctx: &egui::Context) -> usize {    #[cfg(target_arch = "wasm32")]
+pub fn pending_count(ctx: &egui::Context) -> usize {
+    #[cfg(target_arch = "wasm32")]
     {
         deferred::pending_count(ctx)
     }
@@ -639,7 +628,7 @@ mod deferred {
                 let cache = cache.clone();
                 let ppp = ctx.pixels_per_point();
                 spawn_local(async move {
-                    let image = decode_svg_browser(&bytes, box_rect, ppp, &uri)
+                    let image = decode_svg_browser(&bytes, box_rect, ppp)
                         .await
                         .or_else(|| decode_svg(&bytes, box_rect, ppp))
                         .or_else(|| match ctx.try_load_image(&uri, hint) {
@@ -863,7 +852,6 @@ mod deferred {
         bytes: &[u8],
         box_rect: egui::Rect,
         ppp: f32,
-        uri: &str,
     ) -> Option<Arc<egui::ColorImage>> {
         let window = web_sys::window()?;
         let document = window.document()?;
@@ -887,7 +875,7 @@ mod deferred {
             // The intrinsic size the CSS lays the `<img>` out at.
             let natural = Vec2::new(img.natural_width() as f32, img.natural_height() as f32);
             if natural.x > 0.0 && natural.y > 0.0 {
-                rasterize_svg_image(&window, &img, natural, box_rect, ppp, uri)
+                rasterize_svg_image(&window, &img, natural, box_rect, ppp)
             } else {
                 None
             }
@@ -910,28 +898,10 @@ mod deferred {
         natural: Vec2,
         box_rect: egui::Rect,
         ppp: f32,
-        uri: &str,
     ) -> Option<Arc<egui::ColorImage>> {
         let target = svg_target(box_rect, natural, ppp);
         let (_canvas, context) = canvas_2d(window, target.width, target.height)?;
         let draw = natural * target.scale;
-        DEBUG_SVG.with(|d| {
-            let mut d = d.borrow_mut();
-            if d.len() < 20 {
-                d.push(format!(
-                    "{} box {:?} {}x{} nat {:?} t {}x{} off {:?} draw {:?}",
-                    uri.rsplit('/').next().unwrap_or("?"),
-                    box_rect.min,
-                    box_rect.width(),
-                    box_rect.height(),
-                    natural,
-                    target.width,
-                    target.height,
-                    target.offset,
-                    draw
-                ));
-            }
-        });
         let _ = context.draw_image_with_html_image_element_and_dw_and_dh(
             img,
             f64::from(target.offset.x),
@@ -943,32 +913,6 @@ mod deferred {
             .get_image_data(0.0, 0.0, f64::from(target.width), f64::from(target.height))
             .ok()?
             .data();
-        // Temporary: opaque bounding box of the rasterized canvas.
-        {
-            let w = target.width as usize;
-            let mut min_x = usize::MAX;
-            let mut max_x = 0;
-            let mut min_y = usize::MAX;
-            let mut max_y = 0;
-            for (i, px) in data.0.chunks_exact(4).enumerate() {
-                if px[3] > 0 {
-                    let (x, y) = (i % w, i / w);
-                    min_x = min_x.min(x);
-                    max_x = max_x.max(x);
-                    min_y = min_y.min(y);
-                    max_y = max_y.max(y);
-                }
-            }
-            DEBUG_SVG.with(|d| {
-                let mut d = d.borrow_mut();
-                if let Some(last) = d.last_mut() {
-                    last.push_str(&format!(
-                        " -> canvas {}x{} ppp {} bbox {}..{} {}..{} img {}x{}",
-                        target.width, target.height, ppp, min_x, max_x, min_y, max_y, img.width(), img.height()
-                    ));
-                }
-            });
-        }
         // Same `source_size` convention as `decode_svg`: the texture's size in points, so layout
         // is identical and only the texel count changes.
         let size = Vec2::new(target.width as f32, target.height as f32) / ppp;
@@ -979,15 +923,6 @@ mod deferred {
             )
             .with_source_size(size),
         ))
-    }
-
-    thread_local! {
-        pub(crate) static DEBUG_SVG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
-    }
-
-    /// Temporary: expose the rasterization geometry of the last SVG tiles.
-    pub(crate) fn debug_svg() -> Vec<String> {
-        DEBUG_SVG.with(|d| d.borrow().clone())
     }
 
     /// A 2D canvas backed by a CPU-friendly context, for readback after `drawImage`.
@@ -1024,6 +959,16 @@ mod deferred {
         Some((canvas, context))
     }
 
+    /// Tolerance for the whole-device-pixel span of an SVG tile (see [`svg_target`]).
+    ///
+    /// The fitted size is `natural * (box / natural)`, which in `f32` is not exactly `box`: a
+    /// backdrop whose Chromium intrinsic size is 482×362 yields `124.00002` for a 124px box, and
+    /// `ceil(scale)`/`ceil(height)` then round a phantom device pixel (or two, through the
+    /// symmetric span) into the texture. That put the whole image 1px in and 2px short on the
+    /// right and bottom, which is what made `library-backdrop` worse than resvg. The error is
+    /// float noise, never a real fraction of a pixel, so it must not count.
+    const SPAN_EPSILON: f32 = 1e-3;
+
     /// The device-pixel span a library `<img>` occupies inside `box_rect`, and the transform that
     /// maps the SVG's user coordinates into it.
     ///
@@ -1045,10 +990,12 @@ mod deferred {
         // `round_to_pixels`, so the caller's rect and this texture describe the same pixels.
         let left_px = (box_rect.center().x * ppp).round();
         let top_px = (box_rect.top() * ppp).round();
-        let half = (size.x / 2.0).ceil();
+        let half = (size.x / 2.0 - SPAN_EPSILON).ceil();
         SvgTarget {
             width: (2.0 * half).max(1.0) as u32,
-            height: (box_rect.top() * ppp - top_px + size.y).ceil().max(1.0) as u32,
+            height: (box_rect.top() * ppp - top_px + size.y - SPAN_EPSILON)
+                .ceil()
+                .max(1.0) as u32,
             scale: Vec2::new(size.x / natural.x, size.y / natural.y),
             offset: Vec2::new(
                 half - size.x / 2.0 + (box_rect.center().x * ppp - left_px),
