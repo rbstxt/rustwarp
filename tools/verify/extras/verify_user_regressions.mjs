@@ -47,7 +47,6 @@ import {
     hasPaintedText,
     installTelemetryScript,
     scanRegion,
-    selectedTileFooterRect,
     SELECTED_TILE_LABEL_LIGHT,
     waitForEditorReady,
     waitForFrames,
@@ -1946,16 +1945,46 @@ function isAccentPixel(r, g, b) {
     );
 }
 
-// Width of the `Sprite1` / `Renamed Robot` ink painted on the selected sprite tile's footer.
+// Accent footer of the selected tile. `helpers.selectedTileFooterRect` needs 50% of a row to be
+// accent, which stops early at the name row as soon as the label covers most of the footer (a long
+// or ellipsized name). A quarter is enough: the thumbnail rows above the footer only carry the
+// tile's 2px accent side borders (~5% of the width).
+function selectedTileAccentFooter(png, tile) {
+    const x0 = Math.max(0, Math.floor(tile.x));
+    const x1 = Math.min(png.width, Math.floor(tile.x + tile.w));
+    const width = x1 - x0;
+    if (width < 10) return null;
+    const bottom = Math.min(png.height - 1, Math.floor(tile.y + tile.h) - 1);
+    let top = null;
+    for (let y = bottom; y >= Math.max(0, Math.floor(tile.y)); y--) {
+        let accent = 0;
+        for (let x = x0; x < x1; x++) {
+            const idx = (y * png.width + x) * 4;
+            if (isAccentPixel(png.data[idx], png.data[idx + 1], png.data[idx + 2])) accent++;
+        }
+        if (accent < width * 0.25) break;
+        top = y;
+    }
+    return top === null ? null : { x: x0, y: top, w: width, h: bottom - top + 1 };
+}
+
+// Width of the `Sprite1` / `Sprite Bot` ink painted on the selected sprite tile's footer.
 function spriteTileNameInk(png) {
     const accent = scanRegion(png, FIRST_SPRITE_TILE_RECT, isAccentPixel);
     if (!accent.bbox) return null;
-    const footer = selectedTileFooterRect(png, accent.bbox, isAccentPixel);
+    const footer = selectedTileAccentFooter(png, accent.bbox);
     if (!footer) return null;
+    // The selected tile paints a red delete badge overhanging its top-right corner, so the accent
+    // bbox (and with it the tile width) is wider than the footer. Take the footer's own columns
+    // from its two top rows, which sit above the glyphs: the badge overhang, the 4px
+    // `$looks-transparent` ring and the `$ui-secondary` list background are then outside the
+    // measurement window and cannot be mistaken for the white label ink.
+    const body = scanRegion(png, { x: footer.x, y: footer.y, w: footer.w, h: 2 }, isAccentPixel).bbox;
+    if (!body) return null;
     const labelRect = {
-        x: footer.x + 6,
+        x: body.x + 2,
         y: footer.y,
-        w: Math.max(10, footer.w - 12),
+        w: Math.max(10, body.w - 4),
         h: Math.min(TILE_NAME_ROW_HEIGHT, footer.h),
     };
     const ink = scanRegion(png, labelRect, SELECTED_TILE_LABEL_LIGHT);
@@ -2012,7 +2041,7 @@ function findSpriteNameInput(png) {
     };
 }
 
-const RENAMED_SPRITE = 'Renamed Robot';
+const RENAMED_SPRITE = 'Sprite Bot';
 
 async function spriteRenameScenario(browser, url, isRef) {
     const prefix = isRef ? 'ref' : 'rw';
@@ -2147,9 +2176,10 @@ async function checkSpriteRenamePropagates(browser, rwUrl, refUrl) {
     }
     if (!rw.paintedNew && !rw.missingInput) failures.push('rustwarp: the new name was never rasterized/painted');
 
-    // Cross-build: the same string must measure the same on the accent footer. `Renamed Robot` is
-    // longer than `Sprite1`, and the ~same ink width in both builds is what makes the pixel match
-    // meaningful (a stale tile label would keep the shorter box).
+    // Cross-build: the same string must measure the same on the accent footer. `Sprite Bot` is
+    // longer than `Sprite1` but still fits the tile (an ellipsized label measures differently in
+    // the two builds), so the ~same ink width is what makes the pixel match meaningful: a stale
+    // tile label would keep the old box and a different string would not measure the same.
     for (const [when, before, after] of [
         ['before', rw.tileBefore?.ink, ref.tileBefore?.ink],
         ['after', rw.tileAfter?.ink, ref.tileAfter?.ink],

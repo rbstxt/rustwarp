@@ -39,6 +39,7 @@ source location written next to the assertion.
 | (h) Extra animations — RustWarp fading/animating chrome that TurboWarp switches instantly | — | Nothing asserted timing: menu/context-menu/popup/modal open, tab switch, hover fill and wheel scroll were never compared across frames | egui's `Style::animation_time` (0.2 s) faded every area, window, popup, collapsing header and scroll bar; `ScrollAnimation` animated `scroll_to_rect`; `unprocessed_wheel_delta` spread a mouse-wheel notch over ~0.2 s; the stage-header toggle icons ran an invented `scale(0.92)` press animation | `vreg_11_no_extra_menu_animation` |
 | (i) Bundled addon chrome — a Scratch Addons UI element that RustWarp draws itself (block-count label in the menu bar) | — | The block-count addon had no check at all: nothing asserted the label's text, its slot in `.menu-bar_main-menu`, or that RustWarp's painted label matches TurboWarp's | The addon's label was invented as `Blocks: N` flush against the right edge of the bar; nothing tied the Rust menu-bar painter to the addon's `msg("blocks", {num})` plural span | `vreg_10_block_count_label` |
 | (j) Undo / redo of a block gesture — Ctrl+Z restores a moved block, Ctrl+Shift+Z re-applies it | — | Nothing exercised the block workspace's undo/redo stack at all: no check dragged a block and pressed the shortcut, so a missing history entry, a lost block, or a redo that restored the wrong coordinates would have shipped silently | The workspace history was never compared with TurboWarp's `Blockly.onKeyDown_` undo/redo path, and no rendered assertion tied the VM coordinates to the pixels | `vreg_12_undo_redo_block_edit` |
+| (k) Renaming a sprite through the sprite-info name field — the new name reaches the VM, the field itself and the sprite-pane tile | — | Nothing renamed a sprite through its name field and then checked that the rest of the chrome followed: the VM could rename while the field or the tile kept the old string, and no check tied the committed `renameSprite` to any rendered surface | `b12_extra_4` types into the same field but only asserts cursor/IME semantics (the field's own text, never the tile); no check compared the tile label or the field's repaint with TurboWarp | `vreg_13_sprite_rename_propagates` |
 | Screenshot reliability (Part 2) | `tools/verify/verify_batches.mjs` :: `b9_settings_modal_dark_and_uploads` | Dark Advanced Settings + sprite uploads | Timed out at `page.screenshot` on `dde28c3` | harness fix in `helpers.mjs` + `vreg_9_selected_shape_screenshot` |
 
 ## What the new checks assert
@@ -105,6 +106,26 @@ source location written next to the assertion.
   from the redo frame (>300px). Cross-build, the start and undone ink boxes agree within 3px and
   the dropped/redone boxes within 8px (drag rounding). `scratch-blocks/core/blockly.js:212-251`
   maps Ctrl/Cmd+Z to undo and Ctrl/Cmd+Shift+Z (or Ctrl+Y) to redo.
+- **`vreg_13_sprite_rename_propagates`** — renames `Sprite1` to `Renamed Robot` through the
+  sprite-info name field in both editors and requires the whole chain, not just the VM call:
+  1. **Field located from pixels** — the name field is the only `width: 8rem`
+     (`components/sprite-info/sprite-info.css:75-77`) pill in the `sprite_info` region
+     (`region_diff.mjs` 782,464–1208,560). The check finds the two vertical border columns of a
+     128±8px pill with a ≥4-row vertical run (the `2rem` radius, `components/forms/input.css:4-17`,
+     makes the side borders vertical only around the pill's middle) and clicks 12px inside it — no
+     hard-coded control coordinate.
+  2. **VM** — after Ctrl/Cmd+A, typing `Renamed Robot` and Enter, the editing target's name is
+     `Renamed Robot` in both builds (`vm.renameSprite`).
+  3. **Name field** — its pixels change by ≥10 at `>18/255` in both builds, and the reference's
+     `<input>` value reads `Renamed Robot`.
+  4. **Sprite pane** — the pane changes by ≥40px, the selected tile's white label ink on the
+     accent footer (`sprite-selector-item.css:64-72,90-93`) is >8px wider than before, and the
+     reference's `.sprite-selector-item_sprite-name` no longer contains `Sprite1`.
+  5. **Cross-build** — the tile label ink boxes agree within 6px wide / 4px tall both before and
+     after, so a stale label (the old, shorter string) or a different string cannot pass.
+  Out of scope: the `of [sprite]` block dropdown, because upstream `spriteMenu`
+  (`reference/scratch-gui/src/lib/blocks.js:119-133`) excludes the editing target, so it needs a
+  second target and an editing-target switch.
 
 ## Screenshot timeout (integration `dde28c3`, run 46147554222)
 
