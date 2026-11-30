@@ -294,10 +294,10 @@ try {
     };
 
     const scrollToRect = async getRect => {
-        let rect = await getRect();
+        let rect = await settleRect(getRect);
         for (let attempt = 0; attempt < 30; attempt++) {
             const centerY = rect[1] + rect[3] / 2;
-            if (centerY > 100 && centerY < 680) return settleRect(getRect);
+            if (centerY > 100 && centerY < 680) return rect;
             await page.mouse.move(100, 600);
             await page.mouse.wheel(0, centerY >= 680 ? 400 : -400);
             rect = await settleRect(getRect);
@@ -425,8 +425,30 @@ try {
         {painted: painted.filter(t => /featured/i.test(t))},
         'featured-projects.jsx:52-70 (tw.viewFeaturedProjects)',
     );
-    await clickRect(async () => (await probeNow()).featured);
     try {
+        // CI can miss the click while egui is still processing the scroll. Retry
+        // only while the opener is collapsed, before waiting for the studio feed.
+        for (let attempt = 0; attempt < 3; attempt++) {
+            const rect = await scrollToRect(async () => (await probeNow()).featured);
+            if (rect[3] > probe.featured[3]) break;
+            const x = rect[0] + rect[2] / 2;
+            const y = rect[1] + rect[3] / 2;
+            await page.mouse.move(x, y);
+            try {
+                await page.waitForFunction(
+                    () => document.querySelector('#rustwarp-canvas')?.style.cursor === 'pointer',
+                    null, {timeout: 3000},
+                );
+                await page.mouse.click(x, y);
+                await page.waitForFunction(collapsedHeight => {
+                    const data = JSON.parse(window.__rustwarpProjectPage());
+                    return data.featured?.[3] > collapsedHeight;
+                }, probe.featured[3], {timeout: 3000});
+                break;
+            } catch (error) {
+                if (error.name !== 'TimeoutError' || attempt === 2) throw error;
+            }
+        }
         await page.waitForFunction(() => {
             const data = JSON.parse(window.__rustwarpProjectPage());
             return data.cards.length > 0;
@@ -436,7 +458,7 @@ try {
             probe: window.__rustwarpProjectPage?.() ?? null,
             texts: (window.__rwVerify?.fillTexts ?? []).map(entry => entry.text).slice(-40),
         })).catch(reason => ({evaluateFailed: String(reason)}));
-        console.error('featured opener diagnostic: ' + JSON.stringify(diagnostic));
+        console.error('featured opener diagnostic: ' + JSON.stringify({diagnostic, studioRequests}));
         throw error;
     }
     const expanded = await page.evaluate(() => JSON.parse(window.__rustwarpProjectPage()));

@@ -212,21 +212,7 @@ jobs:
             --use-angle=swiftshader --enable-unsafe-swiftshader --enable-unsafe-webgpu
             --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
             --ignore-gpu-blocklist
-        run: |
-          # Same headers as the webpack dev server (web/webpack.config.cjs).
-          cat > "$RUNNER_TEMP/serve.py" <<'EOF'
-          import http.server, sys
-          class Handler(http.server.SimpleHTTPRequestHandler):
-              extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, '.wasm': 'application/wasm'}
-              def end_headers(self):
-                  self.send_header('Document-Isolation-Policy', 'isolate-and-credentialless')
-                  super().end_headers()
-          http.server.ThreadingHTTPServer(('127.0.0.1', 5173),
-              lambda *a, **k: Handler(*a, directory=sys.argv[1], **k)).serve_forever()
-          EOF
-          python3 "$RUNNER_TEMP/serve.py" web/dist > /tmp/http.log 2>&1 &
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5173/ > /dev/null && break; sleep 1; done
-          RUSTWARP_URL=http://127.0.0.1:5173/ node web/tests/host-smoke.mjs
+        run: bash .github/scripts/run-web-smoke.sh 5173 editor.html /tmp/http.log web/tests/host-smoke.mjs
       - name: Upload smoke artifacts on failure
         if: failure()
         uses: actions/upload-artifact@v4
@@ -243,33 +229,13 @@ jobs:
       - name: Project page parity
         env:
           PROJECT_PAGE_TIMEOUT_MS: "120000"
+          SMOKE_SPA_FALLBACK: "1"
           # Hosted runners have no GPU; same flags as the smoke test above.
           PROJECT_PAGE_GPU_ARGS: >-
             --use-angle=swiftshader --enable-unsafe-swiftshader --enable-unsafe-webgpu
             --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
             --ignore-gpu-blocklist
-        run: |
-          # Cloudflare Pages serves the shell for unmatched paths and keeps the URL
-          # (`web/_redirects`), so `/60917032` and `/60917032/editor` resolve like
-          # `index.html`. Mirror that here: the project page URLs under test are the
-          # real wildcard routes, not `#hash` spellings.
-          cat > "$RUNNER_TEMP/serve-project-page.py" <<'EOF'
-          import http.server, os, sys
-          class Handler(http.server.SimpleHTTPRequestHandler):
-              extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map, '.wasm': 'application/wasm'}
-              def send_head(self):
-                  if not os.path.exists(self.translate_path(self.path.split('?')[0])):
-                      self.path = '/index.html'
-                  return super().send_head()
-              def end_headers(self):
-                  self.send_header('Document-Isolation-Policy', 'isolate-and-credentialless')
-                  super().end_headers()
-          http.server.ThreadingHTTPServer(('127.0.0.1', 5183),
-              lambda *a, **k: Handler(*a, directory=sys.argv[1], **k)).serve_forever()
-          EOF
-          python3 "$RUNNER_TEMP/serve-project-page.py" web/dist > /tmp/http-project-page.log 2>&1 &
-          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:5183/ > /dev/null && break; sleep 1; done
-          RUSTWARP_URL=http://127.0.0.1:5183/ node web/tests/project-page.mjs
+        run: bash .github/scripts/run-web-smoke.sh 5183 60917032 /tmp/http-project-page.log web/tests/project-page.mjs
       - name: Upload project page artifacts on failure
         if: failure()
         uses: actions/upload-artifact@v4
