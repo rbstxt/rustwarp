@@ -211,13 +211,13 @@ Final run: [46245563855](https://github.com/rbstxt/rustwarp/actions/runs/4624556
 | `vreg_10_block_count_label` | pass | all four combinations: label `0 blocks` / `0 ブロック` equal to the reference, ink gap 9px after the button (ref 9–10), ink box identical, ink-mass ratio 0.993–1.006, glyph-coverage L1 0.083–0.140 at a 0.40–0.45px phase — see *`vreg_10` — why it failed on `integration`* |
 | `vreg_12_undo_redo_block_edit` | pass | run [46508958843](https://github.com/rbstxt/rustwarp/actions/runs/46508958843) (12/12): both builds start at ink `(339,121)` 99×36, drop at `(489,271)`, undo back to `(339,121)`, redo to `(489,271)`; VM `(40,40)` → `(262,262)` → `(40,40)` → `(262,262)` (reference drops at `262.222`); the undo frame is 0px from the pre-drag frame in both and 6964 (RustWarp) / 6971 (reference) px from the redo frame |
 | `vreg_13_sprite_rename_propagates` | pass | run [46516577957](https://github.com/rbstxt/rustwarp/actions/runs/46516577957) (13/13): both builds rename `Sprite1` → `Sprite Bot`; the name field repaints (388 / 496 px), the sprite pane 304 / 303 px, and the tile label ink widens `30×8` → `43×8` (RustWarp) and `30×10` → `43×10` (reference) at the same `x=813`, with the reference's tile text reading `Sprite Bot` |
+| `vreg_15_drag_script_to_sprite` | pass | run [46526312208](https://github.com/rbstxt/rustwarp/actions/runs/46526312208) (14/14): both builds place the two tiles at `(799,568)` / `(877,568)`, 70×68, and the script ink at `(339,121)` 99×36; the drop gives the target sprite a new top-level `motion_movesteps` whose `STEPS` shadow still holds `10` (the source keeps `vreg15_move`, different id); the target tile has 0 `$drop-highlight` px at rest and 3576 (RustWarp) / 3593 (reference) while the script is held over the pane — 75.1% / 75.5% of the tile — repainting 4317 / 4372 px when the script leaves the workspace and 5325 / 5671 px under the hover; the `of [sprite]` menu opens (RustWarp popup 173×91 painting `Stage` + `Robot 2`; reference rows `['Stage', 'Robot 2']`) and both commit `OBJECT = 'Robot 2'` |
 
 The new `vreg_12` check was dispatched on `test/verify-coverage-gap` with
 `only=extras -f extras="vreg"`; that run is 12/12 (the table above keeps the earlier 11-check run
 for the historical numbers).
 
-`vreg_13` was dispatched the same way on `test/verify-coverage-gap-2`
-([46516577957](https://github.com/rbstxt/rustwarp/actions/runs/46516577957), `only=extras -f
+`vreg_13` was dispatched the same way on `test/verify-coverage-gap-2`([46516577957](https://github.com/rbstxt/rustwarp/actions/runs/46516577957), `only=extras -f
 extras="vreg"`): **13/13 passed**, including the new check. The first dispatch
 ([46514572728](https://github.com/rbstxt/rustwarp/actions/runs/46514572728)) failed the new check
 only because its tile-label measurement picked up chrome instead of the label: the selected tile's
@@ -229,6 +229,13 @@ label is renamed to `Sprite Bot`, which fits the 69px tile (no ellipsis, so both
 same ink; an ellipsized label is 48px in RustWarp vs 54px in the reference). Re-run on the merged
 head `b200d22` ([46520495838](https://github.com/rbstxt/rustwarp/actions/runs/46520495838)):
 13/13 again.
+
+`vreg_15_drag_script_to_sprite` was dispatched the same way on
+`test/verify-drag-to-sprite` ([46526312208](https://github.com/rbstxt/rustwarp/actions/runs/46526312208),
+`only=extras -f extras="vreg"`): **14/14 passed**, including the new check on its first run. No
+RustWarp difference turned up: the drag-to-sprite copy (script + `STEPS` shadow, source kept), the
+`$drop-highlight` raise of the target tile and the `of [sprite]` menu with the renamed second
+sprite all match the reference, with the tile rects and the script ink identical in both builds.
 
 ### Branch vs integration (Verify)
 
