@@ -384,6 +384,30 @@ mod tests {
         }
     }
 
+    /// The native runtime creates every SVG costume through the `SvgRasterizer` binding
+    /// (`__rw_stage_create_svg_skin` -> `create_svg_skin_with_rasterizer`), not `create_svg_skin`.
+    /// TurboWarp rasterizes one MIP per drawn size (`scratch-render src/SVGSkin.js:115-152`), so
+    /// that path must be able to rasterize MIPs above 1x too; otherwise every vector costume is
+    /// drawn from the primed 1x texture and comes out blurrier than TurboWarp's.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn svg_skin_created_through_the_rasterizer_trait_rasterizes_higher_mips() {
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 40 40" width="40" height="40">
+            <rect x="4" y="4" width="32" height="32" fill="rgb(0, 128, 255)" />
+        </svg>"#;
+
+        let mut stage = StageRenderer::default();
+        let id = stage
+            .create_svg_skin_with_rasterizer(svg, None, &crate::platform::NativeSvgRasterizer)
+            .expect("SVG should parse & rasterize");
+        let Some(Skin::Svg(skin)) = stage.get_skin_mut(id) else {
+            panic!("expected SvgSkin");
+        };
+        // `SVGSkin.getTexture([200, 200])` picks the 2x MIP (`SVGSkin.js:164-175`).
+        let mip = skin.ensure_mip([200.0, 200.0]).expect("2x MIP");
+        assert_eq!((mip.width, mip.height), (80, 80));
+    }
+
     #[test]
     fn platform_svg_rasterizer_trait_and_browser_rasterized_upload_work_cross_platform() {
         struct MockBrowserSvgRasterizer;
