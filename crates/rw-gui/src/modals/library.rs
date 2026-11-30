@@ -1308,7 +1308,20 @@ fn ordinary_item(
             name_rect.center().y - name.size.y / 2.0,
         )
     } else {
-        name_rect.center() - name.size / 2.0
+        // CSS hangs trailing spaces at the end of a line (CSS Text 3 §4.1; Blink trims them from
+        // the line box in `NGLineBreaker`), so `text-align: center` ignores them.
+        // `backdrops.json:13` is `"Blue Sky 2 "` with a trailing space: measuring it with the
+        // space pushed the label 2px left of the capture.
+        let trimmed = item.name.trim_end_matches([' ', '\t']);
+        let advance = if trimmed.len() == item.name.len() {
+            name.size.x
+        } else {
+            text::measure_width(ui.ctx(), trimmed, TextStyle::gui(16.0))
+        };
+        pos2(
+            name_rect.center().x - advance / 2.0,
+            name_rect.center().y - name.size.y / 2.0,
+        )
     };
     // `.library-item-name` is HTML text inside a `$ui-white` card (library-item.css:17,91-104), so
     // Chromium paints it with LCD (subpixel) coverage. The reference capture shows the coloured
