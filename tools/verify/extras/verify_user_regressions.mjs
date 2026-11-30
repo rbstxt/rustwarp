@@ -11,7 +11,9 @@
 //       after the Feedback button vs Reference TurboWarp (check 10);
 //   (h) zoom rendering — covered by verify_zoom_pixeldiff.mjs (see docs/verify-coverage.md);
 //       this file adds the "selected-shape paint screenshot" reliability probe that failed
-//       Verify Extras (b4) on integration dde28c3.
+//       Verify Extras (b4) on integration dde28c3;
+//   (i) undo/redo of a block gesture — drag a block, Ctrl+Z restores the position,
+//       Ctrl+Shift+Z re-applies it (check 12), against Reference TurboWarp.
 //
 // Checks that compare pixels take the Reference TurboWarp build as the source of truth
 // (the same pinned scratch-gui build the Verify workflow already builds). Checks that do not
@@ -1674,6 +1676,239 @@ async function checkNoExtraAnimations(browser, rwUrl) {
 }
 
 // ---------------------------------------------------------------------------
+// CHECK 12: undo/redo of a block gesture — Ctrl+Z puts a moved block back
+// ---------------------------------------------------------------------------
+
+// The Motion category's primary colour `#4C97FF` (reference/scratch-blocks/core/colours.js:29)
+// is the injected `motion_movesteps` block's own ink; no other saturated blue is painted inside
+// the workspace region (`tools/verify/region_diff.mjs:45-55`, workspace starts at x = 310).
+const MOTION_BLUE = [0x4c, 0x97, 0xff];
+// scratch-gui/lib/layout-constants.js:39 BLOCKS_DEFAULT_SCALE — both editors start at this zoom
+// with the workspace at its zero pan.
+const BLOCKS_SCALE = 0.675;
+
+function motionInkBox(png, rect) {
+    const near = (value, expected) => Math.abs(value - expected) <= 8;
+    const scan = scanRegion(
+        png,
+        rect,
+        (r, g, b) => near(r, MOTION_BLUE[0]) && near(g, MOTION_BLUE[1]) && near(b, MOTION_BLUE[2])
+    );
+    if (!scan.bbox || scan.matches < 150) return null;
+    const box = { ...scan.bbox, matches: scan.matches };
+    // Drag from the block's left edge over the "move" label (inside the body, away from the
+    // white number pill) at mid height. The point is derived from the rendered ink, never a
+    // fixed screen coordinate.
+    box.grab = { x: box.x + 8, y: box.y + Math.round(box.h / 2) };
+    return box;
+}
+
+function boxNear(a, b, tol) {
+    return (
+        Boolean(a && b) &&
+        Math.abs(a.x - b.x) <= tol &&
+        Math.abs(a.y - b.y) <= tol &&
+        Math.abs(a.w - b.w) <= tol + 2 &&
+        Math.abs(a.h - b.h) <= tol + 2
+    );
+}
+
+function unionRect(a, b, pad = 6) {
+    const x0 = Math.min(a.x, b.x) - pad;
+    const y0 = Math.min(a.y, b.y) - pad;
+    const x1 = Math.max(a.x + a.w, b.x + b.w) + pad;
+    const y1 = Math.max(a.y + a.h, b.y + b.h) + pad;
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+// One editor's side of check 12: inject a top-level `move (10) steps`, drag it, undo, redo.
+async function undoGestureScenario(browser, url, isRef, prefix) {
+    const { context, page, diag } = await openHost(browser, url, { isRef });
+    const state = { isRef };
+    try {
+        const setReferenceView = async () => {
+            if (!isRef) return;
+            // The reference restores per-target zoom/scroll from Redux; pin the canonical view so
+            // both builds start at the same scale and pan (same call as verify_drag_parity.mjs).
+            await page.evaluate(scale => {
+                const ws = window.ScratchBlocks?.getMainWorkspace?.();
+                if (!ws) return;
+                ws.setScale(scale);
+                const metrics = ws.getMetrics();
+                ws.scrollbar?.set(-metrics.contentLeft, -metrics.contentTop);
+                ws.scrollX = 0;
+                ws.scrollY = 0;
+                ws.translate(metrics.absoluteLeft, metrics.absoluteTop);
+                ws.grid_?.moveTo(metrics.absoluteLeft, metrics.absoluteTop);
+            }, BLOCKS_SCALE);
+        };
+        await injectBlocks(page, isRef, [
+            {
+                id: 'vreg_undo_move',
+                opcode: 'motion_movesteps',
+                inputs: { STEPS: { name: 'STEPS', block: 'vreg_undo_num', shadow: 'vreg_undo_num' } },
+                fields: {},
+                next: null,
+                topLevel: true,
+                shadow: false,
+                x: 40,
+                y: 40,
+            },
+            {
+                id: 'vreg_undo_num',
+                opcode: 'math_number',
+                parent: 'vreg_undo_move',
+                inputs: {},
+                fields: { NUM: { name: 'NUM', value: '10' } },
+                next: null,
+                topLevel: false,
+                shadow: true,
+            },
+        ]);
+        await setReferenceView();
+        await page.evaluate(isRef => {
+            window.__vregVm = isRef ? window.__vregGetVm() : window.vm;
+        }, isRef);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(300);
+
+        const readPos = () =>
+            page.evaluate(() => {
+                const block = window.__vregVm?.editingTarget?.blocks?.getBlock('vreg_undo_move');
+                return block ? { x: block.x ?? null, y: block.y ?? null } : null;
+            });
+        const waitFor = async (fn, arg, timeout = 8000) => {
+            try {
+                await page.waitForFunction(fn, arg, { timeout });
+                return true;
+            } catch {
+                return false;
+            }
+        };
+
+        const initialPng = await capturePngSafe(page, { savePath: shot(`${prefix}_undo_initial`) });
+        const initial = motionInkBox(initialPng, WORKSPACE_RECT);
+        if (!initial) throw new Error(`${prefix}: could not find the injected motion block in the workspace`);
+        state.initial = initial;
+        state.positions = { initial: await readPos() };
+
+        const start = initial.grab;
+        const drop = { x: start.x + 150, y: start.y + 150 };
+        await page.mouse.move(start.x, start.y);
+        await page.mouse.down();
+        for (let step = 1; step <= 12; step++) {
+            const t = step / 12;
+            await page.mouse.move(start.x + (drop.x - start.x) * t, start.y + (drop.y - start.y) * t);
+        }
+        await page.mouse.up();
+        state.flags = {};
+        state.flags.moved = await waitFor(() => {
+            const block = window.__vregVm?.editingTarget?.blocks?.getBlock('vreg_undo_move');
+            return Boolean(block) && Math.abs(block.x - 40) > 20;
+        });
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(200);
+        const movedPng = await capturePngSafe(page, { savePath: shot(`${prefix}_undo_moved`) });
+        const moved = motionInkBox(movedPng, WORKSPACE_RECT);
+        state.moved = moved;
+        state.positions.moved = await readPos();
+
+        // scratch-blocks `Blockly.onKeyDown_` (core/blockly.js:212-251) maps Ctrl/Meta+Z to
+        // `Blockly.mainWorkspace.undo()` and Ctrl/Meta+Shift+Z (or Ctrl+Y) to redo; RustWarp
+        // mirrors it in `crates/rw-blocks/src/input.rs::shortcuts`.
+        await page.keyboard.press(`${modKey}+Z`);
+        state.flags.undone = await waitFor(() => {
+            const block = window.__vregVm?.editingTarget?.blocks?.getBlock('vreg_undo_move');
+            return Boolean(block) && Math.abs(block.x - 40) <= 1 && Math.abs(block.y - 40) <= 1;
+        });
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(200);
+        const undonePng = await capturePngSafe(page, { savePath: shot(`${prefix}_undo_undone`) });
+        const undone = motionInkBox(undonePng, WORKSPACE_RECT);
+        state.undone = undone;
+        state.positions.undone = await readPos();
+
+        const movedPos = state.positions.moved;
+        await page.keyboard.press(`${modKey}+Shift+Z`);
+        state.flags.redone = await waitFor(
+            expected => {
+                const block = window.__vregVm?.editingTarget?.blocks?.getBlock('vreg_undo_move');
+                return (
+                    Boolean(block) &&
+                    Math.abs(block.x - expected.x) <= 1 &&
+                    Math.abs(block.y - expected.y) <= 1
+                );
+            },
+            movedPos
+        );
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(200);
+        const redonePng = await capturePngSafe(page, { savePath: shot(`${prefix}_undo_redone`) });
+        const redone = motionInkBox(redonePng, WORKSPACE_RECT);
+        state.redone = redone;
+        state.positions.redone = await readPos();
+
+        // Painted proof: the undo frame is the same image as the pre-drag frame, and the redo
+        // frame differs from it (the block really went back and forth on screen).
+        if (initial && undone) {
+            state.pixels = {
+                undoneVsInitial: diffRegion(initialPng, undonePng, unionRect(initial, initial, 4), 16).changed,
+                undoneVsRedone: diffRegion(undonePng, redonePng, unionRect(undone, redone, 8), 16).changed,
+            };
+        }
+        state.pageErrors = diag.pageErrors;
+        return state;
+    } finally {
+        await context.close();
+    }
+}
+
+async function checkUndoRedoBlockEdit(browser, rwUrl, refUrl) {
+    const id = 'vreg_12_undo_redo_block_edit';
+    const title = 'Dragging a block, Ctrl+Z puts it back and Ctrl+Shift+Z moves it again, like Reference TurboWarp';
+    const failures = [];
+    const rw = await undoGestureScenario(browser, rwUrl, false, 'rw');
+    const ref = await undoGestureScenario(browser, refUrl, true, 'ref');
+
+    // Both editors must walk the same four states.
+    for (const [name, side] of [['rustwarp', rw], ['reference', ref]]) {
+        if (!side.flags.moved) failures.push(`${name}: the dragged block did not move in the VM`);
+        if (!side.flags.undone) failures.push(`${name}: Ctrl+Z did not restore the pre-drag position`);
+        if (!side.flags.redone) failures.push(`${name}: Ctrl+Shift+Z did not re-apply the drag`);
+        if (!side.moved) failures.push(`${name}: no moved block ink after the drag`);
+        if (!side.undone) failures.push(`${name}: no block ink after undo (the block was lost)`);
+        if (side.undone && !boxNear(side.undone, side.initial, 2)) {
+            failures.push(`${name}: undo left the block at ${side.undone.x},${side.undone.y} instead of ${side.initial.x},${side.initial.y}`);
+        }
+        if (side.moved && side.redone && !boxNear(side.redone, side.moved, 2)) {
+            failures.push(`${name}: redo left the block at ${side.redone.x},${side.redone.y} instead of ${side.moved.x},${side.moved.y}`);
+        }
+        if (side.pixels && !(side.pixels.undoneVsRedone > 300)) {
+            failures.push(`${name}: redo changed only ${side.pixels.undoneVsRedone}px of the workspace`);
+        }
+        if (side.pixels && !(side.pixels.undoneVsInitial <= 150)) {
+            failures.push(`${name}: the undo frame differs from the pre-drag frame by ${side.pixels.undoneVsInitial}px`);
+        }
+        failures.push(...side.pageErrors.map(e => `${name} pageError: ${e}`));
+    }
+
+    if (!boxNear(rw.initial, ref.initial, 3)) {
+        failures.push(`start position rw=${JSON.stringify(rw.initial && { x: rw.initial.x, y: rw.initial.y })} vs ref=${JSON.stringify(ref.initial && { x: ref.initial.x, y: ref.initial.y })}`);
+    }
+    if (!boxNear(rw.moved, ref.moved, 8)) {
+        failures.push(`dropped position rw=${JSON.stringify(rw.moved && { x: rw.moved.x, y: rw.moved.y })} vs ref=${JSON.stringify(ref.moved && { x: ref.moved.x, y: ref.moved.y })}`);
+    }
+    if (!boxNear(rw.undone, ref.undone, 3)) {
+        failures.push(`undone position rw=${JSON.stringify(rw.undone && { x: rw.undone.x, y: rw.undone.y })} vs ref=${JSON.stringify(ref.undone && { x: ref.undone.x, y: ref.undone.y })}`);
+    }
+    if (!boxNear(rw.redone, ref.redone, 8)) {
+        failures.push(`redone position rw=${JSON.stringify(rw.redone && { x: rw.redone.x, y: rw.redone.y })} vs ref=${JSON.stringify(ref.redone && { x: ref.redone.x, y: ref.redone.y })}`);
+    }
+
+    return checkResult(id, title, failures.length === 0, { rustwarp: rw, reference: ref }, failures.join('; '));
+}
+
+// ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
 
@@ -1726,6 +1961,7 @@ async function main() {
                     await run('vreg_9_selected_shape_screenshot', () => checkSelectedShapeScreenshot(browser, rwUrl));
                     await run('vreg_10_block_count_label', () => checkBlockCountLabel(browser, rwUrl, refUrl));
                     await run('vreg_11_no_extra_menu_animation', () => checkNoExtraAnimations(browser, rwUrl));
+                    await run('vreg_12_undo_redo_block_edit', () => checkUndoRedoBlockEdit(browser, rwUrl, refUrl));
                 });
             } else {
                 await run('vreg_1_block_field_commit', () => checkBlockFieldInput(browser, rwUrl));
