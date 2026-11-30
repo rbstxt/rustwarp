@@ -40,6 +40,8 @@ source location written next to the assertion.
 | (i) Bundled addon chrome — a Scratch Addons UI element that RustWarp draws itself (block-count label in the menu bar) | — | The block-count addon had no check at all: nothing asserted the label's text, its slot in `.menu-bar_main-menu`, or that RustWarp's painted label matches TurboWarp's | The addon's label was invented as `Blocks: N` flush against the right edge of the bar; nothing tied the Rust menu-bar painter to the addon's `msg("blocks", {num})` plural span | `vreg_10_block_count_label` |
 | (j) Undo / redo of a block gesture — Ctrl+Z restores a moved block, Ctrl+Shift+Z re-applies it | — | Nothing exercised the block workspace's undo/redo stack at all: no check dragged a block and pressed the shortcut, so a missing history entry, a lost block, or a redo that restored the wrong coordinates would have shipped silently | The workspace history was never compared with TurboWarp's `Blockly.onKeyDown_` undo/redo path, and no rendered assertion tied the VM coordinates to the pixels | `vreg_12_undo_redo_block_edit` |
 | (k) Renaming a sprite through the sprite-info name field — the new name reaches the VM, the field itself and the sprite-pane tile | — | Nothing renamed a sprite through its name field and then checked that the rest of the chrome followed: the VM could rename while the field or the tile kept the old string, and no check tied the committed `renameSprite` to any rendered surface | `b12_extra_4` types into the same field but only asserts cursor/IME semantics (the field's own text, never the tile); no check compared the tile label or the field's repaint with TurboWarp | `vreg_13_sprite_rename_propagates` |
+| (l) Sharing a script between sprites — dragging a block script from the workspace onto another sprite's tile copies it there, and the `of [sprite]` menu lists a renamed sprite | — | Nothing dragged a script out of the workspace: the sprite pane's drop path (`handleBlockDragEnd` → `shareBlocksToTarget`), the `.raised` drop-hover tile feedback and the block-to-tile hit test had no coverage, so a drop that did nothing, a copy that lost the script's shadow or a drag that deleted the source would have shipped silently. `vreg_13` left the `of [sprite]` dropdown out of scope because it needs a second target | No check called `vm.shareBlocksToTarget` from the UI, none asserted that a non-editing tile is raised while blocks are dragged, and nothing compared the `sensing_of` object menu with the live target list after a rename | `vreg_15_drag_script_to_sprite` |
+| (m) Renaming a costume in the paint editor / a sound in the sound editor — the new name reaches the VM, the editor field, the costume/sound tile and the `switch costume to [ ]` / `play sound [ ]` option lists | — | The paint and sound editor name fields had no rename check at all: `b8_extra_3` types into the sound field only to assert Escape cancels, and no check tied `renameCostume` / `renameSound` to the asset tile or to the block dropdown menus, so a stale tile label or a menu built from the pre-rename name would have shipped silently | `vreg_13` covers the sprite field only; neither the paint editor nor the sound editor was driven through its own name field, and the asset-list tiles / `looks_costume` / `sound_sounds_menu` menus were never compared with TurboWarp | `vreg_17_costume_sound_rename` |
 | Screenshot reliability (Part 2) | `tools/verify/verify_batches.mjs` :: `b9_settings_modal_dark_and_uploads` | Dark Advanced Settings + sprite uploads | Timed out at `page.screenshot` on `dde28c3` | harness fix in `helpers.mjs` + `vreg_9_selected_shape_screenshot` |
 
 ## What the new checks assert
@@ -125,7 +127,67 @@ source location written next to the assertion.
      after, so a stale label (the old, shorter string) or a different string cannot pass.
   Out of scope: the `of [sprite]` block dropdown, because upstream `spriteMenu`
   (`reference/scratch-gui/src/lib/blocks.js:119-133`) excludes the editing target, so it needs a
-  second target and an editing-target switch.
+  second target and an editing-target switch — covered by `vreg_15_drag_script_to_sprite`.
+- **`vreg_15_drag_script_to_sprite`** — adds a second sprite through `vm.duplicateSprite`
+  (`scratch-vm src/virtual-machine.js:1444`), injects one top-level `move (10) steps` into the
+  first sprite and drags it out of the workspace onto the second sprite's tile, then renames the
+  second sprite and opens the first sprite's `of [sprite]` menu. Both editors must agree on:
+  1. **Tiles from pixels** — the selected tile is the pane's only accent (`$looks-secondary`)
+     card; its bottom row band gives the card's bottom, the walk up to the pane background gives
+     its top, and the second tile is the next full-height card column to the right, past the 4px
+     selection ring (`sprite-selector-item.css:25-29`) and the 8px `$space` wrapper gap
+     (`sprite-selector.css:33`). No hard-coded tile coordinate; the two builds' rects must agree
+     within 6px.
+  2. **Drop-hover feedback** — with the script held over the sprite pane but not over a tile, the
+     target tile carries `$drop-highlight` (`#FF8C8C`, `lib/themes/accent/red.js:16`) in both
+     builds: `.raised` fills every non-editing tile while blocks are dragged
+     (`sprite-list.jsx:68-77`, `sprite-selector.css:88-95`; RustWarp
+     `crates/rw-gui/src/target_pane/sprite_list.rs:283-295`). Zero such pixels at rest, ≥1200 while
+     dragging, and the covered fraction of the tile within 0.25 of the reference. The tile must
+     also repaint when the script leaves the workspace (≥300px) and while it hovers the tile
+     (≥200px).
+  3. **The copy** — on release over the tile TurboWarp shares the script
+     (`containers/target-pane.jsx:163-171` → `vm.shareBlocksToTarget`,
+     `src/virtual-machine.js:1618-1645`; RustWarp `crates/rw-blocks/src/input.rs:888-906`): the
+     second sprite gains a top-level `motion_movesteps` whose `STEPS` shadow still holds `10`, the
+     first sprite keeps its own script with the same value, and the two blocks are different ids
+     (a copy, not a move).
+  4. **`of [sprite]` menu** — the reporter is injected with its object menu on `_stage_`
+     deliberately (`renameSprite` rewrites a stale object field,
+     `src/engine/blocks.js:1045-1066`, which would hide a bad menu), then the second sprite is
+     renamed to `Robot 2` and the object pill is clicked at a point taken from the reporter's
+     rendered ink. The menu must open in both builds, list `Stage` then `Robot 2` (scratch-gui
+     `lib/blocks.js:119-133,211-216`; RustWarp `crates/rw-blocks/src/toolbox.rs:1056-1067`), and
+     clicking the second row must commit `OBJECT = 'Robot 2'` in the VM — a stale menu cannot pass,
+     because its second row would select the old name.
+- **`vreg_17_costume_sound_rename`** — renames the current costume to `costume two` through the
+  paint editor's name field and the current sound to `sound two` through the sound editor's name
+  field, in both editors, and requires the whole chain. The default project has no sounds, so both
+  builds first get the same 0.25s WAV sound named `snd1` through the VM.
+  1. **Fields located from pixels** — RustWarp's editors are egui canvases, so the name pill is
+     found from the two long horizontal border rows of the `2rem` input
+     (`scratch-paint components/forms/input.css:4-17`, `scratch-gui
+     components/sound-editor/sound-editor.css:55-57`; border `hsl(0,0,0,0.15)` over `#ffffff`),
+     32px apart, in the editors' first row. Reference TurboWarp exposes the real `<input>` rect;
+     both are used exactly as rendered, and the tab rects come from the reference DOM
+     (`[role="tab"]`, `gui.jsx:339-387`) so both builds click the same pixels.
+  2. **VM** — after Ctrl/Cmd+A, typing the new name and Enter, `editingTarget.sprite.costumes[0]`
+     and `.sounds[0]` carry the new names in both builds (`renameCostume` / `renameSound`).
+  3. **Name field** — its pixels change by ≥10 at `>18/255`, and the reference's `<input>` values
+     read the new names.
+  4. **Asset tile** — the selected tile's white label ink on the accent footer
+     (`sprite-selector-item.css:64-72,90-93`) is >6px wider than before in both builds; the
+     reference's `.sprite-selector-item_sprite-name` reads the new names, and the list region
+     changes by ≥20px.
+  5. **Dropdown option lists** — `switch costume to [ ]` and `play sound [ ]` are injected at
+     `(40,40)` / `(40,200)` with a deliberately stale shadow field. The menu is opened by clicking
+     the pill, located from its rendered secondary colour (`scratch-blocks/core/colours.js:34-45`;
+     the shadow block's fill is `looks.secondary` / `sounds.secondary`), and the first row is
+     selected. The shadow field must become the new name in both builds, the reference's
+     `.blocklyDropDownDiv .goog-menuitem` list must contain it, and RustWarp must have rasterized
+     the new option string after the menu opened.
+  6. **Cross-build** — the tile label ink boxes agree within 6px wide / 4px tall before and after,
+     so a stale label call cannot pass both the growth and the parity check.
 
 ## Screenshot timeout (integration `dde28c3`, run 46147554222)
 
@@ -178,13 +240,14 @@ Final run: [46245563855](https://github.com/rbstxt/rustwarp/actions/runs/4624556
 | `vreg_10_block_count_label` | pass | all four combinations: label `0 blocks` / `0 ブロック` equal to the reference, ink gap 9px after the button (ref 9–10), ink box identical, ink-mass ratio 0.993–1.006, glyph-coverage L1 0.083–0.140 at a 0.40–0.45px phase — see *`vreg_10` — why it failed on `integration`* |
 | `vreg_12_undo_redo_block_edit` | pass | run [46508958843](https://github.com/rbstxt/rustwarp/actions/runs/46508958843) (12/12): both builds start at ink `(339,121)` 99×36, drop at `(489,271)`, undo back to `(339,121)`, redo to `(489,271)`; VM `(40,40)` → `(262,262)` → `(40,40)` → `(262,262)` (reference drops at `262.222`); the undo frame is 0px from the pre-drag frame in both and 6964 (RustWarp) / 6971 (reference) px from the redo frame |
 | `vreg_13_sprite_rename_propagates` | pass | run [46516577957](https://github.com/rbstxt/rustwarp/actions/runs/46516577957) (13/13): both builds rename `Sprite1` → `Sprite Bot`; the name field repaints (388 / 496 px), the sprite pane 304 / 303 px, and the tile label ink widens `30×8` → `43×8` (RustWarp) and `30×10` → `43×10` (reference) at the same `x=813`, with the reference's tile text reading `Sprite Bot` |
+| `vreg_15_drag_script_to_sprite` | pass | run [46526312208](https://github.com/rbstxt/rustwarp/actions/runs/46526312208) (14/14): both builds place the two tiles at `(799,568)` / `(877,568)`, 70×68, and the script ink at `(339,121)` 99×36; the drop gives the target sprite a new top-level `motion_movesteps` whose `STEPS` shadow still holds `10` (the source keeps `vreg15_move`, different id); the target tile has 0 `$drop-highlight` px at rest and 3576 (RustWarp) / 3593 (reference) while the script is held over the pane — 75.1% / 75.5% of the tile — repainting 4317 / 4372 px when the script leaves the workspace and 5325 / 5671 px under the hover; the `of [sprite]` menu opens (RustWarp popup 173×91 painting `Stage` + `Robot 2`; reference rows `['Stage', 'Robot 2']`) and both commit `OBJECT = 'Robot 2'` |
+| `vreg_17_costume_sound_rename` | pass | run [46526789253](https://github.com/rbstxt/rustwarp/actions/runs/46526789253) (14/14): both builds locate the paint-editor field at `(215,112)` 128×32 and the sound-editor field at `(207,116)` 160×32, rename `costume1` → `costume two` and `snd1` → `sound two` in the VM, repaint the fields (539 / 526 and 696 / 681 px) and the lists (338 / 344 and 257 / 261 px), and widen the tile label ink `42×8` → `55×7` (costume) and `20×8` → `44×8` (sound) identically in both builds; the `switch costume to` menu lists `costume two` and the `play sound` menu lists `sound two`, `record...`, and selecting the first row sets the shadow field in both (`optionPainted: true` in RustWarp) |
 
 The new `vreg_12` check was dispatched on `test/verify-coverage-gap` with
 `only=extras -f extras="vreg"`; that run is 12/12 (the table above keeps the earlier 11-check run
 for the historical numbers).
 
-`vreg_13` was dispatched the same way on `test/verify-coverage-gap-2`
-([46516577957](https://github.com/rbstxt/rustwarp/actions/runs/46516577957), `only=extras -f
+`vreg_13` was dispatched the same way on `test/verify-coverage-gap-2`([46516577957](https://github.com/rbstxt/rustwarp/actions/runs/46516577957), `only=extras -f
 extras="vreg"`): **13/13 passed**, including the new check. The first dispatch
 ([46514572728](https://github.com/rbstxt/rustwarp/actions/runs/46514572728)) failed the new check
 only because its tile-label measurement picked up chrome instead of the label: the selected tile's
@@ -196,6 +259,21 @@ label is renamed to `Sprite Bot`, which fits the 69px tile (no ellipsis, so both
 same ink; an ellipsized label is 48px in RustWarp vs 54px in the reference). Re-run on the merged
 head `b200d22` ([46520495838](https://github.com/rbstxt/rustwarp/actions/runs/46520495838)):
 13/13 again.
+
+`vreg_15_drag_script_to_sprite` was dispatched the same way on
+`test/verify-drag-to-sprite` ([46526312208](https://github.com/rbstxt/rustwarp/actions/runs/46526312208),
+`only=extras -f extras="vreg"`): **14/14 passed**, including the new check on its first run. No
+RustWarp difference turned up: the drag-to-sprite copy (script + `STEPS` shadow, source kept), the
+`$drop-highlight` raise of the target tile and the `of [sprite]` menu with the renamed second
+sprite all match the reference, with the tile rects and the script ink identical in both builds.
+
+`vreg_17` was dispatched the same way on `test/verify-asset-rename`
+([46526789253](https://github.com/rbstxt/rustwarp/actions/runs/46526789253), `only=extras -f
+extras=vreg`): **14/14 passed** on the first run. The check passed unweakened — the fields, tile
+label inks and dropdown option lists all matched the reference, so it found no RustWarp bug in this
+area. Not asserted by design: the drop-down *frame* is 187×53 px in RustWarp vs 221×57 px in the
+reference for `switch costume to` (a pre-existing menu-width difference outside this check's
+rename-propagation scope; it would be a separate menu-geometry check).
 
 ### Branch vs integration (Verify)
 

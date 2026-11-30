@@ -112,6 +112,7 @@ anonymized to `player`, and the choice is persisted in `settings.json`. `tw.togg
 - [x] Record, trim, audition and add sounds to the project.
 - [x] Add asset imports (file pickers and OS drops), costume/sound/sprite/backdrop library actions with a disk cache and sound hover preview, monitor list import and export, and sprite dragging on the stage.
 - [ ] Validate the GPU stage and bubble typography against TurboWarp across stage sizes, themes and locales. Bubble fonts depend on the fonts available on the system.
+  - The Native Stage Parity workflow measures the GPU and CPU stage paths at 480×360 and 960×720 against per-fixture ceilings, including Latin and CJK say/think bubbles. The stage canvas itself is theme-independent; other sizes and the remaining locales are still unmeasured.
 - [x] Add persistent and automatic restore points, remote project loading and cloud variables.
   - Restore points use TurboWarp's 5 minute default (configurable, 0 disables), automatic-only retention (24 total, 12 per project title, four per hourly subgroup) and manual points that are never deleted automatically. Metadata, `.sb3` archives and PNG thumbnails live in the OS application-data directory; List, Load, Delete, Delete All, Export and thumbnails work in the existing dialog.
   - Remote loading accepts `#123`, `123`, `#123?token=…`, `scratch.mit.edu/projects/123`, `turbowarp.org/123` and direct `.sb3`/`project.json` URLs on the command line (`rustwarp <id or URL>`). Metadata comes from the TurboWarp trampoline, the project from `projects.scratch.mit.edu` and assets from `assets.scratch.mit.edu`. TurboWarp Desktop has no "Load from URL" menu item, so the native File menu keeps `Load from your computer`; `Command::LoadProjectUrl`/`LoadProjectId` and the `tw.loadProjectURL`/`tw.loadProjectId` raw methods are wired for future UI.
@@ -150,33 +151,46 @@ Capture runs need Playwright from `tools/pixeldiff`, the Reference build, and a 
 
 ### Known mismatches
 
-- **Vector costume antialiasing.** `>16/255` for `vector-layering` is 2.9 % at 480×360 and 3.5 % at
-  960×720, but the `>64/255` share of the same frame is 0.15 % / 0.39 %: the shape bounds agree to
-  the pixel (`x=34,y=54,w=397` for both) and the differences are confined to shape edges. TurboWarp
-  rasterizes SVG costumes with the browser's canvas antialiasing
-  (`scratch-render src/SVGSkin.js:109-152`) and native uses `resvg` + `tiny-skia`, so edge pixels
-  do not have identical coverage. Bitmap fixtures, which skip that rasterization, are 0.02–0.15 %.
-- **Bubble text density.** Native bubble skins are rasterized once at a fixed 2 texels per Scratch
-  unit (`DENSITY` in `cb_text_skin`, `crates/rw-native-runtime/src/stage_bindings.rs`), while
-  `TextBubbleSkin.getTexture` re-rasterizes on the drawn scale
-  (`scratch-render src/TextBubbleSkin.js:266-292`, capped at `MAX_SCALE = 10`). At 480×360
-  TurboWarp draws the bubble at 1× and the native bubble at 2×, so
-  glyph strokes come out slightly heavier and one line of a wrapped bubble can sit a pixel
-  higher. Measured `>16/255` for `bubble-say-long` / `bubble-think-long`: 2.53 % at 480×360 and
-  1.48 % at 960×720; short bubbles 0.03–0.10 %. Line breaking itself matches (identical wrap
-  widths), so this is the density, not the metric or the wrapper.
-- **Bubble body edge rounding.** Beyond the density difference above, the remaining bubble error is
-  at the top and bottom of the body, not in the glyphs. TurboWarp's
-  bubble canvas is `Math.ceil(size * scale)` tall (`TextBubbleSkin.js:179-180`) and the native
-  rasterizer ceils the scaled logical size the same way, but the body height there is
-  `lines * 16 + 20 + 4 + 12` in floats before the ceiling, so a one-pixel band can land at a
-  different edge. Measured `>16/255` for `bubble-say-cjk` / `bubble-think-cjk`: 2.24 % at 480×360
-  and 2.04 % at 960×720.
+- **Vector costume MIPs.** Native SVG skins used to draw every costume from their 1x image, so
+  `vector-layering` measured 2.9 % at 480×360 and 3.5 % at 960×720 with a soft two-pixel edge. Two
+  bugs caused it, both fixed: the tree that `SvgSkin::ensure_mip` rasterizes higher MIPs from was
+  only stored by `set_svg`, which the embedded VM never calls (it goes through
+  `create_svg_skin_with_rasterizer`), and `GpuStageRenderer::sync_skin_texture` consulted its
+  texture cache before the MIP for the drawn size existed, so the first rendered size froze the
+  texture for every later one. Both paths now follow `SVGSkin.js:146-186`. The fixture measures
+  0.072–0.078 % on both backends at both sizes; the remaining edge pixels are `resvg` +
+  `tiny-skia` coverage against the browser's canvas antialiasing, the same 0.02–0.15 % band the
+  bitmap fixtures sit in.
+- **Mosaic block seams.** `effect-mosaic` is the largest remaining non-bubble case (0.412 % at
+  480×360 CPU, 0.310 % at 960×720 GPU, 0.000 % at 480×360 GPU). Every `>16/255` pixel sits on a
+  mosaic block boundary, where `fract(u_mosaic * texcoord0)` (`scratch-render
+  src/shaders/sprite.frag:121-123`) puts a pixel on one side of the discontinuity or the other. The
+  effect value and transform agree — the same fixture is exact through the GPU rasterizer at
+  480×360 — so this is sub-pixel tie-breaking between Chromium's interpolated `v_texCoord` and
+  native's per-pixel inverse matrix, not a wrong effect value (`ShaderManager.js:136-140`).
+- **Bubble glyph antialiasing.** Native bubbles rasterize at the drawn scale exactly like
+  `TextBubbleSkin.getTexture` (`scratch-render src/TextBubbleSkin.js:265-292`, `MAX_SCALE = 10` at
+  `:26`): the renderer asks the rasterizer for a `ceil(_size * scale)` texture from the
+  framebuffer-space drawable scale (`RenderWebGL.js:2137-2150`), re-rasterizes only when that scale
+  changes, and the skin keeps the exact float `_size` of `_reflowLines`
+  (`TextBubbleSkin.js:144-168`) instead of quantising it to `ceil(size * scale) / scale`. Both
+  sides therefore draw the 1× texture at 480×360 and the 2× one at 960×720. Before that, a fixed
+  two texels per Scratch unit made glyph strokes heavier and moved the body edges by up to half a
+  Scratch unit, which was 2.53 % at 480×360 for `bubble-say-long` / `bubble-think-long`. What is
+  left is glyph coverage: TurboWarp asks Canvas2D for `14px Helvetica, sans-serif` and native
+  renders the same text through `usvg`/`tiny-skia`, so stems and curve edges differ by a fraction
+  of a pixel. Measured `>16/255`: 1.67 % at 480×360 and 1.51 % at 960×720 for the long bubbles,
+  0.03–0.06 % for the short ones and 0.00 % for the empty bubble. The `>64/255` share of the same
+  frames is 0.10 % / 0.28 %: the remaining error is edge coverage, not layout, since the body and
+  every glyph land in the same place. Line breaking matches (identical wrap widths).
+- **CJK bubble body.** The body geometry is shared with the Latin bubbles, but a CJK line has more
+  glyph edges of its own to disagree on, so the same coverage difference costs more. Measured
+  `>16/255` for `bubble-say-cjk` / `bubble-think-cjk`: 2.40 % at 480×360 and 2.04 % at 960×720.
 - **CJK bubble font.** Latin bubble glyphs come from the embedded Ubuntu face in both renderers, but
   CJK needs a system fallback and the two sides pick different ones: TurboWarp asks Canvas2D for
   `14px Helvetica, sans-serif` and Chromium resolves through fontconfig, while resvg resolves
   through `fontdb`. Both wrap the fixture to the same line count, but the glyph advances inside a
-  line differ, which is the remaining 2.0–2.2 %. Naming the Noto CJK families in the SVG
+  line differ, which is the remaining 2.0–2.4 %. Naming the Noto CJK families in the SVG
   `font-family` list (and loading system fonts in sorted order) made the native side deterministic
   -- it previously produced 5 or 6 wrapped lines at random, depending on the directory order
   `load_system_fonts` happened to use -- but it does not change which face Chromium itself picks.
