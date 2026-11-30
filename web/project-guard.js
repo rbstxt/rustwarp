@@ -56,9 +56,18 @@ export const PROJECT_LIMITS = {
     maxTargets: 1_000,
     /** Block records across every target. */
     maxTotalBlocks: 250_000,
-    /** Block records in one target. */
+    /**
+     * Block records in one target. Same number as `MAX_INGEST_BLOCKS` in
+     * `crates/rw-blocks/src/model.rs` (one workspace is one target).
+     */
     maxTargetBlocks: 250_000,
-    /** Nested expression/statement inputs. `next` chains are walked iteratively and never count. */
+    /**
+     * Nested inputs, reporters and `SUBSTACK` alike. `next` chains are walked iteratively and
+     * never count. Same number as `MAX_INPUT_DEPTH` in `crates/rw-blocks/src/model.rs`.
+     * scratch-vm has no numeric cap: `walkStack` loops on `next`, and both `descendInput`
+     * (`operator_add`) and `descendSubstack` (`control_forever`) recurse. 500 stays under a
+     * typical JS call-stack overflow.
+     */
     maxInputDepth: 500,
     /**
      * List length. TurboWarp's debugger addon warns at 200,000 items

@@ -302,6 +302,66 @@ describe('guardProjectJson', () => {
         assert.throws(() => guardProjectJson(project), ProjectRejected);
     });
 
+    function nestedInputs(opcode, inputName, depth) {
+        // `depth` is the nesting of the innermost block. `n0` is a top-level block at depth 0.
+        const blocks = {};
+        for (let i = 0; i <= depth; i++) {
+            blocks[`n${i}`] = record({
+                opcode,
+                topLevel: i === 0,
+                inputs: i < depth ? {[inputName]: [2, `n${i + 1}`]} : {},
+            });
+        }
+        return blocks;
+    }
+
+    it('rejects 501 nested control_forever blocks', () => {
+        const blocks = nestedInputs('control_forever', 'SUBSTACK', 501);
+        assert.throws(
+            () => guardProjectJson({targets: [{isStage: true, blocks}]}),
+            error => error.message.includes('nesting'),
+        );
+    });
+
+    it('rejects 501 nested operator_add blocks', () => {
+        const blocks = nestedInputs('operator_add', 'NUM1', 501);
+        assert.throws(
+            () => guardProjectJson({targets: [{isStage: true, blocks}]}),
+            error => error.message.includes('nesting'),
+        );
+    });
+
+    it('accepts 500 nested control_forever and operator_add blocks', () => {
+        for (const [opcode, input] of [['control_forever', 'SUBSTACK'], ['operator_add', 'NUM1']]) {
+            const blocks = nestedInputs(opcode, input, 500);
+            assert.equal(traverseBlockGraph(blocks, ['n0']).blocks, 501, opcode);
+            assert.doesNotThrow(() => guardProjectJson({targets: [{isStage: true, blocks}]}));
+        }
+    });
+
+    it('does not count a next chain of control_forever toward the nesting cap', () => {
+        const blocks = {};
+        for (let i = 0; i <= 501; i++) {
+            blocks[`n${i}`] = record({
+                opcode: 'control_forever',
+                topLevel: i === 0,
+                next: i < 501 ? `n${i + 1}` : null,
+            });
+        }
+        assert.equal(traverseBlockGraph(blocks, ['n0']).blocks, 502);
+        assert.doesNotThrow(() => guardProjectJson({targets: [{isStage: true, blocks}]}));
+    });
+
+    it('accepts 60000 blocks in one target, matching the Rust ingest ceiling', () => {
+        // `MAX_INGEST_BLOCKS` in `crates/rw-blocks/src/model.rs` is the same 250_000. A sprite
+        // with 60_000 blocks used to pass this guard and then lose every block past 50_000.
+        assert.equal(PROJECT_LIMITS.maxTargetBlocks, 250_000);
+        assert.equal(PROJECT_LIMITS.maxInputDepth, 500);
+        const {blocks, roots} = chainGraph(60_000);
+        assert.equal(traverseBlockGraph(blocks, roots).blocks, 60_000);
+        assert.equal(guardProjectJson({targets: [{isStage: true, blocks}]}).blocks, 60_000);
+    });
+
     it('rejects a hugely nested input tree', () => {
         const blocks = {};
         const depth = 600;

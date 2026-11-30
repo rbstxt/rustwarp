@@ -46,9 +46,10 @@ pub struct ProjectLimits {
     pub max_targets: usize,
     /// Block records across every target.
     pub max_total_blocks: usize,
-    /// Block records in one target.
+    /// Block records in one target. Same number as `MAX_INGEST_BLOCKS` (`rw-blocks` `model.rs`).
     pub max_target_blocks: usize,
-    /// Nested expression/statement inputs. `next` chains are iterative and never count.
+    /// Nested expression and statement inputs. `next` chains are iterative and never count.
+    /// Same number as `MAX_INPUT_DEPTH` (`rw-blocks` `model.rs`).
     pub max_input_depth: usize,
     /// List length. TurboWarp's debugger addon warns at 200,000 items, so that is the practical
     /// upper bound Scratch projects rely on
