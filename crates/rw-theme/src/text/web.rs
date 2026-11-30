@@ -174,6 +174,19 @@ impl Canvas {
     }
 
     fn set_font(&mut self, style: TextStyle) {
+        // `letter-spacing: 0px` is not the same as the initial `normal`. With an explicit value
+        // Chromium shapes the run word by word, which drops the `kern` pairs that straddle a
+        // space; Blink's DOM text has no `letter-spacing` for the library card labels
+        // (`components/library-item/library-item.css:91-104`) and keeps them. Chromium's canvas
+        // parser only accepts a length, so a canvas that once had `0.4px` (`modal.css:105`)
+        // cannot go back to `normal` -- rebuild it instead, which is the only way to restore the
+        // default shaping and the metrics that go with it.
+        if style.letter_spacing == 0.0 && self.last_letter_spacing.is_some_and(|bits| bits != 0) {
+            if let Some(fresh) = Canvas::new() {
+                *self = fresh;
+            }
+            self.last_letter_spacing = Some(0);
+        }
         let key = (style.font, style.weight, style.size.to_bits());
         if self.last_font != Some(key) {
             self.ctx.set_font(&style.canvas_font());
@@ -183,13 +196,17 @@ impl Canvas {
         // to `fillText` and `measureText`, including the extra advance after the last glyph,
         // which is what Blink's own text layout does for `modal.css:105` (`0.4px`). `web-sys`
         // 0.3.107 has no binding for it yet, so it goes through the same extern pattern as
-        // `direction` below.
-        if self.last_letter_spacing != Some(style.letter_spacing.to_bits()) {
+        // `direction` below. A style without spacing leaves the property at `normal` (a fresh
+        // canvas already is), which is what keeps `kern` pairs around spaces.
+        let bits = style.letter_spacing.to_bits();
+        if style.letter_spacing == 0.0 {
+            self.last_letter_spacing = Some(0);
+        } else if self.last_letter_spacing != Some(bits) {
             let value = format!("{}px", style.letter_spacing);
             self.ctx
                 .unchecked_ref::<CanvasLetterSpacingExt>()
                 .set_letter_spacing(&value);
-            self.last_letter_spacing = Some(style.letter_spacing.to_bits());
+            self.last_letter_spacing = Some(bits);
         }
     }
 
