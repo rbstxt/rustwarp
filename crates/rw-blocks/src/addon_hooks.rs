@@ -477,6 +477,7 @@ impl Editor {
         // that instant is and which transition it belongs to (see `advance_flyout_slide`).
         set("slideElapsedMs", JsValue::from(self.flyout_elapsed * 1000.0));
         set("slideSeq", JsValue::from(self.flyout_seq as f64));
+        set("sliding", JsValue::from(self.flyout_slide.is_some()));
         set("open", JsValue::from(self.flyout_visible));
         set("locked", JsValue::from(self.flyout_lock.unwrap_or(false)));
         set("categorySelected", JsValue::from(self.flyout_category_selected));

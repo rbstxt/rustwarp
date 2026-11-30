@@ -229,6 +229,23 @@ async function readRustWarpFlyoutX(page) {
     return { x, width };
 }
 
+// The end-state read has to happen after the `margin` transition finished. On the CI software
+// GPU the wasm app can render at ~3 fps, so the last sampled frame may still be mid-slide even
+// though the sample window is longer than the transition.
+async function waitForRustWarpSlideEnd(page, open) {
+    const target = open ? 1 : 0;
+    await page
+        .waitForFunction(
+            expected => {
+                const state = window.__rwBlocksDebug;
+                return Boolean(state) && state.sliding === false && Math.abs(state.progress - expected) < 1e-6;
+            },
+            target,
+            { timeout: 2000 }
+        )
+        .catch(() => {});
+}
+
 async function readRustWarpLock(page) {
     const state = await page.evaluate(() => window.__rwBlocksDebug ?? null);
     if (!state) return null;
@@ -374,9 +391,11 @@ async function runScenario(browser, baseUrl, { isRef, settings, openMs, closeMs 
         const closed = isRef ? await readFlyoutX(page) : await readRustWarpFlyoutX(page);
 
         const opening = await sampleMove(page, isRef, CATEGORY_HOVER, sampleMs);
+        if (!isRef) await waitForRustWarpSlideEnd(page, true);
         const open = isRef ? await readFlyoutX(page) : await readRustWarpFlyoutX(page);
 
         const closing = await sampleMove(page, isRef, WORKSPACE_HOVER, sampleMs);
+        if (!isRef) await waitForRustWarpSlideEnd(page, false);
         const closedAgain = isRef ? await readFlyoutX(page) : await readRustWarpFlyoutX(page);
 
         return {
