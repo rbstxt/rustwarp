@@ -197,8 +197,8 @@
       "ceilingPct": 0.91
     },
     "crash-message": {
-      "measuredPct": 3.17,
-      "ceilingPct": 3.22
+      "measuredPct": 1.235,
+      "ceilingPct": 1.29
     },
     "editor-code": {
       "measuredPct": 0.578,
