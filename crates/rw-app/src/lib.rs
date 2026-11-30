@@ -1347,6 +1347,7 @@ impl eframe::App for RustWarpApp {
                 viewport,
                 err_kind,
                 more_url.as_deref(),
+                true,
                 rt,
                 &theme,
             );
@@ -1746,6 +1747,7 @@ fn show_embed(
             viewport,
             err_kind,
             more_url.as_deref(),
+            false,
             rt,
             theme,
         );
@@ -1844,6 +1846,7 @@ fn show_player(
                     Rect::from_min_max(menu.min, pos2(menu.max.x, visible.bottom())),
                     err_kind,
                     more_url.as_deref(),
+                    false,
                     rt,
                     theme,
                 ) + menu.min.y
@@ -2016,6 +2019,7 @@ fn show_fullscreen(
             viewport,
             err_kind,
             more_url.as_deref(),
+            true,
             rt,
             theme,
         );

@@ -88,7 +88,7 @@ const DISABLED_ADDONS = Object.fromEntries([
 ].map(id => [id, { enabled: false }]));
 
 // `components/crash-message/crash-message.css:5-9`: `.crash-wrapper` is 100%x100% of the viewport.
-// Measured on the reference at 1280x720: body 640x241 at y=239.5, i.e. vertically centred.
+// Measured on the reference at 1280x720: body 640x265 at y=227.5, i.e. vertically centred.
 const FULL = { x: 0, y: 0, w: VIEWPORT.width, h: VIEWPORT.height };
 // `components/tw-project-load-error/project-load-error.css:24-31`: `.body` is at most 36rem = 576px
 // wide with 16px padding and `box-sizing: border-box`. Measured on the reference `/<id>/editor`:
@@ -99,14 +99,14 @@ const LOAD_ERROR_BODY = { x: 300, y: 180, w: 680, h: 400 };
 // `diffRegion` counts a pixel when `dr + dg + db > threshold` (helpers.mjs:552), so 18/765 is a
 // little above one 1/255 step per channel and ignores PNG rounding noise.
 const CHANGE_THRESHOLD = 18;
-// The crash screen keeps one documented residual: Reference TurboWarp renders
-// `formatErrorMessage` (`containers/error-boundary.jsx:54-73`), which appends the React
-// `Component stack:` continuation, and RustWarp has no React tree to report, so its
-// `.error-message` paragraph is shorter and every centred box moves. The canonical
-// `crash-message` pixeldiff measures exactly this pair of screens at 3.17 % with a 3.22 % ceiling
-// (`tools/pixeldiff/scenario_ceilings.json`), the pixel source of truth for this scenario; use the
-// same ceiling rather than inventing a second, tighter number here.
-const CRASH_PARITY_CEILING = 0.0322;
+// The crash screen's text block now matches the reference: `rw_core::format_crash_message`
+// (`containers/error-boundary.jsx:51-69`) appends the same two-line `Component stack:`
+// continuation, so the body is 640x265 at y=227.5 and every centred box lines up. The residual is
+// glyph rasterization only — Chromium's DOM text and the egui canvas text differ at the edges — so
+// keep the canonical `crash-message` ceiling policy (`tools/pixeldiff/scenario_ceilings.json`:
+// measured + 0.05 pt; this pair measures 1.29 %) rather than inventing a second, tighter number
+// here.
+const CRASH_PARITY_CEILING = 0.0134;
 // The friendly load-error pages have no layout residual left: on run 46266426138 the reference and
 // RustWarp text bands, glyph rows and horizontal extents matched, but RustWarp's canvas text paints
 // ~10 % more white coverage than Chromium's DOM text (`fillTexts` glyph weight), so every glyph edge

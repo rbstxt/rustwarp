@@ -750,7 +750,9 @@ export function createHost(editorCanvas) {
                     reportProjectRejected(error.message);
                 } else if (!handleStructuredProjectError(error)) {
                     if (opts.origin === 'document') {
-                        emit('error', {message: String(error?.message || error), operation: name});
+                        // `containers/error-boundary.jsx:56` renders `${this.state.error}`, i.e.
+                        // `String(error)` ("SyntaxError: …"), not `error.message` alone.
+                        emit('error', {message: String(error), operation: name});
                     } else {
                         emit('projectLoadError', {message: String(error?.message || error)});
                     }

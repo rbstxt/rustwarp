@@ -91,6 +91,79 @@ pub(super) fn paint(
     false
 }
 
+/// `rect` の SVG を `quarter_turns` × 90° 回転して描く（CSS `transform: rotate()` と同じ向き）。
+///
+/// リファレンスのサブメニュー矢印は `<img src=dropdown-caret.svg>` を CSS で回転させた
+/// ものなので（scratch-gui components/menu-bar/settings-menu.css:42-48）、回転後の
+/// ラスタライズも Chromium に任せる。`rect` は回転前の CSS レイアウトボックスで、
+/// 描画は同じ中心の回転後バウンディングボックスに置かれる。
+#[cfg(target_arch = "wasm32")]
+pub(super) fn paint_rotated(
+    ui: &egui::Ui,
+    key: &'static str,
+    svg: &'static [u8],
+    rect: Rect,
+    quarter_turns: i32,
+    tint: Option<Color32>,
+) -> bool {
+    let ppp = ui.pixels_per_point();
+    let size = [
+        (rect.width() * ppp).round().max(1.0) as u32,
+        (rect.height() * ppp).round().max(1.0) as u32,
+    ];
+    let Some(texture) = rotated_texture(ui.ctx(), key, svg, size, quarter_turns) else {
+        return false;
+    };
+    let [width, height] = texture.size();
+    let rotated = egui::vec2(width as f32 / ppp, height as f32 / ppp);
+    // 合成レイヤーの位置はデバイス画素にスナップされる（回転後の視覚ボックスは
+    // 中心 `rect.center()` のまま、左上だけが整数画素に丸まる）。
+    let min = egui::pos2(
+        ((rect.center().x - rotated.x * 0.5) * ppp).round() / ppp,
+        ((rect.center().y - rotated.y * 0.5) * ppp).round() / ppp,
+    );
+    ui.painter().image(
+        texture.id(),
+        Rect::from_min_size(min, rotated),
+        Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+        tint.unwrap_or(Color32::WHITE),
+    );
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn paint_rotated(
+    _ui: &egui::Ui,
+    _key: &'static str,
+    _svg: &'static [u8],
+    _rect: Rect,
+    _quarter_turns: i32,
+    _tint: Option<Color32>,
+) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+fn rotated_texture(
+    ctx: &Context,
+    key: &'static str,
+    svg: &'static [u8],
+    size: [u32; 2],
+    quarter_turns: i32,
+) -> Option<TextureHandle> {
+    let turns = quarter_turns.rem_euclid(4) as u32;
+    let id = egui::Id::new(("rw_menu_bar_icon_rot", key, size, turns));
+    if let Some(handle) = ctx
+        .memory_mut(|mem| mem.caches.cache::<IconTiles>().get(&id).cloned())
+    {
+        return Some(handle);
+    }
+    let image = rasterize_rotated(ready_image(ctx, key, svg)?, size, turns)?;
+    let handle = ctx.load_texture("menu bar icon", image, TextureOptions::NEAREST);
+    ctx.memory_mut(|mem| mem.caches.cache::<IconTiles>().set(id, handle.clone()));
+    Some(handle)
+}
+
 #[cfg(target_arch = "wasm32")]
 fn texture(
     ctx: &Context,
@@ -150,6 +223,36 @@ fn start_load(svg: &'static [u8]) -> JsValue {
     let url = format!("data:image/svg+xml;charset=utf-8,{encoded}");
     let _ = set(&img, "src", JsValue::from_str(&url));
     img
+}
+
+/// `<img>` を natural サイズでラスタライズし、`quarter_turns` × 90° 回転したビットマップを返す。
+///
+/// CSS の 90° 単位の回転は合成時にラスタを画素単位で並べ替えるだけ（再ラスタライズも
+/// バイリニア補間もしない）なので、canvas の `rotate()` ではなく画素の置換で再現する。
+/// 例: `dropdown-caret.svg` の平らな底辺（元画像の上端）が 5×8 の左端の列になる。
+#[cfg(target_arch = "wasm32")]
+fn rasterize_rotated(img: JsValue, size: [u32; 2], quarter_turns: u32) -> Option<ColorImage> {
+    let image = rasterize(img, size)?;
+    let turns = quarter_turns % 4;
+    if turns == 0 {
+        return Some(image);
+    }
+    let [w, h] = image.size;
+    let (width, height) = if turns % 2 == 0 { (w, h) } else { (h, w) };
+    let mut pixels = vec![Color32::TRANSPARENT; width * height];
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = match turns {
+                // +90deg（CSS `rotate(90deg)`）: 元の上端が右端の列になる。
+                1 => (h - 1 - y, x),
+                2 => (w - 1 - x, h - 1 - y),
+                // -90deg（CSS `rotate(-90deg)`）: 元の上端が左端の列になる。
+                _ => (y, w - 1 - x),
+            };
+            pixels[dy * width + dx] = image.pixels[y * w + x];
+        }
+    }
+    Some(ColorImage::new([width, height], pixels))
 }
 
 /// `<img>` を透明な Canvas2D にデバイスピクセル等倍で描き、RGBA を読み戻す。

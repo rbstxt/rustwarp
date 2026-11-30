@@ -711,7 +711,17 @@ fn fixed(
         vec2(COSTUME_INPUT_WIDTH, INPUT_HEIGHT),
     );
     if editor.ready() {
-        input(ui, name, name_id(), &mut editor.name, theme, false);
+        let id = name_id();
+        input_frame(ui, name, id, theme, CornerRadius::same(INPUT_RADIUS));
+        // scratch-paint components/forms/input.css:16-20 (opaque input background)
+        input_text(
+            ui,
+            name,
+            id,
+            &mut editor.name,
+            theme,
+            Some(theme.input_background),
+        );
     }
     // scratch-paint components/input-group/input-group.css:10 (8px) + components/button-group/button-group.css:6 ($space = 8px) = 16px
     cur.skip(16.0);
@@ -1002,7 +1012,10 @@ fn options(
     }
     divider_cur(ui, row, &mut cur, theme);
     let center = row.center().y - 16.0;
-    let labeled_top = row.top() + 1.0;
+    // scratch-paint components/mode-tools/mode-tools.css:5-9,28-32 centers the 2.85rem
+    // button groups in the 3rem mode row. After the compact bitmap fixed row, the
+    // fractional center puts the buttons one pixel lower in the bitmap raster rows.
+    let labeled_top = row.top() + if bitmap { 2.0 } else { 1.0 };
     match editor.mode {
         Mode::Select => {
             let specs = [
@@ -1492,8 +1505,12 @@ fn canvas_controls(
     } else {
         t("paint.paintEditor.bitmap", "Convert to Bitmap")
     };
-    // scratch-paint components/paint-editor/paint-editor.css:173-191 (font-size: 12px bold, line-height: 1.5rem = 24px, padding: 8px, icon 20px + 8px gap -> 44px chrome)
+    // scratch-paint components/paint-editor/paint-editor.css:173-191 (font-size: 12px bold,
+    // line-height: 1.5rem, padding and icon margin: 8px) and paint-editor/icons/bitmap.svg:2 (20px).
     let style = TextStyle::gui(FONT_SIZE_INPUT).bold().line_height(24.0);
+    let padding = 2.0 * GRID_UNIT;
+    let icon_size = SMALL_BUTTON_ICON;
+    let label_inset = padding + icon_size + padding;
     // Reserve the zoom controls (three buttons + the theme button and their 8px `.button-group`
     // margins, 146.75px) and any enabled bottom-row addon group so Convert never overlaps them
     // (scratch-paint components/paint-editor/paint-editor.css:51-86,
@@ -1501,7 +1518,8 @@ fn canvas_controls(
     let right_reserved =
         (4.0 * SMALL_BUTTON + 1.0 + 2.0 * 2.0 * GRID_UNIT) + 8.0 + addon_reserve_w;
     let max_convert_w = (rect.width() - right_reserved).max(CANVAS_CONTROLS_HEIGHT);
-    let natural_convert_w = text::measure(ui.ctx(), &text, style).x + 44.0;
+    let chrome_width = label_inset + padding;
+    let natural_convert_w = text::measure(ui.ctx(), &text, style).x + chrome_width;
     let convert_w = natural_convert_w.min(max_convert_w);
     let convert_x = if rtl {
         rect.right() - convert_w
@@ -1521,51 +1539,35 @@ fn canvas_controls(
     .on_hover_text(&text);
     ui.painter()
         .rect_filled(convert, BITMAP_BUTTON_RADIUS, theme.looks_secondary);
-    let label_max_w = (convert_w - 44.0).max(0.0);
-    if rtl {
-        icon.paint(
-            ui,
-            Rect::from_center_size(convert.right_center() - vec2(18.0, 0.0), Vec2::splat(20.0)),
-            None,
-            255,
-        );
-        if label_max_w >= 8.0 {
-            let layout = text::layout(ui.ctx(), &text, style, Overflow::Ellipsis(label_max_w));
-            let clip = Rect::from_min_max(
-                pos2(convert.left() + 6.0, convert.top()),
-                pos2(convert.right() - 34.0, convert.bottom()),
-            );
-            layout.paint(
-                &ui.painter().with_clip_rect(clip),
-                pos2(
-                    convert.right() - 36.0 - layout.size.x,
-                    convert.center().y - layout.size.y / 2.0,
-                ),
-                Color32::WHITE,
-            );
-        }
+    let icon_inset = padding + icon_size / 2.0;
+    let icon_x = if rtl {
+        convert.right() - icon_inset
     } else {
-        icon.paint(
-            ui,
-            Rect::from_center_size(convert.left_center() + vec2(18.0, 0.0), Vec2::splat(20.0)),
-            None,
-            255,
+        convert.left() + icon_inset
+    };
+    icon.paint(
+        ui,
+        Rect::from_center_size(pos2(icon_x, convert.center().y), Vec2::splat(icon_size)),
+        None,
+        255,
+    );
+    let label_max_w = convert_w - chrome_width;
+    if label_max_w >= padding {
+        let layout = text::layout(ui.ctx(), &text, style, Overflow::Ellipsis(label_max_w));
+        let x = if rtl {
+            convert.right() - label_inset - layout.size.x
+        } else {
+            convert.left() + label_inset
+        };
+        // The flex item's line box starts after the top padding even though the 24px
+        // line height is taller than the button's 20px content box.
+        paint_layout_on_background(
+            &ui.painter().with_clip_rect(convert.shrink2(vec2(padding, 0.0))),
+            pos2(x, convert.top() + padding),
+            &layout,
+            Color32::WHITE,
+            theme.looks_secondary,
         );
-        if label_max_w >= 8.0 {
-            let layout = text::layout(ui.ctx(), &text, style, Overflow::Ellipsis(label_max_w));
-            let clip = Rect::from_min_max(
-                pos2(convert.left() + 34.0, convert.top()),
-                pos2(convert.right() - 6.0, convert.bottom()),
-            );
-            layout.paint(
-                &ui.painter().with_clip_rect(clip),
-                pos2(
-                    convert.left() + 36.0,
-                    convert.center().y - layout.size.y / 2.0,
-                ),
-                Color32::WHITE,
-            );
-        }
     }
     if response.clicked() {
         editor.action(Action::Convert);
@@ -2044,6 +2046,11 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         .filter(|(stored, _)| *stored == paint.colors[stop])
         .map(|(_, hsv)| hsv)
         .unwrap_or_else(|| initial_picker_hsv(paint.colors[stop]));
+    // scratch-paint components/color-picker/color-picker.css:41-49 and
+    // components/tw-color-readout/tw-color-readout.css:6-7 (inherit the header font).
+    let header_style =
+        TextStyle::custom_family("\"Helvetica Neue\", Helvetica, sans-serif", FONT_SIZE_PICKER_HEADER)
+            .bold();
     for (i, title) in [
         t("paint.paintEditor.hue", "Color"),
         t("paint.paintEditor.saturation", "Saturation"),
@@ -2083,7 +2090,16 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             continue;
         }
         let value = [hsv.h, hsv.s, hsv.v, hsv.a][i];
-        let width = picker_label(ui, pos2(left, y + 9.0), &title, theme, FONT_SIZE_PICKER_HEADER);
+        // The popover composites its text with grayscale coverage in Chromium.
+        text::paint_aligned(
+            ui.painter(),
+            pos2(left, y + COLOR_READOUT_HEIGHT / 2.0),
+            Align2::LEFT_CENTER,
+            &title,
+            header_style,
+            theme.paint_text_primary,
+        );
+        let width = text::measure(ui.ctx(), &title, header_style).x;
         let readout = Rect::from_min_size(
             pos2(left + width + COLOR_READOUT_MARGIN, y),
             vec2(COLOR_READOUT_WIDTH, COLOR_READOUT_HEIGHT),
@@ -2108,7 +2124,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 TextInput::unframed(
                     &mut draft,
                     readout.translate(vec2(0.0, -0.5)),
-                    TextStyle::gui(FONT_SIZE_PICKER_HEADER).bold(),
+                    header_style,
                     theme.text_primary,
                 )
                 .centered(true)
@@ -2294,7 +2310,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             se: 16,
         },
     );
-    let response = input_text(ui, rect, hex_id, &mut hex, theme, false);
+    let response = input_text(ui, rect, hex_id, &mut hex, theme, None);
     if response.changed() {
         ui.ctx()
             .data_mut(|data| data.insert_temp(hex_id, hex.clone()));
@@ -2600,39 +2616,29 @@ fn input_frame(ui: &Ui, rect: Rect, id: Id, theme: &Theme, radius: CornerRadius)
     );
 }
 
-fn input(
-    ui: &mut Ui,
-    rect: Rect,
-    id: Id,
-    value: &mut String,
-    theme: &Theme,
-    centered: bool,
-) -> Response {
-    input_frame(ui, rect, id, theme, CornerRadius::same(INPUT_RADIUS));
-    input_text(ui, rect, id, value, theme, centered)
-}
-
 fn input_text(
     ui: &mut Ui,
     rect: Rect,
     id: Id,
     value: &mut String,
     theme: &Theme,
-    centered: bool,
+    background: Option<Color32>,
 ) -> Response {
     // scratch-paint components/forms/input.css:14,22 (padding: 0 0.75rem = 12px + 1px border = 13px)
-    let margin = if centered { 2.0 * GRID_UNIT } else { 13.0 };
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    child.add(
-        TextInput::unframed(
-            value,
-            rect.shrink2(vec2(margin, 0.0)),
-            TextStyle::gui(FONT_SIZE_INPUT).bold(),
-            theme.text_primary,
-        )
-        .centered(centered)
-        .id(id),
+    let input = TextInput::unframed(
+        value,
+        rect.shrink2(vec2(13.0, 0.0)),
+        TextStyle::gui(FONT_SIZE_INPUT).bold(),
+        theme.text_primary,
     )
+    .id(id);
+    let input = if let Some(background) = background {
+        input.background(background)
+    } else {
+        input
+    };
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    child.add(input)
 }
 
 fn number(
@@ -2742,30 +2748,6 @@ fn label(ui: &Ui, center_left: Pos2, text: &str, theme: &Theme, size: f32) -> f3
     paint_label(ui, center_left, text, theme, TextStyle::gui(size))
 }
 
-/// `.row-header` label inside the opaque `.Popover-body` (scratch-paint
-/// components/color-picker/color-picker.css:16-24,41-49), so Blink paints it with LCD
-/// (subpixel) coverage like every other opaque surrounding in the picker.
-fn picker_label(ui: &Ui, center_left: Pos2, text: &str, theme: &Theme, size: f32) -> f32 {
-    let style = TextStyle::gui(size).bold();
-    let layout = text::layout(ui.ctx(), text, style, Overflow::Visible);
-    let position = pos2(center_left.x, (center_left.y - layout.size.y / 2.0).round());
-    #[cfg(target_arch = "wasm32")]
-    if text::paint_opaque(
-        ui.ctx(),
-        ui.painter(),
-        Rect::from_min_size(position, layout.size),
-        &layout,
-        theme.paint_text_primary,
-        theme.paint_popover_background,
-    )
-    .is_some()
-    {
-        return layout.size.x;
-    }
-    layout.paint(ui.painter(), position, theme.paint_text_primary);
-    layout.size.x
-}
-
 /// Paint a fixed-tools / mode-tools title; the reference inherits the UA default black here.
 fn chrome_label(ui: &Ui, center_left: Pos2, text: &str, size: f32, theme: &Theme) -> f32 {
     paint_label_color(
@@ -2825,6 +2807,17 @@ fn paint_opaque_aligned(
     if align.y() == egui::Align::Center {
         position.y = position.y.round();
     }
+    paint_layout_on_background(ui.painter(), position, &layout, color, background);
+    layout.size.x
+}
+
+fn paint_layout_on_background(
+    painter: &egui::Painter,
+    position: Pos2,
+    layout: &text::TextLayout,
+    color: Color32,
+    background: Color32,
+) {
     // Chromium only turns on subpixel coverage for fully opaque text: the `.mod-disabled` /
     // `.disabled` wrappers composite the control with `opacity < 1`
     // (scratch-paint components/button/button.css:16, components/input-group/input-group.css:18),
@@ -2835,22 +2828,21 @@ fn paint_opaque_aligned(
     {
         if color.a() == u8::MAX
             && text::paint_opaque(
-                ui.ctx(),
-                ui.painter(),
+                painter.ctx(),
+                painter,
                 Rect::from_min_size(position, layout.size),
-                &layout,
+                layout,
                 color,
                 background,
             )
             .is_some()
         {
-            return layout.size.x;
+            return;
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
     let _ = background;
-    layout.paint(ui.painter(), position, color);
-    layout.size.x
+    layout.paint(painter, position, color);
 }
 
 fn paint_label_color(

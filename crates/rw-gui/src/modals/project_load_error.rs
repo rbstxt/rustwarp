@@ -40,11 +40,17 @@ fn open_url(rt: &mut dyn Runtime, url: &str) {
 /// Returns the height of the visible surface so the caller can continue laying out
 /// the page below it. Callers must hide the underlying stage (`state.stage_rect = None`)
 /// while this surface is visible.
+///
+/// `fill_height` mirrors `.wrapper`'s parent: the editor and fullscreen documents are
+/// full-height roots, so `.wrapper` is the viewport and `.body` is vertically centred; a
+/// player/embed document's parent height is auto, so `.wrapper` shrinks to the content and
+/// `.body` starts at the top (measured `0,0 1280x321`).
 pub fn show(
     ui: &mut Ui,
     rect: Rect,
     kind: ProjectLoadErrorKind,
     more_url: Option<&str>,
+    fill_height: bool,
     rt: &mut dyn Runtime,
     theme: &Theme,
 ) -> f32 {
@@ -185,18 +191,29 @@ pub fn show(
         + if ends_with_button { 0.0 } else { gap };
     // `.body { padding: 1rem }`（project-load-error.css:24-31）。プレイヤー画面は
     // 本文の高さだけ伸びるので、伸びた高さを返して次の `.section` を続けて置く。
-    let surface_h = (content_h + 32.0).min(rect.height());
+    let body_h = (content_h + 32.0).min(rect.height());
+    // `.wrapper { height: 100%; display: flex }` + `.body { margin: auto }`
+    // (project-load-error.css:3-9, 17-26) in the editor/fullscreen documents: the wrapper is the
+    // viewport and `.body` is centred (measured 1280x720: `.body` 576x283 at y=218.5, i.e.
+    // 720/2 - 283/2). A player/embed document's parent height is auto, so the wrapper shrinks to
+    // the content and the body starts at the top.
+    let surface_h = if fill_height { rect.height() } else { body_h };
     let surface = Rect::from_min_size(rect.min, vec2(rect.width(), surface_h));
 
     ui.painter().rect_filled(surface, 0.0, bg);
 
     // `.body { margin: auto; width: 100%; max-width: 36rem }` を wrapper 内で中央寄せ。
+    let body_top = surface.top() + if fill_height {
+        (surface_h - body_h) * 0.5
+    } else {
+        0.0
+    };
     let body = Rect::from_min_size(
         pos2(
             rect.center().x - body_w.clamp(0.0, rect.width()) * 0.5,
-            surface.top(),
+            body_top,
         ),
-        vec2(body_w.clamp(0.0, rect.width()), surface_h),
+        vec2(body_w.clamp(0.0, rect.width()), body_h),
     );
     let inner = body.shrink(16.0);
     let mut y = inner.top();
