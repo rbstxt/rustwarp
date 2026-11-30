@@ -116,9 +116,15 @@ pub(super) fn paint_rotated(
     };
     let [width, height] = texture.size();
     let rotated = egui::vec2(width as f32 / ppp, height as f32 / ppp);
+    // 合成レイヤーの位置はデバイス画素にスナップされる（回転後の視覚ボックスは
+    // 中心 `rect.center()` のまま、左上だけが整数画素に丸まる）。
+    let min = egui::pos2(
+        ((rect.center().x - rotated.x * 0.5) * ppp).round() / ppp,
+        ((rect.center().y - rotated.y * 0.5) * ppp).round() / ppp,
+    );
     ui.painter().image(
         texture.id(),
-        Rect::from_center_size(rect.center(), rotated),
+        Rect::from_min_size(min, rotated),
         Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
         tint.unwrap_or(Color32::WHITE),
     );
@@ -219,59 +225,34 @@ fn start_load(svg: &'static [u8]) -> JsValue {
     img
 }
 
-/// `<img>` を `quarter_turns` 回転したバウンディングボックスでラスタライズする。
+/// `<img>` を natural サイズでラスタライズし、`quarter_turns` × 90° 回転したビットマップを返す。
+///
+/// CSS の 90° 単位の回転は合成時にラスタを画素単位で並べ替えるだけ（再ラスタライズも
+/// バイリニア補間もしない）なので、canvas の `rotate()` ではなく画素の置換で再現する。
+/// 例: `dropdown-caret.svg` の平らな底辺（元画像の上端）が 5×8 の左端の列になる。
 #[cfg(target_arch = "wasm32")]
 fn rasterize_rotated(img: JsValue, size: [u32; 2], quarter_turns: u32) -> Option<ColorImage> {
-    let [w, h] = size.map(f64::from);
-    let (width, height) = if quarter_turns % 2 == 0 {
-        (w, h)
-    } else {
-        (h, w)
-    };
-    let document = get(&js_sys::global(), "document")?;
-    let canvas = call(&document, "createElement", [JsValue::from_str("canvas")])?;
-    set(&canvas, "width", JsValue::from_f64(width))?;
-    set(&canvas, "height", JsValue::from_f64(height))?;
-    let options = js_sys::Object::new();
-    set(&options, "willReadFrequently", JsValue::TRUE)?;
-    let context = call(&canvas, "getContext", [JsValue::from_str("2d"), options.into()])?;
-    call(
-        &context,
-        "setTransform",
-        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].map(JsValue::from),
-    )?;
-    // CSS `transform: rotate(-90deg)` と同じ向き・同じ中心。
-    call(
-        &context,
-        "translate",
-        [width / 2.0, height / 2.0].map(JsValue::from),
-    )?;
-    call(
-        &context,
-        "rotate",
-        [f64::from(quarter_turns) * std::f64::consts::FRAC_PI_2].map(JsValue::from),
-    )?;
-    call(
-        &context,
-        "drawImage",
-        [
-            img,
-            JsValue::from_f64(-w / 2.0),
-            JsValue::from_f64(-h / 2.0),
-            JsValue::from_f64(w),
-            JsValue::from_f64(h),
-        ],
-    )?;
-    let data = call(&context, "getImageData", [0.0, 0.0, width, height].map(JsValue::from))?;
-    let pixels = get(&data, "data")?.dyn_into::<Uint8ClampedArray>().ok()?;
-    let pixels = pixels.to_vec();
-    if pixels.len() != width as usize * height as usize * 4 {
-        return None;
+    let image = rasterize(img, size)?;
+    let turns = quarter_turns % 4;
+    if turns == 0 {
+        return Some(image);
     }
-    Some(ColorImage::from_rgba_unmultiplied(
-        [width as usize, height as usize],
-        &pixels,
-    ))
+    let [w, h] = image.size;
+    let (width, height) = if turns % 2 == 0 { (w, h) } else { (h, w) };
+    let mut pixels = vec![Color32::TRANSPARENT; width * height];
+    for y in 0..h {
+        for x in 0..w {
+            let (dx, dy) = match turns {
+                // +90deg（CSS `rotate(90deg)`）: 元の上端が右端の列になる。
+                1 => (h - 1 - y, x),
+                2 => (w - 1 - x, h - 1 - y),
+                // -90deg（CSS `rotate(-90deg)`）: 元の上端が左端の列になる。
+                _ => (y, w - 1 - x),
+            };
+            pixels[dy * width + dx] = image.pixels[y * w + x];
+        }
+    }
+    Some(ColorImage::new([width, height], pixels))
 }
 
 /// `<img>` を透明な Canvas2D にデバイスピクセル等倍で描き、RGBA を読み戻す。
