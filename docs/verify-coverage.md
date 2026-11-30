@@ -40,6 +40,7 @@ source location written next to the assertion.
 | (i) Bundled addon chrome — a Scratch Addons UI element that RustWarp draws itself (block-count label in the menu bar) | — | The block-count addon had no check at all: nothing asserted the label's text, its slot in `.menu-bar_main-menu`, or that RustWarp's painted label matches TurboWarp's | The addon's label was invented as `Blocks: N` flush against the right edge of the bar; nothing tied the Rust menu-bar painter to the addon's `msg("blocks", {num})` plural span | `vreg_10_block_count_label` |
 | (j) Undo / redo of a block gesture — Ctrl+Z restores a moved block, Ctrl+Shift+Z re-applies it | — | Nothing exercised the block workspace's undo/redo stack at all: no check dragged a block and pressed the shortcut, so a missing history entry, a lost block, or a redo that restored the wrong coordinates would have shipped silently | The workspace history was never compared with TurboWarp's `Blockly.onKeyDown_` undo/redo path, and no rendered assertion tied the VM coordinates to the pixels | `vreg_12_undo_redo_block_edit` |
 | (k) Renaming a sprite through the sprite-info name field — the new name reaches the VM, the field itself and the sprite-pane tile | — | Nothing renamed a sprite through its name field and then checked that the rest of the chrome followed: the VM could rename while the field or the tile kept the old string, and no check tied the committed `renameSprite` to any rendered surface | `b12_extra_4` types into the same field but only asserts cursor/IME semantics (the field's own text, never the tile); no check compared the tile label or the field's repaint with TurboWarp | `vreg_13_sprite_rename_propagates` |
+| (l) Renaming a costume in the paint editor / a sound in the sound editor — the new name reaches the VM, the editor field, the costume/sound tile and the `switch costume to [ ]` / `play sound [ ]` option lists | — | The paint and sound editor name fields had no rename check at all: `b8_extra_3` types into the sound field only to assert Escape cancels, and no check tied `renameCostume` / `renameSound` to the asset tile or to the block dropdown menus, so a stale tile label or a menu built from the pre-rename name would have shipped silently | `vreg_13` covers the sprite field only; neither the paint editor nor the sound editor was driven through its own name field, and the asset-list tiles / `looks_costume` / `sound_sounds_menu` menus were never compared with TurboWarp | `vreg_17_costume_sound_rename` |
 | Screenshot reliability (Part 2) | `tools/verify/verify_batches.mjs` :: `b9_settings_modal_dark_and_uploads` | Dark Advanced Settings + sprite uploads | Timed out at `page.screenshot` on `dde28c3` | harness fix in `helpers.mjs` + `vreg_9_selected_shape_screenshot` |
 
 ## What the new checks assert
@@ -126,6 +127,34 @@ source location written next to the assertion.
   Out of scope: the `of [sprite]` block dropdown, because upstream `spriteMenu`
   (`reference/scratch-gui/src/lib/blocks.js:119-133`) excludes the editing target, so it needs a
   second target and an editing-target switch.
+- **`vreg_17_costume_sound_rename`** — renames the current costume to `costume two` through the
+  paint editor's name field and the current sound to `sound two` through the sound editor's name
+  field, in both editors, and requires the whole chain. The default project has no sounds, so both
+  builds first get the same 0.25s WAV sound named `snd1` through the VM.
+  1. **Fields located from pixels** — RustWarp's editors are egui canvases, so the name pill is
+     found from the two long horizontal border rows of the `2rem` input
+     (`scratch-paint components/forms/input.css:4-17`, `scratch-gui
+     components/sound-editor/sound-editor.css:55-57`; border `hsl(0,0,0,0.15)` over `#ffffff`),
+     32px apart, in the editors' first row. Reference TurboWarp exposes the real `<input>` rect;
+     both are used exactly as rendered, and the tab rects come from the reference DOM
+     (`[role="tab"]`, `gui.jsx:339-387`) so both builds click the same pixels.
+  2. **VM** — after Ctrl/Cmd+A, typing the new name and Enter, `editingTarget.sprite.costumes[0]`
+     and `.sounds[0]` carry the new names in both builds (`renameCostume` / `renameSound`).
+  3. **Name field** — its pixels change by ≥10 at `>18/255`, and the reference's `<input>` values
+     read the new names.
+  4. **Asset tile** — the selected tile's white label ink on the accent footer
+     (`sprite-selector-item.css:64-72,90-93`) is >6px wider than before in both builds; the
+     reference's `.sprite-selector-item_sprite-name` reads the new names, and the list region
+     changes by ≥20px.
+  5. **Dropdown option lists** — `switch costume to [ ]` and `play sound [ ]` are injected at
+     `(40,40)` / `(40,200)` with a deliberately stale shadow field. The menu is opened by clicking
+     the pill, located from its rendered secondary colour (`scratch-blocks/core/colours.js:34-45`;
+     the shadow block's fill is `looks.secondary` / `sounds.secondary`), and the first row is
+     selected. The shadow field must become the new name in both builds, the reference's
+     `.blocklyDropDownDiv .goog-menuitem` list must contain it, and RustWarp must have rasterized
+     the new option string after the menu opened.
+  6. **Cross-build** — the tile label ink boxes agree within 6px wide / 4px tall before and after,
+     so a stale label call cannot pass both the growth and the parity check.
 
 ## Screenshot timeout (integration `dde28c3`, run 46147554222)
 
