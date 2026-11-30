@@ -658,16 +658,33 @@ mod deferred {
     /// The reference paints every library tile as an `<img>` (scratch-gui
     /// `components/library-item/library-item.jsx:224-232`; `.library-item-image` is
     /// `max-width/max-height: 100%` at `library-item.css:80-83`), so Chromium rasterizes the vector
-    /// with Skia at the image's layout size. egui's `SvgLoader` goes through resvg into a
-    /// `ColorImage` at the hint box — which is never smaller than the intrinsic size — and the GPU
-    /// then minifies it onto the tile: at the canonical 1280×720 viewport sprite tiles are 46–124px
-    /// and that double rasterization moved 12,334 of `library-sprite`'s 12,905 >16 pixels. Drawing
-    /// the decoded `<img>` straight into a canvas of the tile size hits the same Skia path the
-    /// reference uses, including its antialiasing.
+    /// with Skia at the image's layout size. egui's `SvgLoader` goes through resvg instead, whose
+    /// antialiasing differs from Skia's on every tile: at the canonical 1280×720 viewport the
+    /// sprite/costume tiles are 46–124px and resvg moved 12,334 of `library-sprite`'s 12,905 >16
+    /// pixels.
+    ///
+    /// Chromium decodes an `<img>` SVG at the *document's* intrinsic size and `drawImage` then
+    /// resamples that bitmap, so drawing the intrinsic raster into a smaller tile just moved the
+    /// error around (it came out ~15% softer and `library-sprite` rose from 1.400% to 1.434%).
+    /// [`resized_svg`] rewrites the root viewport to the tile's device size first, so the decode
+    /// *is* the rasterization the reference performs, and `drawImage` is a 1:1 blit.
     async fn decode_svg(bytes: &[u8], hint: SizeHint) -> Option<Arc<egui::ColorImage>> {
         let window = web_sys::window()?;
         let document = window.document()?;
-        let parts = js_sys::Array::of1(js_sys::Uint8Array::from(bytes).as_ref());
+        let ppp = window.device_pixel_ratio().max(1.0) as f32;
+        // `display` is the CSS box the tile gets (`natural` shrunk to fit, never enlarged);
+        // rewriting the SVG to its device size makes that the intrinsic size the browser decodes.
+        let prepared = core::str::from_utf8(bytes).ok().and_then(|svg| {
+            let natural = svg_intrinsic_size(svg)?;
+            let display = fitted_target(natural * ppp, hint) / ppp;
+            let device = [
+                (display.x * ppp).round().max(1.0) as u32,
+                (display.y * ppp).round().max(1.0) as u32,
+            ];
+            Some((resized_svg(svg, device[0], device[1])?, display))
+        });
+        let payload: &[u8] = prepared.as_ref().map_or(bytes, |p| p.0.as_bytes());
+        let parts = js_sys::Array::of1(js_sys::Uint8Array::from(payload).as_ref());
         let mut blob_options = web_sys::BlobPropertyBag::new();
         blob_options.set_type("image/svg+xml");
         let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &blob_options)
@@ -678,19 +695,26 @@ mod deferred {
         let decoded = JsFuture::from(web_sys::HtmlImageElement::decode(&html_image))
             .await
             .is_ok();
-        let natural = Vec2::new(
+        let measured = Vec2::new(
             web_sys::HtmlImageElement::natural_width(&html_image) as f32,
             web_sys::HtmlImageElement::natural_height(&html_image) as f32,
         );
         let image = decoded.then(|| {
-            if natural.x <= 0.0 || natural.y <= 0.0 {
-                return None;
-            }
-            // `natural` is in CSS px while `hint` is in device px, so the intrinsic size cap has
-            // to be raised by the device pixel ratio: at DPR 2 the reference rasterizes the same
-            // 46px sprite into 92 device pixels.
-            let ppp = window.device_pixel_ratio() as f32;
-            let [width, height] = fitted_size(natural * ppp, hint);
+            let (source_size, [width, height]) = match &prepared {
+                Some((_, display)) => (
+                    *display,
+                    [
+                        (display.x * ppp).round().max(1.0) as u32,
+                        (display.y * ppp).round().max(1.0) as u32,
+                    ],
+                ),
+                // No `viewBox`/absolute size to rewrite: fall back to the intrinsic raster, which
+                // still beats staying on resvg.
+                None if measured.x > 0.0 && measured.y > 0.0 => {
+                    (measured, fitted_size(measured * ppp, hint))
+                }
+                None => return None,
+            };
             let canvas: web_sys::HtmlCanvasElement =
                 document.create_element("canvas").ok()?.dyn_into().ok()?;
             canvas.set_width(width);
@@ -702,8 +726,8 @@ mod deferred {
                 .ok()??
                 .dyn_into()
                 .ok()?;
-            // The vector is rasterized at exactly this size, so the smoothing setting only affects
-            // an SVG whose intrinsic size is larger than the tile.
+            // A rewritten document is already at the tile's size, so this is a 1:1 blit; the
+            // fallback path still needs a high-quality shrink.
             context.set_image_smoothing_enabled(true);
             let _ = js_sys::Reflect::set(
                 &context,
@@ -726,11 +750,106 @@ mod deferred {
                     [width as usize, height as usize],
                     &data.0,
                 )
-                .with_source_size(natural),
+                .with_source_size(source_size),
             ))
         });
         web_sys::Url::revoke_object_url(&url).ok();
         image.flatten()
+    }
+
+    /// The root `<svg>` element's absolute `width`/`height` in CSS px.
+    fn svg_intrinsic_size(svg: &str) -> Option<Vec2> {
+        let tag = svg_root_tag(svg)?;
+        let parse = |name: &str| {
+            let value = svg_attr(tag, name)?.trim();
+            let value = value.strip_suffix("px").unwrap_or(value).trim();
+            let value = value.parse::<f32>().ok()?;
+            (value.is_finite() && value > 0.0).then_some(value)
+        };
+        Some(Vec2::new(parse("width")?, parse("height")?))
+    }
+
+    /// Rewrite the root `<svg>` viewport to `width`×`height`.
+    ///
+    /// The `viewBox` is kept, so the content scales into the new viewport, and
+    /// `preserveAspectRatio="none"` keeps the scale uniform per axis — the rounded device size can
+    /// differ from the intrinsic aspect by less than a pixel, and the reference stretches the
+    /// vector into the tile's box the same way. Returns `None` for documents without a `viewBox`,
+    /// whose absolute coordinates would be cropped rather than scaled.
+    fn resized_svg(svg: &str, width: u32, height: u32) -> Option<String> {
+        let start = svg.find("<svg")?;
+        let tag_end = start + svg[start..].find('>')?;
+        let tag = &svg[start..tag_end];
+        if !tag.contains("viewBox") {
+            return None;
+        }
+        let mut rewritten = String::with_capacity(svg.len() + 16);
+        rewritten.push_str(&svg[..start]);
+        let mut tag = remove_svg_attr(tag, "width");
+        tag = remove_svg_attr(&tag, "height");
+        tag = remove_svg_attr(&tag, "preserveAspectRatio");
+        while tag.ends_with(|c: char| c.is_whitespace()) {
+            tag.pop();
+        }
+        tag.push_str(&format!(
+            " width=\"{width}\" height=\"{height}\" preserveAspectRatio=\"none\">"
+        ));
+        rewritten.push_str(&tag);
+        rewritten.push_str(&svg[tag_end + 1..]);
+        Some(rewritten)
+    }
+
+    fn svg_root_tag(svg: &str) -> Option<&str> {
+        let start = svg.find("<svg")?;
+        let end = start + svg[start..].find('>')?;
+        Some(&svg[start..end])
+    }
+
+    /// Read `name="value"` / `name='value'` from an element start tag.
+    fn svg_attr<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+        let mut rest = tag;
+        while let Some(pos) = rest.find(name) {
+            let before_ok = pos == 0 || rest.as_bytes()[pos - 1].is_ascii_whitespace();
+            let after = rest[pos + name.len()..].trim_start();
+            if before_ok
+                && let Some(values) = after.strip_prefix('=')
+            {
+                let values = values.trim_start();
+                let quote = values.chars().next()?;
+                if quote == '"' || quote == '\'' {
+                    let body = &values[1..];
+                    return body.find(quote).map(|end| &body[..end]);
+                }
+            }
+            rest = &rest[pos + name.len()..];
+        }
+        None
+    }
+
+    /// Remove every `name="…"` / `name='…'` attribute from an element start tag.
+    fn remove_svg_attr(tag: &str, name: &str) -> String {
+        let mut out = String::with_capacity(tag.len());
+        let mut rest = tag;
+        while let Some(pos) = rest.find(name) {
+            let before_ok = pos == 0 || rest.as_bytes()[pos - 1].is_ascii_whitespace();
+            let after = rest[pos + name.len()..].trim_start();
+            if before_ok
+                && let Some(values) = after.strip_prefix('=')
+            {
+                let values = values.trim_start();
+                if let Some(quote @ ('"' | '\'')) = values.chars().next()
+                    && let Some(end) = values[1..].find(quote)
+                {
+                    out.push_str(&rest[..pos]);
+                    rest = &values[1 + end + 1..];
+                    continue;
+                }
+            }
+            out.push_str(&rest[..pos + name.len()]);
+            rest = &rest[pos + name.len()..];
+        }
+        out.push_str(rest);
+        out
     }
 
     /// The size a decoded raster is kept at: the box the tile paints into, never larger than the
@@ -738,6 +857,15 @@ mod deferred {
     /// dimension and the source aspect ratio is only known after decoding, so the shrink is a
     /// single high-quality `drawImage` into a canvas of exactly this size.
     fn fitted_size(natural: Vec2, hint: SizeHint) -> [u32; 2] {
+        let target = fitted_target(natural, hint);
+        [
+            target.x.round().max(1.0) as u32,
+            target.y.round().max(1.0) as u32,
+        ]
+    }
+
+    /// [`fitted_size`] without the device-pixel rounding.
+    fn fitted_target(natural: Vec2, hint: SizeHint) -> Vec2 {
         let target = match hint {
             SizeHint::Scale(scale) => natural * scale.into_inner(),
             SizeHint::Width(width) => natural * (width as f32 / natural.x),
@@ -755,11 +883,7 @@ mod deferred {
         };
         // `paint_sized_texture` and `paint_thumbnail` clamp the paint scale to 1, so decoding
         // above the intrinsic size would only waste memory.
-        let target = target.min(natural).max(Vec2::splat(1.0));
-        [
-            target.x.round().max(1.0) as u32,
-            target.y.round().max(1.0) as u32,
-        ]
+        target.min(natural).max(Vec2::splat(1.0))
     }
 
     fn paint_bitmap(
