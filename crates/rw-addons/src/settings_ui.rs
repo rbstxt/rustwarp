@@ -381,7 +381,9 @@ impl SettingsPage {
                 TextStyle::gui(14.0),
                 colors.text,
             )
-            .id(search_id),
+            .id(search_id)
+            // settings.css:92-100 (`.search-container` background `$ui-secondary`).
+            .background(colors.theme.ui_secondary),
         );
         if response.changed() {
             platform.clear_search();
