@@ -49,6 +49,16 @@ extern "C" {
 
     #[wasm_bindgen(method, setter = letterSpacing)]
     fn set_letter_spacing(this: &CanvasLetterSpacingExt, value: &str);
+
+    /// `CanvasRenderingContext2D.textRendering` — CSS `text-rendering` for canvas text.
+    /// `geometricPrecision` disables font hinting, which is what Blink does for the block
+    /// workspace's `<text>` inside its fractional `scale(zoom)` group; the default
+    /// `auto` grid-fits the glyph stems and drifts from that reference. Not bound by
+    /// `web-sys` 0.3.107 yet, so it shares this extern block with `direction`.
+    type CanvasTextRenderingExt;
+
+    #[wasm_bindgen(method, setter = textRendering)]
+    fn set_text_rendering(this: &CanvasTextRenderingExt, value: &str);
 }
 
 #[derive(Clone, PartialEq, Eq, Hash)]
@@ -107,6 +117,7 @@ struct Canvas {
     last_font: Option<(Font, Weight, u32)>,
     last_letter_spacing: Option<u32>,
     last_rtl: Option<bool>,
+    last_text_rendering: Option<bool>,
 }
 
 thread_local! {
@@ -169,6 +180,7 @@ impl Canvas {
             last_font: None,
             last_letter_spacing: None,
             last_rtl: None,
+            last_text_rendering: None,
         })
     }
 
@@ -189,6 +201,23 @@ impl Canvas {
                 .unchecked_ref::<CanvasLetterSpacingExt>()
                 .set_letter_spacing(&value);
             self.last_letter_spacing = Some(style.letter_spacing.to_bits());
+        }
+    }
+
+    /// Match Blink's rasterization mode for the run: blocks live inside the workspace's
+    /// `scale(zoom)` SVG group, so a fractional zoom renders their `<text>` without hinting
+    /// (`geometricPrecision`); integer scales keep the browser default grid fitting.
+    fn set_text_rendering(&mut self, subpixel: bool) {
+        if self.last_text_rendering != Some(subpixel) {
+            let value = if subpixel {
+                "geometricPrecision"
+            } else {
+                "auto"
+            };
+            self.ctx
+                .unchecked_ref::<CanvasTextRenderingExt>()
+                .set_text_rendering(value);
+            self.last_text_rendering = Some(subpixel);
         }
     }
 
@@ -364,6 +393,7 @@ fn draw_atlas_into_canvas(
     for draw in draws {
         // Set font before `save()` so `restore()` preserves it and `canvas.last_font` stays valid.
         canvas.set_font(draw.style);
+        canvas.set_text_rendering(draw.subpixel);
         let ctx = &canvas.ctx;
         ctx.save();
         // Clip in unscaled strip canvas pixels so glyphs that exceed `actualBoundingBox`

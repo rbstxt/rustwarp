@@ -388,6 +388,10 @@ pub struct AtlasDraw<'a> {
     /// Clip rectangle `[x, y, width, height]` in strip canvas pixels so tall/wide glyphs
     /// (e.g. CJK, emoji, accented scripts) cannot paint outside their allocated atlas cell.
     pub clip_rect: [f64; 4],
+    /// Render with `text-rendering: geometricPrecision` (no hinting). The block workspace
+    /// draws its labels inside a fractional `scale(zoom)` group, so Blink rasterizes those
+    /// glyphs unhinted; at integer scales the browser default hinting matches the reference.
+    pub subpixel: bool,
 }
 
 /// Rasterize a batch of white text runs onto a shared offscreen 2D canvas and return
