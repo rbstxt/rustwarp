@@ -1340,6 +1340,12 @@ impl Editor {
         // only swaps the `categorySelected` class (scratch-blocks/core/toolbox.js:740-742).
         let show_selected = !self.hide_flyout_active || self.flyout_category_selected;
         let pointer = ui.ctx().pointer_hover_pos();
+        // While a block is being dragged the toolbox owns the cursor: scratch-blocks adds
+        // `.blocklyToolboxDelete` (handdelete) or `.blocklyToolboxGrab` to `.blocklyToolboxDiv`
+        // for the whole drag (`core/block_dragger.js:182-187`, `core/css.js:440-446`), so a
+        // category row hover must not replace the delete cursor with `pointer`
+        // (`core/css.js:1332`). `desired_cursor` already maps that state to NoDrop.
+        let dragging = self.drag.is_some();
         let rtl = rw_i18n::is_rtl();
         let bubble = if compact.active {
             compact.toolbox_bubble_size
@@ -1357,7 +1363,7 @@ impl Editor {
                 continue;
             }
             let hover = pointer.is_some_and(|p| row.contains(p));
-            if hover {
+            if hover && !dragging {
                 // scratch-blocks/core/css.js:1332 (.scratchCategoryMenuItem { cursor: pointer })
                 ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             }
@@ -1557,7 +1563,7 @@ impl Editor {
             rw_theme::gui_asset!("components/gui/icon--extensions.svg"),
             Rect::from_center_size(icon_center, Vec2::splat(ext_icon)),
         );
-        if pointer.is_some_and(|p| extension.contains(p)) {
+        if pointer.is_some_and(|p| extension.contains(p)) && self.drag.is_none() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             // scratch-gui/src/components/gui/gui.jsx:404-413 — the button carries
             // `title={intl.formatMessage(messages.addExtension)}`, so the browser paints its own
