@@ -1584,20 +1584,30 @@ fn draw_green_flag_overlay(
     let play = ui
         .interact(frame, ui.scope_id().with("green-flag-overlay"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    // `.green-flag-overlay-wrapper`（stage.css:124-134）: 全面 `rgba(0,0,0,0.25)`、
+    // `border-radius: 0.5rem`（= 8px）。
     ui.painter()
         .rect_filled(frame, CornerRadius::same(radius as u8), Color32::from_black_alpha(64));
+    // `.green-flag-overlay`（stage.css:136-147）: `width/height: 5rem`（= 80px）、
+    // `background: rgba(255,255,255,0.75)`、`border: 3px solid #ffffff`、
+    // `box-sizing: border-box` なので外径 80px・内側の塗りは半径 37px。
+    // epaint の円ストロークは半径の**外側**へ描かれる（`PathStroke::outside()`）ため、
+    // 外径 40px になる半径は 40 - 3 = 37px。
     ui.painter().circle(
         frame.center(),
-        38.5,
+        37.0,
         Color32::from_white_alpha(191),
         Stroke::new(3.0, Color32::WHITE),
     );
+    // `.green-flag-overlay > img`（stage.css:149-152）: content box は
+    // 80 - 2*16（padding）- 2*3（border）= 42px 幅、`width: 100%` + 自動高さで
+    // `icon--green-flag.svg` の viewBox 16.63 × 17.5 の比率どおり 42 × 44.197px。
     icons::paint(
         ui,
         Icon::GreenFlag,
         Filter::None,
         theme.looks_secondary,
-        Rect::from_center_size(frame.center(), vec2(42.0, 44.1875)),
+        Rect::from_center_size(frame.center(), vec2(42.0, 42.0 * 17.5 / 16.63)),
     );
     if play.clicked() {
         state.has_started = true;
