@@ -344,11 +344,58 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     const beginProjectLoad = () => {
         resetWorkspaceRejection();
     };
+    // scratch-vm's `sb3.deserialize` awaits `checkPlatformCompatibility` before it parses a
+    // single target, and that gate exposes a resolve callback only
+    // (reference/scratch-vm src/serialization/sb3.js:1493-1516). `loadProject` waits for the
+    // deserialize on the single load queue (web/host.js `enqueue`), so settling the gate for a
+    // superseded load keeps a project the next generation already replaced parsing on the
+    // shared VM: with a large SB3 that hits the prompt followed by Back, the frame loop stays
+    // stopped until the stale parse returns. Ask here instead, before scratch-vm's gate, and
+    // answer that same gate synchronously (`approvedPlatform`) once the user agreed. A
+    // cancelled ask rejects `loadProject` before any deserialization starts.
+    let nextPlatformId = 0;
+    // The `meta.platform` object whose gate the user answered for the deserialize in flight.
+    let approvedPlatform = null;
+    // id -> {resolve, reject} for the ask above, or {callback} for scratch-vm's own gate.
+    const platformPrompts = new Map();
+    const platformName = platform => typeof platform?.name === 'string' ? platform.name : null;
+    class SupersededLoad extends Error {
+        constructor() {
+            super('Project load superseded');
+            this.name = 'SupersededLoad';
+        }
+    }
+    const promptUnknownPlatform = (platform, entry) => {
+        const id = ++nextPlatformId;
+        platformPrompts.set(id, entry);
+        emit('unknownPlatformPrompt', {
+            id,
+            name: platformName(platform),
+            url: typeof platform?.url === 'string' ? platform.url : null,
+        });
+    };
+    const requestPlatformApproval = platform => new Promise((resolve, reject) => {
+        if (!canPrompt()) {
+            reject(new SupersededLoad());
+            return;
+        }
+        promptUnknownPlatform(platform, {resolve, reject});
+    });
     if (typeof vm.deserializeProject === 'function') {
         const origDeserializeProject = vm.deserializeProject.bind(vm);
         vm.deserializeProject = function deserializeProject(projectJSON, zip) {
             beginProjectLoad();
-            return origDeserializeProject(projectJSON, zip);
+            // Same condition as scratch-vm's `checkPlatformCompatibility`.
+            const platform = projectJSON?.meta?.platform;
+            if (!platform || platform.name === runtime.platform?.name) {
+                return origDeserializeProject(projectJSON, zip);
+            }
+            return requestPlatformApproval(platform).then(() => {
+                approvedPlatform = platform;
+                return origDeserializeProject(projectJSON, zip).finally(() => {
+                    if (approvedPlatform === platform) approvedPlatform = null;
+                });
+            });
         };
     }
 
@@ -368,33 +415,36 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         }
     });
 
-    let nextPlatformId = 0;
-    const platformCallbacks = new Map();
     runtime.on('PLATFORM_MISMATCH', (platform, callback) => {
+        // The escalation of the ask above: scratch-vm reruns the same check with the same
+        // `meta.platform` object, answered synchronously so its gate never pends.
+        if (approvedPlatform !== null && platform === approvedPlatform) {
+            approvedPlatform = null;
+            if (typeof callback === 'function') callback();
+            return;
+        }
         if (!canPrompt()) {
             if (typeof callback === 'function') callback();
             return;
         }
-        const id = ++nextPlatformId;
-        if (typeof callback === 'function') {
-            platformCallbacks.set(id, callback);
-        }
-        emit('unknownPlatformPrompt', {
-            id,
-            name: typeof platform?.name === 'string' ? platform.name : null,
-            url: typeof platform?.url === 'string' ? platform.url : null,
-        });
+        promptUnknownPlatform(platform, typeof callback === 'function' ? {callback} : {});
     });
     const respondUnknownPlatform = id => {
-        const cb = platformCallbacks.get(id);
-        platformCallbacks.delete(id);
-        if (typeof cb === 'function') cb();
+        const entry = platformPrompts.get(id);
+        platformPrompts.delete(id);
+        if (!entry) return;
+        if (typeof entry.resolve === 'function') entry.resolve();
+        else if (typeof entry.callback === 'function') entry.callback();
     };
     const closePlatformPrompts = () => {
-        for (const id of platformCallbacks.keys()) {
+        for (const [id, entry] of platformPrompts) {
             emit('unknownPlatformClose', {id});
-            respondUnknownPlatform(id);
+            // A rejected ask makes `deserializeProject` fail before scratch-vm starts, which
+            // lets the replacement load run instead of waiting behind the stale parse.
+            if (typeof entry.reject === 'function') entry.reject(new SupersededLoad());
+            else if (typeof entry.callback === 'function') entry.callback();
         }
+        platformPrompts.clear();
     };
 
     runtime.on('RUNTIME_DISPOSED', () => {

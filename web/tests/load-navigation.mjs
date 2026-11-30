@@ -268,4 +268,132 @@ export async function addLoadNavigationTests({add, context, origin, projectBytes
             assert.equal(await page.evaluate(() => window.__loadNavigation.events
                 .some(event => event.type === 'securityManagerPrompt')), false);
         }));
+
+    // The platform gate is asked before scratch-vm starts parsing (web/events.js
+    // `requestPlatformApproval`), so Back rejects it and the replacement load never waits
+    // behind the stale deserialize. Resuming the gate instead would parse `Project200` and
+    // install its targets after the homepage was requested.
+    await add('History', 'back_abandons_superseded_platform_load',
+        'Back rejects a pending platform gate instead of resuming the stale deserialize',
+        () => withPage('/editor#100', async ({page, go, project, waitForProject, load, back, event}) => {
+            await project('100', scratchProject('Project100'));
+            await project('200', scratchProject('Project200', 'Another Scratch player'));
+            await go();
+            await waitForProject('/100/editor', 'Project100');
+            await page.evaluate(() => {
+                const trace = window.__loadNavigation;
+                const install = window.vm.installTargets.bind(window.vm);
+                window.vm.installTargets = async (targets, ...args) => {
+                    if (targets.some(target => target.getName() === 'Project200')) {
+                        trace.staleInstall = true;
+                    }
+                    return install(targets, ...args);
+                };
+            });
+            await load('200');
+            const displayed = await event('unknownPlatformPrompt');
+            assert.equal(await page.evaluate(() => window.vm.runtime.frameLoop.running), false);
+            await back('/editor');
+            await event('unknownPlatformClose', displayed.id);
+            await waitForProject('/editor', 'Sprite1');
+            assert.equal(await page.evaluate(() => Boolean(window.__loadNavigation.staleInstall)), false,
+                'the superseded deserialize must not install its targets');
+            await assertResult(page, null, 'Sprite1', '200');
+        }));
+
+    // The ask in `requestPlatformApproval` answers scratch-vm's own gate synchronously once
+    // the user agreed, so the project must still load and prompt only once.
+    await add('History', 'platform_prompt_acceptance_loads',
+        'Accepting the platform prompt deserializes the project with a single prompt',
+        () => withPage('/editor#100', async ({page, go, project, waitForProject, load, event}) => {
+            await project('100', scratchProject('Project100'));
+            await project('200', scratchProject('Project200', 'Another Scratch player'));
+            await go();
+            await waitForProject('/100/editor', 'Project100');
+            await load('200');
+            const displayed = await event('unknownPlatformPrompt');
+            assert.equal(displayed.name, 'Another Scratch player');
+            await page.evaluate(id => {
+                window.rustwarpHost.send(JSON.stringify({
+                    type: 'raw',
+                    method: 'tw.unknownPlatformResponse',
+                    args_json: JSON.stringify([id]),
+                }));
+            }, displayed.id);
+            await page.waitForFunction(() => window.vm.runtime.frameLoop.running &&
+                window.vm.runtime.targets.some(target => target.getName() === 'Project200'));
+            const prompts = await page.evaluate(() => window.__loadNavigation.events
+                .filter(event => event.type === 'unknownPlatformPrompt').length);
+            assert.equal(prompts, 1,
+                'the approved gate must be answered, not prompted for again');
+        }));
+
+    const cloudProject = name => {
+        const data = scratchProject(name);
+        data.targets[0] = {
+            ...data.targets[0],
+            variables: {...data.targets[0].variables, cloudvar: ['\u2601 cloud', 0, true]},
+        };
+        return data;
+    };
+
+    // `runtime.dispose()` inside `deserializeProject` emits HAS_CLOUD_DATA_UPDATE(false)
+    // while `canUseVm()` is false, so the previous project's provider has to be closed when
+    // the load starts (web/host.js `installProject`), before `installTargets` points cloud
+    // at the new stage.
+    await add('Cloud', 'cloud_disconnects_before_replacement_install',
+        'A new load closes the previous cloud websocket before installing the new stage',
+        () => withPage('/100', async ({page, go, project, waitForProject, load}) => {
+            await project('100', cloudProject('Project100'));
+            await project('200', cloudProject('Project200'));
+            // Keep the cloud server out of the run; only `vm.setCloudProvider` order matters.
+            await page.addInitScript(() => {
+                class FakeWebSocket {
+                    static CONNECTING = 0;
+                    static OPEN = 1;
+                    static CLOSING = 2;
+                    static CLOSED = 3;
+                    constructor(url) {
+                        this.url = url;
+                        this.readyState = 1;
+                    }
+                    send() {}
+                    close() { this.readyState = 3; }
+                    addEventListener() {}
+                }
+                window.WebSocket = FakeWebSocket;
+            });
+            await go();
+            await waitForProject('/100', 'Project100');
+            await page.waitForFunction(() => Boolean(window.vm?.runtime.ioDevices?.cloud?.provider));
+            await page.evaluate(() => {
+                window.__cloudTrace = [];
+                const setCloudProvider = window.vm.setCloudProvider.bind(window.vm);
+                window.vm.setCloudProvider = provider => {
+                    window.__cloudTrace.push(provider ? 'connect' : 'disconnect');
+                    return setCloudProvider(provider);
+                };
+                const installTargets = window.vm.installTargets.bind(window.vm);
+                window.vm.installTargets = async (targets, ...args) => {
+                    if (targets.some(target => target.getName() === 'Project200')) {
+                        window.__cloudTrace.push('install200');
+                    }
+                    return installTargets(targets, ...args);
+                };
+            });
+            await load('200');
+            await page.waitForFunction(() => window.vm.runtime.frameLoop.running &&
+                window.vm.runtime.targets.some(target => target.getName() === 'Project200'));
+            const trace = await page.evaluate(() => window.__cloudTrace);
+            const installed = trace.indexOf('install200');
+            const disconnected = trace.indexOf('disconnect');
+            const detail = trace.join(', ');
+            assert.ok(installed >= 0, `the replacement project must install: ${detail}`);
+            assert.ok(disconnected >= 0 && disconnected < installed,
+                `the previous provider must disconnect before the new stage installs: ${detail}`);
+            assert.equal(trace.slice(disconnected + 1, installed).filter(entry => entry === 'connect').length, 0,
+                `no cloud connection may open while the new stage installs: ${detail}`);
+            assert.ok(trace.indexOf('connect', installed) > installed,
+                `the new project reconnects once it owns the stage: ${detail}`);
+        }));
 }

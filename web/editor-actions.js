@@ -78,6 +78,16 @@ export function editorActions(
         }
     }
 
+    // A new load clears the VM in place, and `installTargets` points cloud at the new stage
+    // while `canUseVm()` is still false, so `HAS_CLOUD_DATA_UPDATE` and `syncCloudProvider`
+    // cannot disconnect it then: the previous project's websocket would stay open and a
+    // message in that window would write its values into the new stage. Close it before the
+    // load touches the VM; `projectLoaded` reconnects from the new project's cloud data.
+    function beginProjectLoad() {
+        hasCloudData = false;
+        disconnectCloud();
+    }
+
     function syncCloudProvider() {
         if (!canUseVm()) return;
         const host = effectiveCloudHost();
@@ -243,6 +253,7 @@ export function editorActions(
     return {
         rememberDeletion,
         markEnteredEditor,
+        beginProjectLoad,
         setCloudEnabled,
         emitCloudState,
         projectLoaded() {
