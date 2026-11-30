@@ -1680,18 +1680,20 @@ fn color_indicator(
             .ctx()
             .data(|d| d.get_temp::<bool>(was_open_id).unwrap_or(false));
         let anchor = pos2(group_center_x, rect.bottom());
-        // scratch-paint components/color-indicator.jsx:17-35 (react-popover `preferPlace="below"`,
-        // default tipSize 7 + 4px gap) puts the body 12px below the 32px trigger.
-        // Reference capture: the trigger's last border row is y=197 and the body's top border
-        // y=209, i.e. `rect.bottom() + 12`; `rect` is exclusive, so gap = 12 - 1 = 11. Our
-        // options row itself paints 1px below the reference (see `field_y`), and this popover
-        // is anchored to that row, so the body would land on y=210 instead of y=209; subtract
-        // that inherited pixel so the picker matches the reference capture.
+        // scratch-paint components/color-indicator.jsx:17-42 anchors below the label and
+        // button (react-popover's 7px tip + 4px gap). The bitmap options row already places
+        // the popover on reference row 197. The vector options row renders 1px lower,
+        // so compensate there to reach row 209 (canonical picker captures).
+        let gap = if editor.document.is_bitmap() {
+            11.0
+        } else {
+            10.0
+        };
         let mut pop = popup(&response, theme, true)
             .id(popup_id)
             .anchor(egui::Rect::from_min_max(anchor, anchor))
             .align(egui::RectAlign::BOTTOM)
-            .gap(10.0)
+            .gap(gap)
             .width(POPOVER_INNER_WIDTH);
         if editor.capture_picker == Some(field) {
             pop = pop.open(true);

@@ -129,8 +129,8 @@
       "ceilingPct": 1.21
     },
     "costumes-bitmap-fill-picker": {
-      "measuredPct": 1.517,
-      "ceilingPct": 1.57
+      "measuredPct": 1.501,
+      "ceilingPct": 1.56
     },
     "costumes-bitmap-line": {
       "measuredPct": 1.165,
@@ -169,16 +169,16 @@
       "ceilingPct": 1.07
     },
     "costumes-vector-fill-picker": {
-      "measuredPct": 1.869,
-      "ceilingPct": 1.92
+      "measuredPct": 1.355,
+      "ceilingPct": 1.41
     },
     "costumes-vector-line": {
       "measuredPct": 1.031,
       "ceilingPct": 1.09
     },
     "costumes-vector-outline-picker": {
-      "measuredPct": 1.864,
-      "ceilingPct": 1.92
+      "measuredPct": 1.343,
+      "ceilingPct": 1.4
     },
     "costumes-vector-rectangle": {
       "measuredPct": 1.057,
