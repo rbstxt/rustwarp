@@ -943,6 +943,32 @@ mod deferred {
             .get_image_data(0.0, 0.0, f64::from(target.width), f64::from(target.height))
             .ok()?
             .data();
+        // Temporary: opaque bounding box of the rasterized canvas.
+        {
+            let w = target.width as usize;
+            let mut min_x = usize::MAX;
+            let mut max_x = 0;
+            let mut min_y = usize::MAX;
+            let mut max_y = 0;
+            for (i, px) in data.0.chunks_exact(4).enumerate() {
+                if px[3] > 0 {
+                    let (x, y) = (i % w, i / w);
+                    min_x = min_x.min(x);
+                    max_x = max_x.max(x);
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+            }
+            DEBUG_SVG.with(|d| {
+                let mut d = d.borrow_mut();
+                if let Some(last) = d.last_mut() {
+                    last.push_str(&format!(
+                        " -> canvas {}x{} ppp {} bbox {}..{} {}..{} img {}x{}",
+                        target.width, target.height, ppp, min_x, max_x, min_y, max_y, img.width(), img.height()
+                    ));
+                }
+            });
+        }
         // Same `source_size` convention as `decode_svg`: the texture's size in points, so layout
         // is identical and only the texel count changes.
         let size = Vec2::new(target.width as f32, target.height as f32) / ppp;
