@@ -627,17 +627,6 @@ pub fn toggle_buttons(
     // 外枠は全体で 1 つの角丸矩形（最初と最後の外側の角だけ丸い）。
     // scratch-gui components/toggle-buttons/toggle-buttons.css:13,32-39,53-65
     painter.rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
-    for i in 1..buttons.len() {
-        // Next button's 1px `border-left` sits on pixel column `x..x+1` (center at `x + 0.5`).
-        let x = rect.left() + i as f32 * TOGGLE_SIZE + 0.5;
-        painter.line_segment(
-            [
-                Pos2::new(x, rect.top() + 1.0),
-                Pos2::new(x, rect.bottom() - 1.0),
-            ],
-            stroke,
-        );
-    }
     // scratch-gui components/toggle-buttons/toggle-buttons.css:41-65:
     // `:focus::before` is absolutely positioned against the padding box with
     // `-1px` offsets, so with the 1px top/left/bottom borders it covers the
@@ -662,6 +651,17 @@ pub fn toggle_buttons(
             },
             Stroke::new(1.0, theme.looks_secondary),
             StrokeKind::Inside,
+        );
+    }
+    for i in 1..buttons.len() {
+        // Next button's 1px `border-left` sits on pixel column `x..x+1` (center at `x + 0.5`).
+        let x = rect.left() + i as f32 * TOGGLE_SIZE + 0.5;
+        painter.line_segment(
+            [
+                Pos2::new(x, rect.top() + 1.0),
+                Pos2::new(x, rect.bottom() - 1.0),
+            ],
+            stroke,
         );
     }
     clicked
