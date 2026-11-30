@@ -639,14 +639,20 @@ pub fn toggle_buttons(
         );
     }
     // scratch-gui components/toggle-buttons/toggle-buttons.css:41-65:
-    // `:focus::before` spans -1px on every side with a 1px $looks-secondary border,
-    // painted over the row borders; only the first/last outer corners are rounded.
+    // `:focus::before` is absolutely positioned against the padding box with
+    // `-1px` offsets, so with the 1px top/left/bottom borders it covers the
+    // button's border box; a non-last button has no right border, so its
+    // outline also paints the 1px separator column at `b.right`.
     if let Some(i) = focused {
         let last = i + 1 == buttons.len();
+        let b = Rect::from_min_size(
+            Pos2::new(rect.left() + i as f32 * TOGGLE_SIZE, rect.top()),
+            Vec2::new(TOGGLE_SIZE, TOGGLE_SIZE),
+        );
         focus_painter.rect_stroke(
-            Rect::from_min_size(
-                Pos2::new(rect.left() + i as f32 * TOGGLE_SIZE - 1.0, rect.top() - 1.0),
-                Vec2::new(TOGGLE_SIZE + 2.0, TOGGLE_SIZE + 2.0),
+            Rect::from_min_max(
+                b.min,
+                Pos2::new(b.right() + if last { 0.0 } else { 1.0 }, b.bottom()),
             ),
             CornerRadius {
                 nw: if i == 0 { 4 } else { 0 },
