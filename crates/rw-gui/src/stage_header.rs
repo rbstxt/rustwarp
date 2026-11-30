@@ -515,6 +515,8 @@ fn show_editor_buttons(
     let count = buttons.len();
     let dark = theme.mode == rw_theme::Mode::Dark;
     let mut focused_button: Option<(Rect, CornerRadius)> = None;
+    // 選択中ボタンのリングが次のボタンの内側ボーダーに重なる位置（LTR は右端、RTL は左端）。
+    let mut focus_end_divider: Option<f32> = None;
     for (index, item) in buttons.iter().enumerate() {
         // `editor-buttons-reverse-order` moves the toggle group as a unit without reversing
         // `[Hide, Small, Large, Full]` internally; only `rtl` mirrors internal order.
@@ -574,6 +576,7 @@ fn show_editor_buttons(
             ToggleItem::HideStage => (stage_hidden, Icon::HideStage),
             ToggleItem::Size(mode, icon) => (!stage_hidden && state.stage_size == mode, icon),
         };
+        let dom_last = index + 1 == count;
         // scratch-gui components/toggle-buttons/toggle-buttons.css:79-81 (:active).
         let pressed = response.contains_pointer()
             && ui.input(|input| {
@@ -590,7 +593,22 @@ fn show_editor_buttons(
                 .rect_filled(rect, corners, theme.looks_light_transparent);
         }
         if response.has_focus() {
-            focused_button = Some((rect, corners));
+            // `.button:focus::before` (scratch-gui components/toggle-buttons/toggle-buttons.css:41-49)
+            // is inset `1px` from the button's padding box. A button that is not the last DOM
+            // child drops its end-side border (`border-right: none` in LTR,
+            // `border-left: none` in RTL), so its padding box is 1px wider on that side and the
+            // ring's end edge lands 1px past the button box, on the next button's border.
+            let mut ring = rect;
+            if !dom_last {
+                if rtl {
+                    ring.min.x -= BORDER_WIDTH;
+                    focus_end_divider = Some(ring.min.x + 0.5);
+                } else {
+                    ring.max.x += BORDER_WIDTH;
+                    focus_end_divider = Some(ring.max.x - 0.5);
+                }
+            }
+            focused_button = Some((ring, corners));
         }
         let filter = if selected {
             Filter::Accent
@@ -607,7 +625,6 @@ fn show_editor_buttons(
         // アイコンはこの内容ボックスをそのまま満たす。
         // scratch-gui components/toggle-buttons/toggle-buttons.css:11-13,27-34
         // scratch-gui components/stage-header/stage-header.jsx:214-241 (iconClassName)
-        let dom_last = index + 1 == count;
         let (border_left, border_right) = if rtl {
             (if dom_last { BORDER_WIDTH } else { 0.0 }, BORDER_WIDTH)
         } else {
@@ -669,6 +686,14 @@ fn show_editor_buttons(
             focus_corners,
             Stroke::new(BORDER_WIDTH, theme.looks_secondary),
             StrokeKind::Inside,
+        );
+    }
+    if let Some(div_x) = focus_end_divider {
+        // 次の DOM ボタンの内側ボーダーはリングより後に描かれるため、リングの端を覆う。
+        // scratch-gui components/toggle-buttons/toggle-buttons.css:27-34 (.button:not(:last-child))
+        ui.painter().line_segment(
+            [pos2(div_x, y), pos2(div_x, y + btn_h)],
+            Stroke::new(BORDER_WIDTH, theme.ui_black_transparent),
         );
     }
     let Some(addons) = addons else {
