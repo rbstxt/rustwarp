@@ -212,7 +212,11 @@ async function capture(page, dir, editor, state, profile, provenance) {
         await page.locator(stage).waitFor();
         await page.locator(loader).first().waitFor({state: 'hidden'});
         if (state.page === 'player') {
-            await page.locator('[class*="studioview_studioview-placeholder_"]').first().waitFor();
+            // Only `stage-player` holds the studio request pending (stubFeaturedStudio above);
+            // the `homepage*` states serve a loaded fixture feed, so their wells are replaced.
+            if (state.name === 'stage-player') {
+                await page.locator('[class*="studioview_studioview-placeholder_"]').first().waitFor();
+            }
         } else {
             await page.locator('.scratchCategoryMenuItem').first().waitFor();
             await page.locator('[class*="sprite-selector-item_sprite-name_"]').first().waitFor();
