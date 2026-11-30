@@ -333,16 +333,16 @@
       "ceilingPct": 0.65
     },
     "sprite-info-focus-hide": {
-      "measuredPct": 0.647,
-      "ceilingPct": 0.7
+      "measuredPct": 0.58,
+      "ceilingPct": 0.63
     },
     "sprite-info-focus-name": {
       "measuredPct": 0.654,
       "ceilingPct": 0.71
     },
     "sprite-info-focus-show": {
-      "measuredPct": 0.648,
-      "ceilingPct": 0.7
+      "measuredPct": 0.584,
+      "ceilingPct": 0.64
     },
     "sprite-info-focus-size": {
       "measuredPct": 0.645,
