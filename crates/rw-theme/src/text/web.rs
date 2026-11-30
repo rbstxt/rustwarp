@@ -115,6 +115,9 @@ thread_local! {
     static ATLAS_CANVAS: RefCell<Option<Canvas>> = const { RefCell::new(None) };
     static MEASUREMENTS: RefCell<HashMap<RunKey, Measurements>> = RefCell::new(HashMap::new());
     static LINE_METRICS: RefCell<LineMetricsCache> = RefCell::new(HashMap::new());
+    /// Word x offsets, keyed by the run; `None` when the run is a single word.
+    static WORD_OFFSETS: RefCell<HashMap<RunKey, Option<Vec<f32>>>> = RefCell::new(HashMap::new());
+    static DOM_WIDTHS: RefCell<HashMap<RunKey, Option<f32>>> = RefCell::new(HashMap::new());
     static FONTS_INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -174,6 +177,19 @@ impl Canvas {
     }
 
     fn set_font(&mut self, style: TextStyle) {
+        // `letter-spacing: 0px` is not the same as the initial `normal`. With an explicit value
+        // Chromium shapes the run word by word, which drops the `kern` pairs that straddle a
+        // space; Blink's DOM text has no `letter-spacing` for the library card labels
+        // (`components/library-item/library-item.css:91-104`) and keeps them. Chromium's canvas
+        // parser only accepts a length, so a canvas that once had `0.4px` (`modal.css:105`)
+        // cannot go back to `normal` -- rebuild it instead, which is the only way to restore the
+        // default shaping and the metrics that go with it.
+        if style.letter_spacing == 0.0 && self.last_letter_spacing.is_some_and(|bits| bits != 0) {
+            if let Some(fresh) = Canvas::new() {
+                *self = fresh;
+            }
+            self.last_letter_spacing = Some(0);
+        }
         let key = (style.font, style.weight, style.size.to_bits());
         if self.last_font != Some(key) {
             self.ctx.set_font(&style.canvas_font());
@@ -183,13 +199,17 @@ impl Canvas {
         // to `fillText` and `measureText`, including the extra advance after the last glyph,
         // which is what Blink's own text layout does for `modal.css:105` (`0.4px`). `web-sys`
         // 0.3.107 has no binding for it yet, so it goes through the same extern pattern as
-        // `direction` below.
-        if self.last_letter_spacing != Some(style.letter_spacing.to_bits()) {
+        // `direction` below. A style without spacing leaves the property at `normal` (a fresh
+        // canvas already is), which is what keeps `kern` pairs around spaces.
+        let bits = style.letter_spacing.to_bits();
+        if style.letter_spacing == 0.0 {
+            self.last_letter_spacing = Some(0);
+        } else if self.last_letter_spacing != Some(bits) {
             let value = format!("{}px", style.letter_spacing);
             self.ctx
                 .unchecked_ref::<CanvasLetterSpacingExt>()
                 .set_letter_spacing(&value);
-            self.last_letter_spacing = Some(style.letter_spacing.to_bits());
+            self.last_letter_spacing = Some(bits);
         }
     }
 
@@ -335,6 +355,123 @@ pub(super) fn measure_ink(value: &str, style: TextStyle) -> Option<super::TextIn
         ink_ascent: m.ink_ascent,
         ink_descent: m.ink_descent,
     })
+}
+
+/// Blink's own x offset for every space-separated word of `value`, in CSS px from the run's
+/// left edge.
+///
+/// Chromium's canvas text shapes a run word by word and drops the `kern` pairs that straddle a
+/// space, while its DOM text keeps them: with Helvetica's (`A`, space) = -112/2048 em at 16px,
+/// `A Bass` paints 0.88px narrower as DOM text than as a canvas run. Caret positions come from
+/// the same text-run `ShapeResult` Blink paints, so measuring them on a hidden copy of the
+/// label yields the positions the reference uses, while the canvas still supplies the advances
+/// *inside* a word (which already match). Returns `None` for single-word runs and when the
+/// document is unavailable, so callers can fall back to painting the whole run.
+pub(super) fn word_offsets(value: &str, style: TextStyle) -> Option<Vec<f32>> {
+    // Word starts in UTF-16 code units, the index unit `Range::set_start` takes.
+    let mut starts = Vec::new();
+    let mut after_space = true;
+    for (offset, ch) in value.char_indices() {
+        if ch == ' ' {
+            after_space = true;
+        } else if after_space {
+            starts.push(value[..offset].encode_utf16().count() as u32);
+            after_space = false;
+        }
+    }
+    if starts.len() < 2 {
+        return None;
+    }
+    let key = RunKey::new(value, style);
+    if let Some(cached) = WORD_OFFSETS.with_borrow(|cache| cache.get(&key).cloned()) {
+        return cached;
+    }
+    let result = measure_word_offsets(value, style, &starts);
+    if value.len() <= 256 {
+        WORD_OFFSETS.with_borrow_mut(|cache| {
+            if cache.len() >= 4096 {
+                cache.clear();
+            }
+            cache.insert(key, result.clone());
+        });
+    }
+    result
+}
+
+/// Width of `value` as one line of DOM text, in CSS px.
+///
+/// The canvas' `measureText` drops the `kern` pairs that straddle a space but Blink's line box
+/// keeps them, so a centred label measured with the canvas lands `kern / 2` too far left:
+/// `A Bass` is 50.37px through `fillText` and 49.49px as DOM text, which is the 0.44px the
+/// `library-sound` names were off by. `inline-block` makes the probe box hug the line, and
+/// `white-space: pre` keeps the run on one line.
+pub(super) fn dom_width(value: &str, style: TextStyle) -> Option<f32> {
+    if value.is_empty() {
+        return None;
+    }
+    let key = RunKey::new(value, style);
+    if let Some(cached) = DOM_WIDTHS.with_borrow(|cache| cache.get(&key).copied()) {
+        return cached;
+    }
+    let width = measure_dom_width(value, style);
+    if value.len() <= 256 {
+        DOM_WIDTHS.with_borrow_mut(|cache| {
+            if cache.len() >= 8192 {
+                cache.clear();
+            }
+            cache.insert(key, width);
+        });
+    }
+    width
+}
+
+fn measure_dom_width(value: &str, style: TextStyle) -> Option<f32> {
+    let document = web_sys::window()?.document()?;
+    let row = document
+        .create_element("div")
+        .ok()?
+        .dyn_into::<web_sys::HtmlElement>()
+        .ok()?;
+    row.style().set_css_text(&format!(
+        "all:initial;position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre;display:inline-block;font:{};letter-spacing:{}px",
+        style.canvas_font(),
+        style.letter_spacing,
+    ));
+    row.set_text_content(Some(value));
+    document.body()?.append_child(&row).ok()?;
+    let width = row.get_bounding_client_rect().width() as f32;
+    row.remove();
+    width.is_finite().then_some(width)
+}
+
+fn measure_word_offsets(value: &str, style: TextStyle, starts: &[u32]) -> Option<Vec<f32>> {
+    let document = web_sys::window()?.document()?;
+    let row = document
+        .create_element("div")
+        .ok()?
+        .dyn_into::<web_sys::HtmlElement>()
+        .ok()?;
+    row.style().set_css_text(&format!(
+        "all:initial;position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre;display:block;font:{};letter-spacing:{}px",
+        style.canvas_font(),
+        style.letter_spacing,
+    ));
+    row.set_text_content(Some(value));
+    document.body()?.append_child(&row).ok()?;
+    let base = row.get_bounding_client_rect().left();
+    let node = row.first_child();
+    let range = document.create_range().ok();
+    let mut offsets = Vec::with_capacity(starts.len());
+    if let (Some(node), Some(range)) = (node, range) {
+        for &start in starts {
+            if range.set_start(&node, start).is_err() || range.set_end(&node, start).is_err() {
+                break;
+            }
+            offsets.push((range.get_bounding_client_rect().left() - base) as f32);
+        }
+    }
+    row.remove();
+    (offsets.len() == starts.len()).then_some(offsets)
 }
 
 fn draw_atlas_into_canvas(

@@ -1313,6 +1313,11 @@ fn ordinary_item(
         // the line box in `NGLineBreaker`), so `text-align: center` ignores them.
         // `backdrops.json:13` is `"Blue Sky 2 "` with a trailing space: measuring it with the
         // space pushed the label 2px left of the capture.
+        // `text-align: center` centres the *DOM* line box, which keeps the `kern` pairs that
+        // straddle a space; `measureText` drops them, so a canvas-centred label lands half a
+        // kern left of the capture (`A Bass` is 50.37px through the canvas and 49.49px as DOM
+        // text with Helvetica's (`A`, space) = -112/2048 em). Names with trailing whitespace
+        // keep the canvas advance: the DOM probe would count the hung space.
         let advance = name_centring_advance(ui.ctx(), &item.name, &name);
         pos2(
             name_rect.center().x - advance / 2.0,
@@ -1322,7 +1327,7 @@ fn ordinary_item(
     // `.library-item-name` is HTML text inside a `$ui-white` card (library-item.css:17,91-104), so
     // Chromium paints it with LCD (subpixel) coverage. The reference capture shows the coloured
     // glyph fringes (`max chroma 110`); the grayscale painter only reaches 30.
-    paint_text_on_card(ui, name_pos, &name, pal.text_primary, pal.ui_white);
+    paint_card_name(ui, name_pos, &name, pal.text_primary, pal.ui_white, rtl);
 
     // サウンドの再生ボタン (`play-button.css:11-13,24,33,37`: 2.5rem = 40px circle, top/right .5rem = 8px, icon 50% = 20px)
     if kind == LibraryKind::Sound {
@@ -1440,6 +1445,50 @@ fn ordinary_item(
     hovered
 }
 
+/// Paint a card label at the positions the reference's DOM text uses.
+///
+/// Chromium's canvas text shapes a run word by word and drops the `kern` pairs that straddle a
+/// space, while `.library-item-name` (library-item.css:91-104) is DOM text and keeps them: with
+/// Helvetica's (`A`, space) = -112/2048 em, every `A …` name in the `library-sound` capture is
+/// 0.88px narrower than the same string painted through `fillText`. [`text::word_offsets`] reads
+/// Blink's caret positions for the run, so each word lands where the reference puts it while the
+/// canvas keeps the advances inside a word (which already match). Falls back to painting the
+/// whole run when the label is a single word or the document cannot be measured.
+fn paint_card_name(
+    ui: &Ui,
+    position: egui::Pos2,
+    layout: &text::TextLayout,
+    color: Color32,
+    background: Color32,
+    rtl: bool,
+) {
+    if !rtl
+        && let Some(line) = layout.lines.first()
+        && let Some(offsets) = text::word_offsets(&line.text, layout.style)
+    {
+        let words: Vec<&str> = line
+            .text
+            .split(' ')
+            .filter(|word| !word.is_empty())
+            .collect();
+        if offsets.len() >= 2 && words.len() == offsets.len() {
+            for (word, offset) in words.into_iter().zip(offsets) {
+                let word_layout =
+                    text::cached_gui_layout(ui.ctx(), word, layout.style, Overflow::Visible);
+                paint_text_on_card(
+                    ui,
+                    egui::pos2(position.x + offset, position.y),
+                    &word_layout,
+                    color,
+                    background,
+                );
+            }
+            return;
+        }
+    }
+    paint_text_on_card(ui, position, layout, color, background);
+}
+
 /// Paint a label that sits on an opaque `$ui-white` library card through Blink's LCD rasterizer.
 ///
 /// `.library-item` fills `$ui-white` (scratch-gui components/library-item/library-item.css:17) and
@@ -1483,12 +1532,14 @@ fn paint_text_on_card(
 /// space to the left. The label is still painted with its full string; only this advance skips the
 /// hanging whitespace.
 fn name_centring_advance(ctx: &egui::Context, name: &str, layout: &text::TextLayout) -> f32 {
+    let style = TextStyle::gui(16.0);
     let trimmed = name.trim_end_matches(|c: char| c == ' ' || c == '\t');
-    if trimmed.len() == name.len() {
-        layout.size.x
-    } else {
-        text::measure_width(ctx, trimmed, TextStyle::gui(16.0))
+    if trimmed.len() != name.len() {
+        return text::measure_width(ctx, trimmed, style);
     }
+    // Blink's own line box, which keeps the kerning that crosses a space; the canvas width is
+    // the fallback off the web.
+    text::dom_width(trimmed, style).unwrap_or(layout.size.x)
 }
 
 /// The `PlayButton` circle inside a sound-library card.

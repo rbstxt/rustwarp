@@ -1,8 +1,12 @@
 //! Font families shared by the editor, blocks, and costume tools.
 
-use std::sync::{Arc, OnceLock, RwLock};
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
+use std::sync::{OnceLock, RwLock};
 
-use egui::{Context, FontData, FontDefinitions, FontFamily, FontId};
+#[cfg(not(target_arch = "wasm32"))]
+use egui::FontData;
+use egui::{Context, FontDefinitions, FontFamily, FontId};
 
 use crate::typography::{BLOCK_FONT_STACK, GUI_FONT_STACK};
 

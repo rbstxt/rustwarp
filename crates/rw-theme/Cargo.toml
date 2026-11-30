@@ -19,5 +19,6 @@ wasm-bindgen.workspace = true
 web-sys = { workspace = true, features = [
     "CanvasRenderingContext2d", "ContextAttributes2d", "CssStyleDeclaration", "Document", "DomRect", "Element", "Event",
     "EventTarget", "FontFace", "FontFaceSet", "HtmlCanvasElement", "HtmlElement",
-    "HtmlHeadElement", "ImageData", "MediaQueryList", "Node", "Storage", "TextMetrics", "Window",
+    "HtmlHeadElement", "ImageData", "MediaQueryList", "Node", "Range", "Storage", "TextMetrics",
+    "Window",
 ] }

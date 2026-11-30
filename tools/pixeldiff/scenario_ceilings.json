@@ -217,16 +217,16 @@
       "ceilingPct": 0.56
     },
     "library-costume": {
-      "measuredPct": 0.999,
-      "ceilingPct": 1.05
+      "measuredPct": 0.942,
+      "ceilingPct": 1.00
     },
     "library-extension": {
       "measuredPct": 0.378,
       "ceilingPct": 0.43
     },
     "library-sound": {
-      "measuredPct": 0.984,
-      "ceilingPct": 1.04
+      "measuredPct": 0.487,
+      "ceilingPct": 0.54
     },
     "library-sprite": {
       "measuredPct": 1.114,

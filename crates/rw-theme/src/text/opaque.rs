@@ -206,7 +206,15 @@ fn set_direction(ctx: &CanvasRenderingContext2d, rtl: bool) {
 }
 
 /// CSS `letter-spacing` for canvas text (`CanvasRenderingContext2D.letterSpacing`).
+///
+/// A style without spacing leaves the property at `normal` (this canvas is created per tile):
+/// `0px` is not the same as `normal`, because an explicit value makes Chromium shape the run
+/// word by word and drop the `kern` pairs that straddle a space (see
+/// `text/web.rs::Canvas::set_font`). The reference's DOM text is shaped as one run.
 fn set_letter_spacing(ctx: &CanvasRenderingContext2d, spacing: f32) {
+    if spacing == 0.0 {
+        return;
+    }
     use wasm_bindgen::prelude::wasm_bindgen;
     #[wasm_bindgen]
     extern "C" {
