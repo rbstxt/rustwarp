@@ -115,6 +115,67 @@ function findSearchBand(png, bbox, { minRows = 20 } = {}) {
     return null;
 }
 
+// Locate the addon-settings footer buttons from the rendered page.
+//
+// `scratch-gui/src/addons/settings/settings.css:518-540`: `.footer-buttons` is the last row of the
+// document and every `.button` (settings.css:70-90) is `$ui-secondary` (#e9f1fc,
+// `src/lib/themes/gui/light.js:5`) with a 1px 15%-black border, 32px tall and 10px apart.
+// The previous heuristic guessed the row from a white gap in one column of the card list, which
+// only works while `addons.html#<id>` narrows the list to a single card; when the document renders
+// the whole catalog the footer sits below the fold and the scan landed on unrelated card text.
+function findAddonFooterButtons(png) {
+    const isFill = (r, g, b) =>
+        Math.abs(r - 0xe9) <= 8 && Math.abs(g - 0xf1) <= 8 && Math.abs(b - 0xfc) <= 8;
+    const bands = [];
+    let band = null;
+    for (let y = 60; y < png.height; y++) {
+        let fill = 0;
+        for (let x = 0; x < png.width; x++) {
+            const idx = (y * png.width + x) * 4;
+            if (isFill(png.data[idx], png.data[idx + 1], png.data[idx + 2])) fill++;
+        }
+        if (fill >= 60) {
+            if (band) band.y1 = y;
+            else band = { y0: y, y1: y };
+        } else if (band) {
+            bands.push(band);
+            band = null;
+        }
+    }
+    if (band) bands.push(band);
+    // Only the 32px `.button` row matches; a 38px `.select` control (settings.css:477-509) is not it.
+    const rows = bands.filter(b => b.y1 - b.y0 + 1 >= 28 && b.y1 - b.y0 + 1 <= 36);
+    const row = rows[rows.length - 1] ?? null;
+    if (!row) return { row: null, buttons: [] };
+    const cy = Math.round((row.y0 + row.y1) / 2);
+    // Each label is centred in its button; the 10px gap plus both 13px paddings separates two
+    // buttons by ~36px, while the gaps inside one label stay under 8px.
+    const runs = [];
+    let run = null;
+    for (let x = 0; x < png.width; x++) {
+        const idx = (cy * png.width + x) * 4;
+        const dark = luminance(png.data[idx], png.data[idx + 1], png.data[idx + 2]) < 200;
+        if (dark) {
+            if (run) run.x1 = x;
+            else run = { x0: x, x1: x };
+        } else if (run) {
+            runs.push(run);
+            run = null;
+        }
+    }
+    if (run) runs.push(run);
+    const merged = [];
+    for (const r of runs) {
+        const prev = merged[merged.length - 1];
+        if (prev && r.x0 - prev.x1 <= 8) prev.x1 = r.x1;
+        else merged.push({ ...r });
+    }
+    const buttons = merged
+        .filter(r => r.x1 - r.x0 >= 12)
+        .map(r => ({ x0: r.x0, x1: r.x1, cx: Math.round((r.x0 + r.x1) / 2), cy }));
+    return { row, buttons };
+}
+
 // ============================================================================
 // BATCH 1
 // ============================================================================
@@ -1180,55 +1241,41 @@ async function runBatch2({ baseUrl, editorUrl }, browser) {
             })();
             checkboxVisiblePass = checkboxBoxDetected.found;
 
-            // Export button test on volPage (only 1 card above footer, always visible without scrolling)
+            // Export button test on volPage. The footer is the last content of the document
+            // (`settings.css:518-540`), so scroll the list to its end first and then locate the
+            // `.footer-buttons` row from the rendered pixels: the button fill is `$ui-secondary`
+            // (#e9f1fc) and the labels are `$text-primary` (#575e75), both painted at their real
+            // rects (`crates/rw-addons/src/settings_ui.rs::footer` / `css_button`).
+            await volPage.mouse.move(640, 400);
+            for (let i = 0; i < 30; i++) {
+                await volPage.mouse.wheel(0, 700);
+                await waitForFrames(volPage, 2);
+            }
+            await volPage.waitForTimeout(200);
+            const footerPng = await capturePng(volPage, shot('b2_settings_footer_buttons'));
+            const footer = findAddonFooterButtons(footerPng);
+            const footerBtns = footer.buttons;
+            const exportBtn = footerBtns[1] ?? null;
+            const footerBtnY = footer.row ? Math.round((footer.row.y0 + footer.row.y1) / 2) : null;
             let exportFilename = null;
             let exportValidJson = false;
-            const footerBtnY = (() => {
-                let seenCard = false;
-                let whiteGap = 0;
-                for (let y = 150; y < 520; y++) {
-                    const [r, g, b] = getPixel(volSettingsPng, 35, y);
-                    const isWhite = r >= 252 && g >= 252 && b >= 252;
-                    if (!isWhite && !seenCard) seenCard = true;
-                    if (seenCard) {
-                        if (isWhite) whiteGap++;
-                        else if (whiteGap >= 6) return y + 16;
-                        else whiteGap = 0;
+            if (exportBtn) {
+                try {
+                    const [download] = await Promise.all([
+                        volPage.waitForEvent('download', { timeout: 5000 }),
+                        volPage.mouse.click(exportBtn.cx, exportBtn.cy),
+                    ]);
+                    exportFilename = download.suggestedFilename();
+                    const stream = await download.createReadStream();
+                    if (stream) {
+                        const chunks = [];
+                        for await (const chunk of stream) chunks.push(chunk);
+                        const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+                        exportValidJson = Boolean(parsed && typeof parsed === 'object' && 'addons' in parsed);
                     }
+                } catch {
+                    exportFilename = null;
                 }
-                return 285;
-            })();
-
-            const footerBtns = [];
-            let inBtn = false;
-            let btnStart = 0;
-            for (let x = 20; x < 420; x++) {
-                const [r, g, b] = getPixel(volSettingsPng, x, footerBtnY);
-                const isBg = r >= 252 && g >= 252 && b >= 252;
-                if (!isBg && !inBtn) {
-                    inBtn = true;
-                    btnStart = x;
-                } else if (isBg && inBtn) {
-                    if (x - btnStart >= 35) footerBtns.push({ x0: btnStart, x1: x, cx: Math.round((btnStart + x) / 2) });
-                    inBtn = false;
-                }
-            }
-            const exportBtnX = footerBtns[1]?.cx ?? 145;
-            try {
-                const [download] = await Promise.all([
-                    volPage.waitForEvent('download', { timeout: 3000 }),
-                    volPage.mouse.click(exportBtnX, footerBtnY),
-                ]);
-                exportFilename = download.suggestedFilename();
-                const stream = await download.createReadStream();
-                if (stream) {
-                    const chunks = [];
-                    for await (const chunk of stream) chunks.push(chunk);
-                    const parsed = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-                    exportValidJson = Boolean(parsed && typeof parsed === 'object' && 'addons' in parsed);
-                }
-            } catch {
-                exportFilename = null;
             }
             exportPass = exportFilename === 'rustwarp-addon-settings.json' && exportValidJson;
             await volPage.close();
@@ -1240,7 +1287,7 @@ async function runBatch2({ baseUrl, editorUrl }, browser) {
                 checkboxBoxDetected,
                 footerBtnY,
                 footerBtns,
-                exportBtnX,
+                exportBtnX: exportBtn?.cx ?? null,
                 exportFilename,
                 exportValidJson,
             };

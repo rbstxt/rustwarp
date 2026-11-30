@@ -1740,13 +1740,21 @@ fn featured_item(
     let mut y = image_rect.bottom() + 3.0;
     if let Some(inset) = item.inset_icon {
         track_library_uri(inset.uri);
+        // library-item.css:64 `margin-top: -2.5rem` (40px) against the featured image
+        // container, whose bottom edge sits 4px below the image (`<img>` inline baseline
+        // gap, library-item.jsx:62-76). In the reference capture the badge border box is
+        // y 252..308 for an image bottom of 288, i.e. one pixel lower than the -40px pull
+        // from the image bottom alone. The text block that follows still starts at the
+        // unshifted offset (title ink rows 320..331 in both captures), so only the badge
+        // takes the extra pixel.
+        let inset_top = y - 39.0;
         let inset_outer = if rtl {
             Rect::from_min_size(
-                pos2(content.right() - 16.0 - 56.0, y - 40.0),
+                pos2(content.right() - 16.0 - 56.0, inset_top),
                 vec2(56.0, 56.0),
             )
         } else {
-            Rect::from_min_size(pos2(content.left() + 16.0, y - 40.0), vec2(56.0, 56.0))
+            Rect::from_min_size(pos2(content.left() + 16.0, inset_top), vec2(56.0, 56.0))
         };
         ui.painter()
             .rect_filled(inset_outer, CornerRadius::same(8), pal.ui_white);
@@ -1756,7 +1764,7 @@ fn featured_item(
             Color32::from_rgb(0x0F, 0xBD, 0x8C),
         );
         egui::Image::new(inset.source()).paint_at(ui, inset_outer.shrink(8.0));
-        y = inset_outer.bottom();
+        y = inset_outer.bottom() - 1.0;
     }
 
     let text_x = if rtl {

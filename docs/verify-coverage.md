@@ -423,6 +423,31 @@ clicking a child block to run its stack root. The workflow uploads `drag.json`
 even if editor setup fails. Failed visual or interaction checks also save the
 idle, mid-drag and post-drop frames.
 
+## Harness locators (b2 footer export, w4 player Edit menu)
+
+`b2_ui_text_and_addons_settings` and `w4_player_metadata_author_description` failed on
+integration run [46410133449](https://github.com/rbstxt/rustwarp/actions/runs/46410133449)
+inside their locators, not in the product:
+
+- The addon-settings export test guessed the footer row from a white gap in one column of the
+  card list (`footerBtnY`) and then looked for button-sized runs of non-white pixels. That only
+  holds while `addons.html#<id>` has already narrowed the list to a single card: the hash
+  prefills the search one frame after the first paint, and the document still renders the whole
+  catalog, with the footer below the fold (`footerBtns=[]`, `footerBtnY=306` on a card). The
+  check now scrolls the list to its end and reads the `.footer-buttons` row from the rendered
+  pixels — the 32px `$ui-secondary` (`settings.css:70-90,534-540`) fills whose centre row
+  carries the `$text-primary` labels. Export is the second label, and the download must still be
+  `rustwarp-addon-settings.json` with an `addons` object.
+- The player Edit-menu test clicked a hard-coded `(240, 24)`. The player document is a single
+  scroll (`crates/rw-app/src/lib.rs::show_player` — `.menu` is in normal flow, not fixed), so the
+  earlier scroll that renders the below-stage Description had already carried the menu bar off
+  the top and the click hit page content. The check now scrolls the document back to the start,
+  scans the 48px bar's centre row for the item spans (`crates/rw-gui/src/menu_bar.rs` lays
+  Settings, File, Edit, Addons, Advanced out from the left edge; 4px gaps inside an item, 24px
+  between items) and clicks the third span, retrying the other spans only until the dropdown
+  answers with the Edit-only labels (`Turn on Turbo Mode`, `Turn on/off 60 FPS Mode`). `Restore`
+  must still be absent from it.
+
 ## Past fixes and where they are checked
 
 | Fix commit | Bug | Check |
@@ -443,6 +468,10 @@ idle, mid-drag and post-drop frames.
 | `eaaa557` | Find-bar fixtures match indexed items | `b11x_find_bar_scroll_height` |
 | `9df613d` (landed during this task) | Green-flag find result colour + 128px min height | `vreg_6_find_bar_flag_green_min_height` (failed on `dde28c3`: 39px/0 green px; now 138px/160 green px) |
 | `ac6e7bf` (PR #129) | Block-count label: `N blocks` plural one 8px bar gap after the Feedback item | `vreg_10_block_count_label` (check fixed here: telemetry poll + label-relative pixel assertions) |
+| (this branch) | `tw-disable-cloud-variables` cleared the `canUseCloudVariables` capability as well as the cloud state. The reference addon only dispatches `tw/SET_CLOUD {cloud:false}` (`addons/addons/tw-disable-cloud-variables/userscript.js:1-6`) and its manifest promises the Edit menu can re-enable cloud variables, so the row stays (disabled "Cloud Variables are not Available" in the web editor: `components/menu-bar/menu-bar.jsx:803-841`, `containers/tw-cloud-toggler.jsx:57`, `reducers/mode.js:8`) | `b11x_tw_disable_cloud_variables` (check fixed: it asserted the row disappeared; it now requires the disabled row and forbids an actionable Enable/Disable row) |
+| (this branch) | The sound editor "Sound" label was measured with an all-channel "pure black" threshold and a "any bluish pixel" slate test, so the saturated blue/orange LCD subpixel fringes of black text counted as slate `$text-primary`. The label is `CanvasText` — `components/forms/label.css` sets no colour, so it inherits the initial value | `b12_extra_3_cursors_and_global_tooltips_5_surfaces` (black-core + neutral-slate pixel predicates) |
 | `35b889b` / `ac1b098` | Zoom-scaled strokes, atlas text, dropdown pill at zoom | `verify_zoom_pixeldiff.mjs` (20-case matrix) |
 | `381d2a5` | Same-frame modifier races, text focus leaks | `b4_extra_4_canvas_mod_shift_f` + `b3_find_bar` |
 | (this branch) | Dragging a deletable block over the category rail kept the row's `pointer` cursor instead of the toolbox handdelete cursor; scratch-blocks tags `.blocklyToolboxDiv` with `.blocklyToolboxDelete` for the whole drag (`core/block_dragger.js:182-187`, `core/css.js:440-446`) | `verify_drag_parity.mjs` — "drag over category rail: delete cursor + deletion" |
+| (this branch) | Addon-settings export located the footer from a card-column white gap, which misses once the whole catalog is on screen (`footerBtns=[]`) | `b2_ui_text_and_addons_settings` (footer row read from the rendered `$ui-secondary` buttons after scrolling to the end) |
+| (this branch) | Player Edit-menu check clicked a hard-coded `(240, 24)` that missed the item | `w4_player_metadata_author_description` (clicks the rendered menu-bar span) |
