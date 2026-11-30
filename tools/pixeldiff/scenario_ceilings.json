@@ -213,24 +213,24 @@
       "ceilingPct": 0.77
     },
     "library-backdrop": {
-      "measuredPct": 0.507,
+      "measuredPct": 0.518,
       "ceilingPct": 0.56
     },
     "library-costume": {
-      "measuredPct": 0.942,
-      "ceilingPct": 1.00
+      "measuredPct": 0.853,
+      "ceilingPct": 0.91
     },
     "library-extension": {
-      "measuredPct": 0.378,
-      "ceilingPct": 0.43
+      "measuredPct": 0.366,
+      "ceilingPct": 0.42
     },
     "library-sound": {
-      "measuredPct": 0.487,
-      "ceilingPct": 0.54
+      "measuredPct": 0.474,
+      "ceilingPct": 0.53
     },
     "library-sprite": {
-      "measuredPct": 1.114,
-      "ceilingPct": 1.17
+      "measuredPct": 1.096,
+      "ceilingPct": 1.15
     },
     "loading-project": {
       "measuredPct": 0.409,
