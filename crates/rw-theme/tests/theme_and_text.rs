@@ -133,6 +133,25 @@ fn wrapping_and_ellipsis_keep_graphemes_together() {
         let clipped = text::layout(ctx, "alpha", style, Overflow::Ellipsis(0.0));
         assert!(clipped.elided);
         assert!(clipped.lines[0].text.is_empty());
+
+        // Chromium's `text-overflow: ellipsis` keeps a space that still fits in front of the `…`.
+        let spaced_width = text::measure(ctx, "alpha …", style).x + 0.01;
+        let spaced = text::layout(
+            ctx,
+            "alpha bravo charlie",
+            style,
+            Overflow::EllipsisKeepingSpace(spaced_width),
+        );
+        assert!(spaced.elided);
+        assert_eq!(spaced.lines[0].text, "alpha …");
+        assert!(spaced.size.x <= spaced_width);
+        let trimmed = text::layout(
+            ctx,
+            "alpha bravo charlie",
+            style,
+            Overflow::Ellipsis(spaced_width),
+        );
+        assert_eq!(trimmed.lines[0].text, "alpha…");
     });
 }
 
