@@ -46,6 +46,7 @@ import {
     clearTextTelemetry,
     diffRegion,
     getChromiumLaunchOptions,
+    getPixel,
     getTextTelemetry,
     hasPaintedText,
     installTelemetryScript,
@@ -2230,7 +2231,7 @@ const SB3_FILE_MENU_LABELS = [
     'Restore points',
 ];
 
-const SB3_SPRITE_NAME = 'RoundTrip Bot';
+const SB3_SPRITE_NAME = 'RoundTrip';
 const SB3_VARIABLE_NAME = 'roundTripVar';
 const SB3_VARIABLE_ID = 'vreg14_var';
 const SB3_VARIABLE_VALUE = 42;
@@ -2365,12 +2366,17 @@ function fileMenuRow(menu, label) {
 // `$ui-black-transparent` while hovered (`components/menu-bar/menu-bar.css:64-67`,
 // `crates/rw-gui/src/menu_bar.rs`), so a hover sweep of the bar finds the item boxes; the File
 // item is then the one whose drop-down paints the `Save to your computer` row.
+//
+// The sweep records every sampled x that was hovered, so a miss (the compositor still showing the
+// previous item's fill on a neighbouring sample) only costs one extra click instead of hiding the
+// File item behind a merged run.
 async function openRustWarpFileMenu(page, prefix) {
     const runs = [];
     let run = null;
     for (let x = 4; x <= 470; x += 6) {
         await page.mouse.move(x, 24);
         await waitForFrames(page, 4);
+        await page.waitForTimeout(25);
         const pixel = await capturePngSafe(page, { clip: { x, y: 4, width: 2, height: 2 } });
         const [r, g, b] = getPixel(pixel, 1, 1);
         if (isMenuBackground(r, g, b)) {
@@ -2380,15 +2386,21 @@ async function openRustWarpFileMenu(page, prefix) {
             }
         } else if (run) {
             run.x1 = x;
+            run.samples.push(x);
         } else {
-            run = { x0: x, x1: x };
+            run = { x0: x, x1: x, samples: [x] };
         }
     }
     if (run) runs.push(run);
 
+    // Centre of a run first, then its other samples, run by run (Setting/File/Edit/... order).
+    const candidates = [];
+    for (const item of runs) {
+        const center = Math.round((item.x0 + item.x1) / 2);
+        candidates.push(center, ...item.samples.filter(x => x !== center));
+    }
     const tried = [];
-    for (const candidate of runs) {
-        const x = Math.round((candidate.x0 + candidate.x1) / 2);
+    for (const x of candidates.slice(0, 60)) {
         await clearTextTelemetry(page);
         await page.mouse.click(x, 24);
         await waitForFrames(page, 8);

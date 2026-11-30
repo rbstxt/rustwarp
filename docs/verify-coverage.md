@@ -129,7 +129,7 @@ source location written next to the assertion.
   second target and an editing-target switch.
 - **`vreg_14_sb3_save_load_roundtrip`** — builds one small project in both editors (a top-level
   `move (10) steps` at workspace `(40, 40)` with its `math_number` shadow, the sprite renamed to
-  `RoundTrip Bot`, a sprite variable `roundTripVar = 42`), clicks **File → Save to your computer**
+  `RoundTrip`, a sprite variable `roundTripVar = 42`), clicks **File → Save to your computer**
   and captures the download, reloads the page, then clicks **File → Load from your computer** and
   feeds the captured bytes back through the file chooser.
   1. **Menu located from rendered text/rects** — the reference build's DOM is asked for the `File`
@@ -145,7 +145,7 @@ source location written next to the assertion.
   3. **The round-trip is exact** — for each build the full target summary (sprite and stage names,
      every block id/opcode/top-level/x/y, every variable name/value/type, costume and sound
      names) before the save equals the summary after the load, the loaded editing target is
-     `RoundTrip Bot`, the reloaded project's block ink box is within 4px of the pre-save box, and
+     `RoundTrip`, the reloaded project's block ink box is within 4px of the pre-save box, and
      the selected tile's label ink is unchanged (±6px).
   4. **Both builds agree** — cross-build, the sprite's block opcodes, variables and costume/sound
      counts match before the save and after the load, the loaded block ink boxes agree within
