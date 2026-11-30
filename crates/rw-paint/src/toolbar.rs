@@ -2909,10 +2909,13 @@ fn paint_label_color(
 fn divider_cur(ui: &Ui, row: Rect, cur: &mut RowCursor, theme: &Theme) {
     // scratch-paint components/fixed-tools/fixed-tools.css:15-16 (8px padding + 1px dashed) + components/input-group/input-group.css:10 (8px margin) = 17px
     let x = cur.take(17.0);
-    // Chromium snaps the 1px border to one device pixel: the reference line sits at
-    // `ceil(group_right) - 0.5` (e.g. x=538 for the Group/Ungroup group), not at the
-    // fractional CSS edge. The border spans the height of the fixed-tools group.
-    let line_x = if cur.rtl { x + 8.5 } else { x.ceil() + 8.5 };
+    // Chromium rounds the group's border box (`BoxBorderPainter::CalculateSideRect` ->
+    // `ToRoundedRect`) and draws the 1px right border inside it, so the device column is
+    // `round(group_right) - 1` = `round(content_right + 9) - 1`. The reference capture puts
+    // the Group/Ungroup line on x=538 and the Copy/Paste and Delete lines on x=367 and
+    // x=436 (`tools/pixeldiff/reference/costumes-{vector,bitmap}/reference.png`); both land
+    // on that rule, while the fractional CSS edge can be a whole pixel past it.
+    let line_x = if cur.rtl { x + 8.5 } else { (x + 8.0).round() + 0.5 };
     dashed(
         ui.painter(),
         pos2(line_x, row.top()),
@@ -2963,22 +2966,123 @@ fn compact_divider_cur(ui: &Ui, row: Rect, cur: &mut RowCursor, theme: &Theme) {
     );
 }
 
+/// `border-style: dashed` for a 1px CSS border, the only width scratch-paint uses
+/// (paint-editor.css:20,36-42, mode-tools.css:18-24, fixed-tools.css:14-20).
 fn dashed(painter: &egui::Painter, from: Pos2, to: Pos2, theme: &Theme) {
-    let distance = from.distance(to);
-    if distance <= 0.0 {
+    dashed_line(painter, from, to, 1.0, theme.ui_black_transparent);
+}
+
+/// Chromium paints a dashed side as a single stroked line with a dash path effect, not as
+/// hand-placed 3/2 pixel dashes. `blink::StyledStrokeData::DashEffectFromStrokeStyle`
+/// (third_party/blink/renderer/platform/graphics/styled_stroke_data.cc:64-74,81-113) sizes
+/// the dash to `DashLengthRatio` x thickness (3x below 3px, 2x above) and the gap to
+/// `DashGapRatio` x thickness (2x below 3px, 1x above), then `SelectBestDashGap`
+/// (:40-58) picks the dash count N or N+1 whose stretched gap deviates least from the
+/// ideal, so the side starts and ends on a dash. Skia then antialiases both dash ends.
+///
+/// That is why the reference never shows a hard 3px/2px rhythm: the 605px
+/// `.editor-container-top` rule gets 121 dashes of 3.0px with a 2.01667px gap (period
+/// 5.01667px), and the 46px `.mod-dashed-border` dividers get 10 dashes of 3px with a
+/// 1.77778px gap.
+fn dashed_line(painter: &egui::Painter, from: Pos2, to: Pos2, thickness: f32, color: Color32) {
+    let delta = to - from;
+    if delta == Vec2::ZERO {
         return;
     }
-    let direction = (to - from) / distance;
-    let mut d = 0.0;
-    while d < distance {
-        painter.line_segment(
-            [
-                from + direction * d,
-                from + direction * (d + 3.0).min(distance),
-            ],
-            Stroke::new(1.0, theme.ui_black_transparent),
-        );
-        d += 5.0;
+    let horizontal = delta.x.abs() >= delta.y.abs();
+    // Blink rounds the side to whole device pixels (BoxBorderPainter::CalculateSideRect ->
+    // ToRoundedRect) before stroking, so the dash phase starts on an integer and the path
+    // length is an integer.
+    let start = if horizontal { from.x } else { from.y };
+    let finish = if horizontal { to.x } else { to.y };
+    let origin = start.round();
+    let sign = if horizontal { delta.x } else { delta.y };
+    let length = (finish.round() - origin).abs();
+    if length <= 0.0 {
+        return;
+    }
+    let sign = sign.signum();
+    let Some((count, dash, gap)) = dashed_intervals(thickness, length) else {
+        return;
+    };
+    // The 1px stroke covers one whole device-pixel row/column: Chromium draws it on the
+    // centreline `side_rect.top + thickness / 2`.
+    let centre = if horizontal { from.y } else { from.x };
+    let band = (centre - thickness / 2.0).round();
+    let mut mesh = egui::Mesh::default();
+    let mut quad = |lo: f32, hi: f32, coverage: f32| {
+        if hi <= lo || coverage <= 0.0 {
+            return;
+        }
+        let alpha = (f32::from(color.a()) * coverage.clamp(0.0, 1.0)).round() as u8;
+        let color = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
+        let (min, max) = if horizontal {
+            (
+                pos2(origin + sign * lo, band),
+                pos2(origin + sign * hi, band + thickness),
+            )
+        } else {
+            (
+                pos2(band, origin + sign * lo),
+                pos2(band + thickness, origin + sign * hi),
+            )
+        };
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(min, color);
+        mesh.colored_vertex(pos2(max.x, min.y), color);
+        mesh.colored_vertex(max, color);
+        mesh.colored_vertex(pos2(min.x, max.y), color);
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base, base + 2, base + 3);
+    };
+    let step = dash + gap;
+    for i in 0..count {
+        let from_dash = i as f32 * step;
+        let to_dash = (from_dash + dash).min(length);
+        if to_dash <= from_dash {
+            continue;
+        }
+        // Skia paints the dashes in path order and antialiases each end against the pixel it
+        // lands in, so a dash that starts or ends inside a device pixel only covers the
+        // fraction it occupies there.
+        let first = from_dash.ceil();
+        let last = to_dash.floor();
+        let lead = first.min(to_dash);
+        quad(from_dash, lead, lead - from_dash);
+        quad(first.max(from_dash), last.max(from_dash), 1.0);
+        quad(last.max(from_dash), to_dash, to_dash - last);
+    }
+    if !mesh.vertices.is_empty() {
+        painter.add(mesh);
+    }
+}
+
+/// `SelectBestDashGap` (styled_stroke_data.cc:40-58) for an open path: returns the dash
+/// count and the gap, choosing between `floor((length + gap) / (dash + gap))` dashes and one
+/// more so that the side both starts and ends with a dash.
+fn dashed_intervals(thickness: f32, length: f32) -> Option<(usize, f32, f32)> {
+    // styled_stroke_data.cc:64-74
+    let (dash_ratio, gap_ratio) = if thickness >= 3.0 { (2.0, 1.0) } else { (3.0, 2.0) };
+    let dash = thickness * dash_ratio;
+    let gap = thickness * gap_ratio;
+    if length <= dash * 2.0 {
+        // styled_stroke_data.cc:93-96 (no space for dashes at all)
+        return None;
+    }
+    let two_dashes_with_gap = 2.0 * dash + gap;
+    if length <= two_dashes_with_gap {
+        // styled_stroke_data.cc:101-107 (exactly two proportionally sized dashes)
+        let multiplier = length / two_dashes_with_gap;
+        return Some((2, dash * multiplier, gap * multiplier));
+    }
+    let available = length + gap;
+    let min_dashes = (available / (dash + gap)).floor();
+    let min_gap = (length - min_dashes * dash) / (min_dashes - 1.0);
+    let max_gap = (length - (min_dashes + 1.0) * dash) / min_dashes;
+    if max_gap <= 0.0 || (min_gap - gap).abs() < (max_gap - gap).abs() {
+        Some((min_dashes as usize, dash, min_gap))
+    } else {
+        Some((min_dashes as usize + 1, dash, max_gap))
     }
 }
 
@@ -3216,4 +3320,28 @@ fn menu_row_sized(
         );
     }
     response.clicked() && enabled
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dashed_intervals;
+
+    /// `SelectBestDashGap` (styled_stroke_data.cc:40-58) must reproduce the two intervals the
+    /// reference captures actually show, otherwise every dashed rule drifts a fraction of a
+    /// pixel per dash.
+    #[test]
+    fn chromium_stretches_the_dash_gap_to_end_on_a_dash() {
+        // paint-editor.css:20 across the 605px paint-editor content box: the floor count wins
+        // and its 120 gaps absorb 242px.
+        let (count, dash, gap) = dashed_intervals(1.0, 605.0).unwrap();
+        assert_eq!(count, 121);
+        assert!((dash - 3.0).abs() < 1e-4);
+        assert!((gap - 242.0 / 120.0).abs() < 1e-4);
+        // fixed-tools.css:15 across the 46px .mod-dashed-border: the extra dash wins instead,
+        // so 9 gaps absorb 16px.
+        let (count, dash, gap) = dashed_intervals(1.0, 46.0).unwrap();
+        assert_eq!(count, 10);
+        assert!((dash - 3.0).abs() < 1e-4);
+        assert!((gap - 16.0 / 9.0).abs() < 1e-4);
+    }
 }

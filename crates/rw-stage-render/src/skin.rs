@@ -951,10 +951,6 @@ impl SvgSkin {
         rotation_center: Option<[f64; 2]>,
         options: &SvgRasterizeOptions,
     ) -> Result<(), String> {
-        let usvg_opts = crate::svg::svg_options();
-        let tree = resvg::usvg::Tree::from_data(svg_bytes, &usvg_opts)
-            .map_err(|e| format!("failed to parse SVG: {e}"))?;
-        self.tree = Some(tree);
         self.set_svg_with_rasterizer(svg_bytes, rotation_center, options, &NativeSvgRasterizer)
     }
 
@@ -975,6 +971,18 @@ impl SvgSkin {
         self.scaled_mips.clear();
         self.largest_mip_scale = 0.0;
         self.max_texture_dimension = options.max_texture_dimension;
+
+        // `SVGSkin.createMIP` (`scratch-render src/SVGSkin.js:115-152`) rasterizes the SVG again at
+        // every power-of-two MIP scale, so a costume drawn at 220 % comes from a 4x texture and is
+        // minified on the fly. [`SvgSkin::ensure_mip`] does that from a parsed `usvg::Tree`, so one
+        // has to exist even when the caller supplied its own [`SvgRasterizer`]: the embedded VM
+        // creates every SVG costume through `createSVGSkin` ->
+        // `create_svg_skin_with_rasterizer`, and without this the skin only ever had the primed 1x
+        // image and drew every vector costume blurrier than TurboWarp at any size above 100 %.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.tree = resvg::usvg::Tree::from_data(svg_bytes, &crate::svg::svg_options()).ok();
+        }
 
         if width <= 0.0 || height <= 0.0 {
             self.svg_bytes = None;
