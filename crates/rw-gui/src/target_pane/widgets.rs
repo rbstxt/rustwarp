@@ -552,9 +552,14 @@ pub fn toggle_buttons(
     icon_size: f32,
     disabled: bool,
     theme: &Theme,
+    focus: Option<usize>,
 ) -> Option<usize> {
     let mut clicked = None;
+    let mut focused = None;
     let painter = ui.painter().with_clip_rect(rect);
+    // scratch-gui components/toggle-buttons/toggle-buttons.css:41-50 (`:focus::before`
+    // is inset by -1px, so the outline may paint one pixel outside the row).
+    let focus_painter = ui.painter().with_clip_rect(rect.expand(1.0));
     let stroke = Stroke::new(1.0, black_transparent(theme));
     for (i, button) in buttons.iter().enumerate() {
         let b = Rect::from_min_size(
@@ -562,6 +567,9 @@ pub fn toggle_buttons(
             Vec2::new(TOGGLE_SIZE, TOGGLE_SIZE),
         );
         let id = ui.make_persistent_id(("toggle", rect.left() as i32, rect.top() as i32, i));
+        if focus == Some(i) && !disabled {
+            ui.memory_mut(|memory| memory.request_focus(id));
+        }
         let response = ui.interact(
             b,
             id,
@@ -579,6 +587,11 @@ pub fn toggle_buttons(
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text(&button.title)
         };
+        // A real click focuses the button like a DOM `<button>` does
+        // (scratch-gui components/toggle-buttons/toggle-buttons.css:41-50).
+        if !disabled && response.clicked() {
+            response.request_focus();
+        }
         let last = i + 1 == buttons.len();
         let corner_radius = CornerRadius {
             nw: if i == 0 { 4 } else { 0 },
@@ -600,13 +613,8 @@ pub fn toggle_buttons(
         } else if button.selected {
             painter.rect_filled(b, corner_radius, looks_light_transparent(theme));
         }
-        if !disabled && response.has_focus() {
-            painter.rect_stroke(
-                b,
-                corner_radius,
-                Stroke::new(1.0, theme.looks_secondary),
-                StrokeKind::Inside,
-            );
+        if !disabled && ui.memory(|memory| memory.has_focus(id)) {
+            focused = Some(i);
         }
         let icon_rect = Rect::from_center_size(inner_b.center(), Vec2::splat(icon_size));
         paint_icon(ui, icon_rect, button.icon.clone());
@@ -628,6 +636,26 @@ pub fn toggle_buttons(
                 Pos2::new(x, rect.bottom() - 1.0),
             ],
             stroke,
+        );
+    }
+    // scratch-gui components/toggle-buttons/toggle-buttons.css:41-65:
+    // `:focus::before` spans -1px on every side with a 1px $looks-secondary border,
+    // painted over the row borders; only the first/last outer corners are rounded.
+    if let Some(i) = focused {
+        let last = i + 1 == buttons.len();
+        focus_painter.rect_stroke(
+            Rect::from_min_size(
+                Pos2::new(rect.left() + i as f32 * TOGGLE_SIZE - 1.0, rect.top() - 1.0),
+                Vec2::new(TOGGLE_SIZE + 2.0, TOGGLE_SIZE + 2.0),
+            ),
+            CornerRadius {
+                nw: if i == 0 { 4 } else { 0 },
+                sw: if i == 0 { 4 } else { 0 },
+                ne: if last { 4 } else { 0 },
+                se: if last { 4 } else { 0 },
+            },
+            Stroke::new(1.0, theme.looks_secondary),
+            StrokeKind::Inside,
         );
     }
     clicked
