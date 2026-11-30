@@ -527,17 +527,23 @@ mod deferred {
             let _perf = crate::scroll_span("thumbnail-decode-upload");
             // Raster thumbnails are decoded by us so the canvas can resize them to the tile in
             // one step; `ctx.try_load_image` decodes at the source resolution, which for a 2x
-            // 960×720 backdrop is 2.64MiB of `Color32` for a 128×96 box.
+            // 960×720 backdrop is 2.64MiB of `Color32` for a 128×96 box. SVGs take the same
+            // route for the same reason (see [`decode_svg`]).
             let raster = !["svg", "gif", "webp"]
                 .iter()
                 .any(|ext| egui::load::has_extension(&uri, ext));
-            if raster
+            let svg = egui::load::has_extension(&uri, "svg");
+            if (raster || svg)
                 && let Ok(BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(&uri)
             {
                 let ctx = ctx.clone();
                 let cache = cache.clone();
                 spawn_local(async move {
-                    let image = decode_raster(&bytes, hint).await;
+                    let image = if svg {
+                        decode_svg(&bytes, hint).await
+                    } else {
+                        decode_raster(&bytes, hint).await
+                    };
                     let _perf = crate::scroll_span("thumbnail-decode-upload");
                     let image = image.or_else(|| match ctx.try_load_image(&uri, hint) {
                         Ok(ImagePoll::Ready { image }) => Some(image),
@@ -645,6 +651,86 @@ mod deferred {
         let image = paint_bitmap(&window, &bitmap, hint);
         bitmap.close();
         image
+    }
+
+    /// Rasterize an SVG tile with the browser's own SVG renderer.
+    ///
+    /// The reference paints every library tile as an `<img>` (scratch-gui
+    /// `components/library-item/library-item.jsx:224-232`; `.library-item-image` is
+    /// `max-width/max-height: 100%` at `library-item.css:80-83`), so Chromium rasterizes the vector
+    /// with Skia at the image's layout size. egui's `SvgLoader` goes through resvg into a
+    /// `ColorImage` at the hint box — which is never smaller than the intrinsic size — and the GPU
+    /// then minifies it onto the tile: at the canonical 1280×720 viewport sprite tiles are 46–124px
+    /// and that double rasterization moved 12,334 of `library-sprite`'s 12,905 >16 pixels. Drawing
+    /// the decoded `<img>` straight into a canvas of the tile size hits the same Skia path the
+    /// reference uses, including its antialiasing.
+    async fn decode_svg(bytes: &[u8], hint: SizeHint) -> Option<Arc<egui::ColorImage>> {
+        let window = web_sys::window()?;
+        let document = window.document()?;
+        let parts = js_sys::Array::of1(js_sys::Uint8Array::from(bytes).as_ref());
+        let mut blob_options = web_sys::BlobPropertyBag::new();
+        blob_options.set_type("image/svg+xml");
+        let blob = web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &blob_options)
+            .ok()?;
+        let url = web_sys::Url::create_object_url_with_blob(&blob).ok()?;
+        let html_image = web_sys::HtmlImageElement::new().ok()?;
+        web_sys::HtmlImageElement::set_src(&html_image, &url);
+        let decoded = JsFuture::from(web_sys::HtmlImageElement::decode(&html_image))
+            .await
+            .is_ok();
+        let natural = Vec2::new(
+            web_sys::HtmlImageElement::natural_width(&html_image) as f32,
+            web_sys::HtmlImageElement::natural_height(&html_image) as f32,
+        );
+        let image = decoded.then(|| {
+            if natural.x <= 0.0 || natural.y <= 0.0 {
+                return None;
+            }
+            // `natural` is in CSS px while `hint` is in device px, so the intrinsic size cap has
+            // to be raised by the device pixel ratio: at DPR 2 the reference rasterizes the same
+            // 46px sprite into 92 device pixels.
+            let ppp = window.device_pixel_ratio() as f32;
+            let [width, height] = fitted_size(natural * ppp, hint);
+            let canvas: web_sys::HtmlCanvasElement =
+                document.create_element("canvas").ok()?.dyn_into().ok()?;
+            canvas.set_width(width);
+            canvas.set_height(height);
+            let options = web_sys::ContextAttributes2d::new();
+            options.set_will_read_frequently(true);
+            let context: web_sys::CanvasRenderingContext2d = canvas
+                .get_context_with_context_options("2d", &options)
+                .ok()??
+                .dyn_into()
+                .ok()?;
+            // The vector is rasterized at exactly this size, so the smoothing setting only affects
+            // an SVG whose intrinsic size is larger than the tile.
+            context.set_image_smoothing_enabled(true);
+            let _ = js_sys::Reflect::set(
+                &context,
+                &wasm_bindgen::JsValue::from_str("imageSmoothingQuality"),
+                &wasm_bindgen::JsValue::from_str("high"),
+            );
+            let _ = context.draw_image_with_html_image_element_and_dw_and_dh(
+                &html_image,
+                0.0,
+                0.0,
+                f64::from(width),
+                f64::from(height),
+            );
+            let data = context
+                .get_image_data(0.0, 0.0, f64::from(width), f64::from(height))
+                .ok()?
+                .data();
+            Some(Arc::new(
+                egui::ColorImage::from_rgba_unmultiplied(
+                    [width as usize, height as usize],
+                    &data.0,
+                )
+                .with_source_size(natural),
+            ))
+        });
+        web_sys::Url::revoke_object_url(&url).ok();
+        image.flatten()
     }
 
     /// The size a decoded raster is kept at: the box the tile paints into, never larger than the
