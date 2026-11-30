@@ -53,36 +53,36 @@
       "ceilingPct": 0.78
     },
     "code-control": {
+      "measuredPct": 0.549,
+      "ceilingPct": 0.6
+    },
+    "code-events": {
+      "measuredPct": 0.613,
+      "ceilingPct": 0.67
+    },
+    "code-looks": {
+      "measuredPct": 0.554,
+      "ceilingPct": 0.61
+    },
+    "code-motion": {
       "measuredPct": 0.604,
       "ceilingPct": 0.66
     },
-    "code-events": {
-      "measuredPct": 0.668,
-      "ceilingPct": 0.72
-    },
-    "code-looks": {
-      "measuredPct": 0.609,
-      "ceilingPct": 0.66
-    },
-    "code-motion": {
-      "measuredPct": 0.659,
-      "ceilingPct": 0.71
-    },
     "code-my-blocks": {
-      "measuredPct": 0.4,
-      "ceilingPct": 0.45
+      "measuredPct": 0.346,
+      "ceilingPct": 0.4
     },
     "code-operators": {
-      "measuredPct": 0.55,
-      "ceilingPct": 0.6
+      "measuredPct": 0.495,
+      "ceilingPct": 0.55
     },
     "code-sensing": {
-      "measuredPct": 0.742,
-      "ceilingPct": 0.8
+      "measuredPct": 0.536,
+      "ceilingPct": 0.59
     },
     "code-sound": {
-      "measuredPct": 0.616,
-      "ceilingPct": 0.67
+      "measuredPct": 0.561,
+      "ceilingPct": 0.62
     },
     "code-variables": {
       "measuredPct": 0.502,
