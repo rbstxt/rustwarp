@@ -1633,9 +1633,20 @@ impl GpuStageRenderer {
         skin: &mut Skin,
         scale: [f64; 2],
     ) {
+        if let Some(existing) = self.skin_cache.get(&skin_id)
+            && existing.external
+        {
+            return;
+        }
+        // Keep the skin's textures in step with the size it is drawn at *before* the cache check:
+        // an SVG skin rasterizes a new power-of-two MIP through `ensure_mip` and bumps `revision`
+        // (`scratch-render src/SVGSkin.js:157-186`). Checking the cache first would keep the
+        // texture the first rendered size happened to need, so a stage rendered at 480x360 and
+        // then at 960x720 would draw every vector costume from the 480x360 texture.
+        skin.update_silhouette(scale);
         let rev = skin.revision();
         if let Some(existing) = self.skin_cache.get(&skin_id)
-            && (existing.external || existing.revision == rev)
+            && existing.revision == rev
         {
             return;
         }
