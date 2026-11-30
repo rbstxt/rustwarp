@@ -2322,22 +2322,26 @@ mod tests {
     fn name_centring_ignores_a_hanging_trailing_space() {
         let ctx = egui::Context::default();
         Theme::default().install(&ctx);
-        let style = TextStyle::gui(16.0);
-        let padded = text::layout(&ctx, "Blue Sky 2 ", style, Overflow::Visible);
-        let trimmed = text::layout(&ctx, "Blue Sky 2", style, Overflow::Visible);
-        // `backdrops.json:13` has a trailing space; CSS hangs it, so the centring advance matches
-        // the trimmed run. `measureText` (and egui's fallback) still counts it, which is what
-        // `padded` carries.
-        assert!(
-            (name_centring_advance(&ctx, "Blue Sky 2 ", &padded)
-                - name_centring_advance(&ctx, "Blue Sky 2", &trimmed))
-            .abs()
-                < 0.01
-        );
-        // A name without trailing whitespace keeps its own layout width.
-        assert!(
-            (name_centring_advance(&ctx, "Blue Sky 2", &trimmed) - trimmed.size.x).abs() < 0.01
-        );
+        ctx.run_ui(Default::default(), |ui| {
+            let ctx = ui.ctx();
+            let style = TextStyle::gui(16.0);
+            let padded = text::layout(ctx, "Blue Sky 2 ", style, Overflow::Visible);
+            let trimmed = text::layout(ctx, "Blue Sky 2", style, Overflow::Visible);
+            // `backdrops.json:13` has a trailing space; CSS hangs it, so the centring advance
+            // matches the trimmed run. `measureText` (and egui's fallback) still counts it, which
+            // is what `padded` carries.
+            assert!(
+                (name_centring_advance(ctx, "Blue Sky 2 ", &padded)
+                    - name_centring_advance(ctx, "Blue Sky 2", &trimmed))
+                .abs()
+                    < 0.01
+            );
+            // A name without trailing whitespace keeps its own layout width.
+            assert!(
+                (name_centring_advance(ctx, "Blue Sky 2", &trimmed) - trimmed.size.x).abs() < 0.01
+            );
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]
