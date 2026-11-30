@@ -828,8 +828,15 @@ impl Editor {
             .as_ref()
             .and_then(|target| self.pending_binary.remove(target))
             && self.binary_hash != Some(hash)
-            && let Some(next) = Workspace::from_binary(&data)
+            && let Some((next, report)) = Workspace::from_binary_reported(&data)
         {
+            if let Some(notice) = report.notice() {
+                // Same one-alert path as `WorkspaceUpdate`: a truncated or repaired binary
+                // payload tells the user. A clean load stays silent.
+                if !self.pending_alerts.contains(&notice) {
+                    self.pending_alerts.push(notice);
+                }
+            }
             self.binary_hash = Some(hash);
             if self.workspace != next {
                 self.cancel_drag();

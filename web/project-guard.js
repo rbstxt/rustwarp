@@ -56,9 +56,19 @@ export const PROJECT_LIMITS = {
     maxTargets: 1_000,
     /** Block records across every target. */
     maxTotalBlocks: 250_000,
-    /** Block records in one target. */
+    /**
+     * Block records in one target. The runtime may still run a sprite this large.
+     * The editor view caps what it lays out (`MAX_INGEST_BLOCKS` in
+     * `crates/rw-blocks/src/model.rs`, 50_000) and reports the dropped tail.
+     */
     maxTargetBlocks: 250_000,
-    /** Nested expression/statement inputs. `next` chains are walked iteratively and never count. */
+    /**
+     * Nested inputs, reporters and `SUBSTACK` alike. `next` chains are walked iteratively and
+     * never count. Same number as `MAX_INPUT_DEPTH` in `crates/rw-blocks/src/model.rs`.
+     * scratch-vm has no numeric cap: `walkStack` loops on `next`, and both `descendInput`
+     * (`operator_add`) and `descendSubstack` (`control_forever`) recurse. 500 stays under a
+     * typical JS call-stack overflow.
+     */
     maxInputDepth: 500,
     /**
      * List length. TurboWarp's debugger addon warns at 200,000 items
@@ -86,6 +96,9 @@ const CD_SIG = 0x02014b50;
 const INPUT_SAME_BLOCK_SHADOW = 1;
 const INPUT_BLOCK_NO_SHADOW = 2;
 const INPUT_DIFF_BLOCK_SHADOW = 3;
+/** `primitiveOpcodeInfoMap` in `sb3.js`: each of these becomes its own block on load. */
+const PRIMITIVE_KIND_MIN = 4;
+const PRIMITIVE_KIND_MAX = 13;
 
 const hasOwn = (object, key) => Object.prototype.hasOwnProperty.call(object, key);
 
@@ -257,8 +270,8 @@ function inputRefs(block) {
         if (!hasOwn(inputs, key)) continue;
         const input = inputs[key];
         if (Array.isArray(input)) {
-            // Serialized descriptor: only kinds 1..3 name block ids; everything else is a
-            // primitive literal (`sb3.js:802-925`) even when the value happens to be a string.
+            // Kinds 1..3 name block ids when the slot is a string. A nested primitive
+            // (`[1, [4, '0']]`) is not an id; `hasPrimitiveLiteralInput` counts its depth.
             const kind = input[0];
             if (kind === INPUT_SAME_BLOCK_SHADOW || kind === INPUT_BLOCK_NO_SHADOW) {
                 if (typeof input[1] === 'string') refs.push(input[1]);
@@ -274,6 +287,38 @@ function inputRefs(block) {
         }
     }
     return refs;
+}
+
+/** A `[kind, value, …]` primitive (`sb3.js` `deserializeInputDesc`), not a block id. */
+function isPrimitiveDesc(value) {
+    if (!Array.isArray(value) || value.length < 2 || typeof value[0] !== 'number') return false;
+    return value[0] >= PRIMITIVE_KIND_MIN && value[0] <= PRIMITIVE_KIND_MAX;
+}
+
+/**
+ * True when a serialized input will hydrate into a shadow (or primitive) block that is not a
+ * record in this map yet.
+ *
+ * `deserializeInputDesc` (`sb3.js`) turns a kind 4–13 array nested in a kind 1–3 slot into its
+ * own block, one level deeper than the parent. A top-level kind >= 4 is not that case:
+ * `deserializeInputs` treats anything other than kinds 1 and 2 as kind 3 and reads the next
+ * slot as a block id. Hydrated inputs are objects and are walked via [`inputRefs`].
+ */
+function hasPrimitiveLiteralInput(block) {
+    const inputs = block.inputs;
+    if (!inputs || typeof inputs !== 'object') return false;
+    for (const key in inputs) {
+        if (!hasOwn(inputs, key)) continue;
+        const input = inputs[key];
+        if (!Array.isArray(input)) continue;
+        const kind = input[0];
+        if (kind === INPUT_SAME_BLOCK_SHADOW || kind === INPUT_BLOCK_NO_SHADOW) {
+            if (isPrimitiveDesc(input[1])) return true;
+        } else if (kind === INPUT_DIFF_BLOCK_SHADOW) {
+            if (isPrimitiveDesc(input[1]) || isPrimitiveDesc(input[2])) return true;
+        }
+    }
+    return false;
 }
 
 /**
@@ -331,6 +376,13 @@ export function traverseBlockGraph(blocksMap, roots, limits = {}) {
         // The exit marker pops the id after every child of this frame is finished.
         stack.push({id, depth: frame.depth, exit: true});
         const block = blocksMap[id];
+        // A numeric (or other primitive) literal is not a record here, but scratch-vm installs
+        // it as a shadow block at `depth + 1`. Counting only real ids lets an `operator_add`
+        // at depth 500 pass, then workspace encoding rejects the shadow at depth 501.
+        if (hasPrimitiveLiteralInput(block) && frame.depth + 1 > maxDepth) {
+            throw new ProjectRejected(
+                `${BLOCK_DEPTH_MESSAGE.replace(/\.$/, '')} (${maxDepth}).`);
+        }
         const children = [];
         for (const ref of inputRefs(block)) {
             children.push({id: ref, depth: frame.depth + 1, exit: false});

@@ -46,9 +46,12 @@ pub struct ProjectLimits {
     pub max_targets: usize,
     /// Block records across every target.
     pub max_total_blocks: usize,
-    /// Block records in one target.
+    /// Block records in one target. The runtime may still run a sprite this large. The editor
+    /// view caps what it lays out (`MAX_INGEST_BLOCKS` in `rw-blocks` `model.rs`, 50_000) and
+    /// reports the dropped tail.
     pub max_target_blocks: usize,
-    /// Nested expression/statement inputs. `next` chains are iterative and never count.
+    /// Nested expression and statement inputs. `next` chains are iterative and never count.
+    /// Same number as `MAX_INPUT_DEPTH` (`rw-blocks` `model.rs`).
     pub max_input_depth: usize,
     /// List length. TurboWarp's debugger addon warns at 200,000 items, so that is the practical
     /// upper bound Scratch projects rely on
@@ -292,7 +295,8 @@ fn input_refs(block: &Value) -> Vec<&str> {
                         refs.push(shadow);
                     }
                 }
-                // Primitive literals are not graph nodes, even when the value is a string.
+                // Not a block id. A primitive that becomes a shadow is nested in a kind 1–3
+                // slot; `input_has_primitive_literal` counts that depth.
                 _ => {}
             }
         } else if input.is_object() {
@@ -309,6 +313,40 @@ fn input_refs(block: &Value) -> Vec<&str> {
         }
     }
     refs
+}
+
+/// Kind 4–13 primitive descriptor (`sb3.js` `primitiveOpcodeInfoMap`).
+fn is_primitive_desc(value: &Value) -> bool {
+    let Some(desc) = value.as_array() else {
+        return false;
+    };
+    let Some(kind) = desc.first().and_then(Value::as_u64) else {
+        return false;
+    };
+    (4..=13).contains(&kind) && desc.len() >= 2
+}
+
+/// True when a serialized input will hydrate into a block that is not a record in the map yet.
+///
+/// Matches `web/project-guard.js` `hasPrimitiveLiteralInput`: a kind 4–13 array nested in a
+/// kind 1–3 slot. `deserializeInputDesc` makes that array its own block at `depth + 1`.
+fn input_has_primitive_literal(block: &Value) -> bool {
+    let Some(inputs) = block.get("inputs").and_then(Value::as_object) else {
+        return false;
+    };
+    inputs.values().any(|input| {
+        let Some(desc) = input.as_array() else {
+            return false;
+        };
+        match desc.first().and_then(Value::as_u64).unwrap_or(0) {
+            1 | 2 => desc.get(1).is_some_and(is_primitive_desc),
+            3 => {
+                desc.get(1).is_some_and(is_primitive_desc)
+                    || desc.get(2).is_some_and(is_primitive_desc)
+            }
+            _ => false,
+        }
+    })
 }
 
 struct WalkFrame<'a> {
@@ -390,6 +428,15 @@ fn walk_blocks(
             depth: frame.depth,
             exit: true,
         });
+        // A serialized primitive literal becomes a shadow block at `depth + 1`
+        // (`deserializeInputDesc` in scratch-vm `sb3.js`). It is not a record in this map.
+        if input_has_primitive_literal(block) && frame.depth + 1 > limits.max_input_depth {
+            return Err(ProjectRejected::new(format!(
+                "{} ({})",
+                BLOCK_DEPTH_MESSAGE.trim_end_matches('.'),
+                limits.max_input_depth
+            )));
+        }
         let mut children: Vec<WalkFrame<'_>> = input_refs(block)
             .into_iter()
             .map(|child| WalkFrame {
@@ -601,6 +648,44 @@ mod tests {
         };
         let err = count_reachable_blocks(&blocks, limits).unwrap_err();
         assert!(err.message().contains("nesting"), "got {}", err.message());
+    }
+
+    fn nested_operator_add(depth: usize, leaf_literal: bool) -> serde_json::Map<String, Value> {
+        let mut blocks = serde_json::Map::new();
+        for i in 0..=depth {
+            let inputs = if i < depth {
+                json!({"NUM1": [2, format!("n{}", i + 1)]})
+            } else if leaf_literal {
+                json!({"NUM1": [1, [4, "0"]]})
+            } else {
+                json!({})
+            };
+            blocks.insert(
+                format!("n{i}"),
+                json!({
+                    "opcode": "operator_add",
+                    "next": null,
+                    "topLevel": i == 0,
+                    "inputs": inputs,
+                }),
+            );
+        }
+        blocks
+    }
+
+    #[test]
+    fn numeric_literal_at_the_leaf_counts_as_a_shadow_block() {
+        // `[1, [4, "0"]]` hydrates to a `math_number` one level deeper than the leaf.
+        // Depth 500 plus that literal is 501. Depth 499 plus the literal stays at 500.
+        let over = nested_operator_add(500, true);
+        let err = count_reachable_blocks(&over, ProjectLimits::default()).unwrap_err();
+        assert!(err.message().contains("nesting"), "{}", err.message());
+
+        let under = nested_operator_add(499, true);
+        assert_eq!(
+            count_reachable_blocks(&under, ProjectLimits::default()).unwrap(),
+            500
+        );
     }
 
     #[test]
