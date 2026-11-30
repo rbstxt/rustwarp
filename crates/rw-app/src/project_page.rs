@@ -95,6 +95,49 @@ pub(crate) fn document_foreground(theme: &Theme) -> Color32 {
     }
 }
 
+/// 不透明な下地の上のテキストを Blink と同じ LCD（サブピクセル）カバレッジで描く。
+///
+/// プレイヤー文書の本文（`<p>`）は参照でもグレースケールだが、**不透明な箱の上に載る
+/// フォーム部品**（focused な `<input>`、`ReactTooltip`）は Chromium が LCD で
+/// ラスタライズする。参照画像の入力欄は `197,239,255`、tooltip は `253,237,234` の
+/// ような色フリンジを持つ。`text::paint_opaque` が同じラスタライザを通す
+/// （`rw-theme/src/text/opaque.rs`）。native / ズーム時はグレースケールへ落とす。
+fn paint_lcd_aligned(
+    painter: &egui::Painter,
+    anchor: Pos2,
+    align: Align2,
+    value: &str,
+    style: TextStyle,
+    color: Color32,
+    background: Color32,
+) {
+    let layout = text::layout(painter.ctx(), value, style, Overflow::Visible);
+    // `rw_theme::text::aligned_position` と同じ配置（CSS 行ボックスの左上）。
+    let mut position = align.anchor_size(anchor, layout.size).min;
+    if align.y() == egui::Align::Center {
+        position.y = position.y.round();
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        if color.a() == u8::MAX
+            && text::paint_opaque(
+                painter.ctx(),
+                painter,
+                Rect::from_min_size(position, layout.size),
+                &layout,
+                color,
+                background,
+            )
+            .is_some()
+        {
+            return;
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = background;
+    layout.paint(painter, position, color);
+}
+
 pub fn sections(
     ui: &mut Ui,
     state: &mut AppState,
@@ -171,7 +214,21 @@ pub fn pixel_capture_sections(
     y: f32,
     col_w: f32,
 ) -> f32 {
-    let input = Rect::from_min_size(pos2(col_x, y + SECTION_MARGIN), vec2(col_w, 34.0));
+    // `<input>` は `width: 100%`（components/tw-project-input/project-input.css:5-6）だけで、
+    // `box-sizing` を上書きする CSS は無いので content-box。UA の `input { padding: 1px 2px }`
+    // が左右 2px・上下 1px を足すため、border box はカラム幅 + 4px の 486px、
+    // 高さは `line-height: 32px`（同 :6）+ 1px*2 の 34px になる。
+    // `reference/stage-player/layout.json` の `input` も `[399, 470, 486, 34]`。
+    const INPUT_PAD_X: f32 = 2.0;
+    const INPUT_PAD_Y: f32 = 1.0;
+    const INPUT_LINE_HEIGHT: f32 = 32.0;
+    let input = Rect::from_min_size(
+        pos2(col_x, y + SECTION_MARGIN),
+        vec2(
+            col_w + INPUT_PAD_X * 2.0,
+            INPUT_LINE_HEIGHT + INPUT_PAD_Y * 2.0,
+        ),
+    );
     // TurboWarp の `<input>` は `outline` を消していないので、focused な入力欄には
     // Chrome の focus ring が付く。`reference/stage-player/layout.json` の `input` は
     // `outline: 1px auto rgb(0, 95, 204)` だが、参照画像の実測は 2px の `#101010`
@@ -183,20 +240,29 @@ pub fn pixel_capture_sections(
         Stroke::new(2.0, Color32::from_rgb(16, 16, 16)),
         StrokeKind::Middle,
     );
-    text::paint_aligned(
+    // 入力欄の背景は `background-color: transparent`（project-input.css:7）なので、
+    // 透けるのは `.container` の `$page-background`（playground/interface.css:29-34）。
+    // 不透明な下地の上なので Blink は LCD（サブピクセル）カバレッジで描く —
+    // 参照画像の入力欄テキストには `197,239,255` のような色フリンジが乗っている。
+    paint_lcd_aligned(
         ui.painter(),
-        pos2(input.left() + 2.0, input.center().y),
+        pos2(input.left() + INPUT_PAD_X, input.center().y),
         Align2::LEFT_CENTER,
         "https://scratch.mit.edu/projects/",
-        TextStyle::gui(23.0).line_height(32.0),
+        TextStyle::gui(23.0).line_height(INPUT_LINE_HEIGHT),
         // `.input:focus { opacity: 1 }` と `.container { color: $page-foreground }`。
         // 参照画像の入力欄は focused なので不透明度 1 の黒。
         document_foreground(theme),
+        theme.page_background,
     );
+    // `data-tip` を持つ wrapper `<div>`（project-input.jsx:110-113）は `.section` の
+    // 内容幅（= `col_w`）で、`<input>` は UA padding の分だけ 4px はみ出す。
+    // `ReactTooltip` はこの div を基準に中央寄せするので、アンカーははみ出す前の幅。
+    let input_wrapper = Rect::from_min_size(input.min, vec2(col_w, input.height()));
     tooltip(
         ui,
         theme,
-        input,
+        input_wrapper,
         &rw_i18n::t(
             "tw.input.tooltip",
             "Copy and paste a Scratch project link here!",
@@ -798,13 +864,16 @@ fn tooltip(ui: &Ui, theme: &Theme, anchor: Rect, label: &str) {
         fill,
         Stroke::NONE,
     ));
-    text::paint_aligned(
+    // `.tooltip` は不透明な `$extensions-primary` の上に白文字なので、Blink は LCD
+    // （サブピクセル）カバレッジで描く。参照画像の tooltip テキストにも色フリンジがある。
+    paint_lcd_aligned(
         &painter,
         rect.center(),
         Align2::CENTER_CENTER,
         label,
         style,
         Color32::WHITE,
+        fill,
     );
 }
 
