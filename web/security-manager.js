@@ -194,6 +194,17 @@ export function installSecurityManager(vm, emit, isEmbedded = false) {
         projectApprovedExtensions.clear();
     }
 
+    // Back/forward while a modal is open. Resolve it as denied and invalidate the
+    // in-flight `showModal` generation so a late Allow cannot record a trust decision.
+    function dismissActivePrompt() {
+        generation += 1;
+        if (!activePrompt) return;
+        const prompt = activePrompt;
+        activePrompt = null;
+        emit('securityManagerClose', {id: prompt.id});
+        prompt.resolve({allowed: false, unsandboxed: false});
+    }
+
     const methods = {
         getSandboxMode(url) {
             if (isTrustedExtension(url) || unsandboxedByUrl.get(url) === true) {
@@ -202,7 +213,7 @@ export function installSecurityManager(vm, emit, isEmbedded = false) {
             return 'iframe';
         },
 
-        async canLoadExtensionFromProject(url) {
+        async canLoadExtensionFromProject(url, isCurrent = null) {
             if (typeof url !== 'string' || !url) return false;
             if (isTrustedExtension(url) || projectApprovedExtensions.has(url)) {
                 return true;
@@ -221,6 +232,11 @@ export function installSecurityManager(vm, emit, isEmbedded = false) {
                 unsandboxed: isData ? getPersistedUnsandboxed() : false,
                 can_change_unsandboxed: isData,
             });
+            // Navigation may have superseded this load while the prompt was open.
+            // The trust write has to see that, or a late Allow sticks for the next project.
+            if (typeof isCurrent === 'function' && !isCurrent()) {
+                return false;
+            }
             if (allowed) {
                 if (isData) {
                     setPersistedUnsandboxed(unsandboxed);
@@ -365,21 +381,28 @@ export function installSecurityManager(vm, emit, isEmbedded = false) {
         Object.assign(sm, methods);
     }
 
-    async function precheckProjectJson(projectJson) {
+    async function precheckProjectJson(projectJson, isCurrent = () => true) {
         if (!projectJson || typeof projectJson !== 'object') return true;
         const urlsObj = projectJson.extensionURLs;
         if (!urlsObj || typeof urlsObj !== 'object') return true;
+        const current = typeof isCurrent === 'function' ? isCurrent : () => true;
         const urls = Object.values(urlsObj);
-        for (const url of urls) {
-            if (typeof url !== 'string' || !url) continue;
-            if (isTrustedExtension(url) || projectApprovedExtensions.has(url)) continue;
-            const ok = await methods.canLoadExtensionFromProject(url);
-            if (!ok) {
-                return false;
+        // The approval write and its cleanup share this scope. A superseded load
+        // must not leave the URL in the set for the next project: `canLoad` is
+        // also token-checked, and a stale token clears anything it recorded.
+        try {
+            for (const url of urls) {
+                if (typeof url !== 'string' || !url) continue;
+                if (isTrustedExtension(url) || projectApprovedExtensions.has(url)) continue;
+                const ok = await methods.canLoadExtensionFromProject(url, current);
+                if (!current() || !ok) return false;
+                projectApprovedExtensions.add(url);
             }
-            projectApprovedExtensions.add(url);
+            if (!current()) return false;
+            return true;
+        } finally {
+            if (!current()) clearProjectApprovedExtensions();
         }
-        return true;
     }
 
     return {
@@ -387,6 +410,7 @@ export function installSecurityManager(vm, emit, isEmbedded = false) {
         trustCustomExtension,
         clearProjectApprovedExtensions,
         precheckProjectJson,
+        dismissActivePrompt,
         respond,
     };
 }

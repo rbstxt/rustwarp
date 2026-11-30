@@ -123,8 +123,17 @@ function prepareCategoryForTransport(category, extensionMenuFns) {
     return next;
 }
 
-export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = null) {
+export function connectEvents(vm, stage, emitEvent, reportError, emitBinary, mode = null) {
     const runtime = vm.runtime;
+    // scratch-vm emits `targetsUpdate` from `clear` and `installTargets`
+    // (virtual-machine.js) before `loadProject` resolves, which is before the
+    // host checks the load token. Drop every forward while that load is superseded.
+    const workspaceEmitsAllowed = () =>
+        typeof mode?.shouldEmitWorkspace !== 'function' || mode.shouldEmitWorkspace();
+    const emit = (type, data) => {
+        if (!workspaceEmitsAllowed()) return;
+        emitEvent(type, data);
+    };
     // Workspace trees are only materialized for the editor. In the player / fullscreen / embed,
     // TurboWarp never builds a block workspace, and neither do we: encoding 1,413 records that
     // expand to ~1M blocks is the entire #700594743 freeze (web/project-guard.js).
@@ -227,6 +236,8 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     let lastDynamicSignature = null;
 
     vm.on('targetsUpdate', ({targetList, editingTarget}) => {
+        // `clear` / `installTargets` emit this before `loadProject` resolves.
+        if (!workspaceEmitsAllowed()) return;
         const sig = structuralSignature(targetList, editingTarget);
         const dyn = dynamicSignature(targetList, editingTarget);
         const running = runtime.threads.length > 0;
@@ -255,13 +266,12 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     const origEmitWorkspaceUpdate = vm.emitWorkspaceUpdate.bind(vm);
     // Set once a malicious/invalid graph was reported, so the workspace is not retried on every
     // VM event (the guard would reject it again, and the error dialog must stay a single event).
-    // Cleared at the start of a project load, before scratch-vm's first `emitWorkspaceUpdate`
-    // (`installTargets`, virtual-machine.js), and on `BLOCKS_NEED_UPDATE` *before* the VM's own
-    // listener emits. `PROJECT_CHANGED` also fires for edits inside one project, so it must not
-    // clear the latch.
+    // Cleared only when a new project starts loading (`beginProjectLoad`), before scratch-vm's
+    // first `emitWorkspaceUpdate` (`installTargets`, virtual-machine.js). `BLOCKS_NEED_UPDATE`
+    // also fires for sensing-dropdown edits inside one project (blocks.js `requestBlocksUpdate`),
+    // and `PROJECT_LOADED` fires for the load that just installed, so neither may clear a
+    // rejection raised during that same load.
     let workspaceRejected = false;
-    const workspaceEmitsAllowed = () =>
-        typeof mode?.shouldEmitWorkspace !== 'function' || mode.shouldEmitWorkspace();
     vm.emitWorkspaceUpdate = function fastEmitWorkspaceUpdate() {
         // A superseded load, or Back during `vm.quit()`, must not touch the workspace.
         // The VM may already be between `clear()` and `installTargets`.
@@ -310,10 +320,9 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
                         }
                     } catch (error) {
                         if (!(error instanceof ProjectRejected)) throw error;
-                        // Stay latched for later workspace events in this project. A new load
-                        // clears it first (`beginProjectLoad`); `BLOCKS_NEED_UPDATE` clears it
-                        // before the VM listener emits, so a block edit retries once instead of
-                        // skipping and raising the dialog on the edit after that.
+                        // Stay latched for later workspace events in this project, including
+                        // `BLOCKS_NEED_UPDATE` and `PROJECT_LOADED`. A new load clears it
+                        // first (`beginProjectLoad`).
                         workspaceRejected = true;
                         onWorkspaceRejected(error.message);
                     }
@@ -337,8 +346,8 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     };
     // Host calls this before `vm.quit()`, and `deserializeProject` calls it again as its first
     // act, so the clear is in place before `installTargets` emits the new project's first
-    // workspace update. `PROJECT_CHANGED` is not that signal: edits inside one project emit it
-    // too, and it does not run before that first update.
+    // workspace update. That is the only clear: it is a new load generation.
+    // `PROJECT_CHANGED` is not that signal: edits inside one project emit it too.
     const beginProjectLoad = () => {
         resetWorkspaceRejection();
     };
@@ -356,19 +365,6 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         encodedWorkspaceCache.clear();
         emit('projectChanged');
     });
-    // scratch-vm registers its `BLOCKS_NEED_UPDATE` listener first and that listener calls
-    // `emitWorkspaceUpdate` synchronously (virtual-machine.js). Clearing from a later listener
-    // skips the emit and the dialog comes back on the next edit. Prepend so the latch is down
-    // before that call.
-    if (typeof runtime.prependListener === 'function') {
-        runtime.prependListener('BLOCKS_NEED_UPDATE', resetWorkspaceRejection);
-    } else {
-        const origRuntimeEmit = runtime.emit.bind(runtime);
-        runtime.emit = function emitWithWorkspaceReset(type, ...args) {
-            if (type === 'BLOCKS_NEED_UPDATE') resetWorkspaceRejection();
-            return origRuntimeEmit(type, ...args);
-        };
-    }
     let lastAssetProgressAt = 0;
     runtime.on('ASSET_PROGRESS', (finished, total) => {
         const now = performance.now();
@@ -458,7 +454,9 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     let lastVisibleMonitorsKey = null;
     runtime.on('PROJECT_LOADED', () => {
         cachedBlocksJson = null;
-        resetWorkspaceRejection();
+        // Same load that `installTargets` may just have rejected. Drop the cached
+        // frame only; clearing the latch here would raise the dialog again.
+        encodedWorkspaceCache.clear();
         lastTargetsSignature = null;
         lastVisibleMonitorsKey = null;
         flushPendingTargets();

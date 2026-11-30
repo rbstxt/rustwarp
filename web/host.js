@@ -10,7 +10,7 @@ import {audioMethods, getEditorAudioContext} from './editor-audio.js';
 import {editorActions} from './editor-actions.js';
 import {download, withExtension} from './download.js';
 import {connectEvents} from './events.js';
-import {createLoadGate, planBrowserNavigation} from './load-gate.js';
+import {createLoadGate, planBrowserNavigation, settleLoad} from './load-gate.js';
 import {extractProjectJson, tryFastLoadSb3} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
 import {
@@ -725,6 +725,10 @@ export function createHost(editorCanvas) {
         // before that await. Capturing here is already too late for them.
         const token = opts.loadToken ?? loadGate.capture();
         if (!loadGate.isCurrent(token)) return;
+        // Pending from here, including the extension prompt, so Back to `/` can
+        // queue the default project before `vm.quit`.
+        loadGate.noteLoadStarted(token);
+        try {
         const creating = data === defaultProject;
         // Pre-work ceilings (web/project-guard.js): cheap header-only checks that must run before
         // `extractProjectJson`, `tryFastLoadSb3` or `vm.loadProject` touch the bytes. A rejected
@@ -765,12 +769,19 @@ export function createHost(editorCanvas) {
             if (!loadGate.isCurrent(token)) return;
         }
         if (preJson) {
-            const allowed = await security.precheckProjectJson(preJson);
-            if (!loadGate.isCurrent(token)) return;
-            if (!allowed) {
-                security.clearProjectApprovedExtensions();
-                emit('projectLoadEnd');
-                return;
+            // Approval writes happen inside this try. Returning on a stale token
+            // still runs the finally, so the shared set cannot outlive the load.
+            let accepted = false;
+            try {
+                const allowed = await security.precheckProjectJson(preJson, () => loadGate.isCurrent(token));
+                accepted = Boolean(allowed) && loadGate.isCurrent(token);
+                if (!loadGate.isCurrent(token)) return;
+                if (!allowed) {
+                    emit('projectLoadEnd');
+                    return;
+                }
+            } finally {
+                if (!accepted) security.clearProjectApprovedExtensions();
             }
         }
         // A navigation that arrived during the awaits above owns the page now.
@@ -804,7 +815,10 @@ export function createHost(editorCanvas) {
         audio?.['soundRecorder.cancel']?.();
         vm.quit();
         try {
-            const fastStatus = await tryFastLoadSb3(vm, data, json => security.precheckProjectJson(json));
+            const fastStatus = await tryFastLoadSb3(vm, data, json => security.precheckProjectJson(
+                json,
+                () => loadGate.isCurrent(token),
+            ));
             if (!loadGate.isCurrent(token)) return;
             if (fastStatus === 'aborted') {
                 emit('projectLoadEnd');
@@ -889,24 +903,41 @@ export function createHost(editorCanvas) {
                 emit('projectLoadError', {message: String(error?.message || error)});
             }
         } finally {
-            loadGate.endVmMutation();
+            const {restartVm} = settleLoad(loadGate, token);
             if (emittedLoadStart) {
                 projectLoading = false;
-                pendingLoadEndConfirm = !loadHadError;
-                if (pendingLoadEndConfirm) {
-                    scheduleLoadEndRetry(projectGen);
+                if (restartVm) {
+                    pendingLoadEndConfirm = !loadHadError;
+                    if (pendingLoadEndConfirm) {
+                        scheduleLoadEndRetry(projectGen);
+                    }
+                } else {
+                    // The overlay belongs to this load. The replacement (or `/`)
+                    // must not inherit a spinner for a project that will not run.
+                    pendingLoadEndConfirm = false;
+                    cancelLoadEndRetry();
+                    emit('projectLoadEnd');
                 }
             }
             security.clearProjectApprovedExtensions();
             holdingBinary = false;
             if (deferredBinary.length > 0) deferredBinary.length = 0;
-            // Warm the stage renderer before the editor asks for a stage rect:
-            // this overlaps its first shader compile and draw with the Wasm load.
-            stage.warmup(
-                Number(vm.runtime.stageWidth) || 480,
-                Number(vm.runtime.stageHeight) || 360,
-            );
-            vm.start();
+            if (restartVm) {
+                // Warm the stage renderer before the editor asks for a stage rect:
+                // this overlaps its first shader compile and draw with the Wasm load.
+                stage.warmup(
+                    Number(vm.runtime.stageWidth) || 480,
+                    Number(vm.runtime.stageHeight) || 360,
+                );
+                vm.start();
+            } else {
+                // `installTargets` already put the superseded project in the runtime.
+                // Leave it stopped; the route's replacement load owns `vm.start()`.
+                vm.quit();
+            }
+        }
+        } finally {
+            loadGate.noteLoadFinished(token);
         }
     }
 
@@ -1765,6 +1796,10 @@ export function createHost(editorCanvas) {
                 // lands on `/` (no project id). Otherwise the in-flight load of the
                 // id we just left `pushState`s that id over the Back destination.
                 const plan = planBrowserNavigation(loadGate, route.projectId, projectId);
+                // The extension prompt shares this queue with the replacement load.
+                // Dismiss it now so a late Allow cannot write the shared approval set,
+                // and so the replacement is not stuck behind the stale modal.
+                if (plan.supersededLoad) security.dismissActivePrompt();
                 playerOnly = route.playerOnly;
                 inEditor = !route.playerOnly;
                 isFullscreenState = route.fullscreen;
@@ -1792,6 +1827,13 @@ export function createHost(editorCanvas) {
                             throw error;
                         }
                     }, 'Load project ID');
+                } else if (plan.loadDefault) {
+                    const loadToken = plan.loadToken;
+                    enqueue(async () => {
+                        if (!loadGate.isCurrent(loadToken)) return;
+                        clearFileHandle();
+                        return loadProject(defaultProject, 'Project', null, {loadToken});
+                    }, 'Load default project');
                 }
             };
 
