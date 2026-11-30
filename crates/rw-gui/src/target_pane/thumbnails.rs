@@ -351,6 +351,18 @@ pub(crate) fn load_boxed(
     egui::Image::new(source).load_for_size(ctx, rect.size())
 }
 
+/// Temporary debug: geometry of the last SVG tiles.
+pub(crate) fn debug_svg() -> Vec<String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        deferred::debug_svg()
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Vec::new()
+    }
+}
+
 /// Number of library/target thumbnails the deferred loader still has queued.
 ///
 /// The wasm loader above renders a tile as [`egui::load::TexturePoll::Pending`] while its job is in
@@ -360,8 +372,7 @@ pub(crate) fn load_boxed(
 /// same number through `window.rustwarpTest.thumbnailsPending()`).
 ///
 /// Native builds load through egui's own loader, so they always report `0`.
-pub fn pending_count(ctx: &egui::Context) -> usize {
-    #[cfg(target_arch = "wasm32")]
+pub fn pending_count(ctx: &egui::Context) -> usize {    #[cfg(target_arch = "wasm32")]
     {
         deferred::pending_count(ctx)
     }
@@ -902,6 +913,15 @@ mod deferred {
         let target = svg_target(box_rect, natural, ppp);
         let (_canvas, context) = canvas_2d(window, target.width, target.height)?;
         let draw = natural * target.scale;
+        DEBUG_SVG.with(|d| {
+            let mut d = d.borrow_mut();
+            if d.len() < 8 {
+                d.push(format!(
+                    "box {:?} nat {:?} t {}x{} off {:?} scale {:?} draw {:?}",
+                    box_rect.min, box_rect.size(), target.width, target.height, target.offset, target.scale, draw
+                ));
+            }
+        });
         let _ = context.draw_image_with_html_image_element_and_dw_and_dh(
             img,
             f64::from(target.offset.x),
@@ -923,6 +943,15 @@ mod deferred {
             )
             .with_source_size(size),
         ))
+    }
+
+    thread_local! {
+        pub(crate) static DEBUG_SVG: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Temporary: expose the rasterization geometry of the last SVG tiles.
+    pub(crate) fn debug_svg() -> Vec<String> {
+        DEBUG_SVG.with(|d| d.borrow().clone())
     }
 
     /// A 2D canvas backed by a CPU-friendly context, for readback after `drawImage`.

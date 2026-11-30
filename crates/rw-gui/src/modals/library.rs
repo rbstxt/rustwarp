@@ -1594,6 +1594,20 @@ fn paint_library_thumbnail(
     source: egui::ImageSource<'_>,
     fallback_url: Option<&str>,
 ) -> bool {
+    if let Some(uri) = source.uri()
+        && uri.contains("e7c1477")
+    {
+        let lines = thumbnails::debug_svg();
+        for (index, line) in lines.iter().enumerate() {
+            ui.painter().text(
+                pos2(4.0, 56.0 + index as f32 * 10.0),
+                egui::Align2::LEFT_TOP,
+                line,
+                egui::FontId::monospace(8.0),
+                Color32::BLACK,
+            );
+        }
+    }
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
         thumbnails::load_boxed(ui.ctx(), source, rect)
     {
