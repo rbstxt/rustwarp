@@ -357,28 +357,28 @@
       "ceilingPct": 0.63
     },
     "stage-full": {
-      "measuredPct": 0.593,
-      "ceilingPct": 0.65
+      "measuredPct": 0.58,
+      "ceilingPct": 0.64
     },
     "stage-fullscreen": {
       "measuredPct": 0.462,
       "ceilingPct": 0.52
     },
     "stage-large": {
-      "measuredPct": 0.594,
-      "ceilingPct": 0.65
+      "measuredPct": 0.579,
+      "ceilingPct": 0.63
     },
     "stage-player": {
       "measuredPct": 1.203,
       "ceilingPct": 1.26
     },
     "stage-running": {
-      "measuredPct": 0.854,
-      "ceilingPct": 0.91
+      "measuredPct": 0.707,
+      "ceilingPct": 0.76
     },
     "stage-small": {
-      "measuredPct": 0.798,
-      "ceilingPct": 0.85
+      "measuredPct": 0.785,
+      "ceilingPct": 0.84
     },
     "theme-dark": {
       "measuredPct": 0.559,

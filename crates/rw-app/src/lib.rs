@@ -945,9 +945,6 @@ impl eframe::App for RustWarpApp {
         }
         self.addons
             .before_frame(&ctx, &mut self.state, self.rt.as_mut());
-        if capture.as_deref() == Some("stage-running") {
-            self.state.running = true;
-        }
         let theme = self.theme.clone();
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique("rw_block_theme"), theme.blocks));
         let mut changed_theme = None;
