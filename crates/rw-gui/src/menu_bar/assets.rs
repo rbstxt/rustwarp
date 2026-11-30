@@ -76,8 +76,11 @@ impl Icon {
 
     /// ブラウザ側でラスタライズするアイコンの SVG バイト列（パスと中身）。
     ///
-    /// メニューバーに出るアイコンだけを対象にする。メニュー項目のアイコン
-    /// （言語・テーマなど）はドロップダウンの中だけに出るので従来経路のまま。
+    /// リファレンスはドロップダウンのアイコンも `<img>` の SVG で描く
+    /// （scratch-gui components/menu-bar/language-menu.jsx:71-75,102-109,
+    /// tw-theme-gui.jsx:25-30, tw-theme-blocks.jsx:51-57,66-82,
+    /// tw-theme-accent.jsx:66-78）。`resvg` の被覆は Skia と一致しないため、
+    /// メニューバーと同じブラウザ経路を通す。
     fn svg(self) -> Option<(&'static str, &'static [u8])> {
         Some(match self {
             Icon::Compiler => icon_svg!("components/menu-bar/tw-error.svg"),
@@ -88,7 +91,20 @@ impl Icon {
             Icon::Advanced => icon_svg!("components/menu-bar/tw-advanced.svg"),
             Icon::DropdownCaret => icon_svg!("components/menu-bar/dropdown-caret.svg"),
             Icon::Community => icon_svg!("components/menu-bar/icon--see-community.svg"),
-            _ => return None,
+            Icon::Language => icon_svg!("components/language-selector/language-icon.svg"),
+            Icon::Sun => icon_svg!("components/menu-bar/tw-sun.svg"),
+            Icon::Moon => icon_svg!("components/menu-bar/tw-moon.svg"),
+            Icon::Blocks(BlockTheme::Three | BlockTheme::Custom) => {
+                icon_svg!("components/menu-bar/tw-blocks-three.svg")
+            }
+            Icon::Blocks(BlockTheme::HighContrast) => {
+                icon_svg!("components/menu-bar/tw-blocks-high-contrast.svg")
+            }
+            Icon::Blocks(BlockTheme::Dark) => icon_svg!("components/menu-bar/tw-blocks-dark.svg"),
+            Icon::BlocksCustom => icon_svg!("components/menu-bar/tw-blocks-custom.svg"),
+            Icon::Check => icon_svg!("components/menu-bar/check.svg"),
+            Icon::OpenLink => icon_svg!("components/menu-bar/tw-open-link.svg"),
+            Icon::None | Icon::Accent(_) => return None,
         })
     }
 
@@ -132,16 +148,22 @@ impl Icon {
 
 /// `settings-menu.css` の `.accent-icon-outer` に相当する丸を描く。
 /// 24×24 のレイアウト枠に白い 3px リング、内側にアクセント色。全体を 90% に縮小する。
+///
+/// Rainbow は `<img src=tw-accent-rainbow.svg>`（tw-theme-accent.jsx:44-53）を
+/// 内容ボックス（24px - 3px × 2 = 18px、settings-menu.css:71-79 の
+/// `box-sizing: border-box` と scale(90%)）に貼る。
 fn paint_accent(ui: &Ui, rect: Rect, accent: Accent, tint: Option<Color32>) {
     let painter = ui.painter();
     let outer = rect.shrink(rect.width() * 0.05);
     let radius = outer.width() / 2.0;
+    // settings-menu.css:74 `border: 3px solid` を scale(90%) した太さ。
     let ring = 3.0 * 0.9;
     let alpha = tint.map_or(255, |t| t.a());
     let white = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
     painter.circle_filled(outer.center(), radius, white);
     match accent {
         Accent::Rainbow => {
+            // 内容ボックス = 24px - 3px × 2 = 18px（同 76 行の box-sizing）、scale(90%)。
             let inner = Rect::from_center_size(
                 outer.center(),
                 egui::vec2((radius - ring) * 2.0, (radius - ring) * 2.0),
@@ -177,12 +199,25 @@ pub(crate) fn accent_color(accent: Accent) -> Color32 {
 }
 
 /// サブメニューの矢印。LTR は右向き、RTL は左向き（`[dir="rtl"] .expand-caret { transform: rotate(90deg) }`）。
+///
+/// リファレンスは `dropdown-caret.svg`（natural 8×5, scratch-gui
+/// components/menu-bar/settings-menu.css:42-48 の `.expand-caret`）を回転させた `<img>`
+/// なので、同じ SVG を同じ角度でブラウザにラスタライズさせる。ブラウザ経路が使えない
+/// ときだけ、同じ外形（幅 5・高さ 8・中心 `center`）の三角形で代替する。
 pub(crate) fn paint_submenu_caret(
-    painter: &egui::Painter,
+    ui: &egui::Ui,
     center: egui::Pos2,
     color: Color32,
     rtl: bool,
 ) {
+    // `.expand-caret` の `<img>` は 8×5 のレイアウトボックスを持ち、回転しても
+    // transform-origin は中心（既定値 `50% 50%`）なので視覚的な中心は変わらない。
+    let rect = Rect::from_center_size(center, egui::vec2(8.0, 5.0));
+    let (key, svg) = icon_svg!("components/menu-bar/dropdown-caret.svg");
+    let turns = if rtl { 1 } else { -1 };
+    if super::browser_icon::paint_rotated(ui, key, svg, rect, turns, Some(color)) {
+        return;
+    }
     let half_w = 2.5;
     let half_h = 4.0;
     let pts = if rtl {
@@ -198,5 +233,9 @@ pub(crate) fn paint_submenu_caret(
             egui::pos2(center.x + half_w, center.y),
         ]
     };
-    painter.add(egui::Shape::convex_polygon(pts, color, egui::Stroke::NONE));
+    ui.painter().add(egui::Shape::convex_polygon(
+        pts,
+        color,
+        egui::Stroke::NONE,
+    ));
 }
