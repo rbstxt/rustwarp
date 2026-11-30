@@ -2,7 +2,7 @@
 
 One file per check, so parallel PRs never touch the same lines.
 `verify_user_regressions.mjs` loads every `*.mjs` here in name order and runs it in the
-`Verify Extras (vreg)` job after the built-in checks `vreg_1`–`vreg_17`.
+`Verify Extras (vreg)` job after the built-in checks `vreg_1`–`vreg_17` (14 and 16 excepted).
 
 Name files `NN_short_name.mjs` with `NN` the check number (`18_sound_editor_effects.mjs`).
 
