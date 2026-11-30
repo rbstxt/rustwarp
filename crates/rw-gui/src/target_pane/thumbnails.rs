@@ -639,7 +639,7 @@ mod deferred {
                 let cache = cache.clone();
                 let ppp = ctx.pixels_per_point();
                 spawn_local(async move {
-                    let image = decode_svg_browser(&bytes, box_rect, ppp)
+                    let image = decode_svg_browser(&bytes, box_rect, ppp, &uri)
                         .await
                         .or_else(|| decode_svg(&bytes, box_rect, ppp))
                         .or_else(|| match ctx.try_load_image(&uri, hint) {
@@ -863,6 +863,7 @@ mod deferred {
         bytes: &[u8],
         box_rect: egui::Rect,
         ppp: f32,
+        uri: &str,
     ) -> Option<Arc<egui::ColorImage>> {
         let window = web_sys::window()?;
         let document = window.document()?;
@@ -886,7 +887,7 @@ mod deferred {
             // The intrinsic size the CSS lays the `<img>` out at.
             let natural = Vec2::new(img.natural_width() as f32, img.natural_height() as f32);
             if natural.x > 0.0 && natural.y > 0.0 {
-                rasterize_svg_image(&window, &img, natural, box_rect, ppp)
+                rasterize_svg_image(&window, &img, natural, box_rect, ppp, uri)
             } else {
                 None
             }
@@ -909,16 +910,25 @@ mod deferred {
         natural: Vec2,
         box_rect: egui::Rect,
         ppp: f32,
+        uri: &str,
     ) -> Option<Arc<egui::ColorImage>> {
         let target = svg_target(box_rect, natural, ppp);
         let (_canvas, context) = canvas_2d(window, target.width, target.height)?;
         let draw = natural * target.scale;
         DEBUG_SVG.with(|d| {
             let mut d = d.borrow_mut();
-            if d.len() < 8 {
+            if d.len() < 20 {
                 d.push(format!(
-                    "box {:?} nat {:?} t {}x{} off {:?} scale {:?} draw {:?}",
-                    box_rect.min, box_rect.size(), target.width, target.height, target.offset, target.scale, draw
+                    "{} box {:?} {}x{} nat {:?} t {}x{} off {:?} draw {:?}",
+                    uri.rsplit('/').next().unwrap_or("?"),
+                    box_rect.min,
+                    box_rect.width(),
+                    box_rect.height(),
+                    natural,
+                    target.width,
+                    target.height,
+                    target.offset,
+                    draw
                 ));
             }
         });

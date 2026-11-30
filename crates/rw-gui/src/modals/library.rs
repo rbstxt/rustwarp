@@ -1600,10 +1600,10 @@ fn paint_library_thumbnail(
         let lines = thumbnails::debug_svg();
         for (index, line) in lines.iter().enumerate() {
             ui.painter().text(
-                pos2(4.0, 56.0 + index as f32 * 10.0),
+                pos2(8.0, 300.0 + index as f32 * 10.0),
                 egui::Align2::LEFT_TOP,
                 line,
-                egui::FontId::monospace(8.0),
+                egui::FontId::monospace(7.0),
                 Color32::BLACK,
             );
         }
