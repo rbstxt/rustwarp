@@ -15,6 +15,9 @@ const STATIC_ASSETS = [
     ['_headers', path.join(__dirname, '_headers')],
     ['_redirects', path.join(__dirname, '_redirects')],
     ['sw.js', path.join(__dirname, 'sw.js')],
+    // build.sh が書く、この web/dist を作った git コミット。CI は wasm に焼き込まれた
+    // 同じ値（rw-app の BUILD_SHA）と突き合わせて、別コミットのビルドを計測しないようにする。
+    ['build-sha.txt', path.join(__dirname, 'pkg', 'build-sha.txt')],
 ];
 
 const I18N_DATA_DIR = path.resolve(__dirname, '..', 'crates', 'rw-i18n', 'data');
