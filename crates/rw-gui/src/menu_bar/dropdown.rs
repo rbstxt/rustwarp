@@ -285,11 +285,20 @@ fn paint_shadow(painter: &egui::Painter, border_box: Rect, corner: CornerRadius,
             );
         }
         // Inside the shadow rect: the same curve mirrored around the edge.
+        //
+        // `StrokeKind::Inside` already places the 1px stroke immediately inside the rect it
+        // is given, so `shrink(k - 1)` covers the band `k - 1 .. k` from the shadow's border
+        // box. Shrinking by `k` would push every band one pixel outward: the innermost row
+        // (distance 0..1) stayed unpainted and the rest were one step too dark, which showed
+        // up as the bright 1px line `menu bottom + 8` in the reference diff
+        // (`tools/pixeldiff/reference/menu-settings/reference.png` y=193 is rgb(234) while the
+        // unpainted row was rgb(255)).
         let inside = alpha_at(-centre);
-        if inside > 0 && shape.width() > 2.0 * k as f32 && shape.height() > 2.0 * k as f32 {
+        let inner = k as f32 - 1.0;
+        if inside > 0 && shape.width() > 2.0 * inner && shape.height() > 2.0 * inner {
             painter.rect_stroke(
-                shape.shrink(k as f32),
-                radius(-(k as f32)),
+                shape.shrink(inner),
+                radius(-inner),
                 Stroke::new(1.0, Color32::from_rgba_unmultiplied(r, g, b, inside)),
                 StrokeKind::Inside,
             );
@@ -579,7 +588,7 @@ fn paint_entry(
                 );
                 if entry.submenu.is_some() {
                     assets::paint_submenu_caret(
-                        painter,
+                        ui,
                         Pos2::new(item.left() + 14.0, center_y),
                         color,
                         true,
@@ -600,7 +609,7 @@ fn paint_entry(
                 );
                 if entry.submenu.is_some() {
                     assets::paint_submenu_caret(
-                        painter,
+                        ui,
                         Pos2::new(item.right() - 14.0, center_y),
                         color,
                         false,

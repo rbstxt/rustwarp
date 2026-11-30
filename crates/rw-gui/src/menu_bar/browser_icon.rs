@@ -91,6 +91,73 @@ pub(super) fn paint(
     false
 }
 
+/// `rect` の SVG を `quarter_turns` × 90° 回転して描く（CSS `transform: rotate()` と同じ向き）。
+///
+/// リファレンスのサブメニュー矢印は `<img src=dropdown-caret.svg>` を CSS で回転させた
+/// ものなので（scratch-gui components/menu-bar/settings-menu.css:42-48）、回転後の
+/// ラスタライズも Chromium に任せる。`rect` は回転前の CSS レイアウトボックスで、
+/// 描画は同じ中心の回転後バウンディングボックスに置かれる。
+#[cfg(target_arch = "wasm32")]
+pub(super) fn paint_rotated(
+    ui: &egui::Ui,
+    key: &'static str,
+    svg: &'static [u8],
+    rect: Rect,
+    quarter_turns: i32,
+    tint: Option<Color32>,
+) -> bool {
+    let ppp = ui.pixels_per_point();
+    let size = [
+        (rect.width() * ppp).round().max(1.0) as u32,
+        (rect.height() * ppp).round().max(1.0) as u32,
+    ];
+    let Some(texture) = rotated_texture(ui.ctx(), key, svg, size, quarter_turns) else {
+        return false;
+    };
+    let [width, height] = texture.size();
+    let rotated = egui::vec2(width as f32 / ppp, height as f32 / ppp);
+    ui.painter().image(
+        texture.id(),
+        Rect::from_center_size(rect.center(), rotated),
+        Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+        tint.unwrap_or(Color32::WHITE),
+    );
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn paint_rotated(
+    _ui: &egui::Ui,
+    _key: &'static str,
+    _svg: &'static [u8],
+    _rect: Rect,
+    _quarter_turns: i32,
+    _tint: Option<Color32>,
+) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+fn rotated_texture(
+    ctx: &Context,
+    key: &'static str,
+    svg: &'static [u8],
+    size: [u32; 2],
+    quarter_turns: i32,
+) -> Option<TextureHandle> {
+    let turns = quarter_turns.rem_euclid(4);
+    let id = egui::Id::new(("rw_menu_bar_icon_rot", key, size, turns));
+    if let Some(handle) = ctx
+        .memory_mut(|mem| mem.caches.cache::<IconTiles>().get(&id).cloned())
+    {
+        return Some(handle);
+    }
+    let image = rasterize_rotated(ready_image(ctx, key, svg)?, size, turns)?;
+    let handle = ctx.load_texture("menu bar icon", image, TextureOptions::NEAREST);
+    ctx.memory_mut(|mem| mem.caches.cache::<IconTiles>().set(id, handle.clone()));
+    Some(handle)
+}
+
 #[cfg(target_arch = "wasm32")]
 fn texture(
     ctx: &Context,
@@ -150,6 +217,61 @@ fn start_load(svg: &'static [u8]) -> JsValue {
     let url = format!("data:image/svg+xml;charset=utf-8,{encoded}");
     let _ = set(&img, "src", JsValue::from_str(&url));
     img
+}
+
+/// `<img>` を `quarter_turns` 回転したバウンディングボックスでラスタライズする。
+#[cfg(target_arch = "wasm32")]
+fn rasterize_rotated(img: JsValue, size: [u32; 2], quarter_turns: u32) -> Option<ColorImage> {
+    let [w, h] = size.map(f64::from);
+    let (width, height) = if quarter_turns % 2 == 0 {
+        (w, h)
+    } else {
+        (h, w)
+    };
+    let document = get(&js_sys::global(), "document")?;
+    let canvas = call(&document, "createElement", [JsValue::from_str("canvas")])?;
+    set(&canvas, "width", JsValue::from_f64(width))?;
+    set(&canvas, "height", JsValue::from_f64(height))?;
+    let options = js_sys::Object::new();
+    set(&options, "willReadFrequently", JsValue::TRUE)?;
+    let context = call(&canvas, "getContext", [JsValue::from_str("2d"), options.into()])?;
+    call(
+        &context,
+        "setTransform",
+        [1.0, 0.0, 0.0, 1.0, 0.0, 0.0].map(JsValue::from),
+    )?;
+    // CSS `transform: rotate(-90deg)` と同じ向き・同じ中心。
+    call(
+        &context,
+        "translate",
+        [width / 2.0, height / 2.0].map(JsValue::from),
+    )?;
+    call(
+        &context,
+        "rotate",
+        [f64::from(quarter_turns) * std::f64::consts::FRAC_PI_2].map(JsValue::from),
+    )?;
+    call(
+        &context,
+        "drawImage",
+        [
+            img,
+            JsValue::from_f64(-w / 2.0),
+            JsValue::from_f64(-h / 2.0),
+            JsValue::from_f64(w),
+            JsValue::from_f64(h),
+        ],
+    )?;
+    let data = call(&context, "getImageData", [0.0, 0.0, width, height].map(JsValue::from))?;
+    let pixels = get(&data, "data")?.dyn_into::<Uint8ClampedArray>().ok()?;
+    let pixels = pixels.to_vec();
+    if pixels.len() != width as usize * height as usize * 4 {
+        return None;
+    }
+    Some(ColorImage::from_rgba_unmultiplied(
+        [width as usize, height as usize],
+        &pixels,
+    ))
 }
 
 /// `<img>` を透明な Canvas2D にデバイスピクセル等倍で描き、RGBA を読み戻す。
