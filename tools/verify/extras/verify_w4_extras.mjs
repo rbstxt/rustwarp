@@ -560,35 +560,43 @@ function diffRegion(pngA, pngB, rect, threshold = 18) {
 // bar fill. Scanning the bar's centre row and merging runs closer than 12px therefore yields one
 // span per item, so the harness clicks the painted rect instead of a hard-coded x.
 function menuBarItemSpans(png) {
-    const y = 24; // centre of the 48px bar
     const at = (x, yy) => {
         const idx = (yy * png.width + x) * 4;
         return [png.data[idx], png.data[idx + 1], png.data[idx + 2]];
     };
-    const [barR, barG, barB] = at(2, 2); // bar fill; x=2 sits inside the first item's 8px padding
-    const runs = [];
-    let run = null;
-    for (let x = 0; x < Math.min(png.width, 520); x++) {
-        const [r, g, b] = at(x, y);
-        const ink = Math.abs(r - barR) + Math.abs(g - barG) + Math.abs(b - barB) > 90;
-        if (ink) {
-            if (run) run.x1 = x;
-            else run = { x0: x, x1: x };
-        } else if (run) {
-            runs.push(run);
-            run = null;
+    const spansInRow = y => {
+        const [barR, barG, barB] = at(2, 2); // bar fill; x=2 sits inside the first item's 8px padding
+        const runs = [];
+        let run = null;
+        for (let x = 0; x < Math.min(png.width, 520); x++) {
+            const [r, g, b] = at(x, y);
+            const ink = Math.abs(r - barR) + Math.abs(g - barG) + Math.abs(b - barB) > 90;
+            if (ink) {
+                if (run) run.x1 = x;
+                else run = { x0: x, x1: x };
+            } else if (run) {
+                runs.push(run);
+                run = null;
+            }
         }
+        if (run) runs.push(run);
+        const merged = [];
+        for (const r of runs) {
+            const prev = merged[merged.length - 1];
+            if (prev && r.x0 - prev.x1 <= 12) prev.x1 = r.x1;
+            else merged.push({ ...r });
+        }
+        return merged
+            .filter(s => s.x1 - s.x0 >= 12)
+            .map(s => ({ x0: s.x0, x1: s.x1, cx: Math.round((s.x0 + s.x1) / 2) }));
+    };
+    // The 48px bar centres its runs on y=24; the neighbouring rows are sampled only so a glyph
+    // row that happens to be blank cannot hide the items.
+    for (const y of [24, 20, 28, 16, 32]) {
+        const spans = spansInRow(y);
+        if (spans.length >= 3) return spans;
     }
-    if (run) runs.push(run);
-    const spans = [];
-    for (const r of runs) {
-        const prev = spans[spans.length - 1];
-        if (prev && r.x0 - prev.x1 <= 12) prev.x1 = r.x1;
-        else spans.push({ ...r });
-    }
-    return spans
-        .filter(s => s.x1 - s.x0 >= 12)
-        .map(s => ({ x0: s.x0, x1: s.x1, cx: Math.round((s.x0 + s.x1) / 2) }));
+    return [];
 }
 
 function makeResult(id, wp, name, pass, details = {}, reason = null) {
@@ -1155,11 +1163,20 @@ async function check_w4_player_metadata_author_description({ baseUrl, editorUrl 
             (r, g, b) => b > 170 && (b - r) > 70 && g < 160
         );
 
-        // Open the player Edit menu from its rendered rect. `rw-gui/src/menu_bar.rs` draws the bar
-        // items from the left edge in a fixed order (Settings, File, Edit, Addons, Advanced, with
-        // Compiler only when compile errors exist), so Edit is the third span; clicking a hard-coded
-        // x drifts as soon as the label metrics change. The Edit dropdown is identified by its own
-        // labels (`menu_bar.rs::edit_entries`: "Turn on Turbo Mode", "Turn on/off 60 FPS Mode").
+        // Open the player Edit menu from its rendered rect. The player document is one scroll
+        // (`rw-app/src/lib.rs::show_player`: `.menu` is in normal flow, not fixed), so the
+        // description scroll above carried the bar off the top — bring the document back to the
+        // start first. `rw-gui/src/menu_bar.rs` then draws the bar items from the left edge in a
+        // fixed order (Settings, File, Edit, Addons, Advanced, with Compiler only when compile
+        // errors exist), so Edit is the third span; a hard-coded x drifts as soon as the label
+        // metrics change. The Edit dropdown is identified by its own labels
+        // (`menu_bar.rs::edit_entries`: "Turn on Turbo Mode", "Turn on/off 60 FPS Mode").
+        await page.mouse.move(640, 600);
+        for (let i = 0; i < 10; i++) {
+            await page.mouse.wheel(0, -1200);
+            await waitForFrames(page, 2);
+        }
+        await page.waitForTimeout(200);
         const barPng = await capturePng(page, 'w4_player_menu_bar');
         const barItems = menuBarItemSpans(barPng);
         const isEditMenu = all => all.some(s => /turbo mode/i.test(s)) && all.some(s => /fps/i.test(s));

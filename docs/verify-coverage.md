@@ -438,12 +438,15 @@ inside their locators, not in the product:
   pixels — the 32px `$ui-secondary` (`settings.css:70-90,534-540`) fills whose centre row
   carries the `$text-primary` labels. Export is the second label, and the download must still be
   `rustwarp-addon-settings.json` with an `addons` object.
-- The player Edit-menu test clicked a hard-coded `(240, 24)`, which drifts with the player menu
-  bar's label metrics. It now scans the 48px bar's centre row for the item spans
-  (`crates/rw-gui/src/menu_bar.rs` lays Settings, File, Edit, Addons, Advanced out from the left
-  edge; 4px gaps inside an item, 24px between items) and clicks the third span, retrying the
-  other spans only until the dropdown answers with the Edit-only labels (`Turn on Turbo Mode`,
-  `Turn on/off 60 FPS Mode`). `Restore` must still be absent from it.
+- The player Edit-menu test clicked a hard-coded `(240, 24)`. The player document is a single
+  scroll (`crates/rw-app/src/lib.rs::show_player` — `.menu` is in normal flow, not fixed), so the
+  earlier scroll that renders the below-stage Description had already carried the menu bar off
+  the top and the click hit page content. The check now scrolls the document back to the start,
+  scans the 48px bar's centre row for the item spans (`crates/rw-gui/src/menu_bar.rs` lays
+  Settings, File, Edit, Addons, Advanced out from the left edge; 4px gaps inside an item, 24px
+  between items) and clicks the third span, retrying the other spans only until the dropdown
+  answers with the Edit-only labels (`Turn on Turbo Mode`, `Turn on/off 60 FPS Mode`). `Restore`
+  must still be absent from it.
 
 ## Past fixes and where they are checked
 
