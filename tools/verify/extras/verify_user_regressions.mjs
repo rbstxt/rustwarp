@@ -2242,13 +2242,18 @@ const SB3_NUMBER_ID = 'vreg14_num';
 // plain download from `typeof window.showSaveFilePicker === 'function'`
 // (`web/host.js:471-473`, `scratch-gui src/lib/tw-file-system-access.js`). Hiding it makes the
 // File menu the documented five-item one, whose `Save to your computer` item downloads the
-// project (`menu-bar.jsx:670-688`), in both editors.
-function hideFileSystemAccess() {
-    try {
-        Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, value: undefined });
-    } catch {
-        // An unforgeable global cannot be shadowed; the fallback path is then unavailable and the
-        // check reports the missing item instead of opening a native picker.
+// project (`menu-bar.jsx:670-688`), in both editors. The reference's load path picks
+// `showOpenFilePicker` over its own `<input type=file>` when the FS API exists
+// (`src/lib/sb-file-uploader-hoc.jsx:92-131`), so that is hidden as well: a native picker never
+// emits Playwright's `filechooser`.
+function hideFilePickers() {
+    for (const name of ['showSaveFilePicker', 'showOpenFilePicker']) {
+        try {
+            Object.defineProperty(window, name, { configurable: true, value: undefined });
+        } catch {
+            // An unforgeable global cannot be shadowed; the fallback path is then unavailable and
+            // the check reports the missing item instead of opening a native picker.
+        }
     }
 }
 
@@ -2371,36 +2376,8 @@ function fileMenuRow(menu, label) {
 // previous item's fill on a neighbouring sample) only costs one extra click instead of hiding the
 // File item behind a merged run.
 async function openRustWarpFileMenu(page, prefix) {
-    const runs = [];
-    let run = null;
-    for (let x = 4; x <= 470; x += 6) {
-        await page.mouse.move(x, 24);
-        await waitForFrames(page, 4);
-        await page.waitForTimeout(25);
-        const pixel = await capturePngSafe(page, { clip: { x, y: 4, width: 2, height: 2 } });
-        const [r, g, b] = getPixel(pixel, 1, 1);
-        if (isMenuBackground(r, g, b)) {
-            if (run) {
-                runs.push(run);
-                run = null;
-            }
-        } else if (run) {
-            run.x1 = x;
-            run.samples.push(x);
-        } else {
-            run = { x0: x, x1: x, samples: [x] };
-        }
-    }
-    if (run) runs.push(run);
-
-    // Centre of a run first, then its other samples, run by run (Setting/File/Edit/... order).
-    const candidates = [];
-    for (const item of runs) {
-        const center = Math.round((item.x0 + item.x1) / 2);
-        candidates.push(center, ...item.samples.filter(x => x !== center));
-    }
     const tried = [];
-    for (const x of candidates.slice(0, 60)) {
+    const probe = async x => {
         await clearTextTelemetry(page);
         await page.mouse.click(x, 24);
         await waitForFrames(page, 8);
@@ -2412,13 +2389,52 @@ async function openRustWarpFileMenu(page, prefix) {
         const png = await capturePngSafe(page, { savePath: shot(`${prefix}_file_menu`) });
         const panel = findMenuPanel(png, x);
         if (labels.includes('Save to your computer') && panel) {
-            const bands = menuInkBands(png, panel);
-            return { anchorX: x, labels, bands, panel };
+            return { anchorX: x, labels, bands: menuInkBands(png, panel), panel };
         }
         tried.push({ x, labels, panel: Boolean(panel) });
         await page.keyboard.press('Escape');
         await waitForFrames(page, 4);
         await page.waitForTimeout(80);
+        return null;
+    };
+
+    // Centre of the box first, then its other samples, so a run whose samples straddle two items
+    // (a stale hover fill on the boundary) still finds the File item.
+    const tryRun = async item => {
+        const center = Math.round((item.x0 + item.x1) / 2);
+        for (const x of [center, ...item.samples.filter(sample => sample !== center)]) {
+            const found = await probe(x);
+            if (found) return found;
+        }
+        return null;
+    };
+
+    let run = null;
+    for (let x = 4; x <= 470; x += 6) {
+        await page.mouse.move(x, 24);
+        await waitForFrames(page, 4);
+        await page.waitForTimeout(25);
+        const pixel = await capturePngSafe(page, { clip: { x, y: 4, width: 2, height: 2 } });
+        const [r, g, b] = getPixel(pixel, 1, 1);
+        if (isMenuBackground(r, g, b)) {
+            if (run) {
+                run.x1 = x;
+                run.samples.push(x);
+            } else {
+                run = { x0: x, x1: x, samples: [x] };
+            }
+            continue;
+        }
+        if (run) {
+            run.x1 = x;
+            const found = await tryRun(run);
+            if (found) return found;
+            run = null;
+        }
+    }
+    if (run) {
+        const found = await tryRun(run);
+        if (found) return found;
     }
     return { error: `no File drop-down with "Save to your computer" (hovered items: ${JSON.stringify(tried)})` };
 }
@@ -2461,10 +2477,14 @@ async function openReferenceFileMenu(page) {
     return { label, menu, panel: menu.rect };
 }
 
-async function clickFileMenuItem(page, isRef, prefix, label) {
-    const menu = isRef
-        ? await openReferenceFileMenu(page)
-        : await openRustWarpFileMenu(page, prefix);
+// Opening the drop-down is separate from clicking a row so the caller can arm the download /
+// filechooser event *immediately* before the click: the RustWarp hover sweep takes seconds and a
+// promise armed before it can expire while the menu is still being located.
+async function openFileMenu(page, isRef, prefix) {
+    return isRef ? openReferenceFileMenu(page) : openRustWarpFileMenu(page, prefix);
+}
+
+async function clickFileMenuItem(page, isRef, label, menu) {
     if (menu.error) return menu;
     if (isRef) {
         const item = menu.menu.items.find(entry => entry.text === label);
@@ -2541,7 +2561,7 @@ function sb3Rendered(png) {
 
 async function sb3Scenario(browser, url, isRef) {
     const prefix = isRef ? 'ref' : 'rw';
-    const { context, page, diag } = await openHost(browser, url, { isRef, initScript: hideFileSystemAccess });
+    const { context, page, diag } = await openHost(browser, url, { isRef, initScript: hideFilePickers });
     const state = { pageErrors: diag.pageErrors };
     try {
         // Build one small project: a top-level `move (10) steps`, a renamed sprite and a variable.
@@ -2595,8 +2615,13 @@ async function sb3Scenario(browser, url, isRef) {
         state.beforeRendered = sb3Rendered(beforePng);
 
         // --- File -> Save to your computer, capture the download ---
+        const saveMenuOpen = await openFileMenu(page, isRef, prefix);
+        if (saveMenuOpen.error) {
+            state.saveError = saveMenuOpen.error;
+            return state;
+        }
         const downloadPromise = page.waitForEvent('download', { timeout: 30000 }).catch(() => null);
-        const saveClick = await clickFileMenuItem(page, isRef, prefix, 'Save to your computer');
+        const saveClick = await clickFileMenuItem(page, isRef, 'Save to your computer', saveMenuOpen);
         state.saveMenu = saveClick;
         const download = await downloadPromise;
         if (!download) {
@@ -2630,8 +2655,13 @@ async function sb3Scenario(browser, url, isRef) {
         }
         await page.waitForTimeout(300);
 
+        const loadMenuOpen = await openFileMenu(page, isRef, prefix);
+        if (loadMenuOpen.error) {
+            state.loadError = loadMenuOpen.error;
+            return state;
+        }
         const fileChooserPromise = page.waitForEvent('filechooser', { timeout: 30000 }).catch(() => null);
-        const loadClick = await clickFileMenuItem(page, isRef, prefix, 'Load from your computer');
+        const loadClick = await clickFileMenuItem(page, isRef, 'Load from your computer', loadMenuOpen);
         state.loadMenu = loadClick;
         const chooser = await fileChooserPromise;
         if (!chooser) {
@@ -2797,8 +2827,10 @@ async function checkSb3SaveLoadRoundTrip(browser, rwUrl, refUrl) {
     // The menu row must sit in the same place in both builds: the reference DOM item's offset
     // inside the drop-down has to match RustWarp's derived row offset.
     if (rw.saveMenu?.item && ref.saveMenu?.item && rw.saveMenu.panel && ref.saveMenu.panel) {
-        const rwOffset = rw.saveMenu.item.y - rw.saveMenu.panel.y;
-        const refOffset = ref.saveMenu.item.y - ref.saveMenu.panel.y;
+        // RustWarp's row is located from its painted text band, the reference's from its `<li>`
+        // box, so compare the row centres inside the drop-down, not their top edges.
+        const rwOffset = rw.saveMenu.item.y + rw.saveMenu.item.h / 2 - rw.saveMenu.panel.y;
+        const refOffset = ref.saveMenu.item.y + ref.saveMenu.item.h / 2 - ref.saveMenu.panel.y;
         if (Math.abs(rwOffset - refOffset) > 2) {
             failures.push(`"Save to your computer" row offset rustwarp=${rwOffset}px vs reference=${refOffset}px`);
         }
