@@ -2524,13 +2524,28 @@ fn paint_slider_track(ui: &Ui, rect: Rect, hsv: Hsva, channel: usize) {
         let to_edge = (x - rect.left()).min(rect.right() - x);
         let dx = (SLIDER_RADIUS - to_edge).max(0.0);
         let inset = SLIDER_RADIUS - (r2 - dx * dx).max(0.0).sqrt();
+        let top = rect.top() + inset;
+        let bottom = rect.bottom() - inset;
         let color = sample(x);
-        mesh.colored_vertex(pos2(x, rect.top() + inset), color);
-        mesh.colored_vertex(pos2(x, rect.bottom() - inset), color);
+        let [r, g, b, _] = color.to_srgba_unmultiplied();
+        let clear = Color32::from_rgba_unmultiplied(r, g, b, 0);
+        // Same anti-aliasing band as epaint's `fill_closed_path` (`epaint/src/tessellator.rs`,
+        // `feathering`): a 1px band centred on the edge, opaque half a pixel inside and
+        // transparent half a pixel outside. A bare `Mesh` gets no feathering, so without this
+        // the capsule's top/bottom edges and cap arcs were hard 255/0 cuts while Chromium
+        // anti-aliases them (the capture shows 236/145/75/27 on the same edge).
+        mesh.colored_vertex(pos2(x, top - 0.5), clear);
+        mesh.colored_vertex(pos2(x, top + 0.5), color);
+        mesh.colored_vertex(pos2(x, bottom - 0.5), color);
+        mesh.colored_vertex(pos2(x, bottom + 0.5), clear);
         if step > 0 {
-            let i = (2 * step) as u32;
-            mesh.add_triangle(i - 2, i, i - 1);
-            mesh.add_triangle(i - 1, i, i + 1);
+            let i = (4 * step) as u32;
+            mesh.add_triangle(i - 4, i, i - 3);
+            mesh.add_triangle(i - 3, i, i + 1);
+            mesh.add_triangle(i - 3, i + 1, i - 2);
+            mesh.add_triangle(i - 2, i + 1, i + 2);
+            mesh.add_triangle(i - 2, i + 2, i - 1);
+            mesh.add_triangle(i - 1, i + 2, i + 3);
         }
     }
     ui.painter().add(mesh);
