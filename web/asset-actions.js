@@ -349,7 +349,7 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
         if (zone === 'project') {
             const file = list[0];
             if (file && loadProjectFile) {
-                return enqueue(() => loadProjectFile(file), 'Drop project file');
+                return loadProjectFile(file);
             }
             return;
         }

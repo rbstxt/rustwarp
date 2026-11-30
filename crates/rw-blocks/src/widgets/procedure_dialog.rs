@@ -58,11 +58,13 @@ impl Editor {
                     theme.ui_modal_header_background,
                 );
                 let title = rw_i18n::t("gui.customProcedures.myblockModalTitle", "Make a Block");
+                // `.header-item-title { letter-spacing: 0.4px }`.
+                // scratch-gui components/modal/modal.css:100-107
                 dialog_text(
                     ui,
                     header.center(),
                     &title,
-                    TextStyle::gui(16.0),
+                    TextStyle::gui(16.0).letter_spacing(0.4),
                     theme.ui_modal_header_foreground,
                 );
                 let close_center = header.right_center() - vec2(30.0, 0.0);
@@ -72,12 +74,14 @@ impl Editor {
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 let shadow = if close.hovered() { 4.0 } else { 2.0 };
                 let radius = if close.hovered() { 15.4 } else { 14.0 };
-                ui.painter()
-                    .circle_filled(close_center, radius, theme.ui_black_transparent);
-                ui.painter().circle_stroke(
+                // `background-color` and `box-shadow: 0 0 0 2px` (4px on hover) use the same
+                // `$ui-black-transparent`, so they are one circle of radius `14 + ring`; two
+                // shapes would leave a seam between the fill's and the ring's AA edges.
+                // scratch-gui components/close-button/close-button.css:18-20,36-38
+                ui.painter().circle_filled(
                     close_center,
-                    radius + shadow / 2.0,
-                    Stroke::new(shadow, theme.ui_black_transparent),
+                    radius + shadow,
+                    theme.ui_black_transparent,
                 );
                 // The icon is a `+` rotated 45deg by `.close-icon { transform: rotate(45deg) }`;
                 // draw the resulting X at the icon's arm endpoints.
@@ -102,6 +106,17 @@ impl Editor {
 
                 let preview = Rect::from_min_size(header.left_bottom(), vec2(width, 200.0));
                 ui.painter().rect_filled(preview, 0.0, theme.ui_primary);
+                // The workspace SVG's `.blocklyMainBackground` rect is filled with
+                // `$ui-primary` (custom-procedures.css:34-36) and stroked with a 1px
+                // `#c6c6c6` inside the viewport; the stroke straddles the SVG edge, so only
+                // half of it lands on screen: 50% #c6c6c6 over #e6f0ff = #d6dbe3.
+                // scratch-blocks core/css.js:737-740
+                ui.painter().rect_stroke(
+                    preview,
+                    0.0,
+                    Stroke::new(1.0, Color32::from_rgba_unmultiplied(0xC6, 0xC6, 0xC6, 128)),
+                    StrokeKind::Inside,
+                );
                 let enter = self.draw_procedure_preview(ui, preview, procedure, theme);
 
                 let body = Rect::from_min_max(preview.left_bottom(), rect.max);
@@ -282,7 +297,11 @@ impl Editor {
                 }
                 render::paint_text(
                     ui.painter(),
-                    checkbox.right_center() + vec2(3.0, 0.0),
+                    // The `<label>`'s inline line box puts the 16px text one pixel below the
+                    // 13px control's centre: in the reference capture the control spans
+                    // y 479..491 and the text ink y 480..491.
+                    // scratch-gui components/custom-procedures/custom-procedures.css:20-23
+                    checkbox.right_center() + vec2(3.0, 1.0),
                     Align2::LEFT_CENTER,
                     &label,
                     label_style,
@@ -294,13 +313,18 @@ impl Editor {
                 let style = TextStyle::gui(13.6).bold();
                 let ok_width = rw_theme::text::measure(ui.ctx(), &ok, style).x + 32.0;
                 let cancel_width = rw_theme::text::measure(ui.ctx(), &cancel, style).x + 34.0;
+                // Both buttons are inline-blocks on one baseline: `.ok-button` sets
+                // `border: $looks-secondary`, an invalid shorthand, so it renders without a
+                // border and sits 1px inside the `Cancel` box (reference capture: Cancel
+                // y 512..552, OK y 513..551).
+                // scratch-gui components/custom-procedures/custom-procedures.css:67-90
                 let ok_rect = Rect::from_min_size(
-                    pos2(content.right() - ok_width, content.bottom() - 41.0),
-                    vec2(ok_width, 40.0),
+                    pos2(content.right() - ok_width, content.bottom() - 40.0),
+                    vec2(ok_width, 39.0),
                 );
                 let cancel_rect = Rect::from_min_size(
                     pos2(ok_rect.left() - 8.0 - cancel_width, ok_rect.top() - 1.0),
-                    vec2(cancel_width, 42.0),
+                    vec2(cancel_width, 41.0),
                 );
                 ui.painter()
                     .rect_filled(ok_rect, 4.0, theme.looks_secondary);
@@ -519,11 +543,16 @@ impl Editor {
                 );
                 painter.add(egui::Shape::mesh(mesh));
             } else if focused {
+                // The editor is the `blocklyWidgetDiv` overlay: `.blocklyHtmlInput` fills it
+                // with `$colour_textField` and `resizeEditor_` sets its 1px border to the
+                // source block's tertiary colour (the argument editors are shadows of
+                // `Colours.textField`, so only the declaration label shows the category hue).
+                // scratch-blocks core/css.js:721-735, core/field_textinput.js:509-521
                 let outline = if is_label { colors[2] } else { field_bg };
                 painter.rect(
                     widget,
                     widget_radius,
-                    field_bg,
+                    text_field_bg,
                     Stroke::new(scale, outline),
                     StrokeKind::Inside,
                 );
@@ -542,6 +571,21 @@ impl Editor {
                 );
             }
             if field.intersects(preview) {
+                // The dialog opens with the last editor focused and its whole value selected
+                // (`focusLastEditor_`; `htmlInput.select()` in `showEditor_`), and a native
+                // input paints the selected glyphs white over its selection colour.
+                // containers/custom-procedures.jsx:109-112, core/field_textinput.js:273-277
+                let stored_all_selected = egui::TextEdit::load_state(ui.ctx(), part_id)
+                    .and_then(|state| state.cursor.char_range())
+                    .is_some_and(|range| {
+                        let [start, end] = range.sorted_cursors();
+                        start.index.0 == 0 && end.index.0 >= name.chars().count()
+                    });
+                let value_color = if focused && (focus_part == Some(index) || stored_all_selected) {
+                    Color32::WHITE
+                } else {
+                    field_fg
+                };
                 let edit = rw_theme::TextInput::unframed(
                     name,
                     if focused {
@@ -550,15 +594,20 @@ impl Editor {
                         field.shrink2(vec2(4.0, 0.0))
                     },
                     style,
-                    field_fg,
+                    value_color,
                 )
                 .id(part_id)
                 .centered(true);
-                let (selection_bg, _) = super::inline_selection_colors(field_bg, field_fg);
+                // The editor is a native `<input>`: Chrome paints the select-all highlight in
+                // its native selection colour with white glyphs. Measured on the reference
+                // capture: background #3367D1, text #FFFFFF.
+                // scratch-blocks core/css.js:721-735
+                let selection_bg = Color32::from_rgb(0x33, 0x67, 0xD1);
                 let response = ui
                     .scope_builder(egui::UiBuilder::new().max_rect(preview), |ui| {
                         ui.set_clip_rect(preview);
                         ui.visuals_mut().selection.bg_fill = selection_bg;
+                        ui.visuals_mut().selection.stroke = Stroke::new(0.0, Color32::WHITE);
                         ui.add(edit)
                     })
                     .inner;
@@ -595,16 +644,21 @@ impl Editor {
             let controls_y = field.top() - 28.0 * scale;
             let delete =
                 Rect::from_center_size(pos2(field.center().x, delete_y), Vec2::splat(24.0 * scale));
-            if part_count > 1 {
-                let button = ui
-                    .interact(delete, id.with(("remove", index)), Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                if active || button.hovered() || hover.is_some_and(|point| field.contains(point)) {
-                    render::paint_media(&painter, "icons/remove.svg", delete);
-                }
-                if button.clicked() {
-                    remove = Some(index);
-                }
+            // Both the declaration's label editor and the argument editors are
+            // `field_input_removable`, so the floating remove icon is painted whenever one of
+            // them is focused or hovered, even with a single input.
+            // scratch-blocks blocks_vertical/procedures.js:330-335,989-1025,
+            // core/field_textinput_removable.js:53-67
+            let button = ui
+                .interact(delete, id.with(("remove", index)), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if active || button.hovered() || hover.is_some_and(|point| field.contains(point)) {
+                render::paint_media(&painter, "icons/remove.svg", delete);
+            }
+            // `removeFieldCallback` refuses to delete when only one input is left.
+            // scratch-blocks blocks_vertical/procedures.js:730-734
+            if button.clicked() && part_count > 1 {
+                remove = Some(index);
             }
             if reorder_enabled && part_count > 1 && active {
                 let arrow_dx = 24.0;

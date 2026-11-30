@@ -30,9 +30,10 @@ export function editorActions(
     emit,
     enqueue,
     {
-        loadProject,
+        restoreProject,
         title,
         projectId,
+        canUseVm = () => true,
         isEmbedded = false,
         isPlayerOnly = false,
         urlUsername = null,
@@ -78,6 +79,7 @@ export function editorActions(
     }
 
     function syncCloudProvider() {
+        if (!canUseVm()) return;
         const host = effectiveCloudHost();
         const pid = projectId();
         const shouldConnect = Boolean(
@@ -246,6 +248,7 @@ export function editorActions(
         projectLoaded() {
             deletion = null;
             changed = false;
+            hasCloudData = Boolean(vm.runtime.hasCloudData?.());
             emit('deletionChanged', {kind: null});
             syncCloudProvider();
         },
@@ -288,10 +291,10 @@ export function editorActions(
                     emit('restorePointThumbnail', {id, png: null});
                 }
             },
-            'restorePoints.load': async id => {
+            'restorePoints.load': id => restoreProject(async () => {
                 const {title: name, blob} = await RestorePoints.exportRestorePoint(id);
-                await loadProject(await blob.arrayBuffer(), name);
-            },
+                return {data: await blob.arrayBuffer(), title: name};
+            }),
             'restorePoints.export': async id => {
                 try {
                     const {title: name, blob} = await RestorePoints.exportRestorePoint(id);
