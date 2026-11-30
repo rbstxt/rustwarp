@@ -399,7 +399,11 @@ pub(super) fn word_offsets(value: &str, style: TextStyle) -> Option<Vec<f32>> {
 
 fn measure_word_offsets(value: &str, style: TextStyle, starts: &[u32]) -> Option<Vec<f32>> {
     let document = web_sys::window()?.document()?;
-    let row = document.create_element("div").ok()?;
+    let row = document
+        .create_element("div")
+        .ok()?
+        .dyn_into::<web_sys::HtmlElement>()
+        .ok()?;
     row.style().set_css_text(&format!(
         "all:initial;position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre;display:block;font:{};letter-spacing:{}px",
         style.canvas_font(),
