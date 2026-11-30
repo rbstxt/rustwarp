@@ -129,8 +129,8 @@
       "ceilingPct": 0.75
     },
     "costumes-bitmap-fill-picker": {
-      "measuredPct": 0.853,
-      "ceilingPct": 0.91
+      "measuredPct": 0.845,
+      "ceilingPct": 0.9
     },
     "costumes-bitmap-line": {
       "measuredPct": 0.709,
@@ -169,8 +169,8 @@
       "ceilingPct": 0.61
     },
     "costumes-vector-fill-picker": {
-      "measuredPct": 0.705,
-      "ceilingPct": 0.76
+      "measuredPct": 0.698,
+      "ceilingPct": 0.75
     },
     "costumes-vector-line": {
       "measuredPct": 0.544,
