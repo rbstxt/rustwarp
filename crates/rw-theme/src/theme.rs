@@ -559,18 +559,18 @@ mod tests {
         // accent/blue.js:2-5 replaces only the looks group; motion, extensions and drop-highlight
         // keep the gui/light.js values.
         let blue = theme(Mode::Light, Accent::Blue);
-        assert_eq!(blue.looks_secondary, hex(0x4D97FF)); // accent/blue.js:2
-        assert_eq!(blue.looks_transparent, hexa(0x4D97FF59)); // accent/blue.js:3
-        assert_eq!(blue.looks_light_transparent, hexa(0x4D97FF26)); // accent/blue.js:4
+        assert_eq!(blue.looks_secondary, hex(0x4C97FF)); // accent/blue.js:2
+        assert_eq!(blue.looks_transparent, hexa(0x4C97FF59)); // accent/blue.js:3
+        assert_eq!(blue.looks_light_transparent, hexa(0x4C97FF26)); // accent/blue.js:4
         assert_eq!(blue.looks_secondary_dark, hex(0x3373CC)); // accent/blue.js:5
-        assert_eq!(blue.motion_primary, hex(0x4D97FF)); // gui/light.js:24
+        assert_eq!(blue.motion_primary, hex(0x4C97FF)); // gui/light.js:24
         assert_eq!(blue.motion_tertiary, hex(0x3373CC)); // gui/light.js:26
         assert_eq!(blue.extensions_primary, hex(0x0FBD8C)); // gui/light.js:51
         assert_eq!(blue.extensions_tertiary, hex(0x0B8E69)); // gui/light.js:52
         assert_eq!(blue.extensions_transparent, hexa(0x0FBD8C59)); // gui/light.js:53
         assert_eq!(blue.extensions_light, hex(0xC3EFE2)); // gui/light.js:54
         assert_eq!(blue.drop_highlight, hex(0x8ABBFF)); // gui/light.js:56
-        assert_eq!(blue.menu_bar_background, hex(0x4D97FF)); // gui/light.js:58
+        assert_eq!(blue.menu_bar_background, hex(0x4C97FF)); // gui/light.js:58
 
         // accent/purple.js:2-9 moves the motion group too.
         let purple = theme(Mode::Light, Accent::Purple);
@@ -680,7 +680,7 @@ mod tests {
 
         // The accent still wins over gui/dark.js for the template colours.
         let dark_blue = theme(Mode::Dark, Accent::Blue);
-        assert_eq!(dark_blue.looks_secondary, hex(0x4D97FF)); // accent/blue.js:2
+        assert_eq!(dark_blue.looks_secondary, hex(0x4C97FF)); // accent/blue.js:2
         assert_eq!(dark_blue.menu_bar_background, hex(0x333333)); // gui/dark.js:20
         let dark_rainbow = theme(Mode::Dark, Accent::Rainbow);
         assert_eq!(dark_rainbow.menu_bar_background, hex(0x333333)); // gui/dark.js:20
