@@ -2321,9 +2321,10 @@ function menuInkBands(png, panel) {
         }
         if (count >= 2) {
             if (current) {
+                const right = Math.max(maxX, current.x + current.w - 1);
                 current.h = y - current.y + 1;
                 current.x = Math.min(current.x, minX);
-                current.w = Math.max(maxX, current.x + current.w - 1) - current.x + 1;
+                current.w = right - current.x + 1;
             } else {
                 current = { x: minX, y, w: maxX - minX + 1, h: 1 };
             }
