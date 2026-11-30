@@ -597,16 +597,44 @@ pub fn project_input(
     } else {
         document_foreground(theme).gamma_multiply(0.5)
     };
+    let text_rect = rect.shrink2(vec2(2.0, 1.0));
     let resp = ui.add(
-        rw_theme::TextInput::unframed(
-            &mut text_val,
-            rect.shrink2(vec2(2.0, 1.0)),
-            input_style,
-            text_color,
-        )
-        .width(rect.width() - 4.0)
-        .id(input_id),
+        rw_theme::TextInput::unframed(&mut text_val, text_rect, input_style, text_color)
+            .width(text_rect.width())
+            .id(input_id),
     );
+    // The focused input is transparent at full opacity (project-input.css:4-15)
+    // over the opaque page background (playground/interface.css:40-46). Chromium
+    // uses LCD text here. The prefilled URL fits with the caret at its end, so
+    // the tile can cover its glyphs while the shared editor keeps painting the caret.
+    #[cfg(target_arch = "wasm32")]
+    if focused_before
+        && resp.has_focus()
+        && crate::homepage::is_homepage(state)
+        && text_val == project_input_text(state)
+        && egui::TextEdit::load_state(ui.ctx(), input_id)
+            .and_then(|edit| edit.cursor.char_range()?.single())
+            .is_some_and(|cursor| cursor.index.0 == text_val.chars().count())
+    {
+        let layout = text::layout(ui.ctx(), &text_val, input_style, Overflow::Visible);
+        if layout.size.x <= text_rect.width() && layout.size.y <= text_rect.height() {
+            let top_left = pos2(text_rect.left(), resp.rect.center().y - layout.size.y / 2.0);
+            let line_box = Rect::from_min_size(top_left, layout.size);
+            let mut clip = text_rect;
+            // Leave the existing blinking caret (including its antialiased edge) visible.
+            clip.max.x = line_box.right() - ui.visuals().text_cursor.stroke.width;
+            if clip.is_positive() {
+                let _ = text::paint_opaque(
+                    ui.ctx(),
+                    &ui.painter_at(clip),
+                    line_box,
+                    &layout,
+                    text_color,
+                    theme.page_background,
+                );
+            }
+        }
+    }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Text);
     }
