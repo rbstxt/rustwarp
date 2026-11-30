@@ -205,12 +205,12 @@
       "ceilingPct": 0.63
     },
     "homepage": {
-      "measuredPct": 1.187,
-      "ceilingPct": 1.24
+      "measuredPct": 0.921,
+      "ceilingPct": 0.98
     },
     "homepage-dark": {
-      "measuredPct": 1.196,
-      "ceilingPct": 1.25
+      "measuredPct": 0.935,
+      "ceilingPct": 0.99
     },
     "library-backdrop": {
       "measuredPct": 0.583,
