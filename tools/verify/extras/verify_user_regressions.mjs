@@ -30,8 +30,9 @@
 //                                    [--out=<report.json>] [--shots] [--check=id1,id2]
 
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { withStaticSite } from '../../pixeldiff/static-site.mjs';
@@ -3584,6 +3585,130 @@ async function checkCostumeSoundRename(browser, rwUrl, refUrl) {
 }
 
 // ---------------------------------------------------------------------------
+// Modular checks: tools/verify/extras/vreg/*.mjs
+// ---------------------------------------------------------------------------
+//
+// New checks live one per file in `vreg/` so parallel PRs never edit the same lines. Each file
+// default-exports `{ id, needsRef, run(ctx) }`; files run in name order after the built-in
+// checks. `ctx` is `{ browser, rwUrl, refUrl, lib }`, where `lib` holds this file's shared
+// helpers and constants (checks must not import this file: importing it would run `main()`).
+const MODULAR_CHECK_DIR = join(dirname(fileURLToPath(import.meta.url)), 'vreg');
+
+function sharedLib() {
+    return {
+        rgbClose,
+        countColor,
+        countClose,
+        feedbackButtonRightEdge,
+        labelInkBox,
+        textCoverage,
+        labelColumnProfile,
+        labelInkMass,
+        shiftProfile,
+        bestProfileDistance,
+        waitForPaintedLabel,
+        openHost,
+        waitForRefReady,
+        injectBlocks,
+        findWhiteField,
+        measureCards,
+        defineArgsBlocks,
+        measureDefine,
+        motionInkBox,
+        boxNear,
+        unionRect,
+        undoGestureScenario,
+        isAccentPixel,
+        selectedTileAccentFooter,
+        spriteTileNameInk,
+        isInputBorderPixel,
+        findSpriteNameInput,
+        spriteRenameScenario,
+        isFieldBorderPixel,
+        min3,
+        findWideInput,
+        assetTileNameInk,
+        readTabRects,
+        clickRect,
+        waitForNameField,
+        renameThroughField,
+        readSpriteAssetName,
+        waitForSpriteAssetName,
+        assetDropdownBlocks,
+        colourBox,
+        firstInkBandCenter,
+        exerciseDropdown,
+        assetRenameScenario,
+        VIEWPORT,
+        DEFAULT_ENABLED_ADDONS,
+        DISABLED_ADDONS,
+        ACCENT_RED,
+        UI_WHITE,
+        UI_SECONDARY,
+        FIND_FLAG_GREEN,
+        SPRITE_LIST_RECT,
+        ASSET_SELECTOR_RECT,
+        WORKSPACE_RECT,
+        ARGS,
+        SHOTS_DIR,
+        MENU_BAR_BACKGROUND,
+        MENU_BAR_HEIGHT,
+        ACCOUNT_INFO_LEFT,
+        FEEDBACK_BUTTON_ROWS,
+        GAP_TOLERANCE,
+        LABEL_EMPTY_RUN,
+        MOTION_BLUE,
+        BLOCKS_SCALE,
+        NAME_INPUT_WIDTH,
+        NAME_INPUT_HEIGHT,
+        SPRITE_INFO_RECT,
+        FIRST_SPRITE_TILE_RECT,
+        TILE_NAME_ROW_HEIGHT,
+        RENAMED_SPRITE,
+        RENAMED_COSTUME,
+        RENAMED_SOUND,
+        FIXTURE_SOUND,
+        ASSET_FIELD_CLIP,
+        FIRST_ASSET_TILE,
+        BLOCK_COLOURS,
+        DEFAULT_BUILD_DIR,
+        DEFAULT_OUT_DIR,
+        DEFAULT_REF_BUILD_DIR,
+        PNG,
+        attachPageDiagnostics,
+        capturePngSafe,
+        chromium,
+        clearTextTelemetry,
+        diffRegion,
+        getChromiumLaunchOptions,
+        getTextTelemetry,
+        hasPaintedText,
+        installTelemetryScript,
+        scanRegion,
+        SELECTED_TILE_LABEL_LIGHT,
+        waitForEditorReady,
+        waitForFrames,
+        shot,
+        checkResult,
+    };
+}
+
+async function loadModularChecks() {
+    if (!existsSync(MODULAR_CHECK_DIR)) return [];
+    const files = (await readdir(MODULAR_CHECK_DIR)).filter(f => f.endsWith('.mjs')).sort();
+    const checks = [];
+    for (const file of files) {
+        const mod = await import(pathToFileURL(join(MODULAR_CHECK_DIR, file)).href);
+        const check = mod.default;
+        if (!check || typeof check.id !== 'string' || typeof check.run !== 'function') {
+            throw new Error(`vreg/${file}: default export must be { id, needsRef, run(ctx) }`);
+        }
+        checks.push(check);
+    }
+    return checks;
+}
+
+// ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
 
@@ -3595,8 +3720,16 @@ async function main() {
         console.error(`[verify_user_regressions] Reference TurboWarp build missing at ${ARGS.refBuildDir}`);
     }
 
+    const modular = await loadModularChecks();
     const browser = await chromium.launch(getChromiumLaunchOptions());
     const checks = [];
+    const lib = sharedLib();
+    const runModular = async (rwUrl, refUrl) => {
+        for (const check of modular) {
+            if (check.needsRef && !refUrl) continue;
+            await run(check.id, () => check.run({ browser, rwUrl, refUrl, lib }));
+        }
+    };
     const shouldRun = id => !ARGS.checks || ARGS.checks.includes(id);
 
     const run = async (id, fn) => {
@@ -3640,6 +3773,7 @@ async function main() {
                     await run('vreg_13_sprite_rename_propagates', () => checkSpriteRenamePropagates(browser, rwUrl, refUrl));
                     await run('vreg_15_drag_script_to_sprite', () => checkScriptDragToSprite(browser, rwUrl, refUrl));
                     await run('vreg_17_costume_sound_rename', () => checkCostumeSoundRename(browser, rwUrl, refUrl));
+                    await runModular(rwUrl, refUrl);
                 });
             } else {
                 await run('vreg_1_block_field_commit', () => checkBlockFieldInput(browser, rwUrl));
@@ -3649,6 +3783,7 @@ async function main() {
                 await run('vreg_8_locale_live_switch', () => checkLocaleLiveSwitch(browser, rwUrl));
                 await run('vreg_9_selected_shape_screenshot', () => checkSelectedShapeScreenshot(browser, rwUrl));
                 await run('vreg_11_no_extra_menu_animation', () => checkNoExtraAnimations(browser, rwUrl));
+                await runModular(rwUrl, null);
             }
         });
     } finally {
