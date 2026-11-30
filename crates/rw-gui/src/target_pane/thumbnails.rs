@@ -904,7 +904,7 @@ mod deferred {
         // Draw through the canvas transform, not a destination rect: the vector has to be
         // rasterized on the layout's sub-pixel grid (the fractional `offset`), and the scale lives
         // in the CTM exactly like the CSS layout scales the `<img>`.
-        let _ = context.translate(f64::from(target.offset.x), f64::from(target.offset.y));
+        let _ = context.translate(0.0, 0.0);
         let _ = context.scale(f64::from(target.scale.x), f64::from(target.scale.y));
         let _ = context.draw_image_with_html_image_element(img, 0.0, 0.0);
         let data = context
