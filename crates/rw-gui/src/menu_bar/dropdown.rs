@@ -618,9 +618,18 @@ fn paint_entry(
             }
         }
         MenuStyle::Language => {
+            // `.language-menu-item` の `<img src=check.svg>` は 15×12 のインライン置換要素で、
+            // `vertical-align` の既定値 baseline により画像の下端が行のベースラインに載る
+            // （scratch-gui components/menu/menu.css:25 `line-height: 34px`、
+            // components/menu-bar/check.svg の width=15 height=12）。行のベースラインは
+            // ラベルの行ボックス（`li` の 34px 行の中に中央寄せ）から求める。
+            let line = text::layout(ui.ctx(), &entry.label, menu_font(), text::Overflow::Visible);
+            let text_top = (center_y - line.size.y * 0.5).round();
+            let baseline = text_top + line.baseline;
+            let check_top = baseline - 12.0;
             if rtl {
                 let check_rect = Rect::from_min_size(
-                    Pos2::new(item.right() - 10.0 - 15.0, center_y - 6.0),
+                    Pos2::new(item.right() - 10.0 - 15.0, check_top),
                     Vec2::new(15.0, 12.0),
                 );
                 if entry.checked {
@@ -637,7 +646,7 @@ fn paint_entry(
                 );
             } else {
                 let check_rect = Rect::from_min_size(
-                    Pos2::new(item.left() + 10.0, center_y - 6.0),
+                    Pos2::new(item.left() + 10.0, check_top),
                     Vec2::new(15.0, 12.0),
                 );
                 if entry.checked {
