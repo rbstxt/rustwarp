@@ -217,8 +217,8 @@
       "ceilingPct": 0.56
     },
     "library-costume": {
-      "measuredPct": 1.257,
-      "ceilingPct": 1.31
+      "measuredPct": 1.104,
+      "ceilingPct": 1.16
     },
     "library-extension": {
       "measuredPct": 0.778,
@@ -229,8 +229,8 @@
       "ceilingPct": 1.04
     },
     "library-sprite": {
-      "measuredPct": 1.4,
-      "ceilingPct": 1.45
+      "measuredPct": 1.138,
+      "ceilingPct": 1.19
     },
     "loading-project": {
       "measuredPct": 0.409,
