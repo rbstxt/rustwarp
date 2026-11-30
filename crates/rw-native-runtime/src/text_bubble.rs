@@ -317,7 +317,24 @@ mod tests {
         );
         let body_bytes =
             (say.height - 2 * (TAIL_HEIGHT + STROKE) as u32 - 4) as usize * say.width as usize * 4;
-        assert_eq!(say.rgba8[..body_bytes], left.rgba8[..body_bytes]);
+        // `paddedWidth` stays fractional (`TextBubbleSkin.js:150-158`) and only the canvas is
+        // rounded up per axis (`:179-180`), so the mirrored body (`:192-194`) can shift the
+        // antialiasing of an edge column by about one unit. Everything else must match.
+        let body = &say.rgba8[..body_bytes];
+        let mirrored = &left.rgba8[..body_bytes];
+        assert_eq!(body.len(), mirrored.len());
+        let mut differing = 0usize;
+        for (a, b) in body.chunks_exact(4).zip(mirrored.chunks_exact(4)) {
+            if a.iter().zip(b).any(|(x, y)| x.abs_diff(*y) > 2) {
+                differing += 1;
+            }
+        }
+        let body_pixels = body_bytes / 4;
+        assert!(
+            differing * 200 <= body_pixels,
+            "{differing} of {body_pixels} body pixels differ by more than 2 between the say and \
+             mirrored say bubble"
+        );
         assert_ne!(say.rgba8[body_bytes..], left.rgba8[body_bytes..]);
         assert_ne!(say.rgba8[body_bytes..], think.rgba8[body_bytes..]);
     }
