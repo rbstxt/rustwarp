@@ -63,6 +63,34 @@ load hook (`#project-file`), which is the input the menu row clicks in `web/host
 
 ## Measured result
 
-First green dispatch: see the run linked from the PR. The report artifact
-(`verify-extras-vreg` → `vreg.json`) carries the full before/after summaries, the menu rects, the
-download size and the rendered ink boxes for both builds.
+Dispatch on `test/verify-sb3-roundtrip` (`gh workflow run verify.yml --ref
+test/verify-sb3-roundtrip -f only=extras -f extras=vreg`, run
+[46536180928](https://github.com/rbstxt/rustwarp/actions/runs/46536180928)): **16/16 passed**,
+`vreg_14_sb3_save_load_roundtrip` in 184 s.
+
+| | RustWarp | Reference TurboWarp |
+| --- | --- | --- |
+| download | `Project.sb3`, 2538 bytes, `PK` | `Project.sb3`, 2538 bytes, `PK` |
+| File menu rows | `New`, `Load from your computer`, `Save to your computer`, `Package project`, `Restore points` | same five |
+| save row centre offset | 87px | 87px |
+| load row centre offset | 53px | 52.5px |
+| menu → file chooser | yes | yes |
+| motion block ink before/after | `(339,121)` 99×36, 2294px / identical | `(339,121)` 99×36, 2275px / identical |
+| tile label ink before/after | `(812,620)` 45×10 / identical | `(812,620)` 45×10 / identical |
+| saved-vs-reloaded frame | workspace 0px, sprite pane 0px | workspace 527px, sprite pane 0px |
+
+Earlier dispatches on this branch found two real invariants and two harness bugs:
+
+- **Block ids do not survive a save/load.** TurboWarp's `serialization/tw-compress-sb3.js`
+  rewrites block and comment ids on save ("We only compress block and comment IDs"), and
+  `sb3.js::deserializeInputDesc` re-creates compressed input primitives with fresh `uid()`s, so
+  `vreg14_move` comes back as `a`. The check compares opcode, top-level flag, `x`/`y`, input wiring
+  (by the child's opcode) and field values instead of ids.
+- **The reference prefers `showOpenFilePicker`** over its own `<input type=file>`
+  (`sb-file-uploader-hoc.jsx:92-131`), so hiding only `showSaveFilePicker` left no file chooser to
+  catch; both pickers are hidden now.
+- A `download` promise armed before the RustWarp hover sweep had already expired when the row was
+  clicked (the sweep takes seconds); the event is armed immediately before the click.
+- Sampling the bar with 2×2 clip screenshots tripped the SwiftShader capture stall and the CDP
+  retry path (which reads `clip.w/h`) failed with `Invalid parameters`; the sweep now reads
+  egui's canvas cursor instead of pixels.
