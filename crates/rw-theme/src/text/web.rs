@@ -13,9 +13,10 @@
 //!   `AtlasDraw::scale = 1`.
 //! - The baseline is snapped to a **whole device row** (`pixel_phase_y`): Blink pixel-snaps
 //!   horizontal text vertically, so a fractional baseline would smear every glyph.
-//! - Horizontal position keeps a **quarter device-pixel** phase (`X_PHASES`), the granularity
-//!   `rw-blocks` uses for SVG text (`reference/scratch-blocks/core/field.js:243-254`); the tile
-//!   itself is blitted on whole device pixels.
+//! - Horizontal position keeps a **1/64 device-pixel** phase (`X_PHASES`), Blink's `LayoutUnit`
+//!   resolution, so at DPR 1 the tile is rasterized at the exact fractional origin the reference
+//!   DOM text uses rather than a rounded one (PR #201); the tile itself is blitted on whole
+//!   device pixels.
 //! - Tiles hold **premultiplied sRGB** texels (`ColorImage::from_rgba_unmultiplied`) and are
 //!   sampled with `TextureOptions::NEAREST` 1:1 at device scale, so egui's gamma-space
 //!   `src + dst * (1 - alpha)` blend reproduces Skia's 8-bit sRGB coverage blend: no
@@ -504,7 +505,13 @@ pub(super) fn paint(
     true
 }
 
-const X_PHASES: f32 = 4.0;
+// Blink lays inline text out on its `LayoutUnit` grid (1/64 CSS px), so at DPR 1 a 64-phase
+// device-pixel tile origin is exact for reference DOM text. PR #201 measured DOM text at
+// x=226.59375 and Canvas2D `fillText` at 226.59375 byte-identical (L1 2/255) while a
+// quarter-rounded 226.5 differed by L1 63,764, so the old 4-phase bucket was the residual.
+// 64 phases also keep the number of cached tiles per run bounded (see `TextTiles::MAX_TILES`).
+const X_PHASES: f32 = 64.0;
+// Blink pixel-snaps the baseline vertically, so the tile origin is always a whole device row.
 const Y_PHASES: f32 = 1.0;
 
 fn pixel_phase_x(coordinate: f32) -> (i32, u8) {
