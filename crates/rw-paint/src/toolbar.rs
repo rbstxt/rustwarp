@@ -669,13 +669,14 @@ fn labeled_fitted(
             theme,
         );
         if show_label {
-            text::paint_aligned(
-                ui.painter(),
+            paint_opaque_aligned(
+                ui,
                 pos2(rect.center().x, rect.top() + 36.0),
                 Align2::CENTER_CENTER,
                 &spec.label,
                 single_style,
                 text_color,
+                theme.ui_white,
             );
         }
     }
@@ -701,7 +702,7 @@ fn fixed(
         let title = t("paint.paintEditor.costume", "Costume");
         let w = text::measure(ui.ctx(), &title, TextStyle::gui(FONT_SIZE_LABEL).bold()).x;
         let x = cur.take(w);
-        chrome_bold_label(ui, pos2(x, row.center().y), &title, FONT_SIZE_LABEL);
+        chrome_bold_label(ui, pos2(x, row.center().y), &title, FONT_SIZE_LABEL, theme);
         cur.skip(2.0 * GRID_UNIT); // scratch-paint components/forms/label.css:16,20 (calc(2 * $grid-unit))
     }
     let name_x = cur.take(COSTUME_INPUT_WIDTH);
@@ -981,7 +982,7 @@ fn options(
         cur.skip(8.0);
         let nx = cur.take(INPUT_SMALL_RANGE_WIDTH);
         let rect = Rect::from_min_size(
-            pos2(nx, field_y(row, wide_colors)),
+            pos2(nx, field_y(row, wide_colors, false)),
             vec2(INPUT_SMALL_RANGE_WIDTH, INPUT_HEIGHT),
         );
         if let Some(width) = number(
@@ -1197,7 +1198,7 @@ fn options(
                 let title = t("paint.modeTools.thickness", "Thickness");
                 let w = text::measure(ui.ctx(), &title, TextStyle::gui(10.0)).x;
                 let lx = cur.take(w);
-                chrome_label(ui, pos2(lx, row.center().y), &title, 10.0);
+                chrome_label(ui, pos2(lx, row.center().y), &title, 10.0, theme);
                 cur.skip(8.0);
                 let nx = cur.take(64.0);
                 if let Some(next) = number(
@@ -1571,9 +1572,19 @@ fn canvas_controls(
     }
 }
 
-fn field_y(row: Rect, wide: bool) -> f32 {
+fn field_y(row: Rect, wide: bool, bitmap: bool) -> f32 {
     if wide {
-        row.center().y - 16.0
+        // scratch-paint components/paint-editor/paint-editor.css:45-49 wraps the vector
+        // fill/stroke/stroke-width group in `.mod-labeled-icon-height` (2.85rem = 45.6px) inside
+        // the 48px row (components/mode-tools/mode-tools.css:7,25-29). The fractional 45.6px
+        // wrapper (the fixed row above is also 2.85rem) puts the 2rem fields on rows 166..197 in
+        // the reference capture, one row above a plain centre-in-48 placement; the bitmap row has
+        // no wrapper and stays centred (rows 154..185 in the bitmap capture).
+        if bitmap {
+            row.center().y - 16.0
+        } else {
+            row.center().y - 17.0
+        }
     } else {
         row.bottom() - 32.0
     }
@@ -1611,7 +1622,7 @@ fn color_indicator(
     } else {
         t("paint.paintEditor.fill", "Fill")
     };
-    let y = field_y(row, wide);
+    let y = field_y(row, wide, editor.document.is_bitmap());
     let label_style = if !outline || wide {
         TextStyle::gui(FONT_SIZE_LABEL).line_height(12.0).bold()
     } else {
@@ -1621,7 +1632,14 @@ fn color_indicator(
     let group_start = cur.x;
     let rect = if wide {
         let lx = cur.take(label_w);
-        paint_label_color(ui, pos2(lx, row.center().y), &title, label_style, label_color);
+        paint_label_color(
+            ui,
+            pos2(lx, row.center().y),
+            &title,
+            label_style,
+            label_color,
+            theme.ui_white,
+        );
         cur.skip(2.0 * GRID_UNIT); // scratch-paint components/forms/label.css:16,20
         let sx = cur.take(COLOR_BUTTON_WIDTH);
         Rect::from_min_size(pos2(sx, y), vec2(COLOR_BUTTON_WIDTH, INPUT_HEIGHT))
@@ -1639,6 +1657,7 @@ fn color_indicator(
             &title,
             label_style,
             label_color,
+            theme.ui_white,
         );
         rect
     };
@@ -1745,13 +1764,14 @@ fn color_indicator(
     } else {
         rect.right() - 8.0
     };
-    text::paint_aligned(
-        ui.painter(),
+    paint_opaque_aligned(
+        ui,
         pos2(arrow_x, rect.center().y),
         Align2::CENTER_CENTER,
         "▾",
         TextStyle::gui(12.0),
         theme.text_primary.gamma_multiply(opacity),
+        theme.ui_white,
     );
     if enabled {
         let popup_id = id.with("popup");
@@ -1760,15 +1780,11 @@ fn color_indicator(
             .ctx()
             .data(|d| d.get_temp::<bool>(was_open_id).unwrap_or(false));
         let anchor = pos2(group_center_x, rect.bottom());
-        // scratch-paint components/color-indicator.jsx:17-42 anchors below the label and
-        // button (react-popover's 7px tip + 4px gap). The bitmap options row already places
-        // the popover on reference row 197. The vector options row renders 1px lower,
-        // so compensate there to reach row 209 (canonical picker captures).
-        let gap = if editor.document.is_bitmap() {
-            11.0
-        } else {
-            10.0
-        };
+        // scratch-paint components/color-indicator.jsx:17-42 anchors below the label and button
+        // (react-popover's 7px tip + 4px gap). Both option rows land the popover's top border on
+        // 11px below the button's bottom edge in the reference captures (row 209 for the vector
+        // button at 166..198, row 197 for the bitmap button at 154..186).
+        let gap = 11.0;
         let mut pop = popup(&response, theme, true)
             .id(popup_id)
             .anchor(egui::Rect::from_min_max(anchor, anchor))
@@ -2751,28 +2767,90 @@ fn picker_label(ui: &Ui, center_left: Pos2, text: &str, theme: &Theme, size: f32
 }
 
 /// Paint a fixed-tools / mode-tools title; the reference inherits the UA default black here.
-fn chrome_label(ui: &Ui, center_left: Pos2, text: &str, size: f32) -> f32 {
+fn chrome_label(ui: &Ui, center_left: Pos2, text: &str, size: f32, theme: &Theme) -> f32 {
     paint_label_color(
         ui,
         center_left,
         text,
         TextStyle::gui(size).line_height(12.0),
         CHROME_LABEL,
+        theme.ui_white,
     )
 }
 
-fn chrome_bold_label(ui: &Ui, center_left: Pos2, text: &str, size: f32) -> f32 {
+fn chrome_bold_label(ui: &Ui, center_left: Pos2, text: &str, size: f32, theme: &Theme) -> f32 {
     paint_label_color(
         ui,
         center_left,
         text,
         TextStyle::gui(size).line_height(12.0).bold(),
         CHROME_LABEL,
+        theme.ui_white,
     )
 }
 
 fn paint_label(ui: &Ui, center_left: Pos2, value: &str, theme: &Theme, style: TextStyle) -> f32 {
-    paint_label_color(ui, center_left, value, style, theme.text_primary)
+    // Only used by the color picker, whose `.Popover-body` is `$popover-background`
+    // (scratch-paint components/color-picker/color-picker.css:16-24).
+    paint_label_color(
+        ui,
+        center_left,
+        value,
+        style,
+        theme.text_primary,
+        theme.paint_popover_background,
+    )
+}
+
+/// Paint a caption with Chromium's LCD (subpixel) coverage onto an opaque `background`.
+///
+/// The reference is HTML inside a plain white box, so Chromium rasterizes every fixed-tools /
+/// mode-tools caption with LCD. `tools/pixeldiff` measures that as colored fringes on the stems:
+/// the `costumes-vector` toolbar region carries ~1.7k `>16/255` px that are exactly the
+/// grayscale-vs-LCD difference. `text::paint_opaque` runs the same Skia rasterizer with
+/// `alpha: false` (see `rw-theme/src/text/opaque.rs:96-190`); on non-web builds it does not
+/// exist, so the grayscale painter stays.
+fn paint_opaque_aligned(
+    ui: &Ui,
+    anchor: Pos2,
+    align: Align2,
+    value: &str,
+    style: TextStyle,
+    color: Color32,
+    background: Color32,
+) -> f32 {
+    let layout = text::layout(ui.ctx(), value, style, Overflow::Visible);
+    // Same placement as `rw-theme/src/text.rs:614-621` (`aligned_position`), which is private.
+    let mut position = align.anchor_size(anchor, layout.size).min;
+    if align.y() == egui::Align::Center {
+        position.y = position.y.round();
+    }
+    // Chromium only turns on subpixel coverage for fully opaque text: the `.mod-disabled` /
+    // `.disabled` wrappers composite the control with `opacity < 1`
+    // (scratch-paint components/button/button.css:16, components/input-group/input-group.css:18),
+    // and the reference capture shows those captions as pure grayscale (chroma 0, e.g. the
+    // disabled Group/Forward titles) while every enabled caption carries colored fringes
+    // (chroma up to 148 on Costume/Copy).
+    #[cfg(target_arch = "wasm32")]
+    {
+        if color.a() == u8::MAX
+            && text::paint_opaque(
+                ui.ctx(),
+                ui.painter(),
+                Rect::from_min_size(position, layout.size),
+                &layout,
+                color,
+                background,
+            )
+            .is_some()
+        {
+            return layout.size.x;
+        }
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = background;
+    layout.paint(ui.painter(), position, color);
+    layout.size.x
 }
 
 fn paint_label_color(
@@ -2781,14 +2859,16 @@ fn paint_label_color(
     value: &str,
     style: TextStyle,
     color: Color32,
+    background: Color32,
 ) -> f32 {
-    text::paint_aligned(
-        ui.painter(),
+    paint_opaque_aligned(
+        ui,
         center_left,
         Align2::LEFT_CENTER,
         value,
         style,
         color,
+        background,
     );
     text::measure(ui.ctx(), value, style).x
 }
