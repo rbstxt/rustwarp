@@ -1680,11 +1680,18 @@ fn color_indicator(
             .ctx()
             .data(|d| d.get_temp::<bool>(was_open_id).unwrap_or(false));
         let anchor = pos2(group_center_x, rect.bottom());
+        // scratch-paint components/color-indicator.jsx:17-35 (react-popover `preferPlace="below"`,
+        // default tipSize 7 + 4px gap) puts the body 12px below the 32px trigger.
+        // Reference capture: the trigger's last border row is y=197 and the body's top border
+        // y=209, i.e. `rect.bottom() + 12`; `rect` is exclusive, so gap = 12 - 1 = 11. Our
+        // options row itself paints 1px below the reference (see `field_y`), and this popover
+        // is anchored to that row, so the body would land on y=210 instead of y=209; subtract
+        // that inherited pixel so the picker matches the reference capture.
         let mut pop = popup(&response, theme, true)
             .id(popup_id)
             .anchor(egui::Rect::from_min_max(anchor, anchor))
             .align(egui::RectAlign::BOTTOM)
-            .gap(11.0)
+            .gap(10.0)
             .width(POPOVER_INNER_WIDTH);
         if editor.capture_picker == Some(field) {
             pop = pop.open(true);
@@ -1978,7 +1985,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             continue;
         }
         let value = [hsv.h, hsv.s, hsv.v, hsv.a][i];
-        let width = bold_label(ui, pos2(left, y + 9.0), &title, theme, FONT_SIZE_PICKER_HEADER);
+        let width = picker_label(ui, pos2(left, y + 9.0), &title, theme, FONT_SIZE_PICKER_HEADER);
         let readout = Rect::from_min_size(
             pos2(left + width + COLOR_READOUT_MARGIN, y),
             vec2(COLOR_READOUT_WIDTH, COLOR_READOUT_HEIGHT),
@@ -2146,12 +2153,15 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         Color32::from_rgb(r, g, b)
     });
     let chip_outer = Rect::from_min_size(pos2(left, hex_y), vec2(34.61, 32.0));
-    let chip_swatch = Rect::from_min_size(pos2(left + 2.17, hex_y + 4.0), vec2(30.0, 24.0));
+    // scratch-paint components/color-picker/color-picker.css:131-140 (`.picker-color` keeps the
+    // browser's own 1px swatch border and fills the content box). Reference capture: the box is
+    // 31x24 at (126,515), border rgb(119,119,119), color pixels 29x22.
+    let chip_swatch = Rect::from_min_size(pos2(left + 2.17, hex_y + 4.0), vec2(31.0, 24.0));
     ui.painter().rect(
         chip_swatch,
         0.0,
         chip_color,
-        Stroke::new(1.0, theme.ui_black_transparent),
+        Stroke::new(1.0, Color32::from_gray(119)),
         StrokeKind::Inside,
     );
     let mut opaque = chip_color;
@@ -2634,8 +2644,28 @@ fn label(ui: &Ui, center_left: Pos2, text: &str, theme: &Theme, size: f32) -> f3
     paint_label(ui, center_left, text, theme, TextStyle::gui(size))
 }
 
-fn bold_label(ui: &Ui, center_left: Pos2, text: &str, theme: &Theme, size: f32) -> f32 {
-    paint_label(ui, center_left, text, theme, TextStyle::gui(size).bold())
+/// `.row-header` label inside the opaque `.Popover-body` (scratch-paint
+/// components/color-picker/color-picker.css:16-24,41-49), so Blink paints it with LCD
+/// (subpixel) coverage like every other opaque surrounding in the picker.
+fn picker_label(ui: &Ui, center_left: Pos2, text: &str, theme: &Theme, size: f32) -> f32 {
+    let style = TextStyle::gui(size).bold();
+    let layout = text::layout(ui.ctx(), text, style, Overflow::Visible);
+    let position = pos2(center_left.x, (center_left.y - layout.size.y / 2.0).round());
+    #[cfg(target_arch = "wasm32")]
+    if text::paint_opaque(
+        ui.ctx(),
+        ui.painter(),
+        Rect::from_min_size(position, layout.size),
+        &layout,
+        theme.paint_text_primary,
+        theme.paint_popover_background,
+    )
+    .is_some()
+    {
+        return layout.size.x;
+    }
+    layout.paint(ui.painter(), position, theme.paint_text_primary);
+    layout.size.x
 }
 
 /// Paint a fixed-tools / mode-tools title; the reference inherits the UA default black here.
