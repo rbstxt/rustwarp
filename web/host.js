@@ -860,6 +860,9 @@ export function createHost(editorCanvas) {
         // by See inside on a rejected graph must not swallow the new sprite's binary.
         // `deserializeProject` clears it again as its first act.
         beginProjectLoad();
+        // Close the previous project's cloud websocket before scratch-vm installs the next
+        // stage (`installTargets` repoints cloud while `canUseVm()` is still false).
+        editor.beginProjectLoad();
         vm.quit();
 
         const fastStatus = await tryFastLoadSb3(vm, data, json =>
