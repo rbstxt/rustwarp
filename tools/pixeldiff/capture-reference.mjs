@@ -271,10 +271,14 @@ async function capture(page, dir, editor, state, profile, provenance) {
             for (const image of images) image.loading = 'eager';
             const failures = await Promise.race([
                 Promise.all(images.map(async image => {
-                    await image.decode();
-                    if (!image.complete || !image.naturalWidth) return image.currentSrc || image.src;
-                    return null;
-                }).catch(() => image.currentSrc || image.src)),
+                    try {
+                        await image.decode();
+                        if (!image.complete || !image.naturalWidth) return image.currentSrc || image.src;
+                        return null;
+                    } catch {
+                        return image.currentSrc || image.src;
+                    }
+                })),
                 new Promise((_, reject) => setTimeout(() => reject(new Error('Library images did not finish loading')), 15000))
             ]);
             const missing = failures.filter(Boolean);
