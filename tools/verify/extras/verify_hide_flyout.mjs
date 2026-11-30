@@ -232,7 +232,7 @@ async function readRustWarpFlyoutX(page) {
 // The end-state read has to happen after the `margin` transition finished. On the CI software
 // GPU the wasm app can render at ~3 fps, so the last sampled frame may still be mid-slide even
 // though the sample window is longer than the transition.
-async function waitForRustWarpSlideEnd(page, open) {
+async function waitForRustWarpSlideEnd(page, open, timeout = 2000) {
     const target = open ? 1 : 0;
     await page
         .waitForFunction(
@@ -241,7 +241,7 @@ async function waitForRustWarpSlideEnd(page, open) {
                 return Boolean(state) && state.sliding === false && Math.abs(state.progress - expected) < 1e-6;
             },
             target,
-            { timeout: 2000 }
+            { timeout }
         )
         .catch(() => {});
 }
@@ -265,12 +265,29 @@ async function readRustWarpLock(page) {
 /// Move the mouse to `to` and collect the palette's x offset sampled every animation frame for
 /// `durationMs`. Both editors sample from inside the page so the curve keeps the browser's own
 /// frame cadence instead of Playwright round-trip jitter.
-async function sampleMove(page, isRef, to, durationMs) {
+///
+/// The reference runs its CSS transition at ~60 Hz, so a fixed window is enough there. A RustWarp
+/// wasm frame can be slower than the transition itself under the CI software GPU (in run
+/// 46410133449 the first close-move sample landed 373 ms after sampling started, past the 420 ms
+/// window, so the 0.3 s slide produced no moved sample). With `endProgress` set (1 = open, 0 =
+/// closed) the sampler therefore keeps running until the editor publishes the end of the slide
+/// (`sliding === false` at the target progress, `addon_hooks.rs::publish_debug_flyout`) and then
+/// takes two more frames so the final value is always captured. An editor that never leaves the
+/// start value still records only unchanged samples, which `rustWarpCurve` turns into an empty
+/// series, and `compareCurves` still fails an empty series.
+async function sampleMove(page, isRef, to, durationMs, endProgress = null) {
     await page.evaluate(() => window.__hfStartSampling());
     const t0 = Date.now();
     await page.mouse.move(to.x, to.y, { steps: 1 });
-    const rest = durationMs - (Date.now() - t0);
-    if (rest > 0) await page.waitForTimeout(rest);
+    if (isRef || endProgress === null) {
+        const rest = durationMs - (Date.now() - t0);
+        if (rest > 0) await page.waitForTimeout(rest);
+    } else {
+        // Generous cap: the event itself can sit behind a ~400 ms frame, and `lockLoad` ignores
+        // the mouseleave entirely, in which case this resolves on the timeout without failing.
+        await waitForRustWarpSlideEnd(page, endProgress === 1, Math.max(4000, durationMs * 4));
+        await waitForFrames(page, 2);
+    }
     const internal = await page.evaluate(() => {
         window.__hfStopSampling();
         return { ref: window.__hfSample, rw: window.__rwHfSample };
@@ -390,11 +407,11 @@ async function runScenario(browser, baseUrl, { isRef, settings, openMs, closeMs 
         await page.waitForTimeout(600);
         const closed = isRef ? await readFlyoutX(page) : await readRustWarpFlyoutX(page);
 
-        const opening = await sampleMove(page, isRef, CATEGORY_HOVER, sampleMs);
+        const opening = await sampleMove(page, isRef, CATEGORY_HOVER, sampleMs, 1);
         if (!isRef) await waitForRustWarpSlideEnd(page, true);
         const open = isRef ? await readFlyoutX(page) : await readRustWarpFlyoutX(page);
 
-        const closing = await sampleMove(page, isRef, WORKSPACE_HOVER, sampleMs);
+        const closing = await sampleMove(page, isRef, WORKSPACE_HOVER, sampleMs, 0);
         if (!isRef) await waitForRustWarpSlideEnd(page, false);
         const closedAgain = isRef ? await readFlyoutX(page) : await readRustWarpFlyoutX(page);
 

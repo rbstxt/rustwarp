@@ -347,7 +347,13 @@ open margin) against the reference with linear interpolation at shared times
 The two editors run at different frame rates (a RustWarp wasm frame can take ~200 ms on the CI
 software GPU), so the reference curve is placed on its own measured 25%/75% progress crossings
 and the RustWarp mirror publishes the transition instant (`slideElapsedMs`, `slideSeq`) next to
-the progress, so a slow frame moves the sample in time instead of distorting its value.
+the progress, so a slow frame moves the sample in time instead of distorting its value. The
+RustWarp sampler also keeps its frame loop running until the editor publishes the end of the
+slide (`sliding === false` at the target progress) instead of stopping at a fixed window: with
+the 0.3 s default the first close-move frame can arrive after the whole window, which used to
+leave the close series empty (`closeSamples = 0`, delta `Infinity`, run 46410133449). The two
+frames taken after the end guarantee the final value is recorded; an editor that never leaves
+the start value still produces an empty series, which still fails.
 
 | Check | What it asserts |
 | --- | --- |
