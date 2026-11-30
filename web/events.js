@@ -254,9 +254,18 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     // JSON escaping unless external listeners are explicitly attached to `workspaceUpdate`.
     const origEmitWorkspaceUpdate = vm.emitWorkspaceUpdate.bind(vm);
     // Set once a malicious/invalid graph was reported, so the workspace is not retried on every
-    // VM tick (the guard would reject it again, and the error dialog must stay a single event).
+    // VM event (the guard would reject it again, and the error dialog must stay a single event).
+    // Cleared at the start of a project load, before scratch-vm's first `emitWorkspaceUpdate`
+    // (`installTargets`, virtual-machine.js), and on `BLOCKS_NEED_UPDATE` *before* the VM's own
+    // listener emits. `PROJECT_CHANGED` also fires for edits inside one project, so it must not
+    // clear the latch.
     let workspaceRejected = false;
+    const workspaceEmitsAllowed = () =>
+        typeof mode?.shouldEmitWorkspace !== 'function' || mode.shouldEmitWorkspace();
     vm.emitWorkspaceUpdate = function fastEmitWorkspaceUpdate() {
+        // A superseded load, or Back during `vm.quit()`, must not touch the workspace.
+        // The VM may already be between `clear()` and `installTargets`.
+        if (!workspaceEmitsAllowed()) return;
         const inEditor = inEditorMode();
         const stageTarget = runtime.getTargetForStage();
         if (inEditor && stageTarget?.variables) {
@@ -301,8 +310,10 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
                         }
                     } catch (error) {
                         if (!(error instanceof ProjectRejected)) throw error;
-                        // Leave `workspaceRejected` set so the guard does not run on every VM
-                        // tick: BLOCKS_NEED_UPDATE and a project reload both clear it.
+                        // Stay latched for later workspace events in this project. A new load
+                        // clears it first (`beginProjectLoad`); `BLOCKS_NEED_UPDATE` clears it
+                        // before the VM listener emits, so a block edit retries once instead of
+                        // skipping and raising the dialog on the edit after that.
                         workspaceRejected = true;
                         onWorkspaceRejected(error.message);
                     }
@@ -324,14 +335,40 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         workspaceRejected = false;
         encodedWorkspaceCache.clear();
     };
+    // Host calls this before `vm.quit()`, and `deserializeProject` calls it again as its first
+    // act, so the clear is in place before `installTargets` emits the new project's first
+    // workspace update. `PROJECT_CHANGED` is not that signal: edits inside one project emit it
+    // too, and it does not run before that first update.
+    const beginProjectLoad = () => {
+        resetWorkspaceRejection();
+    };
+    if (typeof vm.deserializeProject === 'function') {
+        const origDeserializeProject = vm.deserializeProject.bind(vm);
+        vm.deserializeProject = function deserializeProject(projectJSON, zip) {
+            beginProjectLoad();
+            return origDeserializeProject(projectJSON, zip);
+        };
+    }
 
     vm.on('PROJECT_CHANGED', () => {
+        // In-project edits emit this too. Drop the cached frame only; leave the latch so a
+        // rejected graph is not re-checked on every change.
         encodedWorkspaceCache.clear();
         emit('projectChanged');
     });
-    runtime.on('BLOCKS_NEED_UPDATE', () => {
-        resetWorkspaceRejection();
-    });
+    // scratch-vm registers its `BLOCKS_NEED_UPDATE` listener first and that listener calls
+    // `emitWorkspaceUpdate` synchronously (virtual-machine.js). Clearing from a later listener
+    // skips the emit and the dialog comes back on the next edit. Prepend so the latch is down
+    // before that call.
+    if (typeof runtime.prependListener === 'function') {
+        runtime.prependListener('BLOCKS_NEED_UPDATE', resetWorkspaceRejection);
+    } else {
+        const origRuntimeEmit = runtime.emit.bind(runtime);
+        runtime.emit = function emitWithWorkspaceReset(type, ...args) {
+            if (type === 'BLOCKS_NEED_UPDATE') resetWorkspaceRejection();
+            return origRuntimeEmit(type, ...args);
+        };
+    }
     let lastAssetProgressAt = 0;
     runtime.on('ASSET_PROGRESS', (finished, total) => {
         const now = performance.now();
@@ -506,6 +543,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     return {
         updateToolbox,
         invalidateWorkspaceCache: () => encodedWorkspaceCache.clear(),
+        beginProjectLoad,
         respondUnknownPlatform,
         invalidateBlocksJson: () => { cachedBlocksJson = null; },
         evaluateExtensionMenu,

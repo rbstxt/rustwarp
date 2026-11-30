@@ -31,6 +31,7 @@ export function editorActions(
     enqueue,
     {
         loadProject,
+        captureLoad = () => undefined,
         title,
         projectId,
         isEmbedded = false,
@@ -289,8 +290,9 @@ export function editorActions(
                 }
             },
             'restorePoints.load': async id => {
+                const loadToken = captureLoad();
                 const {title: name, blob} = await RestorePoints.exportRestorePoint(id);
-                await loadProject(await blob.arrayBuffer(), name);
+                await loadProject(await blob.arrayBuffer(), name, null, {loadToken});
             },
             'restorePoints.export': async id => {
                 try {

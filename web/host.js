@@ -10,6 +10,7 @@ import {audioMethods, getEditorAudioContext} from './editor-audio.js';
 import {editorActions} from './editor-actions.js';
 import {download, withExtension} from './download.js';
 import {connectEvents} from './events.js';
+import {createLoadGate, planBrowserNavigation} from './load-gate.js';
 import {extractProjectJson, tryFastLoadSb3} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
 import {
@@ -116,6 +117,10 @@ export function createHost(editorCanvas) {
     let projectId = null;
     let projectMeta = null;
     let projectGen = 0;
+    // Bumped by every popstate/hashchange, including Back to `/`. An in-flight load
+    // captured under the previous generation must not pushState, emit a workspace,
+    // or publish `projectId`. See web/load-gate.js.
+    const loadGate = createLoadGate();
 
     function normalizeProjectMeta(rawMeta) {
         if (!rawMeta || typeof rawMeta !== 'object') return null;
@@ -415,10 +420,12 @@ export function createHost(editorCanvas) {
     const workspaceMode = {
         inEditor: () => inEditor,
         onWorkspaceRejected: message => reportProjectRejected(message),
+        shouldEmitWorkspace: () => loadGate.shouldEmitWorkspace(),
     };
     const {
         updateToolbox,
         invalidateWorkspaceCache,
+        beginProjectLoad,
         respondUnknownPlatform,
         invalidateBlocksJson,
         evaluateExtensionMenu,
@@ -461,12 +468,17 @@ export function createHost(editorCanvas) {
         file.value = '';
         if (selected) {
             clearFileHandle();
-            enqueue(async () => loadProject(
-                await selected.arrayBuffer(),
-                selected.name.replace(/\.sb[23]?$/i, ''),
-                null,
-                {explicitTitle: true},
-            ), 'Load project file');
+            enqueue(async () => {
+                const loadToken = loadGate.capture();
+                const bytes = await selected.arrayBuffer();
+                if (!loadGate.isCurrent(loadToken)) return;
+                return loadProject(
+                    bytes,
+                    selected.name.replace(/\.sb[23]?$/i, ''),
+                    null,
+                    {explicitTitle: true, loadToken},
+                );
+            }, 'Load project file');
         }
     });
 
@@ -614,7 +626,7 @@ export function createHost(editorCanvas) {
         ? (urlParams.get('cloud_host') ?? '')
         : null;
     const editor = editorActions(vm, stage, emit, enqueue, {
-        loadProject, title: () => title, projectId: () => projectId,
+        loadProject, captureLoad: () => loadGate.capture(), title: () => title, projectId: () => projectId,
         isEmbedded,
         isPlayerOnly,
         urlUsername: !isPixelTest && urlParams.has('username') ? urlParams.get('username') : null,
@@ -693,6 +705,9 @@ export function createHost(editorCanvas) {
      * only paths that do it. `invalidateWorkspaceCache` drops any frame cached for another mode.
      */
     function emitWorkspaceForEditor() {
+        // Back during an in-flight `vm.quit()` / `vm.loadProject` must not serialize
+        // the workspace of a runtime that load is tearing down.
+        if (!loadGate.shouldEmitWorkspace()) return;
         invalidateWorkspaceCache();
         try {
             vm.emitWorkspaceUpdate();
@@ -706,6 +721,10 @@ export function createHost(editorCanvas) {
     }
 
     async function loadProject(data, nextTitle = 'Project', nextId = null, opts = {}) {
+        // Callers that await before invoking this pass the token they captured
+        // before that await. Capturing here is already too late for them.
+        const token = opts.loadToken ?? loadGate.capture();
+        if (!loadGate.isCurrent(token)) return;
         const creating = data === defaultProject;
         // Pre-work ceilings (web/project-guard.js): cheap header-only checks that must run before
         // `extractProjectJson`, `tryFastLoadSb3` or `vm.loadProject` touch the bytes. A rejected
@@ -713,19 +732,23 @@ export function createHost(editorCanvas) {
         try {
             if (!creating) guardProjectInput(data);
         } catch (error) {
+            if (!loadGate.isCurrent(token)) return;
             if (!(error instanceof ProjectRejected)) throw error;
             reportProjectRejected(error.message);
             return;
         }
+        if (!loadGate.isCurrent(token)) return;
         const preJson = creating ? null : await extractProjectJson(data).catch(error => {
+            if (!loadGate.isCurrent(token)) return undefined;
             if (error instanceof ProjectRejected) {
                 reportProjectRejected(error.message);
                 return undefined;
             }
             throw error;
         });
-        // `undefined` means the streaming inflate guard refused the archive; the dialog is open.
-        if (preJson === undefined) return;
+        // `undefined` means the streaming inflate guard refused the archive, or a newer
+        // navigation superseded this load while the bytes were inflating.
+        if (preJson === undefined || !loadGate.isCurrent(token)) return;
         // Editor mode only: the block-graph walk rejects a shared-suffix DAG such as #700594743
         // before the workspace is built. The player never builds a workspace, so it keeps loading
         // every project TurboWarp's player loads.
@@ -739,15 +762,23 @@ export function createHost(editorCanvas) {
             }
             // Let the loading overlay paint before the (potentially multi-second) asset work.
             await yieldToBrowser();
+            if (!loadGate.isCurrent(token)) return;
         }
         if (preJson) {
             const allowed = await security.precheckProjectJson(preJson);
+            if (!loadGate.isCurrent(token)) return;
             if (!allowed) {
                 security.clearProjectApprovedExtensions();
                 emit('projectLoadEnd');
                 return;
             }
         }
+        // A navigation that arrived during the awaits above owns the page now.
+        // Do not `quit()` the VM or let scratch-vm emit the new workspace.
+        if (!loadGate.beginVmMutation(token)) return;
+        // Before scratch-vm's first `emitWorkspaceUpdate` of this project. A latch set
+        // by "See inside" on a rejected graph must not swallow the new sprite's binary.
+        beginProjectLoad();
         let emittedLoadStart = false;
         let loadHadError = false;
         if (!isPixelTest && !creating) {
@@ -774,6 +805,7 @@ export function createHost(editorCanvas) {
         vm.quit();
         try {
             const fastStatus = await tryFastLoadSb3(vm, data, json => security.precheckProjectJson(json));
+            if (!loadGate.isCurrent(token)) return;
             if (fastStatus === 'aborted') {
                 emit('projectLoadEnd');
                 return;
@@ -781,6 +813,17 @@ export function createHost(editorCanvas) {
             if (fastStatus !== 'loaded') {
                 await vm.loadProject(data);
             }
+            // scratch-vm emits the workspace inside the await above. A navigation in
+            // that window already suppressed it (`shouldEmitWorkspace`). Publishing
+            // state or history after that is the other half: do it only if this
+            // token is still the latest, and only after the awaits below so Back
+            // during skin hydration cannot observe a half-written `projectId`.
+            if (!loadGate.isCurrent(token)) return;
+            renderer.draw();
+            await renderer._rwWaitHydratingSkins?.();
+            if (!loadGate.isCurrent(token)) return;
+            renderer.draw();
+            renderer._rwStartBackgroundPrehydrate?.(vm);
             const normalizedMeta = nextId && nextId !== '0' ? normalizeProjectMeta(opts.meta) : null;
             projectMeta = normalizedMeta;
             const resolvedTitle = (!opts.explicitTitle && !urlProjectTitle && normalizedMeta?.title)
@@ -791,10 +834,6 @@ export function createHost(editorCanvas) {
             projectChanged = false;
             editor.projectLoaded();
             emitProjectMetadata(!opts.explicitTitle && resolvedTitle === 'Project' && !normalizedMeta?.title);
-            renderer.draw();
-            await renderer._rwWaitHydratingSkins?.();
-            renderer.draw();
-            renderer._rwStartBackgroundPrehydrate?.(vm);
             const loadedGen = projectGen;
             if (vm.runtime.compilerOptions?.enabled && typeof vm.runtime.precompile === 'function') {
                 precompileTimer = setTimeout(() => {
@@ -820,6 +859,7 @@ export function createHost(editorCanvas) {
                 onEvents?.();
             }
         } catch (error) {
+            if (!loadGate.isCurrent(token)) return;
             loadHadError = true;
             if (vm.runtime.targets.length === 0) {
                 try {
@@ -849,6 +889,7 @@ export function createHost(editorCanvas) {
                 emit('projectLoadError', {message: String(error?.message || error)});
             }
         } finally {
+            loadGate.endVmMutation();
             if (emittedLoadStart) {
                 projectLoading = false;
                 pendingLoadEndConfirm = !loadHadError;
@@ -1390,20 +1431,26 @@ export function createHost(editorCanvas) {
         },
         loadProjectUrl: async ({url}) => {
             clearFileHandle();
+            const loadToken = loadGate.capture();
             try {
-                return await loadProject(await loadProjectUrl(url), 'Project', null, {origin: 'document'});
+                const data = await loadProjectUrl(url);
+                if (!loadGate.isCurrent(loadToken)) return;
+                return await loadProject(data, 'Project', null, {origin: 'document', loadToken});
             } catch (error) {
+                if (!loadGate.isCurrent(loadToken)) return;
                 if (handleStructuredProjectError(error)) return;
                 throw error;
             }
         },
         loadProjectId: async ({id}) => {
             clearFileHandle();
+            const loadToken = loadGate.capture();
             const normalizedId = scratchId(id);
             let fetchedMeta = null;
             let loadFinished = false;
             const onMeta = rawMeta => {
                 fetchedMeta = rawMeta;
+                if (!loadGate.isCurrent(loadToken)) return;
                 if (loadFinished && normalizedId && projectId === normalizedId) {
                     const nextMeta = normalizeProjectMeta(rawMeta);
                     projectMeta = nextMeta;
@@ -1415,10 +1462,13 @@ export function createHost(editorCanvas) {
             };
             try {
                 const data = await loadProjectId(id, onMeta);
-                await loadProject(data, 'Project', normalizedId, {meta: fetchedMeta, origin: 'document'});
+                if (!loadGate.isCurrent(loadToken)) return;
+                await loadProject(data, 'Project', normalizedId, {meta: fetchedMeta, origin: 'document', loadToken});
+                if (!loadGate.isCurrent(loadToken)) return;
                 loadFinished = true;
                 syncHistoryUrl();
             } catch (error) {
+                if (!loadGate.isCurrent(loadToken)) return;
                 if (handleStructuredProjectError(error)) return;
                 throw error;
             }
@@ -1583,11 +1633,14 @@ export function createHost(editorCanvas) {
         dropFiles(zone, files, options) {
             return actions.dropFiles(zone, files, options, async selected => {
                 clearFileHandle();
+                const loadToken = loadGate.capture();
+                const bytes = await selected.arrayBuffer();
+                if (!loadGate.isCurrent(loadToken)) return;
                 return loadProject(
-                    await selected.arrayBuffer(),
+                    bytes,
                     selected.name.replace(/\.sb[23]?$/i, ''),
                     null,
-                    {explicitTitle: true},
+                    {explicitTitle: true, loadToken},
                 );
             });
         },
@@ -1644,11 +1697,12 @@ export function createHost(editorCanvas) {
                     }
                 }
             }
-            const loadByIdWithMeta = async (rawInput, nextId, {updateHistory = false} = {}) => {
+            const loadByIdWithMeta = async (rawInput, nextId, {updateHistory = false, loadToken = loadGate.capture()} = {}) => {
                 let fetchedMeta = null;
                 let loadFinished = false;
                 const onMeta = rawMeta => {
                     fetchedMeta = rawMeta;
+                    if (!loadGate.isCurrent(loadToken)) return;
                     if (loadFinished && nextId && projectId === nextId) {
                         const nextMeta = normalizeProjectMeta(rawMeta);
                         projectMeta = nextMeta;
@@ -1659,17 +1713,22 @@ export function createHost(editorCanvas) {
                     }
                 };
                 const data = await loadProjectId(rawInput, onMeta);
-                await loadProject(data, 'Project', nextId, {meta: fetchedMeta, origin: 'document'});
+                if (!loadGate.isCurrent(loadToken)) return;
+                await loadProject(data, 'Project', nextId, {meta: fetchedMeta, origin: 'document', loadToken});
+                if (!loadGate.isCurrent(loadToken)) return;
                 loadFinished = true;
                 if (updateHistory) syncHistoryUrl();
             };
 
+            const initialToken = loadGate.capture();
             const initial = enqueue(async () => {
+                if (!loadGate.isCurrent(initialToken)) return;
                 const initialId = urlParams.has('project_url') ? null : extractProjectIdFromLocation();
                 let fetchedMeta = null;
                 let loadFinished = false;
                 const onMeta = rawMeta => {
                     fetchedMeta = rawMeta;
+                    if (!loadGate.isCurrent(initialToken)) return;
                     if (loadFinished && initialId && projectId === initialId) {
                         const nextMeta = normalizeProjectMeta(rawMeta);
                         projectMeta = nextMeta;
@@ -1681,12 +1740,15 @@ export function createHost(editorCanvas) {
                 };
                 try {
                     const data = await initialProject(onMeta);
-                    await loadProject(data, 'Project', initialId, {meta: fetchedMeta, origin: 'document'});
+                    if (!loadGate.isCurrent(initialToken)) return;
+                    await loadProject(data, 'Project', initialId, {meta: fetchedMeta, origin: 'document', loadToken: initialToken});
+                    if (!loadGate.isCurrent(initialToken)) return;
                     loadFinished = true;
                     if (isEmbedded && truthyParam('autoplay')) {
                         vm.greenFlag();
                     }
                 } catch (error) {
+                    if (!loadGate.isCurrent(initialToken)) return;
                     if (handleStructuredProjectError(error)) {
                         vm.start();
                         return;
@@ -1699,6 +1761,10 @@ export function createHost(editorCanvas) {
                 if (isEmbedded || isPixelTest) return;
                 const route = parseRouteFromLocation();
                 const wasEditor = inEditor;
+                // Bump the load generation before any VM work, including when Back
+                // lands on `/` (no project id). Otherwise the in-flight load of the
+                // id we just left `pushState`s that id over the Back destination.
+                const plan = planBrowserNavigation(loadGate, route.projectId, projectId);
                 playerOnly = route.playerOnly;
                 inEditor = !route.playerOnly;
                 isFullscreenState = route.fullscreen;
@@ -1708,16 +1774,20 @@ export function createHost(editorCanvas) {
                 if (inEditor) {
                     editor.markEnteredEditor();
                     // Back/forward from the player into the editor: materialize the workspace once,
-                    // the same way "See inside" does.
-                    if (!wasEditor) emitWorkspaceForEditor();
+                    // the same way "See inside" does. Skip it when a load has already quit the VM.
+                    if (!wasEditor && plan.allowWorkspace) emitWorkspaceForEditor();
                 }
                 emitRouteChanged();
-                if (route.projectId && route.projectId !== projectId) {
+                if (plan.queueProjectId) {
+                    const loadToken = plan.loadToken;
+                    const requestedId = plan.queueProjectId;
                     const hashQuery = location.hash.includes('?') ? location.hash.slice(location.hash.indexOf('?')) : '';
                     enqueue(async () => {
+                        if (!loadGate.isCurrent(loadToken)) return;
                         try {
-                            await loadByIdWithMeta(`${route.projectId}${hashQuery}`, route.projectId);
+                            await loadByIdWithMeta(`${requestedId}${hashQuery}`, requestedId, {loadToken});
                         } catch (error) {
+                            if (!loadGate.isCurrent(loadToken)) return;
                             if (handleStructuredProjectError(error)) return;
                             throw error;
                         }

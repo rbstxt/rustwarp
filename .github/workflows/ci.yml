@@ -141,11 +141,10 @@ jobs:
         run: |
           npm ci
           npm run build
-      # Pure-Node unit tests for the malicious-project ceilings (no browser, no build needed):
-      # DAG/cycle block bombs, zip bombs, oversized project.json/list/SVG. See
-      # web/project-guard.js for the ceilings and their real-project floors.
-      - name: Malicious project guard unit tests
-        run: node --test web/tests/project-guard.test.mjs
+      # Pure-Node unit tests (no browser, no webpack). The guard file covers malicious-project
+      # ceilings; load-races covers the workspace latch and the Back-during-load generation.
+      - name: Web unit tests
+        run: node --test web/tests/project-guard.test.mjs web/tests/load-races.test.mjs
       - name: Check wasm size limit
         run: |
           ls -l web/dist/*.wasm
