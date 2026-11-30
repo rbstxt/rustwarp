@@ -9,20 +9,20 @@
   },
   "ceilings": {
     "accent-blue": {
-      "measuredPct": 0.618,
-      "ceilingPct": 0.67
+      "measuredPct": 0.563,
+      "ceilingPct": 0.62
     },
     "accent-purple": {
-      "measuredPct": 0.61,
-      "ceilingPct": 0.66
+      "measuredPct": 0.555,
+      "ceilingPct": 0.61
     },
     "accent-rainbow": {
-      "measuredPct": 0.626,
-      "ceilingPct": 0.68
+      "measuredPct": 0.572,
+      "ceilingPct": 0.63
     },
     "accent-red": {
-      "measuredPct": 0.633,
-      "ceilingPct": 0.69
+      "measuredPct": 0.578,
+      "ceilingPct": 0.63
     },
     "addon-pause": {
       "measuredPct": 0.633,
@@ -201,8 +201,8 @@
       "ceilingPct": 3.22
     },
     "editor-code": {
-      "measuredPct": 0.633,
-      "ceilingPct": 0.69
+      "measuredPct": 0.578,
+      "ceilingPct": 0.63
     },
     "homepage": {
       "measuredPct": 1.187,
@@ -381,8 +381,8 @@
       "ceilingPct": 0.91
     },
     "theme-dark": {
-      "measuredPct": 0.616,
-      "ceilingPct": 0.67
+      "measuredPct": 0.559,
+      "ceilingPct": 0.61
     }
   }
 }
