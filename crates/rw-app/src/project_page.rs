@@ -864,16 +864,17 @@ fn tooltip(ui: &Ui, theme: &Theme, anchor: Rect, label: &str) {
         fill,
         Stroke::NONE,
     ));
-    // `.tooltip` は不透明な `$extensions-primary` の上に白文字なので、Blink は LCD
-    // （サブピクセル）カバレッジで描く。参照画像の tooltip テキストにも色フリンジがある。
-    paint_lcd_aligned(
+    // `.tooltip` は `box-shadow` + `z-index` で独自のコンポジット層に載るため、
+    // Chromium はこのラベルをグレースケールでラスタライズする（参照画像の tooltip
+    // テキストは 3 チャンネルのカバレッジが一致し、最大クロマ 0.04）。入力欄と違い
+    // LCD にしてはいけない。
+    text::paint_aligned(
         &painter,
         rect.center(),
         Align2::CENTER_CENTER,
         label,
         style,
         Color32::WHITE,
-        fill,
     );
 }
 
