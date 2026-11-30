@@ -54,36 +54,41 @@ function spriteInfoBorderRuns(png, rect, lib) {
     return runs;
 }
 
-// Pair the pill's two vertical border columns: the widths are 3rem (x, y) or 4rem (size,
-// direction); the 34px eye toggles in the same row are 34 (one button) or 68 (the pair) wide.
+// Pair the pill's two border columns. Each pill side is anti-aliased across ~3 columns, each
+// covering a different arc segment of the 16px-radius end (`.input-form` `border-radius: 2rem`,
+// components/forms/input.css:4-17), and two pills stacked in the same column (the y field above
+// the direction field) share border columns at different rows — so every run is kept and pairs
+// are matched by their vertical centres, not by "the longest run per column".
 function spriteInfoFieldBoxes(png, rect, lib) {
     const byX = new Map();
     for (const run of spriteInfoBorderRuns(png, rect, lib)) {
-        const prev = byX.get(run.x);
-        if (!prev || run.y1 - run.y0 > prev.y1 - prev.y0) byX.set(run.x, run);
+        if (!byX.has(run.x)) byX.set(run.x, []);
+        byX.get(run.x).push(run);
     }
-    const columns = [...byX.values()].sort((a, b) => a.x - b.x);
-    const boxes = [];
+    const columns = [...byX.entries()].sort((a, b) => a[0] - b[0]);
+    const boxes = new Map();
     for (let i = 0; i < columns.length; i++) {
         for (let j = i + 1; j < columns.length; j++) {
-            const left = columns[i];
-            const right = columns[j];
-            const w = right.x - left.x + 1;
-            const small = Math.abs(w - SPRITE_INFO_INPUT_WIDTH.small) <= 3;
-            const large = Math.abs(w - SPRITE_INFO_INPUT_WIDTH.large) <= 3;
-            if (!small && !large) continue;
-            const overlap = Math.min(left.y1, right.y1) - Math.max(left.y0, right.y0);
-            if (overlap < 2) continue;
-            const cy = (Math.max(left.y0, right.y0) + Math.min(left.y1, right.y1)) / 2;
-            boxes.push({
-                x: left.x,
-                y: Math.round(cy - SPRITE_INFO_FIELD_HEIGHT / 2),
-                w,
-                h: SPRITE_INFO_FIELD_HEIGHT,
-            });
+            const [leftX, leftRuns] = columns[i];
+            const [rightX, rightRuns] = columns[j];
+            const w = rightX - leftX + 1;
+            if (Math.abs(w - SPRITE_INFO_INPUT_WIDTH.small) > 3 && Math.abs(w - SPRITE_INFO_INPUT_WIDTH.large) > 3) {
+                continue;
+            }
+            for (const left of leftRuns) {
+                for (const right of rightRuns) {
+                    const lc = (left.y0 + left.y1) / 2;
+                    const rc = (right.y0 + right.y1) / 2;
+                    // The two sides of one pill meet at the same vertical centre.
+                    if (Math.abs(lc - rc) > 6) continue;
+                    const y = Math.round((lc + rc) / 2 - SPRITE_INFO_FIELD_HEIGHT / 2);
+                    const key = `${leftX}:${y}:${w}`;
+                    if (!boxes.has(key)) boxes.set(key, { x: leftX, y, w, h: SPRITE_INFO_FIELD_HEIGHT });
+                }
+            }
         }
     }
-    return boxes;
+    return [...boxes.values()];
 }
 
 function matchSpriteInfoFields(png, refLayout, lib) {
@@ -98,13 +103,15 @@ function matchSpriteInfoFields(png, refLayout, lib) {
     for (const key of ['x', 'y', 'size', 'direction']) {
         const want = refLayout[key];
         if (!want) continue;
-        found[key] = boxes.find(
-            box =>
-                Math.abs(box.x - want.x) <= 3 &&
-                Math.abs(box.y - want.y) <= 3 &&
-                Math.abs(box.w - want.w) <= 2 &&
-                Math.abs(box.h - want.h) <= 2
-        );
+        // The rounded ends yield several near-identical boxes per pill; take the closest match.
+        let best = null;
+        for (const box of boxes) {
+            if (Math.abs(box.x - want.x) > 3 || Math.abs(box.y - want.y) > 3 || Math.abs(box.w - want.w) > 2) continue;
+            const score =
+                Math.abs(box.x - want.x) + Math.abs(box.y - want.y) + 2 * Math.abs(box.w - want.w) + Math.abs(box.h - want.h);
+            if (!best || score < best.score) best = { box, score };
+        }
+        found[key] = best?.box;
     }
     return { found, boxes };
 }
@@ -443,17 +450,19 @@ async function spriteInfoScenario(browser, url, isRef, refLayout, lib) {
         if (dialRect && dial.popoverDiffPx >= 300 && dial.accentPx >= 150) {
             // `dial.jsx:52-104`: mousedown records the offset between the sprite direction and the
             // pointer angle, so dragging from the handle (direction 45) to the 135 degree point on
-            // the same radius lands on 135 in both builds. The press is held still first: egui
-            // only turns a press into a drag after the click window (max_click_duration), and the
-            // hold makes that decision happen at the handle, exactly where the reference records
-            // its grab offset.
+            // the same radius lands on 135 in both builds. The press is held still first: egui only
+            // turns a press into a drag after the click window (`InputOptions::max_click_duration`),
+            // and the hold makes that decision happen at the handle — where the reference records its
+            // grab offset — instead of a few pixels into the stroke. Both endpoints are snapped to
+            // whole CSS px so the browser reports the same angle to both builds.
             const cx = dialRect.x + dialRect.w / 2;
             const cy = dialRect.y + dialRect.h / 2;
             const radius = dialRect.w / 2;
-            const at = degrees => ({
-                x: cx + radius * Math.sin((degrees * Math.PI) / 180),
-                y: cy - radius * Math.cos((degrees * Math.PI) / 180),
-            });
+            const at = degrees =>
+                ({
+                    x: Math.round(cx + radius * Math.sin((degrees * Math.PI) / 180)),
+                    y: Math.round(cy - radius * Math.cos((degrees * Math.PI) / 180)),
+                });
             const from = at(SPRITE_DIRECTION);
             const to = at(SPRITE_DIAL_DIRECTION);
             await page.mouse.move(from.x, from.y);
@@ -466,6 +475,8 @@ async function spriteInfoScenario(browser, url, isRef, refLayout, lib) {
             await lib.waitForFrames(page, 8);
             await page.waitForTimeout(200);
             const draggedPng = await capture('dial_dragged');
+            dial.from = from;
+            dial.to = to;
             dial.dragged = true;
             dial.dragDiffPx = lib.diffRegion(openPng, draggedPng, dialRegion, 18).changed;
             dial.vm = await readVm();
@@ -515,11 +526,16 @@ async function spriteInfoScenario(browser, url, isRef, refLayout, lib) {
         }
 
         // ---- non-numeric x: the reference number input rejects the characters -------------
+        // The caret is put at the end of the committed value first (`End`), so the entry appends:
+        // a `type=number` input silently drops the letters and keeps `100`, and RustWarp's buffer
+        // (`100abc`) fails the `parse::<f64>` on submit and keeps the committed value too. (Selecting
+        // all first is *not* used: Chrome then clears the selection on the rejected key and the
+        // reference's BufferedInput commits `Number('') === 0` — an upstream quirk, see the notes.)
         const beforeJunk = await readVm();
         const junkPoint = centre(layout.x);
         await page.mouse.click(junkPoint.x, junkPoint.y);
         await lib.waitForFrames(page, 5);
-        await page.keyboard.press(`${modKey}+a`);
+        await page.keyboard.press('End');
         await page.keyboard.type('abc');
         await lib.waitForFrames(page, 4);
         const typingPng = await capture('junk_typing');
@@ -640,10 +656,7 @@ export default {
             ['reference', ref],
         ]) {
             const vm = side.initial?.vm;
-            if (!vm) {
-                failures.push(`${name}: no editing target`);
-                continue;
-            }
+            if (!vm) continue; // the missing-fields / missing-stage failures above already say why
             if (vm.name !== 'Sprite1') failures.push(`${name}: editing target is ${JSON.stringify(vm.name)}, expected Sprite1`);
             if (Math.abs(vm.x) > 0.01 || Math.abs(vm.y) > 0.01) {
                 failures.push(`${name}: sprite started at (${vm.x}, ${vm.y}), expected (0, 0)`);
@@ -788,7 +801,7 @@ export default {
                 if (!hide.committed || hide.vm?.visible !== false) {
                     failures.push(`${name}: the eye button did not hide the sprite (visible=${hide.vm?.visible})`);
                 }
-                if (!hide.stageInkPx || hide.stageInkPx > 20) {
+                if (typeof hide.stageInkPx !== 'number' || hide.stageInkPx > 20) {
                     failures.push(`${name}: the stage still shows ${hide.stageInkPx}px of the hidden sprite`);
                 }
                 if (!(hide.stageDiffPx >= 300)) failures.push(`${name}: hiding the sprite did not repaint the stage`);
@@ -865,9 +878,16 @@ export default {
             }
         }
         if (rw.steps?.dial?.dragged && ref.steps?.dial?.dragged) {
+            const da = rw.steps.dial.vm?.direction;
+            const db = ref.steps.dial.vm?.direction;
+            if (typeof da === 'number' && typeof db === 'number' && Math.abs(da - db) > 2) {
+                failures.push(`the dial drag ended at different directions: rustwarp ${da} vs reference ${db}`);
+            }
+            // The field shows `Math.round(direction)`; the drag lands within a degree of the 135
+            // degree point, so only compare the glyphs when both builds round to the same integer.
             const a = rw.steps.dial.ink;
             const b = ref.steps.dial.ink;
-            if (a && b) {
+            if (a && b && typeof da === 'number' && typeof db === 'number' && Math.round(da) === Math.round(db)) {
                 if (Math.abs(a.w - b.w) > 3) {
                     failures.push(`dial direction: the field value ink width differs: rustwarp ${a.w}px vs reference ${b.w}px`);
                 }
@@ -878,11 +898,6 @@ export default {
                         `dial direction: the field value is not centred like the reference (${ra.toFixed(1)}px vs ${rb.toFixed(1)}px)`
                     );
                 }
-            }
-            const da = rw.steps.dial.vm?.direction;
-            const db = ref.steps.dial.vm?.direction;
-            if (typeof da === 'number' && typeof db === 'number' && Math.abs(da - db) > 1) {
-                failures.push(`the dial drag ended at different directions: rustwarp ${da} vs reference ${db}`);
             }
         }
 
@@ -967,7 +982,14 @@ export default {
         expectRefValue('after direction=45', 'direction', 'direction', String(SPRITE_DIRECTION));
         expectRefValue('after typing "abc"', 'junk', 'x', String(SPRITE_X));
         if (ref.steps?.dial?.dragged) {
-            expectRefValue('after the dial drag', 'dial', 'direction', String(SPRITE_DIAL_DIRECTION));
+            // The dial commit is a pointer angle, so the field shows the VM value rounded to the
+            // integer degree it landed on (135 here, `136` if the drag lands one pixel over).
+            expectRefValue(
+                'after the dial drag',
+                'dial',
+                'direction',
+                String(Math.round(ref.steps.dial.vm.direction))
+            );
         }
         if (ref.steps?.drag?.vm) {
             expectRefValue('after the stage drag', 'drag', 'x', String(Math.round(ref.steps.drag.vm.x)));
