@@ -586,7 +586,13 @@ impl Editor {
 
     /// The selected costume is decoded and the requested tool is active.
     pub fn test_ready(&self) -> bool {
-        self.active.as_ref().is_some_and(|active| active.loaded) && self.capture_state.is_none()
+        self.active.as_ref().is_some_and(|active| {
+            // The format switch uploads the converted costume (`flush`); wait for the VM's
+            // targetsUpdate (scratch-vm virtual-machine.js:1273,1285) so the capture shows the
+            // png costume, its pixelated skin and the project-changed menu bar entry
+            // (virtual-machine.js:1729-1731).
+            active.loaded && active.pending_updates.is_empty()
+        }) && self.capture_state.is_none()
     }
 
     pub fn show(
@@ -659,9 +665,14 @@ impl Editor {
         {
             if self.document.is_bitmap() != bitmap {
                 self.fit_conversion_bounds = self.artwork_bounds();
+                // scratch-paint containers/paint-editor.jsx:143 converts the costume on the
+                // format change and calls onUpdateImage, so the project really switches format:
+                // scratch-gui containers/paint-editor-wrapper.jsx:48-63 pushes the raster to the
+                // VM (`vm.updateBitmap`, bitmapResolution 2) and scratch-vm
+                // virtual-machine.js:1242-1290 rewrites `costume.dataFormat` to png and emits
+                // targetsUpdate (virtual-machine.js:1285 -> 1729-1731 PROJECT_CHANGED). Keep the
+                // document dirty so `flush` performs the same update here.
                 self.action(Action::Convert);
-                // Keep the reference project unchanged. Only this editor view uses the conversion.
-                self.dirty = false;
             }
             self.mode = mode;
         }
