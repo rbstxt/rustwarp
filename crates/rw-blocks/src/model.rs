@@ -455,19 +455,24 @@ impl Workspace {
             out
         }
 
-        /// Collect a whole subtree iteratively (used to reject an over-deep chain completely, so its
-        /// blocks cannot come back as thousands of overlapping orphan roots).
+        /// Collect blocks that this over-deep child will actually remove.
+        ///
+        /// `kept` is every block a surviving owner already reaches (ancestors on the walk path are
+        /// recorded there before their children run). A back-link or a shared child lands in that
+        /// set. Counting it used to inflate `deep_inputs` while cleanup left the block in place
+        /// through that owner. Stopping at the boundary also keeps the walk off the owner's other
+        /// children. `already` holds earlier rejections so a payload of over-deep branches stays
+        /// linear.
         fn collect_subtree(
             blocks: &BTreeMap<Id, Block>,
             already: &BTreeSet<Id>,
+            kept: &HashMap<Id, Id>,
             root: &Id,
             out: &mut BTreeSet<Id>,
         ) {
             let mut pending = vec![root.clone()];
             while let Some(id) = pending.pop() {
-                // Blocks in `already` were fully collected by an earlier rejection, so skipping them
-                // keeps the total work linear even for a payload full of over-deep branches.
-                if already.contains(&id) || !out.insert(id.clone()) {
+                if already.contains(&id) || kept.contains_key(&id) || !out.insert(id.clone()) {
                     continue;
                 }
                 let Some(block) = blocks.get(&id) else {
@@ -533,7 +538,7 @@ impl Workspace {
                                 continue;
                             }
                             let mut dropped = BTreeSet::new();
-                            collect_subtree(&self.blocks, &rejected, child, &mut dropped);
+                            collect_subtree(&self.blocks, &rejected, &owner, child, &mut dropped);
                             report.deep_inputs += dropped.len();
                             rejected.extend(dropped);
                         }
@@ -2086,6 +2091,92 @@ mod tests {
             }
         }
         assert!(report.notice().is_some());
+    }
+
+    #[test]
+    fn over_depth_back_link_and_shared_child_count_only_blocks_removed() {
+        // `over` is one past the cap. It points back at ancestor `n0` and at `kept`, which is
+        // already a root, plus an exclusive tail `gone` that also links back at `n0`. Cleanup
+        // keeps `n0` and `kept` through those owners. The drop count is only `over` and `gone`.
+        let mut workspace = nested_input_chain("operator_add", "NUM1", false, MAX_INPUT_DEPTH);
+        workspace.roots.insert(0, "kept".into());
+        workspace.blocks.insert(
+            "kept".into(),
+            Block {
+                opcode: "motion_movesteps".into(),
+                ..Block::default()
+            },
+        );
+        let leaf = format!("n{MAX_INPUT_DEPTH}");
+        workspace.blocks.get_mut(&leaf).expect("leaf").inputs.insert(
+            "NUM2".into(),
+            Input {
+                statement: false,
+                active: Some("over".into()),
+                shadow: None,
+            },
+        );
+        let mut over_inputs = BTreeMap::new();
+        over_inputs.insert(
+            "BACK".into(),
+            Input {
+                statement: false,
+                active: Some("n0".into()),
+                shadow: None,
+            },
+        );
+        over_inputs.insert(
+            "SHARED".into(),
+            Input {
+                statement: false,
+                active: Some("kept".into()),
+                shadow: None,
+            },
+        );
+        workspace.blocks.insert(
+            "over".into(),
+            Block {
+                opcode: "operator_add".into(),
+                inputs: over_inputs,
+                next: Some("gone".into()),
+                ..Block::default()
+            },
+        );
+        workspace.blocks.insert(
+            "gone".into(),
+            Block {
+                opcode: "motion_movesteps".into(),
+                next: Some("n0".into()),
+                ..Block::default()
+            },
+        );
+
+        let before = workspace.blocks.len();
+        let mut report = IngestReport::default();
+        workspace.finish_ingest(&mut report);
+        let removed = before - workspace.blocks.len();
+        assert_eq!(removed, 2, "only the exclusive over-depth blocks go away");
+        assert_eq!(
+            report.deep_inputs, removed,
+            "the notice must not count blocks a kept owner still reaches: {report:?}"
+        );
+        assert!(workspace.blocks.contains_key("n0"));
+        assert!(workspace.blocks.contains_key("kept"));
+        assert!(workspace.blocks.contains_key(&leaf));
+        assert!(!workspace.blocks.contains_key("over"));
+        assert!(!workspace.blocks.contains_key("gone"));
+        assert_eq!(workspace.blocks["n0"].next, None);
+        assert!(workspace.roots.iter().any(|id| id == "kept"));
+        assert!(workspace.roots.iter().any(|id| id == "n0"));
+        assert_eq!(
+            workspace.blocks[&leaf]
+                .inputs
+                .get("NUM2")
+                .and_then(|input| input.active.as_deref()),
+            None
+        );
+        assert_eq!(report.cycles, 0, "{report:?}");
+        assert_eq!(report.shared, 0, "{report:?}");
     }
 
     #[test]
