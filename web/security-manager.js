@@ -66,7 +66,7 @@ function isUntrustedPath(parsed) {
     return /^\/+cdn-cgi\//i.test(parsed.pathname);
 }
 
-export function installSecurityManager(vm, emit, isEmbedded = false) {
+export function installSecurityManager(vm, emit, isEmbedded = false, canPrompt = () => true) {
     const extensionsTrustedByUser = new Set();
     const unsandboxedByUrl = new Map();
     const projectApprovedExtensions = new Set();
@@ -113,6 +113,10 @@ export function installSecurityManager(vm, emit, isEmbedded = false) {
         allowedReadClipboard = false;
         allowedNotify = false;
         allowedGeolocation = false;
+        cancelPrompts();
+    }
+
+    function cancelPrompts() {
         generation++;
         if (activePrompt) {
             const prompt = activePrompt;
@@ -146,8 +150,9 @@ export function installSecurityManager(vm, emit, isEmbedded = false) {
             }
         };
 
+        const isCurrent = () => myGeneration === generation && canPrompt();
         const showModal = async (kind, data = {}) => {
-            if (myGeneration !== generation) {
+            if (!isCurrent()) {
                 releaseLock();
                 return {allowed: false, unsandboxed: false};
             }
@@ -164,13 +169,13 @@ export function installSecurityManager(vm, emit, isEmbedded = false) {
                 });
             });
             releaseLock();
-            if (myGeneration !== generation) {
+            if (!isCurrent()) {
                 return {allowed: false, unsandboxed: false};
             }
             return result;
         };
 
-        return {showModal, releaseLock};
+        return {showModal, releaseLock, isCurrent};
     }
 
     function respond(id, allowed, unsandboxed) {
@@ -203,14 +208,18 @@ export function installSecurityManager(vm, emit, isEmbedded = false) {
         },
 
         async canLoadExtensionFromProject(url) {
-            if (typeof url !== 'string' || !url) return false;
+            if (!canPrompt() || typeof url !== 'string' || !url) return false;
             if (isTrustedExtension(url) || projectApprovedExtensions.has(url)) {
                 return true;
             }
             if (isEmbedded) {
                 return false;
             }
-            const {showModal, releaseLock} = await acquireModalLock();
+            const {showModal, releaseLock, isCurrent} = await acquireModalLock();
+            if (!isCurrent()) {
+                releaseLock();
+                return false;
+            }
             if (isTrustedExtension(url) || projectApprovedExtensions.has(url)) {
                 releaseLock();
                 return true;
@@ -388,5 +397,6 @@ export function installSecurityManager(vm, emit, isEmbedded = false) {
         clearProjectApprovedExtensions,
         precheckProjectJson,
         respond,
+        cancelPrompts,
     };
 }

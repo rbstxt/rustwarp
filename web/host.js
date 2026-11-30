@@ -12,6 +12,7 @@ import {download, withExtension} from './download.js';
 import {connectEvents} from './events.js';
 import {extractProjectJson, tryFastLoadSb3} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
+import {createLoadGate, waitForDownload} from './load-gate.js';
 import {
     guardProjectInput,
     guardProjectJson,
@@ -21,14 +22,13 @@ import {
 import {
     createStorage,
     defaultProject,
-    extractProjectIdFromLocation,
     fetchFeaturedProjects,
-    initialProject,
     loadProjectId,
     loadProjectUrl,
     parseRouteFromLocation,
     ProjectUnavailableLegalReasons,
     ProjectUnsharedError,
+    setIndexable,
 } from './projects.js';
 import {
     canonicalProjectUrl,
@@ -37,6 +37,7 @@ import {
     resolveRoute,
     runtimeSearchParams,
     searchParamsToString,
+    urlSettingsFromRuntime,
 } from './routing.js';
 import {installSecurityManager} from './security-manager.js';
 import {connectStage} from './stage.js';
@@ -108,14 +109,13 @@ function decodeBlockEvent(event) {
 export function createHost(editorCanvas) {
     let events = [];
     let binaryEvents = [];
-    let deferredBinary = [];
-    let holdingBinary = false;
+    const liveLoadEvents = new WeakMap();
+    const loads = createLoadGate();
     let onEvents;
     let operations = Promise.resolve();
     let title = 'Project';
     let projectId = null;
     let projectMeta = null;
-    let projectGen = 0;
 
     function normalizeProjectMeta(rawMeta) {
         if (!rawMeta || typeof rawMeta !== 'object') return null;
@@ -149,22 +149,42 @@ export function createHost(editorCanvas) {
         emit('projectMetadata', payload);
     }
 
-    function emit(type, data) {
+    function emit(type, data, load) {
         const wasEmpty = events.length === 0 && binaryEvents.length === 0;
-        events.push({type, ...data});
+        const event = {type, ...data};
+        if (load) liveLoadEvents.set(event, load);
+        events.push(event);
         if (wasEmpty) onEvents?.();
     }
 
     function emitBinary(frame) {
         if (!frame) return;
-        if (holdingBinary) {
-            deferredBinary.push(frame);
-            return;
-        }
         const wasEmpty = events.length === 0 && binaryEvents.length === 0;
         binaryEvents.push(frame);
         if (wasEmpty) onEvents?.();
     }
+
+    const canEmitVm = () => {
+        const load = loads.vmLoad();
+        return !load || loads.isCurrent(load);
+    };
+    const emitVm = (type, data) => {
+        if (type === 'unknownPlatformClose' || type === 'securityManagerClose') {
+            emit(type, data);
+        } else if (type === 'unknownPlatformPrompt' || type === 'securityManagerPrompt') {
+            emit(type, data, loads.active());
+        } else if (canEmitVm()) {
+            const load = loads.vmLoad();
+            if (type === 'assetProgress' || !load) emit(type, data, load);
+            else load.events.push([type, data]);
+        }
+    };
+    const emitVmBinary = frame => {
+        if (!canEmitVm()) return;
+        const load = loads.vmLoad();
+        if (load) load.binary.push(frame);
+        else emitBinary(frame);
+    };
 
     // Dedicated serialized priority lane for costume thumbnails:
     // deduplicates by (target, index), promotes newest visible requests (LIFO),
@@ -183,24 +203,24 @@ export function createHost(editorCanvas) {
         while (activeThumbs < 1 && thumbQueue.length > 0) {
             const job = thumbQueue.pop(); // LIFO: newest visible UI request first
             thumbByKey.delete(job.key);
-            if (job.gen !== projectGen) {
+            if (job.gen !== loads.generation() || !loads.canUseVm()) {
                 resolveThumbJob(job);
                 continue;
             }
             activeThumbs++;
             Promise.resolve()
                 .then(() => {
-                    if (job.gen !== projectGen) return;
+                    if (job.gen !== loads.generation() || !loads.canUseVm()) return;
                     return emitCostumeThumbnail(
                         vm,
                         frame => {
-                            if (job.gen === projectGen) emitBinary(frame);
+                            if (job.gen === loads.generation() && loads.canUseVm()) emitBinary(frame);
                         },
                         job.command,
                     );
                 })
                 .catch(error => {
-                    if (job.gen === projectGen) reportError(error, 'getCostumeThumbnail');
+                    if (job.gen === loads.generation()) reportError(error, 'getCostumeThumbnail');
                 })
                 .finally(() => {
                     activeThumbs--;
@@ -219,11 +239,11 @@ export function createHost(editorCanvas) {
                 const idx = thumbQueue.indexOf(existing);
                 if (idx !== -1) thumbQueue.splice(idx, 1);
                 existing.command = command;
-                existing.gen = projectGen;
+                existing.gen = loads.generation();
                 existing.resolvers.push(resolve);
                 thumbQueue.push(existing);
             } else {
-                const job = {key, command, gen: projectGen, resolvers: [resolve]};
+                const job = {key, command, gen: loads.generation(), resolvers: [resolve]};
                 thumbByKey.set(key, job);
                 thumbQueue.push(job);
             }
@@ -408,21 +428,26 @@ export function createHost(editorCanvas) {
     let playerOnly = isPlayerOnly;
     let inEditor = !isPlayerOnly;
     let isFullscreenState = isFullscreenInit;
+    let browserRouteRevision = 0;
 
     const stage = connectStage(vm, editorCanvas, emit, reportError);
     // The editor is the only mode that materializes a block workspace; the player / fullscreen /
     // embed modes skip it, exactly like TurboWarp's player (web/project-guard.js).
     const workspaceMode = {
         inEditor: () => inEditor,
-        onWorkspaceRejected: message => reportProjectRejected(message),
+        canEmit: canEmitVm,
+        canPrompt: loads.canPrompt,
+        vmGeneration: loads.vmGeneration,
+        onWorkspaceRejected: message => emitVm('projectLoadError', {kind: 'invalid', message}),
     };
     const {
         updateToolbox,
         invalidateWorkspaceCache,
         respondUnknownPlatform,
+        closePlatformPrompts,
         invalidateBlocksJson,
         evaluateExtensionMenu,
-    } = connectEvents(vm, stage, emit, reportError, emitBinary, workspaceMode);
+    } = connectEvents(vm, stage, emitVm, reportError, emitVmBinary, workspaceMode);
     vm.on('PROJECT_RUN_START', () => {
         renderer._rwPrioritizeRunSkins?.(vm, 0);
     });
@@ -459,15 +484,7 @@ export function createHost(editorCanvas) {
     file.addEventListener('change', event => {
         const selected = event.target.files[0];
         file.value = '';
-        if (selected) {
-            clearFileHandle();
-            enqueue(async () => loadProject(
-                await selected.arrayBuffer(),
-                selected.name.replace(/\.sb[23]?$/i, ''),
-                null,
-                {explicitTitle: true},
-            ), 'Load project file');
-        }
+        if (selected) requestProjectFile(selected);
     });
 
 
@@ -509,7 +526,7 @@ export function createHost(editorCanvas) {
      * bar and the UI out of sync.
      */
     const syncHistoryUrl = () => {
-        if (isEmbedded || isPixelTest || typeof history?.pushState !== 'function') return;
+        if (!loads.canUseVm() || isEmbedded || isPixelTest || typeof history?.pushState !== 'function') return;
         const nextUrl = buildRouteUrl({
             pid: projectId,
             isPlayer: playerOnly,
@@ -533,10 +550,10 @@ export function createHost(editorCanvas) {
      * and the JS-initiated commands below both use it, so the wasm UI's `player_only`
      * and `fullscreen` always agree with `location.pathname`.
      */
-    const emitRouteChanged = () => emit('routeChanged', {
+    const emitRouteChanged = (id = projectId) => emit('routeChanged', {
         player_only: playerOnly,
         fullscreen: isFullscreenState,
-        project_id: projectId,
+        project_id: id,
     });
 
     const RTL_LOCALES = new Set(['ar', 'ckb', 'fa', 'he', 'ug', 'ur']);
@@ -546,7 +563,7 @@ export function createHost(editorCanvas) {
     };
     let projectChanged = false;
     vm.on('PROJECT_CHANGED', () => {
-        projectChanged = true;
+        if (loads.canUseVm()) projectChanged = true;
     });
     window.addEventListener('beforeunload', event => {
         if (projectChanged && !isEmbedded) {
@@ -609,12 +626,14 @@ export function createHost(editorCanvas) {
         if (urlParams.has('limitless')) vm.setRuntimeOptions({miscLimits: false});
     }
 
-    const security = installSecurityManager(vm, emit, isEmbedded);
+    const security = installSecurityManager(vm, emitVm, isEmbedded, loads.canPrompt);
     const cloudHost = !isPixelTest && urlParams.has('cloud_host')
         ? (urlParams.get('cloud_host') ?? '')
         : null;
     const editor = editorActions(vm, stage, emit, enqueue, {
-        loadProject, title: () => title, projectId: () => projectId,
+        restoreProject: read => requestProject(read, {}, 'Load restore point'),
+        title: () => title, projectId: () => projectId,
+        canUseVm: loads.canUseVm,
         isEmbedded,
         isPlayerOnly,
         urlUsername: !isPixelTest && urlParams.has('username') ? urlParams.get('username') : null,
@@ -661,7 +680,7 @@ export function createHost(editorCanvas) {
             : setTimeout(fn, 16));
         const tick = () => {
             loadEndRetryHandle = null;
-            if (!pendingLoadEndConfirm || projectLoading || finishedGen !== projectGen) {
+            if (!pendingLoadEndConfirm || projectLoading || finishedGen !== loads.generation()) {
                 return;
             }
             if (lastModalBlocked) {
@@ -693,6 +712,7 @@ export function createHost(editorCanvas) {
      * only paths that do it. `invalidateWorkspaceCache` drops any frame cached for another mode.
      */
     function emitWorkspaceForEditor() {
+        if (!loads.canUseVm()) return;
         invalidateWorkspaceCache();
         try {
             vm.emitWorkspaceUpdate();
@@ -705,59 +725,123 @@ export function createHost(editorCanvas) {
         }
     }
 
-    async function loadProject(data, nextTitle = 'Project', nextId = null, opts = {}) {
-        const creating = data === defaultProject;
-        // Pre-work ceilings (web/project-guard.js): cheap header-only checks that must run before
-        // `extractProjectJson`, `tryFastLoadSb3` or `vm.loadProject` touch the bytes. A rejected
-        // archive never reaches JSZip, whose inflation of a bomb is exactly the stall to avoid.
-        try {
-            if (!creating) guardProjectInput(data);
-        } catch (error) {
-            if (!(error instanceof ProjectRejected)) throw error;
-            reportProjectRejected(error.message);
+    function requestProject(read, opts, name) {
+        const load = loads.begin(opts.key ?? 'default', opts.fromRoute ?? false);
+        closePlatformPrompts();
+        security.cancelPrompts();
+        cancelLoadEndRetry();
+        pendingLoadEndConfirm = false;
+        if (projectLoading) {
+            projectLoading = false;
+            emit('projectLoadEnd');
+        }
+
+        return enqueue(async () => {
+            if (!loads.isCurrent(load)) return;
+            loads.activate(load);
+            try {
+                const {data, title: nextTitle = 'Project'} = await waitForDownload(load, () => read(load));
+                if (!loads.isCurrent(load)) return;
+                await installProject(load, data, nextTitle, opts);
+            } catch (error) {
+                if (!loads.isCurrent(load)) return;
+                if (error instanceof ProjectRejected) {
+                    reportProjectRejected(error.message);
+                } else if (!handleStructuredProjectError(error)) {
+                    if (opts.origin === 'document') {
+                        emit('error', {message: String(error?.message || error), operation: name});
+                    } else {
+                        emit('projectLoadError', {message: String(error?.message || error)});
+                    }
+                }
+            } finally {
+                if (load.phase === 'deserializing' && load.previousSettings) {
+                    restoreProjectSettings(load.previousSettings);
+                }
+                if (loads.isCurrent(load)) {
+                    if (load.phase !== 'installed' && !loads.canUseVm()) {
+                        recoverVm(load);
+                    }
+                    if (projectLoading && load.phase === 'installed') {
+                        pendingLoadEndConfirm = true;
+                        scheduleLoadEndRetry(load.generation);
+                    } else if (load.phase !== 'installed') {
+                        emit('projectLoadEnd');
+                    }
+                    projectLoading = false;
+                }
+                security.clearProjectApprovedExtensions();
+                loads.finish(load);
+            }
+        }, name);
+    }
+
+    function requestProjectFile(file) {
+        clearFileHandle();
+        return requestProject(async () => ({
+            data: await file.arrayBuffer(),
+            title: file.name.replace(/\.sb[23]?$/i, ''),
+        }), {explicitTitle: true}, 'Load project file');
+    }
+
+    // Only the latest request may resume the frame loop. If it failed after a
+    // deserializer changed the VM, clear those targets before resuming.
+    function recoverVm(load) {
+        if (load.previousStage && vm.runtime.getTargetForStage() === load.previousStage) {
+            loads.restore(load.previousVmOwner);
+            vm.start();
             return;
         }
-        const preJson = creating ? null : await extractProjectJson(data).catch(error => {
-            if (error instanceof ProjectRejected) {
-                reportProjectRejected(error.message);
-                return undefined;
-            }
-            throw error;
-        });
-        // `undefined` means the streaming inflate guard refused the archive; the dialog is open.
-        if (preJson === undefined) return;
-        // Editor mode only: the block-graph walk rejects a shared-suffix DAG such as #700594743
-        // before the workspace is built. The player never builds a workspace, so it keeps loading
-        // every project TurboWarp's player loads.
-        if (preJson && !creating) {
-            try {
-                guardProjectJson(preJson, undefined, {validateBlocks: inEditor});
-            } catch (error) {
-                if (!(error instanceof ProjectRejected)) throw error;
-                reportProjectRejected(error.message);
-                return;
-            }
-            // Let the loading overlay paint before the (potentially multi-second) asset work.
-            await yieldToBrowser();
-        }
+        vm.clear();
+        loads.restore(null);
+        title = 'Project';
+        projectId = null;
+        projectMeta = null;
+        projectChanged = false;
+        editor.projectLoaded();
+        stage.updateMonitors([]);
+        vm.emitTargetsUpdate(false);
+        emit('hasCloudVariablesChanged', {has_cloud_variables: false});
+        emitProjectMetadata(true);
+        renderer.draw();
+        vm.start();
+    }
+
+    function restoreProjectSettings(previous) {
+        // scratch-vm's parseProjectOptions changes shared runtime settings before
+        // loadProject resolves. A later default project may specify none of them.
+        const actual = urlSettingsFromRuntime(vm);
+        if (previous.framerate !== actual.framerate) vm.setFramerate(previous.framerate);
+        if (previous.interpolation !== actual.interpolation) vm.setInterpolation(previous.interpolation);
+        if (previous.turbo !== actual.turbo) vm.setTurboMode(previous.turbo);
+        if (previous.highQualityPen !== actual.highQualityPen) renderer.setUseHighQualityRender(previous.highQualityPen);
+        if (previous.runtimeOptions !== actual.runtimeOptions) vm.setRuntimeOptions(previous.runtimeOptions);
+        const {width = 480, height = 360} = previous.customStageSize ?? {};
+        vm.setStageSize(width, height);
+    }
+
+    async function installProject(load, data, nextTitle, opts) {
+        const creating = data === defaultProject;
+        // Reject oversized archives before any inflater sees the bytes.
+        if (!creating) guardProjectInput(data);
+        const preJson = creating ? null : await extractProjectJson(data);
+        if (!loads.isCurrent(load)) return;
         if (preJson) {
-            const allowed = await security.precheckProjectJson(preJson);
-            if (!allowed) {
-                security.clearProjectApprovedExtensions();
-                emit('projectLoadEnd');
-                return;
-            }
+            // Player mode skips workspace materialization and its block-graph walk.
+            guardProjectJson(preJson, undefined, {validateBlocks: inEditor});
+            await yieldToBrowser();
+            if (!loads.isCurrent(load)) return;
+            if (!await security.precheckProjectJson(preJson) || !loads.isCurrent(load)) return;
         }
-        let emittedLoadStart = false;
-        let loadHadError = false;
+
+        const previousStage = vm.runtime.getTargetForStage();
+        load.previousSettings = urlSettingsFromRuntime(vm);
+        load.previousVmOwner = loads.deserialize(load);
+        load.previousStage = load.previousVmOwner ? previousStage : null;
         if (!isPixelTest && !creating) {
-            emittedLoadStart = true;
             projectLoading = true;
-            pendingLoadEndConfirm = false;
-            cancelLoadEndRetry();
-            emit('projectLoadStart', {creating});
+            emit('projectLoadStart', {creating}, load);
         }
-        projectGen++;
         if (precompileTimer !== null) {
             clearTimeout(precompileTimer);
             precompileTimer = null;
@@ -765,108 +849,68 @@ export function createHost(editorCanvas) {
         while (thumbQueue.length > 0) resolveThumbJob(thumbQueue.pop());
         thumbByKey.clear();
         binaryEvents.length = 0;
-        deferredBinary.length = 0;
-        holdingBinary = true;
         renderer._rwResetPrehydrate?.();
         stage.finishPress();
         audio?.stopSoundPreview();
         audio?.['soundRecorder.cancel']?.();
         vm.quit();
-        try {
-            const fastStatus = await tryFastLoadSb3(vm, data, json => security.precheckProjectJson(json));
-            if (fastStatus === 'aborted') {
-                emit('projectLoadEnd');
-                return;
-            }
-            if (fastStatus !== 'loaded') {
-                await vm.loadProject(data);
-            }
-            const normalizedMeta = nextId && nextId !== '0' ? normalizeProjectMeta(opts.meta) : null;
-            projectMeta = normalizedMeta;
-            const resolvedTitle = (!opts.explicitTitle && !urlProjectTitle && normalizedMeta?.title)
-                ? normalizedMeta.title
-                : (urlProjectTitle && !opts.explicitTitle && nextTitle === 'Project' ? urlProjectTitle : nextTitle);
-            title = resolvedTitle;
-            projectId = nextId;
-            projectChanged = false;
-            editor.projectLoaded();
-            emitProjectMetadata(!opts.explicitTitle && resolvedTitle === 'Project' && !normalizedMeta?.title);
-            renderer.draw();
-            await renderer._rwWaitHydratingSkins?.();
-            renderer.draw();
-            renderer._rwStartBackgroundPrehydrate?.(vm);
-            const loadedGen = projectGen;
-            if (vm.runtime.compilerOptions?.enabled && typeof vm.runtime.precompile === 'function') {
-                precompileTimer = setTimeout(() => {
-                    precompileTimer = null;
-                    if (loadedGen === projectGen && !startingGreenFlag && vm.runtime.threads.length === 0) {
-                        try {
-                            vm.runtime.precompile();
-                        } catch {
-                            // Ignore compiler errors on malformed projects; runtime will fall back.
-                        }
-                    }
-                }, 50);
-            }
-            emit('projectLoaded');
-            // Extension events may arrive while loading, before Rust resets its
-            // project state. Re-send the complete definitions after that reset.
-            updateToolbox();
-            holdingBinary = false;
-            if (deferredBinary.length > 0) {
-                const pending = deferredBinary;
-                deferredBinary = [];
-                for (let i = 0; i < pending.length; i++) emitBinary(pending[i]);
-                onEvents?.();
-            }
-        } catch (error) {
-            loadHadError = true;
-            if (vm.runtime.targets.length === 0) {
-                try {
-                    if (vm.runtime._monitorState?.clear) {
-                        vm.runtime._monitorState = vm.runtime._monitorState.clear();
-                    }
-                    stage.updateMonitors([]);
-                    renderer.draw();
-                } catch {}
-                title = 'Project';
-                projectId = null;
-                projectMeta = null;
-                projectChanged = false;
-                emitProjectMetadata(true);
-            }
-            // `containers/gui.jsx:79-91` only renders the friendly page for the two known load
-            // errors and rethrows everything else into `containers/error-boundary.jsx`, which shows
-            // the crash screen. A rejected *file upload* has its own dialog instead
-            // (`lib/sb-file-uploader-hoc.jsx:335-344` → `tw-invalid-project-modal`), so the two
-            // paths must not merge; callers that load a document pass `origin: 'document'`.
-            if (opts.origin === 'document') {
-                emit('error', {
-                    message: String(error?.message || error),
-                    operation: 'Load project document',
-                });
-            } else {
-                emit('projectLoadError', {message: String(error?.message || error)});
-            }
-        } finally {
-            if (emittedLoadStart) {
-                projectLoading = false;
-                pendingLoadEndConfirm = !loadHadError;
-                if (pendingLoadEndConfirm) {
-                    scheduleLoadEndRetry(projectGen);
-                }
-            }
-            security.clearProjectApprovedExtensions();
-            holdingBinary = false;
-            if (deferredBinary.length > 0) deferredBinary.length = 0;
-            // Warm the stage renderer before the editor asks for a stage rect:
-            // this overlaps its first shader compile and draw with the Wasm load.
-            stage.warmup(
-                Number(vm.runtime.stageWidth) || 480,
-                Number(vm.runtime.stageHeight) || 360,
-            );
-            vm.start();
+
+        const fastStatus = await tryFastLoadSb3(vm, data, json =>
+            loads.isCurrent(load) && security.precheckProjectJson(json));
+        if (!loads.isCurrent(load) || fastStatus === 'aborted') return;
+        if (fastStatus !== 'loaded') {
+            await vm.loadProject(data);
+            if (!loads.isCurrent(load)) return;
         }
+        const wasEditor = inEditor;
+        renderer.draw();
+        await renderer._rwWaitHydratingSkins?.();
+        if (!loads.isCurrent(load)) return;
+        if (inEditor && !wasEditor) vm.emitWorkspaceUpdate();
+
+        const nextId = opts.id ?? null;
+        const normalizedMeta = nextId && nextId !== '0' ? normalizeProjectMeta(load.meta) : null;
+        const resolvedTitle = (!opts.explicitTitle && !urlProjectTitle && normalizedMeta?.title)
+            ? normalizedMeta.title
+            : (urlProjectTitle && !opts.explicitTitle && nextTitle === 'Project' ? urlProjectTitle : nextTitle);
+        projectMeta = normalizedMeta;
+        title = resolvedTitle;
+        projectId = nextId;
+        projectChanged = false;
+        loads.install(load);
+        if (opts.fromRoute && !nextId) setIndexable(true);
+        if (opts.updateHistory) syncHistoryUrl();
+        window.rustwarpHost.syncUrlParams();
+        editor.projectLoaded();
+        emitProjectMetadata(!opts.explicitTitle && resolvedTitle === 'Project' && !normalizedMeta?.title);
+        for (const [type, payload] of load.events) emit(type, payload);
+        renderer.draw();
+        renderer._rwStartBackgroundPrehydrate?.(vm);
+        if (vm.runtime.compilerOptions?.enabled && typeof vm.runtime.precompile === 'function') {
+            precompileTimer = setTimeout(() => {
+                precompileTimer = null;
+                if (loads.isCurrent(load) && !startingGreenFlag && vm.runtime.threads.length === 0) {
+                    try {
+                        vm.runtime.precompile();
+                    } catch {
+                        // Ignore compiler errors on malformed projects; runtime will fall back.
+                    }
+                }
+            }, 50);
+        }
+        emit('projectLoaded');
+        // Re-send definitions after the Rust project reset, and send the workspace last.
+        updateToolbox();
+        if (inEditor) {
+            for (const frame of load.binary) emitBinary(frame);
+            if (load.binary.length > 0) onEvents?.();
+        }
+        stage.warmup(
+            Number(vm.runtime.stageWidth) || 480,
+            Number(vm.runtime.stageHeight) || 360,
+        );
+        vm.start();
+        if (opts.autoplay) vm.greenFlag();
     }
 
     async function saveProject(filename = title) {
@@ -987,12 +1031,9 @@ export function createHost(editorCanvas) {
         loadProjectFile: () => file.click(),
         loadDefaultProject: () => {
             clearFileHandle();
-            return loadProject(defaultProject);
+            return requestProject(() => ({data: defaultProject}), {}, 'New project');
         },
-        'tw.newProject': () => {
-            clearFileHandle();
-            return loadProject(defaultProject);
-        },
+        'tw.newProject': () => raw.loadDefaultProject(),
         'tw.setProjectTitle': next => raw.setProjectTitle(next),
         'tw.setLocale': async (locale, messages) => {
             if (typeof locale === 'string' && locale) {
@@ -1363,9 +1404,14 @@ export function createHost(editorCanvas) {
         'uploadSprite', 'uploadCostume', 'uploadBackdrop', 'uploadSound', 'playSoundPreview', 'stopSoundPreview',
         'pickCustomFontFile', 'setPaintEyedropper', 'highlightTarget',
     ]);
+    const projectCommands = new Set(['loadProject', 'loadProjectId', 'loadProjectUrl']);
+    const projectMethods = new Set(['tw.newProject', 'loadDefaultProject', 'restorePoints.load']);
+    const routeMethods = new Set(['tw.setInEditor', 'tw.syncRoute', 'setEditorDragStyle']);
 
     const commands = {
         greenFlag: async () => {
+            const generation = loads.generation();
+            if (!loads.canUseVm()) return;
             if (precompileTimer !== null) {
                 clearTimeout(precompileTimer);
                 precompileTimer = null;
@@ -1373,7 +1419,7 @@ export function createHost(editorCanvas) {
             startingGreenFlag = true;
             try {
                 await renderer._rwPrioritizeRunSkins?.(vm, 400);
-                vm.greenFlag();
+                if (generation === loads.generation() && loads.canUseVm()) vm.greenFlag();
             } finally {
                 startingGreenFlag = false;
             }
@@ -1386,42 +1432,23 @@ export function createHost(editorCanvas) {
         setEditingTarget: ({id}) => vm.setEditingTarget(getTarget(vm, id).id),
         loadProject: ({bytes}) => {
             clearFileHandle();
-            return loadProject(Uint8Array.from(bytes));
+            return requestProject(() => ({data: Uint8Array.from(bytes)}), {}, 'Load project');
         },
-        loadProjectUrl: async ({url}) => {
+        loadProjectUrl: ({url}) => {
             clearFileHandle();
-            try {
-                return await loadProject(await loadProjectUrl(url), 'Project', null, {origin: 'document'});
-            } catch (error) {
-                if (handleStructuredProjectError(error)) return;
-                throw error;
-            }
+            return requestProject(async load => ({data: await loadProjectUrl(url, load.abort.signal)}),
+                {origin: 'document'}, 'Load project URL');
         },
-        loadProjectId: async ({id}) => {
+        loadProjectId: ({id}) => {
             clearFileHandle();
-            const normalizedId = scratchId(id);
-            let fetchedMeta = null;
-            let loadFinished = false;
-            const onMeta = rawMeta => {
-                fetchedMeta = rawMeta;
-                if (loadFinished && normalizedId && projectId === normalizedId) {
-                    const nextMeta = normalizeProjectMeta(rawMeta);
-                    projectMeta = nextMeta;
-                    if (!urlProjectTitle && nextMeta?.title) {
-                        title = nextMeta.title;
-                    }
-                    emitProjectMetadata(false);
-                }
-            };
-            try {
-                const data = await loadProjectId(id, onMeta);
-                await loadProject(data, 'Project', normalizedId, {meta: fetchedMeta, origin: 'document'});
-                loadFinished = true;
-                syncHistoryUrl();
-            } catch (error) {
-                if (handleStructuredProjectError(error)) return;
-                throw error;
-            }
+            const normalizedId = /^#?(\d+)(?:\?|$)/.exec(id)?.[1] ?? null;
+            const token = projectToken(id);
+            return requestProject(load => readScratchProject(load, id, normalizedId, token), {
+                key: scratchRouteKey(normalizedId, token),
+                id: normalizedId,
+                origin: 'document',
+                updateHistory: true,
+            }, 'Load project ID');
         },
         saveProject: () => saveProject(),
         setTurboMode: ({enabled}) => vm.setTurboMode(enabled),
@@ -1457,9 +1484,19 @@ export function createHost(editorCanvas) {
                     return result?.catch?.(error => reportError(error, command.method));
                 } else if (command.type === 'getCostumeThumbnail') {
                     return enqueueThumbnail(command);
+                } else if (projectCommands.has(command.type) ||
+                    (command.type === 'raw' && projectMethods.has(command.method))) {
+                    return commands[command.type](command);
                 } else {
                     const name = command.type === 'raw' ? command.method : command.type;
-                    return enqueue(() => commands[command.type](command), name);
+                    const routeRevision = browserRouteRevision;
+                    return enqueue(() => {
+                        // Commands queued before Back can otherwise run between the
+                        // stale deserializer and the replacement that owns the VM.
+                        if (!loads.canUseVm()) return;
+                        if (routeRevision !== browserRouteRevision && routeMethods.has(name)) return;
+                        return commands[command.type](command);
+                    }, name);
                 }
             } catch (error) {
                 reportError(error, 'Invalid command');
@@ -1469,7 +1506,10 @@ export function createHost(editorCanvas) {
             if (events.length === 0) return '[]';
             const pending = events;
             events = [];
-            return JSON.stringify(pending);
+            return JSON.stringify(pending.filter(event => {
+                const load = liveLoadEvents.get(event);
+                return !load || loads.isCurrent(load);
+            }));
         },
         pollBinary() {
             if (binaryEvents.length === 0) return null;
@@ -1523,7 +1563,7 @@ export function createHost(editorCanvas) {
          * stays shareable. Shared by every mode, like upstream.
          */
         syncUrlParams() {
-            if (isPixelTest || typeof history?.replaceState !== 'function') return;
+            if (!loads.canUseVm() || isPixelTest || typeof history?.replaceState !== 'function') return;
             const runtime = vm.runtime;
             const ro = runtime.runtimeOptions || {};
             const co = runtime.compilerOptions || {};
@@ -1559,6 +1599,7 @@ export function createHost(editorCanvas) {
             onEvents?.();
         },
         resyncState() {
+            if (!loads.canUseVm()) return;
             emitProjectMetadata();
             emit('hasCloudVariablesChanged', {has_cloud_variables: Boolean(vm.runtime.hasCloudData?.())});
             vm.emitTargetsUpdate?.(false);
@@ -1581,15 +1622,7 @@ export function createHost(editorCanvas) {
             editor.emitCloudState();
         },
         dropFiles(zone, files, options) {
-            return actions.dropFiles(zone, files, options, async selected => {
-                clearFileHandle();
-                return loadProject(
-                    await selected.arrayBuffer(),
-                    selected.name.replace(/\.sb[23]?$/i, ''),
-                    null,
-                    {explicitTitle: true},
-                );
-            });
+            return actions.dropFiles(zone, files, options, requestProjectFile);
         },
         getExtensionMenu(opcode, fieldName) {
             const options = evaluateExtensionMenu(opcode, fieldName);
@@ -1610,8 +1643,44 @@ export function createHost(editorCanvas) {
         return false;
     }
 
-    function scratchId(value) {
-        return /^#?(\d+)(?:\?|$)/.exec(value)?.[1] ?? null;
+    function projectToken(input) {
+        return new URLSearchParams(input.split('?')[1]).get('token') ??
+            new URLSearchParams(location.search).get('token');
+    }
+
+    const scratchRouteKey = (id, token) => id && id !== '0'
+        ? JSON.stringify([id, token || null])
+        : 'default';
+
+    async function readScratchProject(load, input, id, token) {
+        const data = await loadProjectId(input, rawMeta => {
+            if (!loads.isCurrent(load)) return;
+            load.meta = rawMeta;
+            if (load.phase === 'installed' && id && id !== '0') {
+                projectMeta = normalizeProjectMeta(rawMeta);
+                if (!urlProjectTitle && projectMeta?.title) title = projectMeta.title;
+                emitProjectMetadata(false);
+            }
+        }, load.abort.signal, token);
+        return {data};
+    }
+
+    function browserProject(route) {
+        const opts = {fromRoute: true, origin: 'document'};
+        const url = new URLSearchParams(location.search).get('project_url');
+        if (url) {
+            // project-fetcher-hoc.jsx gives project_url precedence over the path ID.
+            return {
+                opts: {...opts, key: JSON.stringify(['url', url])},
+                read: async load => ({data: await loadProjectUrl(url, load.abort.signal)}),
+            };
+        }
+        const id = route.projectId;
+        const token = projectToken(location.hash);
+        return {
+            opts: {...opts, key: scratchRouteKey(id, token), id},
+            read: id ? load => readScratchProject(load, id, id, token) : () => ({data: defaultProject}),
+        };
     }
 
     return {
@@ -1644,60 +1713,25 @@ export function createHost(editorCanvas) {
                     }
                 }
             }
-            const loadByIdWithMeta = async (rawInput, nextId, {updateHistory = false} = {}) => {
-                let fetchedMeta = null;
-                let loadFinished = false;
-                const onMeta = rawMeta => {
-                    fetchedMeta = rawMeta;
-                    if (loadFinished && nextId && projectId === nextId) {
-                        const nextMeta = normalizeProjectMeta(rawMeta);
-                        projectMeta = nextMeta;
-                        if (!urlProjectTitle && nextMeta?.title) {
-                            title = nextMeta.title;
-                        }
-                        emitProjectMetadata(false);
-                    }
-                };
-                const data = await loadProjectId(rawInput, onMeta);
-                await loadProject(data, 'Project', nextId, {meta: fetchedMeta, origin: 'document'});
-                loadFinished = true;
-                if (updateHistory) syncHistoryUrl();
-            };
-
-            const initial = enqueue(async () => {
-                const initialId = urlParams.has('project_url') ? null : extractProjectIdFromLocation();
-                let fetchedMeta = null;
-                let loadFinished = false;
-                const onMeta = rawMeta => {
-                    fetchedMeta = rawMeta;
-                    if (loadFinished && initialId && projectId === initialId) {
-                        const nextMeta = normalizeProjectMeta(rawMeta);
-                        projectMeta = nextMeta;
-                        if (!urlProjectTitle && nextMeta?.title) {
-                            title = nextMeta.title;
-                        }
-                        emitProjectMetadata(false);
-                    }
-                };
-                try {
-                    const data = await initialProject(onMeta);
-                    await loadProject(data, 'Project', initialId, {meta: fetchedMeta, origin: 'document'});
-                    loadFinished = true;
-                    if (isEmbedded && truthyParam('autoplay')) {
-                        vm.greenFlag();
-                    }
-                } catch (error) {
-                    if (handleStructuredProjectError(error)) {
-                        vm.start();
-                        return;
-                    }
-                    throw error;
-                }
+            const initialProject = isPixelTest
+                ? {read: () => ({data: defaultProject}), opts: {}}
+                : browserProject(parseRouteFromLocation());
+            const initial = requestProject(initialProject.read, {
+                ...initialProject.opts,
+                autoplay: isEmbedded && truthyParam('autoplay'),
             }, 'Load initial project');
 
             const applyBrowserRoute = () => {
                 if (isEmbedded || isPixelTest) return;
+                browserRouteRevision++;
                 const route = parseRouteFromLocation();
+                const {read, opts} = browserProject(route);
+                const needsProject = loads.needsRoute(opts.key);
+                if (needsProject) {
+                    clearFileHandle();
+                    requestProject(read, opts, 'Load browser project');
+                }
+
                 const wasEditor = inEditor;
                 playerOnly = route.playerOnly;
                 inEditor = !route.playerOnly;
@@ -1707,22 +1741,9 @@ export function createHost(editorCanvas) {
                 window.rustwarpHost?.addons?.setEditorMode?.(inEditor);
                 if (inEditor) {
                     editor.markEnteredEditor();
-                    // Back/forward from the player into the editor: materialize the workspace once,
-                    // the same way "See inside" does.
-                    if (!wasEditor) emitWorkspaceForEditor();
+                    if (!wasEditor && !needsProject) emitWorkspaceForEditor();
                 }
-                emitRouteChanged();
-                if (route.projectId && route.projectId !== projectId) {
-                    const hashQuery = location.hash.includes('?') ? location.hash.slice(location.hash.indexOf('?')) : '';
-                    enqueue(async () => {
-                        try {
-                            await loadByIdWithMeta(`${route.projectId}${hashQuery}`, route.projectId);
-                        } catch (error) {
-                            if (handleStructuredProjectError(error)) return;
-                            throw error;
-                        }
-                    }, 'Load project ID');
-                }
+                emitRouteChanged(opts.id ?? null);
             };
 
             window.addEventListener('popstate', applyBrowserRoute);

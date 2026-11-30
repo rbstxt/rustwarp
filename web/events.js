@@ -125,6 +125,8 @@ function prepareCategoryForTransport(category, extensionMenuFns) {
 
 export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = null) {
     const runtime = vm.runtime;
+    const canEmit = () => mode?.canEmit?.() ?? true;
+    const canPrompt = () => mode?.canPrompt?.() ?? true;
     // Workspace trees are only materialized for the editor. In the player / fullscreen / embed,
     // TurboWarp never builds a block workspace, and neither do we: encoding 1,413 records that
     // expand to ~1M blocks is the entire #700594743 freeze (web/project-guard.js).
@@ -162,11 +164,14 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         }
         return cachedBlocksJson;
     };
-    const updateToolbox = (target = vm.editingTarget) => emit('toolboxUpdate', {
-        target: target?.id ?? null,
-        xml: runtime.getBlocksXML(target).map(category => category.xml).join(''),
-        blocks_json: getBlocksJson(),
-    });
+    const updateToolbox = (target = vm.editingTarget) => {
+        if (!canEmit()) return;
+        emit('toolboxUpdate', {
+            target: target?.id ?? null,
+            xml: runtime.getBlocksXML(target).map(category => category.xml).join(''),
+            blocks_json: getBlocksJson(),
+        });
+    };
 
     let lastTargetsSignature = null;
     let lastTargetsEmitAt = 0;
@@ -202,8 +207,9 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
             targetsFlushTimer = null;
         }
         if (!pendingTargetsPayload) return;
-        const {targetList, editingTarget} = pendingTargetsPayload;
+        const {targetList, editingTarget, generation} = pendingTargetsPayload;
         pendingTargetsPayload = null;
+        if (!canEmit() || generation !== mode?.vmGeneration?.()) return;
         lastTargetsEmitAt = performance.now();
         emit('targetsUpdate', {
             targets: targetList.map(targetInfo),
@@ -227,6 +233,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     let lastDynamicSignature = null;
 
     vm.on('targetsUpdate', ({targetList, editingTarget}) => {
+        if (!canEmit()) return;
         const sig = structuralSignature(targetList, editingTarget);
         const dyn = dynamicSignature(targetList, editingTarget);
         const running = runtime.threads.length > 0;
@@ -239,11 +246,10 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         }
         lastDynamicSignature = dyn;
         const minInterval = running ? 250 : 0;
+        pendingTargetsPayload = {targetList, editingTarget, generation: mode?.vmGeneration?.()};
         if (!running || structuralChange || now - lastTargetsEmitAt >= minInterval) {
-            pendingTargetsPayload = {targetList, editingTarget};
             flushPendingTargets();
         } else {
-            pendingTargetsPayload = {targetList, editingTarget};
             if (targetsFlushTimer === null) {
                 targetsFlushTimer = setTimeout(flushPendingTargets, Math.max(16, minInterval - (now - lastTargetsEmitAt)));
             }
@@ -257,6 +263,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     // VM tick (the guard would reject it again, and the error dialog must stay a single event).
     let workspaceRejected = false;
     vm.emitWorkspaceUpdate = function fastEmitWorkspaceUpdate() {
+        if (!canEmit()) return;
         const inEditor = inEditorMode();
         const stageTarget = runtime.getTargetForStage();
         if (inEditor && stageTarget?.variables) {
@@ -334,6 +341,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     });
     let lastAssetProgressAt = 0;
     runtime.on('ASSET_PROGRESS', (finished, total) => {
+        if (!canEmit()) return;
         const now = performance.now();
         if (finished >= total || now - lastAssetProgressAt >= 66) {
             lastAssetProgressAt = now;
@@ -344,6 +352,10 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     let nextPlatformId = 0;
     const platformCallbacks = new Map();
     runtime.on('PLATFORM_MISMATCH', (platform, callback) => {
+        if (!canPrompt()) {
+            if (typeof callback === 'function') callback();
+            return;
+        }
         const id = ++nextPlatformId;
         if (typeof callback === 'function') {
             platformCallbacks.set(id, callback);
@@ -359,6 +371,12 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         platformCallbacks.delete(id);
         if (typeof cb === 'function') cb();
     };
+    const closePlatformPrompts = () => {
+        for (const id of platformCallbacks.keys()) {
+            emit('unknownPlatformClose', {id});
+            respondUnknownPlatform(id);
+        }
+    };
 
     runtime.on('RUNTIME_DISPOSED', () => {
         cachedBlocksJson = null;
@@ -371,10 +389,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
             clearTimeout(targetsFlushTimer);
             targetsFlushTimer = null;
         }
-        for (const [id] of platformCallbacks) {
-            emit('unknownPlatformClose', {id});
-        }
-        platformCallbacks.clear();
+        closePlatformPrompts();
         emit('hasCloudVariablesChanged', {has_cloud_variables: false});
     });
     runtime.on('HAS_CLOUD_DATA_UPDATE', has => {
@@ -390,6 +405,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
     vm.on('FRAMERATE_CHANGED', fps => emit('framerateChanged', {fps}));
     vm.on('INTERPOLATION_CHANGED', enabled => emit('interpolationChanged', {enabled}));
     vm.on('STAGE_SIZE_CHANGED', (width, height) => {
+        if (!canEmit()) return;
         stage.resizeMonitors();
         emit('stageSizeChanged', {width, height});
     });
@@ -428,6 +444,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         emit('hasCloudVariablesChanged', {has_cloud_variables: Boolean(runtime.hasCloudData?.())});
     });
     vm.on('MONITORS_UPDATE', monitorMap => {
+        if (!canEmit()) return;
         const monitors = monitorMap.values().map(monitor => ({...monitor}));
         stage.updateMonitors(monitors);
         // Keep runtime.monitorBlocks in sync when monitors are hidden/shown from the Stage.
@@ -498,6 +515,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         message: String(err?.message ?? err ?? ''),
     }));
     runtime.on('PERIPHERAL_CONNECTION_LOST_ERROR', data => {
+        if (!canEmit()) return;
         const extensionId = data?.extensionId ?? '';
         if (extensionId) emit('peripheralConnectionLost', {extension_id: extensionId});
         else reportError(data?.message ?? data, 'PERIPHERAL_CONNECTION_LOST_ERROR');
@@ -507,6 +525,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         updateToolbox,
         invalidateWorkspaceCache: () => encodedWorkspaceCache.clear(),
         respondUnknownPlatform,
+        closePlatformPrompts,
         invalidateBlocksJson: () => { cachedBlocksJson = null; },
         evaluateExtensionMenu,
     };
