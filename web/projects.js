@@ -66,13 +66,13 @@ export function setIndexable(indexable) {
     }
 }
 
-export async function fetchProjectMeta(id) {
+export async function fetchProjectMeta(id, signal) {
     let firstError;
     const query = new URLSearchParams({rudebuster: Math.random()});
     for (const host of METADATA_HOSTS) {
         let response;
         try {
-            response = await fetch(`https://${host}/api/projects/${id}?${query}`);
+            response = await fetch(`https://${host}/api/projects/${id}?${query}`, {signal});
             if (response.status === 400 || response.status === 404) {
                 throw new ProjectUnsharedError(`HTTP ${response.status}`);
             }
@@ -83,9 +83,11 @@ export async function fetchProjectMeta(id) {
             }
             if (!response.ok) throw new Error(`HTTP ${response.status}`);
             const data = await response.json();
+            signal?.throwIfAborted();
             setIndexable(true);
             return data;
         } catch (error) {
+            signal?.throwIfAborted();
             if (error instanceof ProjectUnsharedError || error instanceof ProjectUnavailableLegalReasons) {
                 setIndexable(false);
                 throw error;
@@ -102,36 +104,35 @@ export async function fetchProjectMeta(id) {
     throw firstError;
 }
 
-async function fetchProject(url) {
-    const response = await fetch(url);
+async function fetchProject(url, signal) {
+    const response = await fetch(url, {signal});
     if (!response.ok) throw new ProjectFetchError(`Could not load project: HTTP ${response.status}`);
     return response.arrayBuffer();
 }
 
-export function loadProjectUrl(url) {
+export function loadProjectUrl(url, signal) {
     url = url.trim();
     if (!url) throw new Error('A project URL is required');
     if (!/^(https?|data):/i.test(url)) url = `https://${url}`;
-    return fetchProject(url);
+    return fetchProject(url, signal);
 }
 
-export async function loadProjectId(input, onMeta) {
-    const [id, query] = input.replace(/^#/, '').split('?');
+export async function loadProjectId(input, onMeta, signal, explicitToken) {
+    const [id] = input.replace(/^#/, '').split('?');
     if (id === '0') return defaultProject;
     if (!/^\d+$/.test(id)) throw new Error(`Invalid Scratch project ID: ${id}`);
-    const explicitToken = new URLSearchParams(query).get('token') ??
-        new URLSearchParams(location.search).get('token');
     let token = explicitToken;
     if (!token) {
-        const meta = await fetchProjectMeta(id);
+        const meta = await fetchProjectMeta(id, signal);
         onMeta?.(meta);
         token = meta?.project_token;
     } else if (typeof onMeta === 'function') {
-        fetchProjectMeta(id).then(onMeta).catch(() => {});
+        fetchProjectMeta(id, signal).then(onMeta).catch(() => {});
     }
+    signal?.throwIfAborted();
     const url = new URL(`${PROJECT_HOST}/${id}`);
     if (token) url.searchParams.set('token', token);
-    return fetchProject(url);
+    return fetchProject(url, signal);
 }
 
 export async function fetchFeaturedProjects(studioId = '27205657', offset = 0) {
@@ -166,16 +167,6 @@ export async function fetchFeaturedProjects(studioId = '27205657', offset = 0) {
     throw firstError ?? new Error('Could not fetch featured projects');
 }
 
-export function extractProjectIdFromLocation() {
-    const {projectId} = resolveRoute({
-        pathname: location.pathname,
-        search: location.search,
-        hash: location.hash,
-        protocol: location.protocol,
-    });
-    return projectId;
-}
-
 export function parseRouteFromLocation(pathname = location.pathname, search = location.search, hash = location.hash) {
     const route = resolveRoute({pathname, search, hash, protocol: location.protocol});
     return {
@@ -184,26 +175,6 @@ export function parseRouteFromLocation(pathname = location.pathname, search = lo
         fullscreen: route.fullscreen,
         projectId: route.projectId,
     };
-}
-
-/**
- * `?project_url=` wins over the route project id, exactly like
- * `project-fetcher-hoc.jsx` (a project URL loads a project without an id).
- */
-export function initialProject(onMeta) {
-    const url = new URLSearchParams(location.search).get('project_url');
-    if (url) return loadProjectUrl(url);
-    const route = resolveRoute({
-        pathname: location.pathname,
-        search: location.search,
-        hash: location.hash,
-        protocol: location.protocol,
-    });
-    if (route.projectId) {
-        const hashQuery = location.hash.includes('?') ? location.hash.slice(location.hash.indexOf('?')) : '';
-        return loadProjectId(`${route.projectId}${hashQuery}`, onMeta);
-    }
-    return defaultProject;
 }
 
 export {defaultProject};

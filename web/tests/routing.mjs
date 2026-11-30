@@ -41,6 +41,7 @@ import {
     runtimeSearchParams,
     searchParamsToString,
 } from '../routing.js';
+import {addLoadNavigationTests} from './load-navigation.mjs';
 
 const require = createRequire(import.meta.url);
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -882,6 +883,8 @@ async function main() {
                     await page.close();
                 }
             });
+
+        await addLoadNavigationTests({add, context, origin: site.origin, projectBytes, timeout: TIMEOUT});
 
         // ---- Navigation: homepage <-> editor, pushState/popstate -----------
         await add('Navigation', 'home_editor_roundtrip',

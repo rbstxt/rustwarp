@@ -872,6 +872,8 @@ impl AppState {
                         | "loadProjectUrl"
                         | "loadProjectId"
                         | "Load initial project"
+                        // Back/Forward onto an id or `?project_url=` (`applyBrowserRoute`).
+                        | "Load browser project"
                         | "Load project ID"
                         | "Load project URL"
                 ) {
