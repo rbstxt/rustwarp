@@ -174,7 +174,46 @@ fn wrap(text: &str, options: &usvg::Options<'_>) -> Vec<(String, f32)> {
     lines
 }
 
+/// Bubble layout in Scratch units, before it is rasterized at a density
+/// (`scratch-render src/TextBubbleSkin.js:144-168`).
+///
+/// `_reflowLines` keeps the padded text area and the full bubble size as floats; only the canvas
+/// is constrained to whole pixels, in `_renderTextBubble` (`TextBubbleSkin.js:179-180`). Rounding
+/// the size itself (as opposed to the pixel count) would move every edge and glyph of the bubble.
+struct BubbleGeometry {
+    lines: Vec<(String, f32)>,
+    /// Padded text area width, in Scratch units (`_textAreaSize.width`).
+    body_w: f32,
+    /// Padded text area height, in Scratch units (`_textAreaSize.height`).
+    body_h: f32,
+    /// Full bubble size, in Scratch units (`_size`).
+    width: f32,
+    height: f32,
+}
+
+fn geometry(text: &str, options: &usvg::Options<'_>) -> BubbleGeometry {
+    let lines = wrap(text, options);
+    let body_w = lines
+        .iter()
+        .map(|(_, width)| *width)
+        .fold(MIN_WIDTH, f32::max)
+        + 2.0 * PADDING;
+    let body_h = (lines.len() as f32) * LINE_HEIGHT + 2.0 * PADDING;
+    BubbleGeometry {
+        lines,
+        body_w,
+        body_h,
+        width: body_w + STROKE,
+        height: body_h + STROKE + TAIL_HEIGHT,
+    }
+}
+
 impl TextRasterizer for NativeTextRasterizer {
+    fn text_bubble_size(&self, text: &str) -> Result<[f64; 2], String> {
+        let geometry = geometry(text, &options());
+        Ok([geometry.width as f64, geometry.height as f64])
+    }
+
     fn rasterize_text_bubble(
         &self,
         kind: TextBubbleKind,
@@ -183,18 +222,13 @@ impl TextRasterizer for NativeTextRasterizer {
         scale: f32,
     ) -> Result<RasterizedImage, String> {
         let options = options();
-        let lines = wrap(text, &options);
-        // Round the logical canvas dimensions before scaling, so bitmap skins
-        // retain the same logical size at different rasterization densities.
-        let body_w = lines
-            .iter()
-            .map(|(_, width)| *width)
-            .fold(MIN_WIDTH, f32::max)
-            .ceil()
-            + 2.0 * PADDING;
-        let body_h = (lines.len() as f32) * LINE_HEIGHT + 2.0 * PADDING;
-        let width = body_w + STROKE;
-        let height = body_h + STROKE + TAIL_HEIGHT;
+        let BubbleGeometry {
+            lines,
+            body_w,
+            body_h,
+            width,
+            height,
+        } = geometry(text, &options);
         let inset = STROKE / 2.0;
         let right = body_w - RADIUS;
         let bottom = body_h - RADIUS;
@@ -240,8 +274,10 @@ impl TextRasterizer for NativeTextRasterizer {
         svg.push_str("</g></svg>");
 
         let tree = usvg::Tree::from_str(&svg, &options).map_err(|err| err.to_string())?;
-        let width_px = (width * scale).ceil() as u32;
-        let height_px = (height * scale).ceil() as u32;
+        // TextBubbleSkin.js:179-180: `_canvas.width = Math.ceil(this._size[0] * scale)`, so the
+        // texture is the bubble's float size times the drawn scale, rounded up per axis.
+        let width_px = ((width * scale).ceil() as u32).max(1);
+        let height_px = ((height * scale).ceil() as u32).max(1);
         let mut image =
             tiny_skia::Pixmap::new(width_px, height_px).ok_or("Invalid text bubble dimensions")?;
         resvg::render(
@@ -310,6 +346,26 @@ mod tests {
         load_system_fonts_sorted(&mut second);
 
         assert_eq!(face_names(&first), face_names(&second));
+    }
+
+    /// `TextBubbleSkin.getTexture` rasterizes at the drawn scale: the texture is the bubble's
+    /// float size times that scale, rounded up per axis (`TextBubbleSkin.js:179-180, 265-292`).
+    #[test]
+    fn bubble_texture_follows_the_drawn_scale() {
+        let text = "The quick brown fox jumps over the lazy dog.";
+        let size = NativeTextRasterizer.text_bubble_size(text).unwrap();
+        // `_size` stays a float: `_reflowLines` never rounds the padded text area, only
+        // `_renderTextBubble` rounds the canvas (`TextBubbleSkin.js:155-167, 179-180`).
+        assert!(size[0] > MIN_WIDTH as f64);
+        assert_ne!(size[0].fract(), 0.0);
+        assert_eq!(size, NativeTextRasterizer.text_bubble_size(text).unwrap());
+        for scale in [1.0f32, 2.0, 3.0] {
+            let image = NativeTextRasterizer
+                .rasterize_text_bubble(TextBubbleKind::Say, text, false, scale)
+                .unwrap();
+            assert_eq!(image.width, (size[0] as f32 * scale).ceil() as u32);
+            assert_eq!(image.height, (size[1] as f32 * scale).ceil() as u32);
+        }
     }
 
     #[test]
