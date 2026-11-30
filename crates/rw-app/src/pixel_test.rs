@@ -20,7 +20,9 @@ const SCENARIOS: &str = include_str!("../../../tools/pixeldiff/scenarios.json");
 /// The Reference build is driven through the same failure (`?project_url=` pointing at a project
 /// response that is not a project), so its screen shows
 /// `SyntaxError: Unexpected token 'o', "not-a-project" is not valid JSON` followed by the component
-/// stack. Both captures use this string so the pixel diff measures layout, not text content.
+/// stack (`containers/error-boundary.jsx:51-69`). Both captures use this string so the pixel diff
+/// measures layout, not text content; `format_crash_message` adds the continuation exactly like the
+/// reference.
 const CRASH_CAPTURE_MESSAGE: &str =
     "SyntaxError: Unexpected token 'o', \"not-a-project\" is not valid JSON";
 
@@ -331,9 +333,9 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
         "modal-advanced-settings" => state.modals.open(ModalKind::Settings),
         // TurboWarp's crash screen (`components/crash-message`). The message mirrors what a real
         // project-document failure renders (`formatErrorMessage`), so the monospace paragraph has
-        // the same three-line shape as the Reference capture; the scenario fixture fixes the text.
+        // the same four-line shape as the Reference capture; the scenario fixture fixes the text.
         "crash-message" => {
-            rw_core::capture_crash(CRASH_CAPTURE_MESSAGE);
+            rw_core::capture_crash(rw_core::format_crash_message(CRASH_CAPTURE_MESSAGE));
         }
         "stage-running" => {
             app.rt.send(Command::GreenFlag);

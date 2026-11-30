@@ -21,8 +21,10 @@
 //! `tools/verify/extras/verify_crash_screens.mjs` diffs each against Reference TurboWarp.
 //!
 //! `errorMessage` is the *rendered* error (`error-boundary.jsx:51-69` `formatErrorMessage`): the
-//! error string followed by `\nComponent stack: <first two trimmed lines> ...`. Panics and host
-//! errors have no React component stack, so they pass their message/stack through unchanged.
+//! error string followed by `\nComponent stack: <first two trimmed lines> ...`. A failed project
+//! document is formatted by `rw_core::format_crash_message` before it is captured, so its paragraph
+//! keeps the reference's continuation; panics and host errors have no React component stack, so
+//! they pass their message/stack through unchanged.
 
 use std::cell::RefCell;
 
@@ -316,25 +318,25 @@ mod tests {
     use super::*;
 
     /// Measured on Reference TurboWarp (1280x720, en, crash from a failed project document):
-    /// wrapper `0,0 1280x720` background `#ff4c4c`; body 640 wide at y=239.5 and 241 tall; image
-    /// 40x47 then a 3px inline line gap; header box 36, description 48, monospace error 72
-    /// (3 lines), button `112.91x35`.
+    /// wrapper `0,0 1280x720` background `#ff4c4c`; body 640 wide at y=227.5 and 265 tall; image
+    /// 40x47 then a 3px inline line gap; header box 36, description 48, monospace error 96
+    /// (4 lines: the error plus the two-line `Component stack:` continuation), button `112.91x35`.
     #[test]
     fn body_height_matches_the_reference_measurement() {
         let icon = 47.0 + 3.0;
         let header = 36.0;
         let description = 48.0;
-        let error = 72.0;
+        let error = 96.0;
         let button = 35.0;
-        assert_eq!(icon + header + description + error + button, 241.0);
+        assert_eq!(icon + header + description + error + button, 265.0);
         // Without the error paragraph the reference body is 47+3+36+48+35 = 169.
         assert_eq!(icon + header + description + button, 169.0);
     }
 
-    /// The body is centred in the wrapper: 239.5 + 241/2 = 360 = 720/2.
+    /// The body is centred in the wrapper: 227.5 + 265/2 = 360 = 720/2.
     #[test]
     fn body_is_vertically_centred() {
-        assert_eq!(720.0 / 2.0 - 241.0 / 2.0, 239.5);
+        assert_eq!(720.0 / 2.0 - 265.0 / 2.0, 227.5);
         assert_eq!(1280.0 * 0.5, 640.0, "body is 50% of the wrapper");
     }
 }
