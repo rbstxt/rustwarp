@@ -1010,7 +1010,11 @@ fn options(
         // Bitmap fill still has mod-margin-after (8px) inside the dashed InputGroup.
         cur.skip(8.0);
     }
-    divider_cur(ui, row, &mut cur, theme);
+    if bitmap {
+        bitmap_fill_divider(ui, row, &mut cur, theme);
+    } else {
+        divider_cur(ui, row, &mut cur, theme);
+    }
     let center = row.center().y - 16.0;
     // scratch-paint components/mode-tools/mode-tools.css:5-9,28-32 centers the 2.85rem
     // button groups in the 3rem mode row. After the compact bitmap fixed row, the
@@ -1580,8 +1584,8 @@ fn field_y(row: Rect, wide: bool, bitmap: bool) -> f32 {
         // fill/stroke/stroke-width group in `.mod-labeled-icon-height` (2.85rem = 45.6px) inside
         // the 48px row (components/mode-tools/mode-tools.css:7,25-29). The fractional 45.6px
         // wrapper (the fixed row above is also 2.85rem) puts the 2rem fields on rows 166..197 in
-        // the reference capture, one row above a plain centre-in-48 placement; the bitmap row has
-        // no wrapper and stays centred (rows 154..185 in the bitmap capture).
+        // the vector capture. The compact bitmap fixed row changes where the fractional center
+        // snaps, placing the bitmap field on rows 154..185.
         if bitmap {
             row.center().y - 16.0
         } else {
@@ -1624,7 +1628,8 @@ fn color_indicator(
     } else {
         t("paint.paintEditor.fill", "Fill")
     };
-    let y = field_y(row, wide, editor.document.is_bitmap());
+    let bitmap = editor.document.is_bitmap();
+    let y = field_y(row, wide, bitmap);
     let label_style = if !outline || wide {
         TextStyle::gui(FONT_SIZE_LABEL).line_height(12.0).bold()
     } else {
@@ -1634,9 +1639,14 @@ fn color_indicator(
     let group_start = cur.x;
     let rect = if wide {
         let lx = cur.take(label_w);
+        // scratch-paint components/paint-editor/paint-editor.jsx:113-125 and
+        // components/paint-editor/paint-editor.css:13-17,45-47. The Fill span is centered
+        // in the 2.85rem group. After the compact bitmap fixed row, Blink places its
+        // line box one device row lower than rounding from the 3rem mode row.
+        let label_y = row.center().y + if bitmap { 1.0 } else { 0.0 };
         paint_label_color(
             ui,
-            pos2(lx, row.center().y),
+            pos2(lx, label_y),
             &title,
             label_style,
             label_color,
@@ -2876,6 +2886,23 @@ fn divider_cur(ui: &Ui, row: Rect, cur: &mut RowCursor, theme: &Theme) {
         ui.painter(),
         pos2(line_x, row.top()),
         pos2(line_x, row.top() + row.height().min(LABELED_HEIGHT)),
+        theme,
+    );
+}
+
+fn bitmap_fill_divider(ui: &Ui, row: Rect, cur: &mut RowCursor, theme: &Theme) {
+    // scratch-paint components/paint-editor/paint-editor.css:36-46 (8px padding,
+    // 1px dashed border, 2.85rem height) and components/input-group/input-group.css:9-14
+    // (8px gap). Center the group in the 3rem row (components/mode-tools/mode-tools.css:5-9).
+    let padding = 2.0 * GRID_UNIT;
+    let border_width = 1.0;
+    let x = cur.take(padding + border_width + 2.0 * GRID_UNIT);
+    let line_x = (x + padding).floor() + border_width / 2.0;
+    let top = (row.center().y - LABELED_HEIGHT / 2.0).round();
+    dashed(
+        ui.painter(),
+        pos2(line_x, top),
+        pos2(line_x, top + LABELED_HEIGHT),
         theme,
     );
 }
