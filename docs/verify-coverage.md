@@ -344,6 +344,10 @@ transition. It compares the normalised progress curve (`0` = the closed
 `margin-left: calc(0px - var(--sa-flyout-width) - 10px)` at hide-flyout/style.css:38-41, `1` = the
 open margin) against the reference with linear interpolation at shared times
 (`CURVE_VALUE_TOLERANCE = 0.09`, `END_STATE_TOLERANCE_PX = 2`) and asserts the end states match.
+The two editors run at different frame rates (a RustWarp wasm frame can take ~200 ms on the CI
+software GPU), so each curve is anchored at the first frame where progress left the start value,
+and the RustWarp mirror publishes the transition instant (`slideElapsedMs`, `slideSeq`) next to
+the progress so a slow frame moves the sample in time instead of distorting its value.
 
 | Check | What it asserts |
 | --- | --- |

@@ -303,6 +303,13 @@ pub struct Editor {
     /// The last frame's `InputState::time`, so input handlers can continue an in-flight
     /// CSS transition in the same clock domain (`refresh_addon_options` runs earlier in the frame).
     flyout_clock: f64,
+    /// Seconds elapsed inside the current (or most recent) `margin` transition, measured at
+    /// `flyout_clock`. Published with the progress so the Verify suite can pair value and time
+    /// even when a CI software GPU gives the wasm app ~200 ms frames.
+    flyout_elapsed: f64,
+    /// Increments when a new `margin` transition starts, so the suite can tell the current
+    /// transition's samples apart from the previous one's.
+    flyout_seq: u64,
     /// The flyout's fully open rectangle, for hit-testing and the "Palette area hover" area.
     hide_flyout_open_rect: Rect,
     hide_flyout_active: bool,
@@ -426,6 +433,8 @@ impl Editor {
             flyout_tab_activated: false,
             flyout_tab_was_code: true,
             flyout_clock: 0.0,
+            flyout_elapsed: 0.0,
+            flyout_seq: 0,
             hide_flyout_open_rect: Rect::NOTHING,
             hide_flyout_active: false,
             hide_flyout_origin_offset: Vec2::ZERO,
@@ -3490,16 +3499,24 @@ mod tests {
             (f64::from(eased) - crate::addon_hooks::css_ease_pub(0.3)).abs() < 0.02,
             "open at t=90ms/300ms must follow CSS ease, got {eased}"
         );
+        // The Verify suite pairs each published `progress` with the instant it was computed at
+        // (`slideElapsedMs` / `slideSeq`); 50ms -> 140ms is 90ms into the first transition.
+        assert!((editor.flyout_elapsed - 0.09).abs() < 1e-6, "elapsed = {}", editor.flyout_elapsed);
+        assert_eq!(editor.flyout_seq, 1, "starting the slide must bump its sequence");
 
         // The transition finishes at 0.3s exactly (getSpeedValue()["default"] = "0.3").
         hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.36, pos2(30.0, 160.0));
         assert!((editor.flyout_progress() - 1.0).abs() < 1e-6, "palette must be fully open after 0.3s");
+        // A finished transition keeps reporting its full duration, not the idle 0.
+        assert!((editor.flyout_elapsed - 0.3).abs() < 1e-6, "elapsed = {}", editor.flyout_elapsed);
 
         // mouseleave closes over the same 0.3s and starts from the open margin.
         hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.4, pos2(650.0, 350.0));
         assert!(!editor.flyout_visible(), "leaving the palette closes it");
         let closing = editor.flyout_progress();
         assert!(closing > 0.95, "the closing slide starts at the open margin, got {closing}");
+        assert_eq!(editor.flyout_seq, 2, "the close is a new transition");
+        assert!(editor.flyout_elapsed < 1e-6, "the close restarts the elapsed time");
         hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.75, pos2(650.0, 350.0));
         assert!(editor.flyout_progress() < 1e-6, "palette must be fully closed after 0.3s");
     }

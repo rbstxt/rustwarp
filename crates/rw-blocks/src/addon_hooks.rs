@@ -239,6 +239,7 @@ impl Editor {
         self.flyout_lock = None;
         self.flyout_progress = 1.0;
         self.flyout_slide = None;
+        self.flyout_elapsed = 0.0;
         self.flyout_close_on_release = false;
         self.flyout_settings = None;
         self.flyout_category_toggle = false;
@@ -401,11 +402,14 @@ impl Editor {
         self.flyout_visible = open;
         let to = if open { 1.0 } else { 0.0 };
         let from = self.flyout_progress;
+        self.flyout_elapsed = 0.0;
         if duration <= 0.0 || (from - to).abs() < f32::EPSILON {
             self.flyout_progress = to;
             self.flyout_slide = None;
+            self.flyout_elapsed = duration.max(0.0);
             return;
         }
+        self.flyout_seq += 1;
         self.flyout_slide = Some(FlyoutSlide {
             from,
             to,
@@ -418,6 +422,10 @@ impl Editor {
         let Some(slide) = self.flyout_slide.as_ref() else {
             return;
         };
+        // The time/value pair the Verify suite reads (`publish_debug_flyout`) must describe the
+        // same instant: a wasm frame can take ~200 ms on a CI software GPU, so the moment the
+        // page samples the mirror is not the time the progress was computed at.
+        self.flyout_elapsed = (now - slide.start).clamp(0.0, slide.duration);
         if now >= slide.end() {
             self.flyout_progress = slide.to;
             self.flyout_slide = None;
@@ -465,6 +473,10 @@ impl Editor {
         set("flyoutOpen", rect(open));
         set("flyout", rect(slid));
         set("progress", JsValue::from(f64::from(self.flyout_progress)));
+        // The progress above was computed at `flyout_clock`; publish how far into the transition
+        // that instant is and which transition it belongs to (see `advance_flyout_slide`).
+        set("slideElapsedMs", JsValue::from(self.flyout_elapsed * 1000.0));
+        set("slideSeq", JsValue::from(self.flyout_seq as f64));
         set("open", JsValue::from(self.flyout_visible));
         set("locked", JsValue::from(self.flyout_lock.unwrap_or(false)));
         set("categorySelected", JsValue::from(self.flyout_category_selected));
