@@ -16,10 +16,7 @@
 //       Ctrl+Shift+Z re-applies it (check 12), against Reference TurboWarp;
 //   (j) renaming a sprite through the sprite-info name field — the new name must reach the VM,
 //       the name field itself and the sprite-pane tile label (check 13), against Reference
-//       TurboWarp;
-//   (k) costume-editor keyboard handling — arrow-key nudge (1px, Shift 15x), Delete, Ctrl/Cmd+Z
-//       and Escape on a selected vector shape must change the VM costume and the painted canvas
-//       exactly as they do in Reference TurboWarp (check 16).
+//       TurboWarp.
 //
 // Checks that compare pixels take the Reference TurboWarp build as the source of truth
 // (the same pinned scratch-gui build the Verify workflow already builds). Checks that do not
@@ -30,8 +27,9 @@
 //                                    [--out=<report.json>] [--shots] [--check=id1,id2]
 
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
 import { withStaticSite } from '../../pixeldiff/static-site.mjs';
@@ -2199,545 +2197,829 @@ async function checkSpriteRenamePropagates(browser, rwUrl, refUrl) {
 }
 
 // ---------------------------------------------------------------------------
-// CHECK 16: costume editor keyboard handling
+// CHECK 17: renaming the current costume / sound through the editor name fields
 // ---------------------------------------------------------------------------
+//
+// Renaming an asset must reach every surface that names it:
+//   1. the VM (`renameCostume` / `renameSound`),
+//   2. the name field itself (paint editor `fixed-tools_costume-input`, sound editor
+//      `sound-editor_name-input` — `scratch-paint components/forms/input.css:4-25`,
+//      `scratch-gui components/sound-editor/sound-editor.css:55-57`),
+//   3. the selected tile in the left asset list (`sprite-selector-item.css:64-72,90-93`: white
+//      `0.625rem` label on the accent footer),
+//   4. the `switch costume to [ ]` / `play sound [ ]` block dropdown option lists
+//      (`scratch-blocks/core/field_dropdown.js`, scratch-vm `looks_costume` / `sound_sounds_menu`
+//      menus built from the target's costumes / sounds at open time).
+//
+// The fields are located from rendered pixels in RustWarp (the editors are egui canvases) and from
+// the rendered DOM rect in Reference TurboWarp; the tab rects are read from the reference DOM and
+// used for both builds because both must place the tabs at the same pixels. No control coordinate
+// is hard-coded.
+const RENAMED_COSTUME = 'costume two';
+const RENAMED_SOUND = 'sound two';
+// The default project ships no sounds, so both builds get the same fixture sound first.
+const FIXTURE_SOUND = 'snd1';
+// First row of the costume / sound editor: the 2rem-high name pill (`components/forms/input.css:13`)
+// sits at y≈106 (paint) / y≈116 (sound), left of the undo group.
+const ASSET_FIELD_CLIP = { x: 150, y: 96, width: 400, height: 70 };
+// First selected asset tile of the left list (`asset-panel` `selector_list`), which ends right
+// below the shape/sound thumbnail plus the accent footer holding the name and details lines.
+const FIRST_ASSET_TILE = { x: 0, y: 92, w: 150, h: 100 };
 
-// Paint panel area used to find the seeded shape and the selection overlay (same window as
-// tools/verify/extras/verify_paint_tools.mjs:53; it excludes the tool column and the colour swatches,
-// so no accent-red UI pixel can be mistaken for the seeded shape). Nothing inside it is clicked at a
-// fixed point: the click goes to the shape's own centre.
-const PAINT_SCAN = { x: 160, y: 220, w: 620, h: 412 };
-
-// Seeded costume: 480x360 SVG with a 200x120 #ff1744 rectangle centred on the artboard, imported at
-// 2x (scratch-paint helper/layer.js:5-10, so project space is 960x720 — verify_paint_tools.mjs:55-63).
-const SEED_SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360">' +
-    '<rect x="140" y="120" width="200" height="120" fill="#ff1744"/></svg>';
-// helper/guides.js:5 GUIDE_BLUE = '#009dec' is the selection box / handle colour in both builds
-// (crates/rw-paint/src/canvas.rs:21 cites the same constant).
-const GUIDE_BLUE = [0, 157, 236];
-// Artboard in project space: resizeView(480, 360) (helper/view.js:38-42) makes it 960x720.
-const ART_BOARD = { w: 960, h: 720 };
-
-/** Bounding box + pixel count of the seeded #ff1744 artwork (not the #ff4c4c accent, so g is tight). */
-function seedRedStats(png, rect) {
-    const margin = 2;
-    const scan = scanRegion(
-        png,
-        { x: rect.x - margin, y: rect.y - margin, w: rect.w + margin * 2, h: rect.h + margin * 2 },
-        (r, g, b, a) => a > 128 && r >= 200 && g <= 60 && b >= 40 && b <= 120
-    );
-    return scan;
+// `ui-black-transparent` (`scratch-gui lib/themes/gui/light.js:19`, `hsl(0,0,0,0.15)`) over the
+// white input fill (`lib/themes/gui/light.js:64` `#ffffff`) renders as rgb(217,217,217); the rounded
+// ends and the 1px egui stroke anti-alias up to ~236.
+function isFieldBorderPixel(r, g, b) {
+    const max = Math.max(r, g, b);
+    return max - Math.min(r, g, b) <= 6 && min3(r, g, b) >= 205 && max <= 238;
 }
 
-/** Selection box + handle pixels (GUIDE_BLUE) inside the paint panel. */
-function guideStats(png, rect = PAINT_SCAN) {
-    return scanRegion(png, rect, (r, g, b, a) => a > 100 &&
-        Math.abs(r - GUIDE_BLUE[0]) <= 24 &&
-        Math.abs(g - GUIDE_BLUE[1]) <= 24 &&
-        Math.abs(b - GUIDE_BLUE[2]) <= 24);
+function min3(r, g, b) {
+    return Math.min(r, Math.min(g, b));
 }
 
-
-/**
- * The costume the editor wrote to the VM, normalised to project ("paper") space.
- * Same normalisation as verify_paint_tools.mjs:357-424: the export is cropped to its ink and the VM
- * stores the rotation centre relative to that crop (hocs/update-image-hoc.jsx:123-159), so
- * `cropOrigin = boardCentre - rotationCentre` and each image pixel is `unit` project px
- * (2 for SVG user units, 1 for bitmap pixels).
- */
-async function paintCostumeSignature(page, isRef) {
-    return page.evaluate(async isRefBuild => {
-        const vm = isRefBuild ? window.__vregGetVm?.() : window.vm;
-        const target = vm?.editingTarget;
-        if (!target) return null;
-        const costume = target.getCostumes()[target.currentCostume];
-        if (!costume) return null;
-        const unit = costume.dataFormat === 'svg' ? 2 : 1;
-        const rcX = costume.rotationCenterX;
-        const rcY = costume.rotationCenterY;
-        const originX = Number.isFinite(rcX) ? 480 - rcX * unit : 0;
-        const originY = Number.isFinite(rcY) ? 360 - rcY * unit : 0;
-        const source = costume.dataFormat === 'svg' ? costume.asset.decodeText() : null;
-        const url = costume.dataFormat === 'svg'
-            ? URL.createObjectURL(new Blob([source], { type: 'image/svg+xml' }))
-            : URL.createObjectURL(new Blob([costume.asset.data], { type: 'image/png' }));
-        const base = {
-            format: costume.dataFormat,
-            rotationCenter: [rcX, rcY],
-            assetSize: source === null ? costume.asset.data.length : source.length,
-        };
-        try {
-            const image = new Image();
-            image.src = url;
-            await image.decode();
-            const width = image.naturalWidth || 0;
-            const height = image.naturalHeight || 0;
-            if (!width || !height) return { ...base, imageSize: [width, height], ink: 0, red: 0, bbox: null };
-            const canvas = document.createElement('canvas');
-            canvas.width = width;
-            canvas.height = height;
-            const context = canvas.getContext('2d', { willReadFrequently: true });
-            context.drawImage(image, 0, 0);
-            const { data } = context.getImageData(0, 0, width, height);
-            let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity, ink = 0, red = 0;
-            for (let y = 0; y < height; y++) {
-                for (let x = 0; x < width; x++) {
-                    const i = (y * width + x) * 4;
-                    if (data[i + 3] <= 24) continue;
-                    ink++;
-                    if (x < x0) x0 = x;
-                    if (x > x1) x1 = x;
-                    if (y < y0) y0 = y;
-                    if (y > y1) y1 = y;
-                    if (data[i] >= 200 && data[i + 1] <= 60) red++;
-                }
+// Locate a wide (>= 60px straight edge) pill input from the rendered pixels. The 2rem radius makes
+// the side borders round, so the two long horizontal border rows (top and bottom, 32px apart,
+// `components/forms/input.css:4-17`) are the reliable feature; no other control in the editors'
+// top row is that wide.
+function findWideInput(png) {
+    const rows = [];
+    for (let y = 0; y < png.height; y++) {
+        let run = 0;
+        let start = 0;
+        let best = null;
+        for (let x = 0; x <= png.width; x++) {
+            const idx = (y * png.width + x) * 4;
+            const on = x < png.width && isFieldBorderPixel(png.data[idx], png.data[idx + 1], png.data[idx + 2]);
+            if (on) {
+                if (run === 0) start = x;
+                run++;
+            } else {
+                if (run > 0 && (!best || run > best.w)) best = { x: start, y, w: run };
+                run = 0;
             }
-            const toProject = value => value * unit;
-            return {
-                ...base,
-                imageSize: [width, height],
-                ink,
-                red,
-                bbox: ink === 0 ? null : {
-                    x0: originX + toProject(x0),
-                    y0: originY + toProject(y0),
-                    x1: originX + toProject(x1 + 1),
-                    y1: originY + toProject(y1 + 1),
-                },
-            };
-        } catch {
-            return { ...base, imageSize: [0, 0], ink: 0, red: 0, bbox: null };
-        } finally {
-            URL.revokeObjectURL(url);
         }
-    }, isRef);
+        if (best && best.w >= 60) rows.push(best);
+    }
+    for (let i = 0; i < rows.length; i++) {
+        for (let j = i + 1; j < rows.length; j++) {
+            const top = rows[i];
+            const bottom = rows[j];
+            if (bottom.y < top.y + 26) continue;
+            if (bottom.y > top.y + 36) break;
+            if (Math.abs(bottom.x - top.x) > 4 || Math.abs(bottom.w - top.w) > 6) continue;
+            // The straight top edge starts one 16px radius inside the pill; inset to the text area.
+            return {
+                x: top.x - 12,
+                y: top.y,
+                w: top.w + 24,
+                h: bottom.y - top.y + 1,
+                click: { x: top.x + 2, y: Math.round((top.y + bottom.y) / 2) },
+            };
+        }
+    }
+    return null;
 }
 
-/** Reference-only: paper's own state (`window.paper = paper`, paint-editor.jsx:32). */
-async function paperState(page) {
+// White label ink on the selected asset tile. Same footer detection as `spriteTileNameInk`
+// (`sprite-selector-item.css:64-72` accent footer, `:90-93` white `0.625rem` label) over the
+// costume/sound list tile; only the name row is measured, the details row below it must not count.
+function assetTileNameInk(png) {
+    const accent = scanRegion(png, FIRST_ASSET_TILE, isAccentPixel);
+    if (!accent.bbox) return null;
+    const footer = selectedTileAccentFooter(png, accent.bbox);
+    if (!footer) return null;
+    const body = scanRegion(png, { x: footer.x, y: footer.y, w: footer.w, h: 2 }, isAccentPixel).bbox;
+    if (!body) return null;
+    const labelRect = {
+        x: body.x + 2,
+        y: footer.y,
+        w: Math.max(10, body.w - 4),
+        h: Math.min(TILE_NAME_ROW_HEIGHT, footer.h),
+    };
+    const ink = scanRegion(png, labelRect, SELECTED_TILE_LABEL_LIGHT);
+    return { footer, labelRect, ink: ink.bbox, inkPx: ink.matches };
+}
+
+// `react-tabs` renders the Code/Costumes/Sounds tabs as `[role="tab"]`
+// (`reference/scratch-gui/src/components/gui/gui.jsx:339-387`).
+async function readTabRects(page) {
     return page.evaluate(() => {
-        const paper = window.paper;
-        if (!paper?.project) return null;
-        const layer = paper.project.activeLayer;
-        const items = layer ? layer.children.slice() : [];
-        return {
-            zoom: paper.view?.zoom ?? null,
-            itemCount: items.length,
-            selectedCount: (paper.project.selectedItems || []).length,
-            bounds: items.map(item => {
-                const b = item.bounds;
-                return [Math.round(b.left * 100) / 100, Math.round(b.top * 100) / 100,
-                    Math.round(b.right * 100) / 100, Math.round(b.bottom * 100) / 100];
-            }),
-        };
+        const out = {};
+        for (const el of document.querySelectorAll('[role="tab"]')) {
+            const label = (el.textContent || '').trim();
+            const r = el.getBoundingClientRect();
+            if (label) out[label] = { x: r.x, y: r.y, w: r.width, h: r.height };
+        }
+        return out;
     });
 }
 
-/** Load the seed SVG into costume 0 through the Code tab, then open the Costumes tab. */
-async function seedPaintCostume(page, isRef) {
-    await page.mouse.click(48, 74); // Code tab, canonical layout (verify_paint_tools.mjs:46).
-    await page.waitForTimeout(200);
-    await waitForFrames(page, 4);
-    await page.evaluate(async ({ source, isRefBuild }) => {
-        const vm = isRefBuild ? window.__vregGetVm?.() : window.vm;
-        const target = vm.editingTarget;
-        while (target.getCostumes().length > 1) {
-            vm.deleteCostume(target.getCostumes().length - 1);
-        }
-        if (target.getCostumes().length === 0) throw new Error('The target has no costumes to replace');
-        target.setCostume(0);
-        await vm.updateSvg(0, source, 240, 180);
-        vm.emitTargetsUpdate();
-    }, { source: SEED_SVG, isRefBuild: isRef });
-    await page.waitForTimeout(300);
-    await waitForFrames(page, 5);
-    await page.mouse.click(148, 74); // Costumes tab (verify_paint_tools.mjs:45).
-    await page.waitForTimeout(400);
-    await waitForFrames(page, 6);
+async function clickRect(page, rect) {
+    await page.mouse.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
 }
 
-/**
- * Poll screenshots until `probe(png)` reports `{done: true}`; returns the last probe value.
- * Every screenshot is a real capture, so a `done` value is by construction a painted state.
- */
-async function waitForPixels(page, probe, { timeoutMs = 6000, intervalMs = 160, savePath = null } = {}) {
-    const deadline = Date.now() + timeoutMs;
-    let result = null;
-    let png = null;
-    for (;;) {
-        png = await capturePngSafe(page, { timeout: 12000, savePath });
-        result = probe(png) || { value: null, done: false };
-        if (result.done || Date.now() >= deadline) break;
-        await page.waitForTimeout(intervalMs);
-    }
-    return { ...result, png };
-}
-
-/** Poll the exported VM costume until `probe(signature)` reports `{done: true}`. */
-async function waitForCostume(page, isRef, probe, { timeoutMs = 6000, intervalMs = 120 } = {}) {
-    const deadline = Date.now() + timeoutMs;
-    let signature = null;
-    let result = null;
-    for (;;) {
-        signature = await paintCostumeSignature(page, isRef);
-        result = probe(signature) || { value: null, done: false };
-        if (result.done || Date.now() >= deadline) break;
-        await page.waitForTimeout(intervalMs);
-    }
-    return { ...result, signature };
-}
-
-const px2 = value => (Number.isFinite(value) ? Math.round(value * 100) / 100 : null);
-
-/**
- * Drive one build through the keyboard contract of
- * reference/scratch-paint/src/hocs/keyboard-shortcuts-hoc.jsx:53-70 plus the nudge tool
- * (helper/selection-tools/nudge-tool.js:6,28-31):
- *   ArrowRight            -> selection moves 1 / paper.view.zoom project px (0.5 default =>
- *                            2 project px = 1 screen px, helper/view.js:157-158)
- *   Shift+ArrowRight      -> NUDGE_MORE_MULTIPLIER = 15 => 15 screen px
- *   Delete                -> deleteSelection() drops the item (helper/selection.js:253-264)
- *   Ctrl/Cmd+Z            -> onUndo() restores it
- *   Escape                -> clearSelection() (helper/selection.js:140-143)
- *
- * The artboard and the shape are located from rendered pixels; the click point is the shape's own
- * centre. Every VM/canvas state is captured after the editor has already painted it.
- */
-async function runPaintKeyboardCase(browser, url, { isRef, prefix }) {
-    const { context, page, diag } = await openHost(browser, url, { isRef });
-    const record = { build: isRef ? 'reference' : 'rustwarp', failures: [], steps: {} };
-    try {
-        await seedPaintCostume(page, isRef);
-        // `s` = select mode (keyboard-shortcuts-hoc.jsx:23 VECTOR_KEYBINDINGS.s = Modes.SELECT).
-        await page.keyboard.press('s');
-        await page.waitForTimeout(150);
-        await waitForFrames(page, 4);
-
-        const located = await waitForPixels(page, png => {
-            const shape = seedRedStats(png, PAINT_SCAN);
-            return {
-                value: { shape },
-                done: Boolean(shape.bbox) && shape.bbox.w >= 60 && shape.bbox.h >= 40,
-            };
-        }, { timeoutMs: 15000, savePath: shot(`${prefix}-1-located`) });
-        const shape = located.value.shape;
-        if (!shape.bbox) {
-            record.failures.push(isRef
-                ? 'reference: seeded costume is not on the canvas'
-                : 'rustwarp: seeded costume is not on the canvas');
-            return record;
-        }
-        record.steps.located = { shape: shape.bbox, seedPixels: shape.matches };
-
-        // Click the shape's own centre (never a fixed point) to select it.
-        await page.mouse.click(shape.bbox.x + shape.bbox.w / 2, shape.bbox.y + shape.bbox.h / 2);
-        await page.waitForTimeout(400);
-        await waitForFrames(page, 4);
-
-        const selected = await waitForPixels(page, png => {
-            const guides = guideStats(png);
-            return { value: { guides: guides.matches, guidesBbox: guides.bbox, shape: seedRedStats(png, PAINT_SCAN).bbox },
-                done: guides.matches >= 100 };
-        }, { timeoutMs: 4000, savePath: shot(`${prefix}-2-selected`) });
-        const before = await waitForCostume(page, isRef, signature =>
-            ({ value: signature, done: Boolean(signature?.bbox) }));
-        const refSelected = isRef ? await paperState(page) : null;
-
-        const guidesBefore = selected.value.guides;
-        const paintedBefore = selected.value.shape;
-        if (guidesBefore < 100) record.failures.push(`${record.build}: clicking the shape did not draw a selection box (${guidesBefore} guide px)`);
-        if (!before.value?.bbox) record.failures.push(`${record.build}: VM costume has no ink after selecting the shape`);
-        if (isRef && !(refSelected?.selectedCount >= 1)) {
-            record.failures.push(`reference: paper has no selected item after the click (selectedCount=${refSelected?.selectedCount})`);
-        }
-
-        // Project -> screen mapping, derived from what the canvas painted: the exported costume's ink
-        // box and the painted shape are the same rectangle, so their ratio is the canvas zoom and the
-        // two together give the artboard's screen rect. At the canonical viewport both builds render
-        // at 0.775 (reference `paper.view.zoom`), so the nudge is 1/0.775 = 1.29 project px.
-        const costumeBox = before.value?.bbox;
-        const zoom = costumeBox && paintedBefore && costumeBox.x1 > costumeBox.x0
-            ? paintedBefore.w / (costumeBox.x1 - costumeBox.x0) : null;
-        const zoomY = costumeBox && paintedBefore && costumeBox.y1 > costumeBox.y0
-            ? paintedBefore.h / (costumeBox.y1 - costumeBox.y0) : null;
-        const artboard = zoom && costumeBox ? {
-            x: paintedBefore.x - costumeBox.x0 * zoom,
-            y: paintedBefore.y - costumeBox.y0 * zoom,
-            w: ART_BOARD.w * zoom,
-            h: ART_BOARD.h * zoom,
-        } : null;
-        record.steps.calibration = { zoom: px2(zoom), zoomY: px2(zoomY), artboard, costumeBounds: costumeBox };
-        record.steps.selected = {
-            guides: guidesBefore,
-            paintedShape: paintedBefore,
-            costume: before.value,
-            paper: refSelected,
-        };
-        if (!(zoom > 0.1)) {
-            record.failures.push(`${record.build}: could not derive the canvas zoom from the painted shape (${px2(zoom)})`);
+// Poll until the editor's name pill is on screen. RustWarp is a canvas, so it is found from the
+// rendered border rows; the reference exposes the real `<input>` rect.
+async function waitForNameField(page, isRef, selector, clip) {
+    for (let attempt = 0; attempt < 50; attempt++) {
+        if (isRef) {
+            const dom = await page.evaluate(sel => {
+                const el = document.querySelector(sel);
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                return {
+                    x: r.x,
+                    y: r.y,
+                    w: r.width,
+                    h: r.height,
+                    click: { x: r.x + 12, y: r.y + r.height / 2 },
+                    value: el.value,
+                };
+            }, selector);
+            if (dom && dom.w > 40) return dom;
         } else {
-            if (Math.abs(zoomY - zoom) > zoom * 0.05) {
-                record.failures.push(`${record.build}: painted shape is ${paintedBefore.w}x${paintedBefore.h} but the costume ink is ${px2(costumeBox.x1 - costumeBox.x0)}x${px2(costumeBox.y1 - costumeBox.y0)} project px (uneven canvas scale)`);
-            }
-            if (!(artboard.w > 200 && artboard.w < 1280 && artboard.h > 150 && artboard.h < 720)) {
-                record.failures.push(`${record.build}: derived artboard ${JSON.stringify(artboard)} is not a 960x720 project artboard on screen`);
-            }
-            if (isRef && refSelected?.zoom && Math.abs(refSelected.zoom - zoom) > 0.02) {
-                record.failures.push(`reference: derived canvas zoom ${px2(zoom)} does not match paper.view.zoom ${refSelected.zoom}`);
+            const png = await capturePngSafe(page, { clip });
+            const field = findWideInput(png);
+            if (field) {
+                return {
+                    x: clip.x + field.x,
+                    y: clip.y + field.y,
+                    w: field.w,
+                    h: field.h,
+                    click: { x: clip.x + field.click.x, y: clip.y + field.click.y },
+                };
             }
         }
+        await page.waitForTimeout(150);
+    }
+    return null;
+}
 
-        // --- ArrowRight: 1 screen px ---------------------------------------
-        await page.keyboard.press('ArrowRight');
-        const nudged = await waitForCostume(page, isRef, signature => {
-            const moved = signature?.bbox && before.value?.bbox
-                ? signature.bbox.x0 - before.value.bbox.x0 : null;
-            return { value: { signature, movedX: moved }, done: Boolean(moved && moved > 0.4) };
+async function renameThroughField(page, field, name) {
+    await page.mouse.click(field.click.x, field.click.y);
+    await waitForFrames(page, 4);
+    await page.keyboard.press(`${modKey}+a`);
+    await page.keyboard.type(name);
+    await waitForFrames(page, 3);
+    await page.keyboard.press('Enter');
+}
+
+function readSpriteAssetName(page, isRef, kind) {
+    return page.evaluate(({ isRef, kind }) => {
+        const vm = isRef ? window.__vregGetVm() : window.vm;
+        const list = vm?.editingTarget?.sprite?.[kind] ?? [];
+        return list[0]?.name ?? null;
+    }, { isRef, kind });
+}
+
+async function waitForSpriteAssetName(page, isRef, kind, expected) {
+    try {
+        await page.waitForFunction(
+            ({ isRef, kind, expected }) => {
+                const vm = isRef ? window.__vregGetVm() : window.vm;
+                const list = vm?.editingTarget?.sprite?.[kind] ?? [];
+                return list[0]?.name === expected;
+            },
+            { isRef, kind, expected },
+            { timeout: 8000 }
+        );
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+// Blocks that show the menus under test, at fixed workspace coordinates (no UI drag involved).
+// The shadow field values are deliberately stale: selecting an option must replace them with the
+// renamed asset, which proves the menu really listed the new name.
+function assetDropdownBlocks() {
+    return [
+        {
+            id: 'vreg_17_costume_block',
+            opcode: 'looks_switchcostumeto',
+            inputs: { COSTUME: { name: 'COSTUME', block: 'vreg_17_costume_menu', shadow: 'vreg_17_costume_menu' } },
+            fields: {},
+            next: null,
+            topLevel: true,
+            shadow: false,
+            x: 40,
+            y: 40,
+        },
+        {
+            id: 'vreg_17_costume_menu',
+            opcode: 'looks_costume',
+            parent: 'vreg_17_costume_block',
+            inputs: {},
+            fields: { COSTUME: { name: 'COSTUME', value: 'stale costume' } },
+            next: null,
+            topLevel: false,
+            shadow: true,
+        },
+        {
+            id: 'vreg_17_sound_block',
+            opcode: 'sound_play',
+            inputs: { SOUND_MENU: { name: 'SOUND_MENU', block: 'vreg_17_sound_menu', shadow: 'vreg_17_sound_menu' } },
+            fields: {},
+            next: null,
+            topLevel: true,
+            shadow: false,
+            x: 40,
+            y: 200,
+        },
+        {
+            id: 'vreg_17_sound_menu',
+            opcode: 'sound_sounds_menu',
+            parent: 'vreg_17_sound_block',
+            inputs: {},
+            fields: { SOUND_MENU: { name: 'SOUND_MENU', value: 'stale sound' } },
+            next: null,
+            topLevel: false,
+            shadow: true,
+        },
+    ];
+}
+
+// `scratch-blocks/core/colours.js:34-45`: block body = primary, dropdown pill = secondary.
+const BLOCK_COLOURS = {
+    looks: { body: [153, 102, 255], field: [133, 92, 214] },
+    sound: { body: [207, 99, 207], field: [201, 79, 201] },
+};
+
+function colourBox(png, rect, colour) {
+    const scan = scanRegion(png, rect, (r, g, b) =>
+        Math.abs(r - colour[0]) <= 8 && Math.abs(g - colour[1]) <= 8 && Math.abs(b - colour[2]) <= 8);
+    return scan.matches >= 60 ? scan.bbox : null;
+}
+
+// Vertical centre of the first dark text band inside an open menu. The drop-down item label is
+// `$colour_text` (`scratch-blocks/core/css.js:1106-1110`), so the first band is the first row's
+// label — used to click that row instead of guessing the frame's padding/arrow offsets.
+function firstInkBandCenter(png, rect) {
+    const x0 = Math.max(0, Math.floor(rect.x + 2));
+    const x1 = Math.min(png.width, Math.ceil(rect.x + rect.w - 2));
+    const y0 = Math.max(0, Math.floor(rect.y));
+    const y1 = Math.min(png.height, Math.ceil(rect.y + rect.h));
+    let top = null;
+    let bottom = null;
+    for (let y = y0; y < y1; y++) {
+        let dark = 0;
+        for (let x = x0; x < x1; x++) {
+            const idx = (y * png.width + x) * 4;
+            if (png.data[idx] < 150 && png.data[idx + 1] < 160 && png.data[idx + 2] < 180) dark++;
+        }
+        if (dark >= 3) {
+            if (top === null) top = y;
+            bottom = y;
+        } else if (top !== null && y > top + 12) {
+            break;
+        }
+    }
+    return top === null ? null : Math.round((top + bottom) / 2);
+}
+
+// Open the menu of one injected block, select its first row and read the shadow field back.
+// The pill position comes from its rendered secondary colour; the menu is the region that appears
+// below the block between the closed and open frames.
+async function exerciseDropdown(page, isRef, spec) {
+    // Park the pointer first: the previous menu row click may have left it hovering a block, and a
+    // hover tint would change the body colour the block is located by.
+    await page.mouse.move(760, 640);
+    await waitForFrames(page, 3);
+    await page.waitForTimeout(80);
+    const before = await capturePngSafe(page, {});
+    const block = colourBox(before, WORKSPACE_RECT, BLOCK_COLOURS[spec.colour].body);
+    if (!block) return { missingBlock: true };
+    const pill = colourBox(before, block, BLOCK_COLOURS[spec.colour].field);
+    if (!pill) return { block, missingPill: true };
+
+    const click = { x: Math.round(pill.x + pill.w / 2), y: Math.round(pill.y + pill.h / 2) };
+    await clearTextTelemetry(page);
+    await page.mouse.click(click.x, click.y);
+    await waitForFrames(page, 7);
+    await page.waitForTimeout(250);
+    // Park the pointer away from the block so its hover tint cannot leak into the menu diff, then
+    // let the frame settle before capturing.
+    await page.mouse.move(760, 640);
+    await waitForFrames(page, 3);
+    await page.waitForTimeout(120);
+    const after = await capturePngSafe(page, {});
+
+    const regionX = Math.max(0, block.x - 60);
+    // Start 6px below the block: the drop-down opens with `PADDING_Y` 20px
+    // (`scratch-blocks/core/dropdowndiv.js:89`) below the field, so a border/glow on the block's
+    // own bottom edge can never merge with the menu band.
+    const regionY = Math.max(0, block.y + block.h + 6);
+    const region = {
+        x: regionX,
+        y: regionY,
+        w: Math.min(VIEWPORT.width, block.x + block.w + 260) - regionX,
+        h: Math.min(230, VIEWPORT.height - regionY),
+    };
+    const diff = diffRegion(before, after, region, 18);
+    const menu = diff.bbox && diff.bbox.h >= 28 && diff.bbox.w >= 50 ? diff.bbox : null;
+
+    let itemTexts = null;
+    let itemRects = null;
+    if (isRef) {
+        const menuDom = await page.evaluate(() => {
+            const div = document.querySelector('.blocklyDropDownDiv');
+            if (!div || getComputedStyle(div).display === 'none') return null;
+            return [...div.querySelectorAll('.goog-menuitem')].map(el => {
+                const r = el.getBoundingClientRect();
+                return {
+                    text: (el.textContent || '').trim(),
+                    x: r.x,
+                    y: r.y,
+                    w: r.width,
+                    h: r.height,
+                };
+            });
         });
-        const nudgedPainted = await waitForPixels(page, png => {
-            const box = seedRedStats(png, PAINT_SCAN).bbox;
-            const dx = box && paintedBefore ? box.x - paintedBefore.x : null;
-            return { value: { shape: box, dx }, done: Boolean(dx && dx >= 1) };
-        }, { timeoutMs: 4000, savePath: shot(`${prefix}-3-nudged`) });
-        const nudgeVmDx = nudged.value?.movedX ?? null;
-        const nudgePxDx = nudgedPainted.value?.dx ?? null;
-        record.steps.nudge = {
-            vmDeltaX: px2(nudgeVmDx),
-            screenDeltaX: nudgePxDx,
-            paper: isRef ? await paperState(page) : null,
-        };
-        if (!(nudgeVmDx > 0.4)) record.failures.push(`${record.build}: ArrowRight did not move the VM costume (vmDeltaX=${px2(nudgeVmDx)})`);
-        if (!(nudgePxDx >= 1)) record.failures.push(`${record.build}: ArrowRight did not move the painted shape (screenDeltaX=${nudgePxDx})`);
-        if (nudgePxDx > 4) record.failures.push(`${record.build}: ArrowRight moved ${nudgePxDx}px, expected 1 screen px`);
-        if (zoom && !(Math.abs(nudgeVmDx - 1 / zoom) <= 0.15 / zoom)) {
-            record.failures.push(`${record.build}: ArrowRight moved ${px2(nudgeVmDx)} project px, expected 1 / zoom = ${px2(1 / zoom)} (nudge-tool.js:28)`);
+        if (menuDom) {
+            itemTexts = menuDom.map(item => item.text);
+            itemRects = menuDom.map(({ text, ...rect }) => rect);
         }
+    }
+    // RustWarp's menu text is painted by Chromium (`rw_theme::text::web`); the telemetry was cleared
+    // before the click, so a hit is this menu's option string.
+    const optionPainted = !isRef && menu ? await hasPaintedText(page, spec.expected) : null;
 
-        // --- Shift+ArrowRight: 15 screen px --------------------------------
-        const afterNudgeBox = nudgedPainted.value.shape;
-        await page.keyboard.down('Shift');
-        await page.keyboard.press('ArrowRight');
-        await page.keyboard.up('Shift');
-        const shifted = await waitForCostume(page, isRef, signature => {
-            const moved = signature?.bbox && nudged.value?.signature?.bbox
-                ? signature.bbox.x0 - nudged.value.signature.bbox.x0 : null;
-            return { value: { signature, movedX: moved }, done: Boolean(moved && moved > 6) };
-        });
-        const shiftedPainted = await waitForPixels(page, png => {
-            const stats = seedRedStats(png, PAINT_SCAN);
-            const dx = stats.bbox && afterNudgeBox ? stats.bbox.x - afterNudgeBox.x : null;
-            return { value: { shape: stats.bbox, dx, red: stats.matches }, done: Boolean(dx && dx >= 10) };
-        }, { timeoutMs: 4000, savePath: shot(`${prefix}-4-shifted`) });
-        const shiftVmDx = shifted.value?.movedX ?? null;
-        const shiftPxDx = shiftedPainted.value?.dx ?? null;
-        const shiftRatio = nudgePxDx && shiftPxDx ? shiftPxDx / nudgePxDx : null;
-        record.steps.shiftNudge = {
-            vmDeltaX: px2(shiftVmDx),
-            screenDeltaX: shiftPxDx,
-            ratio: px2(shiftRatio),
-            paper: isRef ? await paperState(page) : null,
-        };
-        if (!(shiftPxDx >= 10)) record.failures.push(`${record.build}: Shift+ArrowRight moved ${shiftPxDx}px, expected 15 screen px`);
-        if (!(shiftRatio >= 10 && shiftRatio <= 20)) {
-            record.failures.push(`${record.build}: Shift+ArrowRight is not NUDGE_MORE_MULTIPLIER=15x the plain nudge (ratio=${px2(shiftRatio)})`);
-        }
-        if (zoom && !(Math.abs(shiftVmDx - 15 / zoom) <= 0.3 / zoom)) {
-            record.failures.push(`${record.build}: Shift+ArrowRight moved ${px2(shiftVmDx)} project px, expected 15 / zoom = ${px2(15 / zoom)} (nudge-tool.js:6)`);
-        }
-        if (isRef) {
-            const paper = record.steps.shiftNudge.paper;
-            const beforeBounds = refSelected?.bounds?.[0];
-            const afterBounds = paper?.bounds?.[0];
-            const paperZoom = paper?.zoom || zoom;
-            if (!beforeBounds || !afterBounds) {
-                record.failures.push('reference: paper lost the item while nudging');
-            } else {
-                const movedScreen = (afterBounds[0] - beforeBounds[0]) * paperZoom;
-                const expected = nudgePxDx + shiftPxDx;
-                if (Math.abs(movedScreen - expected) > 2) {
-                    record.failures.push(`reference: paper item moved ${px2(afterBounds[0] - beforeBounds[0])} project px (${px2(movedScreen)} screen px), painted ${expected}px`);
-                }
-            }
-        }
-
-        // --- Delete: the shape disappears from the costume and the canvas ---
-        const beforeDelete = shifted.value?.signature;
-        await page.keyboard.press('Delete');
-        const deleted = await waitForCostume(page, isRef, signature =>
-            ({ value: signature, done: Boolean(signature) && signature.ink === 0 }));
-        const deletedPainted = await waitForPixels(page, png => {
-            const red = seedRedStats(png, PAINT_SCAN);
-            return { value: { red: red.matches, bbox: red.bbox }, done: red.matches === 0 };
-        }, { timeoutMs: 4000, savePath: shot(`${prefix}-5-deleted`) });
-        record.steps.delete = {
-            costumeInk: deleted.value?.ink ?? null,
-            costumeBbox: deleted.value?.bbox ?? null,
-            redPixels: deletedPainted.value.red,
-            paper: isRef ? await paperState(page) : null,
-        };
-        if ((deleted.value?.ink ?? -1) !== 0) record.failures.push(`${record.build}: Delete left ${deleted.value?.ink} ink px in the VM costume`);
-        if (deletedPainted.value.red !== 0) record.failures.push(`${record.build}: Delete left ${deletedPainted.value.red} painted shape px on the canvas`);
-        // Paper keeps its own guide item in the active layer (bounds -240,-180..1200,900), so the
-        // assertion is the shape leaving the layer: exactly one item fewer, in both builds.
-        if (isRef) {
-            const itemCountBefore = refSelected?.itemCount;
-            const itemCountAfter = record.steps.delete.paper?.itemCount;
-            if (!(itemCountBefore >= 1) || itemCountAfter !== itemCountBefore - 1) {
-                record.failures.push(`reference: paper item count ${itemCountBefore} -> ${itemCountAfter} after Delete (expected one item fewer)`);
-            }
-        }
-
-        // --- Ctrl/Cmd+Z: the shape comes back where it was ------------------
-        await page.keyboard.press(`${modKey}+z`);
-        const undone = await waitForCostume(page, isRef, signature =>
-            ({ value: signature, done: Boolean(signature) && signature.ink > 0 }));
-        const undonePainted = await waitForPixels(page, png => {
-            const red = seedRedStats(png, PAINT_SCAN);
-            return { value: { red: red.matches, bbox: red.bbox }, done: red.matches > 0 };
-        }, { timeoutMs: 4000, savePath: shot(`${prefix}-6-undone`) });
-        const restoredDx = beforeDelete?.bbox && undone.value?.bbox
-            ? Math.abs(undone.value.bbox.x0 - beforeDelete.bbox.x0) : null;
-        const restoredRedRatio = shiftedPainted.value.red
-            ? undonePainted.value.red / shiftedPainted.value.red : null;
-        record.steps.undo = {
-            costumeBbox: undone.value?.bbox ?? null,
-            restoredDeltaX: px2(restoredDx),
-            redPixels: undonePainted.value.red,
-            redRatio: px2(restoredRedRatio),
-            paper: isRef ? await paperState(page) : null,
-        };
-        if (!(undone.value?.ink > 0)) record.failures.push(`${record.build}: Ctrl/Cmd+Z did not restore the deleted shape in the VM costume`);
-        if (!(restoredDx !== null && restoredDx <= 2)) {
-            record.failures.push(`${record.build}: undo restored the shape at a different position (dx=${px2(restoredDx)} project px, expected the pre-delete position)`);
-        }
-        if (!(restoredRedRatio > 0.85)) record.failures.push(`${record.build}: undo restored ${px2(restoredRedRatio)}x the painted shape pixel count`);
-        if (isRef) {
-            const itemCountBefore = refSelected?.itemCount;
-            const itemCountAfter = record.steps.undo.paper?.itemCount;
-            if (itemCountAfter !== itemCountBefore) {
-                record.failures.push(`reference: paper item count ${itemCountBefore} -> ${itemCountAfter} after undo (expected the item back)`);
-            }
-        }
-
-        // --- Escape: the selection goes away --------------------------------
-        const restoredBox = undonePainted.value.bbox;
-        await page.mouse.click(restoredBox.x + restoredBox.w / 2, restoredBox.y + restoredBox.h / 2);
-        await page.waitForTimeout(400);
-        await waitForFrames(page, 4);
-        const reselected = await waitForPixels(page, png => {
-            const guides = guideStats(png);
-            return { value: guides.matches, done: guides.matches >= 100 };
-        }, { timeoutMs: 4000, savePath: shot(`${prefix}-7-reselected`) });
+    if (!menu) {
         await page.keyboard.press('Escape');
-        // Escape has to remove the selection overlay itself (box, handles, rotation arrow), not just
-        // the item's highlight. RustWarp also paints a GUIDE-blue outline around a *hovered,
-        // unselected* item (crates/rw-paint/src/canvas.rs:1858-1869), which TurboWarp's select tool
-        // never draws, so the pointer is recorded over the shape and then moved off it: the hover
-        // outline is kept as evidence and the assertion runs on the selection overlay only.
-        const escapedHovering = await waitForPixels(page, png => {
-            const guides = guideStats(png).matches;
-            return { value: guides, done: guides <= reselected.value * 0.9 };
-        }, { timeoutMs: 3000, savePath: shot(`${prefix}-8-escaped-hover`) });
-        await page.mouse.move(shape.bbox.x - 20, shape.bbox.y - 20);
-        const deselected = await waitForPixels(page, png => {
-            const guides = guideStats(png).matches;
-            return { value: guides, done: guides <= 30 };
-        }, { timeoutMs: 3000, savePath: shot(`${prefix}-9-escaped`) });
-        record.steps.escape = {
-            guidesBefore: reselected.value,
-            guidesHoveringShape: escapedHovering.value,
-            guidesAfterMovingPointer: deselected.value,
-            paper: isRef ? await paperState(page) : null,
+        return { block, pill, click, menu: null, itemTexts, optionPainted };
+    }
+
+    // First row: the reference's `.goog-menuitem` rect, or for RustWarp the first dark label band
+    // inside the painted menu (the sound menu also lists "record…", so the middle of the menu is
+    // not row 1). Falling back to the frame's 10px insets + 16px row centre.
+    const inkY = !isRef && menu ? firstInkBandCenter(after, menu) : null;
+    const rowClick = itemRects?.[0]
+        ? {
+            x: Math.round(itemRects[0].x + Math.min(40, itemRects[0].w / 2)),
+            y: Math.round(itemRects[0].y + itemRects[0].h / 2),
+        }
+        : {
+            x: Math.round(menu.x + Math.min(40, menu.w / 2)),
+            y: inkY ?? Math.round(menu.y + 26),
         };
-        if (!(reselected.value >= 100)) record.failures.push(`${record.build}: the shape could not be re-selected for the Escape step (${reselected.value} guide px)`);
-        if (!(escapedHovering.value <= reselected.value * 0.9)) {
-            record.failures.push(`${record.build}: Escape did not remove the selection box (${escapedHovering.value} of ${reselected.value} guide px)`);
-        }
-        if (deselected.value > Math.max(30, reselected.value * 0.1)) {
-            record.failures.push(`${record.build}: the selection overlay is still painted after Escape (${deselected.value} of ${reselected.value} guide px)`);
-        }
-        if (isRef && (record.steps.escape.paper?.selectedCount ?? 1) !== 0) {
-            record.failures.push(`reference: paper still has ${record.steps.escape.paper?.selectedCount} selected item(s) after Escape`);
+    await page.mouse.click(rowClick.x, rowClick.y);
+    await waitForFrames(page, 6);
+    await page.waitForTimeout(200);
+
+    let fieldAfter = null;
+    try {
+        await page.waitForFunction(
+            ({ isRef, blockId, field, expected }) => {
+                const vm = isRef ? window.__vregGetVm() : window.vm;
+                return vm?.editingTarget?.blocks?._blocks?.[blockId]?.fields?.[field]?.value === expected;
+            },
+            { isRef, blockId: spec.menuBlockId, field: spec.field, expected: spec.expected },
+            { timeout: 4000 }
+        );
+        fieldAfter = spec.expected;
+    } catch {
+        fieldAfter = await page.evaluate(({ isRef, blockId, field }) => {
+            const vm = isRef ? window.__vregGetVm() : window.vm;
+            return vm?.editingTarget?.blocks?._blocks?.[blockId]?.fields?.[field]?.value ?? null;
+        }, { isRef, blockId: spec.menuBlockId, field: spec.field });
+    }
+
+    return { block, pill, click, menu, rowClick, itemTexts, itemRects, optionPainted, fieldAfter };
+}
+
+async function assetRenameScenario(browser, url, isRef, tabs) {
+    const tag = isRef ? 'ref' : 'rw';
+    const { context, page, diag } = await openHost(browser, url, {
+        isRef,
+        addons: { ...DISABLED_ADDONS, 'editor-searchable-dropdowns': { enabled: false } },
+    });
+    const state = { pageErrors: diag.pageErrors };
+    try {
+        if (isRef) state.tabs = await readTabRects(page);
+        const nav = tabs || state.tabs;
+        if (!nav?.Code || !nav?.Costumes || !nav?.Sounds) {
+            return { ...state, missingTab: true };
         }
 
-        record.pageErrors = diag.pageErrors;
-        record.consoleErrors = diag.consoleErrors.filter(text => /paint|paper|svg|undo/i.test(text));
-        record.pass = record.failures.length === 0;
-        return record;
+        // Fixture sound: the default project has none (`web/default-project/project.json`), and
+        // both builds must start from the same samples/name for the tile ink comparison.
+        await page.evaluate(async ({ isRef, name }) => {
+            const vm = isRef ? window.__vregGetVm() : window.vm;
+            while (vm.editingTarget.sprite.sounds.length > 0) vm.deleteSound(0);
+            const sampleRate = 44100;
+            const n = Math.round(sampleRate * 0.25);
+            const bytes = new Uint8Array(44 + n * 2);
+            const view = new DataView(bytes.buffer);
+            const writeStr = (off, s) => {
+                for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+            };
+            writeStr(0, 'RIFF');
+            view.setUint32(4, 36 + n * 2, true);
+            writeStr(8, 'WAVE');
+            writeStr(12, 'fmt ');
+            view.setUint32(16, 16, true);
+            view.setUint16(20, 1, true);
+            view.setUint16(22, 1, true);
+            view.setUint32(24, sampleRate, true);
+            view.setUint32(28, sampleRate * 2, true);
+            view.setUint16(32, 2, true);
+            view.setUint16(34, 16, true);
+            writeStr(36, 'data');
+            view.setUint32(40, n * 2, true);
+            for (let i = 0; i < n; i++) {
+                const sample = 0.3 * Math.sin((2 * Math.PI * 440 * i) / sampleRate);
+                view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
+            }
+            const storage = vm.runtime.storage;
+            const asset = storage.createAsset(
+                storage.AssetType.Sound, storage.DataFormat.WAV, bytes, null, true
+            );
+            await vm.addSound({
+                name,
+                format: '',
+                dataFormat: 'wav',
+                rate: sampleRate,
+                sampleCount: n,
+                assetId: asset.assetId,
+                md5: `${asset.assetId}.wav`,
+                asset,
+            }, vm.editingTarget.id);
+            vm.emitTargetsUpdate();
+        }, { isRef, name: FIXTURE_SOUND });
+        await page.waitForFunction(
+            () => (window.vm?.editingTarget?.sprite?.sounds?.length ?? 0) === 1 ||
+                ((window.__vregGetVm?.()?.editingTarget?.sprite?.sounds?.length ?? 0) === 1),
+            null,
+            { timeout: 15000 }
+        );
+        await waitForFrames(page, 4);
+        await page.waitForTimeout(200);
+
+        state.costumeBefore = await readSpriteAssetName(page, isRef, 'costumes');
+        state.soundBefore = await readSpriteAssetName(page, isRef, 'sounds');
+
+        // --- costume, through the paint editor's name field --------------------------------
+        await clickRect(page, nav.Costumes);
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(350);
+        const costumeField = await waitForNameField(
+            page, isRef, '[class*="fixed-tools_costume-input"]', ASSET_FIELD_CLIP
+        );
+        if (!costumeField) return { ...state, missingCostumeField: true };
+        state.costumeField = {
+            x: Math.round(costumeField.x),
+            y: Math.round(costumeField.y),
+            w: Math.round(costumeField.w),
+            h: Math.round(costumeField.h),
+        };
+        if (isRef) state.costumeFieldValueBefore = costumeField.value;
+
+        const costumeBeforePng = await capturePngSafe(page, { savePath: shot(`${tag}_costume_rename_before`) });
+        state.costumeTileBefore = assetTileNameInk(costumeBeforePng);
+
+        await renameThroughField(page, costumeField, RENAMED_COSTUME);
+        state.costumeCommitted = await waitForSpriteAssetName(page, isRef, 'costumes', RENAMED_COSTUME);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(250);
+
+        state.costumeAfter = await readSpriteAssetName(page, isRef, 'costumes');
+        const costumeAfterPng = await capturePngSafe(page, { savePath: shot(`${tag}_costume_rename_after`) });
+        state.costumeTileAfter = assetTileNameInk(costumeAfterPng);
+        const costumeFieldRect = {
+            x: Math.max(0, costumeField.x - 3),
+            y: Math.max(0, costumeField.y - 3),
+            w: costumeField.w + 6,
+            h: costumeField.h + 6,
+        };
+        state.costumeFieldDiffPx = diffRegion(costumeBeforePng, costumeAfterPng, costumeFieldRect, 18).changed;
+        state.costumeListDiffPx = diffRegion(costumeBeforePng, costumeAfterPng, FIRST_ASSET_TILE, 18).changed;
+        if (isRef) {
+            state.costumeFieldValueAfter = await page.evaluate(
+                () => document.querySelector('[class*="fixed-tools_costume-input"]')?.value ?? null
+            );
+            state.costumeTileText = await page.evaluate(() =>
+                [...document.querySelectorAll('[class*="sprite-selector-item_sprite-name"]')].map(
+                    el => el.textContent
+                )
+            );
+        }
+
+        // --- sound, through the sound editor's name field ----------------------------------
+        await clickRect(page, nav.Sounds);
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(350);
+        const soundField = await waitForNameField(
+            page, isRef, '[class*="sound-editor_name-input"]', ASSET_FIELD_CLIP
+        );
+        if (!soundField) return { ...state, missingSoundField: true };
+        state.soundField = {
+            x: Math.round(soundField.x),
+            y: Math.round(soundField.y),
+            w: Math.round(soundField.w),
+            h: Math.round(soundField.h),
+        };
+        if (isRef) state.soundFieldValueBefore = soundField.value;
+
+        const soundBeforePng = await capturePngSafe(page, { savePath: shot(`${tag}_sound_rename_before`) });
+        state.soundTileBefore = assetTileNameInk(soundBeforePng);
+
+        await renameThroughField(page, soundField, RENAMED_SOUND);
+        state.soundCommitted = await waitForSpriteAssetName(page, isRef, 'sounds', RENAMED_SOUND);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(250);
+
+        state.soundAfter = await readSpriteAssetName(page, isRef, 'sounds');
+        const soundAfterPng = await capturePngSafe(page, { savePath: shot(`${tag}_sound_rename_after`) });
+        state.soundTileAfter = assetTileNameInk(soundAfterPng);
+        const soundFieldRect = {
+            x: Math.max(0, soundField.x - 3),
+            y: Math.max(0, soundField.y - 3),
+            w: soundField.w + 6,
+            h: soundField.h + 6,
+        };
+        state.soundFieldDiffPx = diffRegion(soundBeforePng, soundAfterPng, soundFieldRect, 18).changed;
+        state.soundListDiffPx = diffRegion(soundBeforePng, soundAfterPng, FIRST_ASSET_TILE, 18).changed;
+        if (isRef) {
+            state.soundFieldValueAfter = await page.evaluate(
+                () => document.querySelector('[class*="sound-editor_name-input"]')?.value ?? null
+            );
+            state.soundTileText = await page.evaluate(() =>
+                [...document.querySelectorAll('[class*="sprite-selector-item_sprite-name"]')].map(
+                    el => el.textContent
+                )
+            );
+        }
+
+        // --- block dropdown option lists ---------------------------------------------------
+        await clickRect(page, nav.Code);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(400);
+        await injectBlocks(page, isRef, assetDropdownBlocks());
+        await page.waitForTimeout(300);
+
+        state.costumeMenu = await exerciseDropdown(page, isRef, {
+            colour: 'looks',
+            menuBlockId: 'vreg_17_costume_menu',
+            field: 'COSTUME',
+            expected: RENAMED_COSTUME,
+        });
+        state.soundMenu = await exerciseDropdown(page, isRef, {
+            colour: 'sound',
+            menuBlockId: 'vreg_17_sound_menu',
+            field: 'SOUND_MENU',
+            expected: RENAMED_SOUND,
+        });
+
+        return state;
     } finally {
         await context.close();
     }
 }
 
-async function checkPaintKeyboard(browser, rwUrl, refUrl) {
-    const id = 'vreg_16_paint_keyboard_actions';
-    const title = 'Costume editor keyboard: ArrowRight nudges 1px (Shift 15x), Delete removes the shape, Ctrl/Cmd+Z restores it, Escape deselects — same VM costume and painted canvas as Reference TurboWarp';
+async function checkCostumeSoundRename(browser, rwUrl, refUrl) {
+    const id = 'vreg_17_costume_sound_rename';
+    const title =
+        'Renaming the current costume/sound through the paint/sound editor name fields updates the VM, the asset tile and the switch costume / play sound dropdowns in both editors';
     const failures = [];
-    const details = {};
+    const ref = await assetRenameScenario(browser, refUrl, true, null);
+    const rw = await assetRenameScenario(browser, rwUrl, false, ref.tabs || {});
 
-    const rw = await runPaintKeyboardCase(browser, rwUrl, { isRef: false, prefix: 'vreg16-rw' });
-    const ref = await runPaintKeyboardCase(browser, refUrl, { isRef: true, prefix: 'vreg16-ref' });
+    const tileChecks = [
+        ['costume', 'costumeTileBefore', 'costumeTileAfter'],
+        ['sound', 'soundTileBefore', 'soundTileAfter'],
+    ];
 
-    details.rustwarp = rw;
-    details.reference = ref;
-    failures.push(...rw.failures, ...ref.failures);
+    for (const [name, side] of [
+        ['rustwarp', rw],
+        ['reference', ref],
+    ]) {
+        if (side.missingTab) failures.push(`${name}: could not read the Code/Costumes/Sounds tab rects`);
+        if (side.missingCostumeField) failures.push(`${name}: could not locate the costume editor name field`);
+        if (side.missingSoundField) failures.push(`${name}: could not locate the sound editor name field`);
 
-    // Cross-build: the painted canvas must move by the same amount in both editors. Only meaningful
-    // once both builds reached the shape at all (an early "not on the canvas" return is already a
-    // failure on its own).
-    const bothLocated = Boolean(rw.steps.located && ref.steps.located);
-    // Both canvases must render the 960x720 artboard at the same zoom; the nudge sizes and the
-    // painted deltas below are derived from it.
-    const zoomRw = rw.steps.calibration?.zoom;
-    const zoomRef = ref.steps.calibration?.zoom;
-    details.canvasZoom = { rustwarp: zoomRw, reference: zoomRef };
-    if (bothLocated && Number.isFinite(zoomRw) && Number.isFinite(zoomRef) && Math.abs(zoomRw - zoomRef) > 0.02) {
-        failures.push(`canvas zoom: rustwarp ${zoomRw} vs reference ${zoomRef}`);
+        if (side.costumeBefore !== 'costume1') {
+            failures.push(`${name}: editing target started with costume ${JSON.stringify(side.costumeBefore)}, expected costume1`);
+        }
+        if (!side.costumeCommitted || side.costumeAfter !== RENAMED_COSTUME) {
+            failures.push(`${name}: VM costume name is ${JSON.stringify(side.costumeAfter)} after the rename`);
+        }
+        if (side.soundBefore !== FIXTURE_SOUND) {
+            failures.push(`${name}: editing target started with sound ${JSON.stringify(side.soundBefore)}, expected ${FIXTURE_SOUND}`);
+        }
+        if (!side.soundCommitted || side.soundAfter !== RENAMED_SOUND) {
+            failures.push(`${name}: VM sound name is ${JSON.stringify(side.soundAfter)} after the rename`);
+        }
+
+        for (const [kind, beforeKey, afterKey] of tileChecks) {
+            const before = side[beforeKey];
+            const after = side[afterKey];
+            if (!before?.ink) failures.push(`${name}: no ${kind} tile label ink before the rename`);
+            if (!after?.ink) failures.push(`${name}: no ${kind} tile label ink after the rename`);
+            if (before?.ink && after?.ink && !(after.ink.w > before.ink.w + 6)) {
+                failures.push(
+                    `${name}: the ${kind} tile label did not widen for ${JSON.stringify(kind === 'costume' ? RENAMED_COSTUME : RENAMED_SOUND)} (${before.ink.w}px -> ${after.ink.w}px)`
+                );
+            }
+        }
+
+        if (!(side.costumeFieldDiffPx >= 10)) {
+            failures.push(`${name}: the costume name field pixels did not repaint (${side.costumeFieldDiffPx}px)`);
+        }
+        if (!(side.soundFieldDiffPx >= 10)) {
+            failures.push(`${name}: the sound name field pixels did not repaint (${side.soundFieldDiffPx}px)`);
+        }
+        if (!(side.costumeListDiffPx >= 20)) {
+            failures.push(`${name}: the costume list did not repaint (${side.costumeListDiffPx}px)`);
+        }
+        if (!(side.soundListDiffPx >= 20)) {
+            failures.push(`${name}: the sound list did not repaint (${side.soundListDiffPx}px)`);
+        }
+
+        for (const [kind, menu, expected] of [
+            ['costume', side.costumeMenu, RENAMED_COSTUME],
+            ['sound', side.soundMenu, RENAMED_SOUND],
+        ]) {
+            if (menu?.missingBlock) failures.push(`${name}: could not locate the ${kind} dropdown block`);
+            if (menu?.missingPill) failures.push(`${name}: could not locate the ${kind} dropdown pill`);
+            if (menu && !menu.missingBlock && !menu.missingPill && !menu.menu) {
+                failures.push(`${name}: clicking the ${kind} dropdown pill did not open a menu`);
+            }
+            if (menu?.menu && menu.fieldAfter !== expected) {
+                failures.push(`${name}: selecting the first ${kind} menu row set ${JSON.stringify(menu.fieldAfter)}, expected ${JSON.stringify(expected)}`);
+            }
+            if (name === 'rustwarp' && menu?.menu && !menu.optionPainted) {
+                failures.push(`${name}: the ${kind} menu never painted the new option text`);
+            }
+            if (name === 'reference' && menu?.menu && !(menu.itemTexts || []).some(t => t === expected)) {
+                failures.push(`reference: the ${kind} menu items are ${JSON.stringify(menu.itemTexts)}`);
+            }
+        }
+
+        if (side.pageErrors.length) failures.push(...side.pageErrors.map(e => `${name} pageError: ${e}`));
     }
-    const compareScreen = (step, tolerance, label) => {
-        if (!bothLocated) return;
-        const a = rw.steps[step]?.screenDeltaX;
-        const b = ref.steps[step]?.screenDeltaX;
-        if (!Number.isFinite(a) || !Number.isFinite(b)) {
-            failures.push(`${label}: no painted delta to compare (rustwarp=${a}, reference=${b})`);
-            return;
-        }
-        if (Math.abs(a - b) > tolerance) {
-            failures.push(`${label}: rustwarp moved ${a}px, reference moved ${b}px`);
-        }
-    };
-    compareScreen('nudge', 1, 'ArrowRight painted delta');
-    compareScreen('shiftNudge', 2, 'Shift+ArrowRight painted delta');
-    const vmCompare = (step, tolerance, label) => {
-        if (!bothLocated) return;
-        const a = rw.steps[step]?.vmDeltaX;
-        const b = ref.steps[step]?.vmDeltaX;
-        if (!Number.isFinite(a) || !Number.isFinite(b)) {
-            failures.push(`${label}: no VM costume delta to compare (rustwarp=${a}, reference=${b})`);
-            return;
-        }
-        if (Math.abs(a - b) > tolerance) {
-            failures.push(`${label}: rustwarp VM moved ${a} project px, reference ${b} project px`);
-        }
-    };
-    vmCompare('nudge', 1, 'ArrowRight VM costume delta');
-    vmCompare('shiftNudge', 2, 'Shift+ArrowRight VM costume delta');
 
-    // Restored geometry after undo has to agree between the builds as well.
-    const rwRestored = rw.steps.undo?.costumeBbox;
-    const refRestored = ref.steps.undo?.costumeBbox;
-    if (bothLocated && !rwRestored && !refRestored) {
-        failures.push('undo: neither build restored costume ink');
-    } else if (bothLocated && (!rwRestored || !refRestored)) {
-        failures.push(`undo: one build restored no costume ink (rustwarp=${JSON.stringify(rwRestored)}, reference=${JSON.stringify(refRestored)})`);
-    } else if (rwRestored && refRestored) {
-        const diff = Math.max(...['x0', 'y0', 'x1', 'y1'].map(k => Math.abs(rwRestored[k] - refRestored[k])));
-        details.undoBboxDiff = px2(diff);
-        if (diff > 6) failures.push(`undo: restored costume bounds differ by ${px2(diff)} project px (rustwarp=${JSON.stringify(rwRestored)}, reference=${JSON.stringify(refRestored)})`);
+    // Reference DOM text is direct evidence for the field and the tile label.
+    if (ref.costumeFieldValueBefore !== 'costume1') {
+        failures.push(`reference: costume name field showed ${JSON.stringify(ref.costumeFieldValueBefore)}, expected costume1`);
+    }
+    if (ref.costumeFieldValueAfter !== RENAMED_COSTUME) {
+        failures.push(`reference: costume name field shows ${JSON.stringify(ref.costumeFieldValueAfter)} after the rename`);
+    }
+    if (ref.soundFieldValueBefore !== FIXTURE_SOUND) {
+        failures.push(`reference: sound name field showed ${JSON.stringify(ref.soundFieldValueBefore)}, expected ${FIXTURE_SOUND}`);
+    }
+    if (ref.soundFieldValueAfter !== RENAMED_SOUND) {
+        failures.push(`reference: sound name field shows ${JSON.stringify(ref.soundFieldValueAfter)} after the rename`);
+    }
+    if (Array.isArray(ref.costumeTileText) && !ref.costumeTileText.includes(RENAMED_COSTUME)) {
+        failures.push(`reference: asset tile labels are ${JSON.stringify(ref.costumeTileText)} after the costume rename`);
+    }
+    if (Array.isArray(ref.soundTileText) && !ref.soundTileText.includes(RENAMED_SOUND)) {
+        failures.push(`reference: asset tile labels are ${JSON.stringify(ref.soundTileText)} after the sound rename`);
     }
 
-    details.pageErrors = { rustwarp: rw.pageErrors || [], reference: ref.pageErrors || [] };
-    return checkResult(id, title, failures.length === 0, details, failures.join('; '));
+    // Cross-build: the same label must measure the same ink box, before and after — a stale label
+    // (the old, shorter string) or a different string cannot pass both the growth and the parity.
+    for (const [kind, beforeKey, afterKey] of tileChecks) {
+        for (const [when, a, b] of [
+            ['before', rw[beforeKey]?.ink, ref[beforeKey]?.ink],
+            ['after', rw[afterKey]?.ink, ref[afterKey]?.ink],
+        ]) {
+            if (a && b && Math.abs(a.w - b.w) > 6) {
+                failures.push(`${kind} tile label ink width ${when} differs: rustwarp ${a.w}px vs reference ${b.w}px`);
+            }
+            if (a && b && Math.abs(a.h - b.h) > 4) {
+                failures.push(`${kind} tile label ink height ${when} differs: rustwarp ${a.h}px vs reference ${b.h}px`);
+            }
+        }
+    }
+
+    return checkResult(id, title, failures.length === 0, { rustwarp: rw, reference: ref }, failures.join('; ') || null);
+}
+
+// ---------------------------------------------------------------------------
+// Modular checks: tools/verify/extras/vreg/*.mjs
+// ---------------------------------------------------------------------------
+//
+// New checks live one per file in `vreg/` so parallel PRs never edit the same lines. Each file
+// default-exports `{ id, needsRef, run(ctx) }`; files run in name order after the built-in
+// checks. `ctx` is `{ browser, rwUrl, refUrl, lib }`, where `lib` holds this file's shared
+// helpers and constants (checks must not import this file: importing it would run `main()`).
+const MODULAR_CHECK_DIR = join(dirname(fileURLToPath(import.meta.url)), 'vreg');
+
+function sharedLib() {
+    return {
+        rgbClose,
+        countColor,
+        countClose,
+        feedbackButtonRightEdge,
+        labelInkBox,
+        textCoverage,
+        labelColumnProfile,
+        labelInkMass,
+        shiftProfile,
+        bestProfileDistance,
+        waitForPaintedLabel,
+        openHost,
+        waitForRefReady,
+        injectBlocks,
+        findWhiteField,
+        measureCards,
+        defineArgsBlocks,
+        measureDefine,
+        motionInkBox,
+        boxNear,
+        unionRect,
+        undoGestureScenario,
+        isAccentPixel,
+        selectedTileAccentFooter,
+        spriteTileNameInk,
+        isInputBorderPixel,
+        findSpriteNameInput,
+        spriteRenameScenario,
+        isFieldBorderPixel,
+        min3,
+        findWideInput,
+        assetTileNameInk,
+        readTabRects,
+        clickRect,
+        waitForNameField,
+        renameThroughField,
+        readSpriteAssetName,
+        waitForSpriteAssetName,
+        assetDropdownBlocks,
+        colourBox,
+        firstInkBandCenter,
+        exerciseDropdown,
+        assetRenameScenario,
+        VIEWPORT,
+        DEFAULT_ENABLED_ADDONS,
+        DISABLED_ADDONS,
+        ACCENT_RED,
+        UI_WHITE,
+        UI_SECONDARY,
+        FIND_FLAG_GREEN,
+        SPRITE_LIST_RECT,
+        ASSET_SELECTOR_RECT,
+        WORKSPACE_RECT,
+        ARGS,
+        SHOTS_DIR,
+        MENU_BAR_BACKGROUND,
+        MENU_BAR_HEIGHT,
+        ACCOUNT_INFO_LEFT,
+        FEEDBACK_BUTTON_ROWS,
+        GAP_TOLERANCE,
+        LABEL_EMPTY_RUN,
+        MOTION_BLUE,
+        BLOCKS_SCALE,
+        NAME_INPUT_WIDTH,
+        NAME_INPUT_HEIGHT,
+        SPRITE_INFO_RECT,
+        FIRST_SPRITE_TILE_RECT,
+        TILE_NAME_ROW_HEIGHT,
+        RENAMED_SPRITE,
+        RENAMED_COSTUME,
+        RENAMED_SOUND,
+        FIXTURE_SOUND,
+        ASSET_FIELD_CLIP,
+        FIRST_ASSET_TILE,
+        BLOCK_COLOURS,
+        DEFAULT_BUILD_DIR,
+        DEFAULT_OUT_DIR,
+        DEFAULT_REF_BUILD_DIR,
+        PNG,
+        attachPageDiagnostics,
+        capturePngSafe,
+        chromium,
+        clearTextTelemetry,
+        diffRegion,
+        getChromiumLaunchOptions,
+        getTextTelemetry,
+        hasPaintedText,
+        installTelemetryScript,
+        scanRegion,
+        SELECTED_TILE_LABEL_LIGHT,
+        waitForEditorReady,
+        waitForFrames,
+        shot,
+        checkResult,
+    };
+}
+
+async function loadModularChecks() {
+    if (!existsSync(MODULAR_CHECK_DIR)) return [];
+    const files = (await readdir(MODULAR_CHECK_DIR)).filter(f => f.endsWith('.mjs')).sort();
+    const checks = [];
+    for (const file of files) {
+        const mod = await import(pathToFileURL(join(MODULAR_CHECK_DIR, file)).href);
+        const check = mod.default;
+        if (!check || typeof check.id !== 'string' || typeof check.run !== 'function') {
+            throw new Error(`vreg/${file}: default export must be { id, needsRef, run(ctx) }`);
+        }
+        checks.push(check);
+    }
+    return checks;
 }
 
 // ---------------------------------------------------------------------------
@@ -2752,8 +3034,16 @@ async function main() {
         console.error(`[verify_user_regressions] Reference TurboWarp build missing at ${ARGS.refBuildDir}`);
     }
 
+    const modular = await loadModularChecks();
     const browser = await chromium.launch(getChromiumLaunchOptions());
     const checks = [];
+    const lib = sharedLib();
+    const runModular = async (rwUrl, refUrl) => {
+        for (const check of modular) {
+            if (check.needsRef && !refUrl) continue;
+            await run(check.id, () => check.run({ browser, rwUrl, refUrl, lib }));
+        }
+    };
     const shouldRun = id => !ARGS.checks || ARGS.checks.includes(id);
 
     const run = async (id, fn) => {
@@ -2795,7 +3085,8 @@ async function main() {
                     await run('vreg_11_no_extra_menu_animation', () => checkNoExtraAnimations(browser, rwUrl));
                     await run('vreg_12_undo_redo_block_edit', () => checkUndoRedoBlockEdit(browser, rwUrl, refUrl));
                     await run('vreg_13_sprite_rename_propagates', () => checkSpriteRenamePropagates(browser, rwUrl, refUrl));
-                    await run('vreg_16_paint_keyboard_actions', () => checkPaintKeyboard(browser, rwUrl, refUrl));
+                    await run('vreg_17_costume_sound_rename', () => checkCostumeSoundRename(browser, rwUrl, refUrl));
+                    await runModular(rwUrl, refUrl);
                 });
             } else {
                 await run('vreg_1_block_field_commit', () => checkBlockFieldInput(browser, rwUrl));
@@ -2805,6 +3096,7 @@ async function main() {
                 await run('vreg_8_locale_live_switch', () => checkLocaleLiveSwitch(browser, rwUrl));
                 await run('vreg_9_selected_shape_screenshot', () => checkSelectedShapeScreenshot(browser, rwUrl));
                 await run('vreg_11_no_extra_menu_animation', () => checkNoExtraAnimations(browser, rwUrl));
+                await runModular(rwUrl, null);
             }
         });
     } finally {
