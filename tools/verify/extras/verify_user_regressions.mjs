@@ -2756,6 +2756,708 @@ async function checkScriptDragToSprite(browser, rwUrl, refUrl) {
 }
 
 // ---------------------------------------------------------------------------
+// CHECK 17: renaming the current costume / sound through the editor name fields
+// ---------------------------------------------------------------------------
+//
+// Renaming an asset must reach every surface that names it:
+//   1. the VM (`renameCostume` / `renameSound`),
+//   2. the name field itself (paint editor `fixed-tools_costume-input`, sound editor
+//      `sound-editor_name-input` — `scratch-paint components/forms/input.css:4-25`,
+//      `scratch-gui components/sound-editor/sound-editor.css:55-57`),
+//   3. the selected tile in the left asset list (`sprite-selector-item.css:64-72,90-93`: white
+//      `0.625rem` label on the accent footer),
+//   4. the `switch costume to [ ]` / `play sound [ ]` block dropdown option lists
+//      (`scratch-blocks/core/field_dropdown.js`, scratch-vm `looks_costume` / `sound_sounds_menu`
+//      menus built from the target's costumes / sounds at open time).
+//
+// The fields are located from rendered pixels in RustWarp (the editors are egui canvases) and from
+// the rendered DOM rect in Reference TurboWarp; the tab rects are read from the reference DOM and
+// used for both builds because both must place the tabs at the same pixels. No control coordinate
+// is hard-coded.
+const RENAMED_COSTUME = 'costume two';
+const RENAMED_SOUND = 'sound two';
+// The default project ships no sounds, so both builds get the same fixture sound first.
+const FIXTURE_SOUND = 'snd1';
+// First row of the costume / sound editor: the 2rem-high name pill (`components/forms/input.css:13`)
+// sits at y≈106 (paint) / y≈116 (sound), left of the undo group.
+const ASSET_FIELD_CLIP = { x: 150, y: 96, width: 400, height: 70 };
+// First selected asset tile of the left list (`asset-panel` `selector_list`), which ends right
+// below the shape/sound thumbnail plus the accent footer holding the name and details lines.
+const FIRST_ASSET_TILE = { x: 0, y: 92, w: 150, h: 100 };
+
+// `ui-black-transparent` (`scratch-gui lib/themes/gui/light.js:19`, `hsl(0,0,0,0.15)`) over the
+// white input fill (`lib/themes/gui/light.js:64` `#ffffff`) renders as rgb(217,217,217); the rounded
+// ends and the 1px egui stroke anti-alias up to ~236.
+function isFieldBorderPixel(r, g, b) {
+    const max = Math.max(r, g, b);
+    return max - Math.min(r, g, b) <= 6 && min3(r, g, b) >= 205 && max <= 238;
+}
+
+function min3(r, g, b) {
+    return Math.min(r, Math.min(g, b));
+}
+
+// Locate a wide (>= 60px straight edge) pill input from the rendered pixels. The 2rem radius makes
+// the side borders round, so the two long horizontal border rows (top and bottom, 32px apart,
+// `components/forms/input.css:4-17`) are the reliable feature; no other control in the editors'
+// top row is that wide.
+function findWideInput(png) {
+    const rows = [];
+    for (let y = 0; y < png.height; y++) {
+        let run = 0;
+        let start = 0;
+        let best = null;
+        for (let x = 0; x <= png.width; x++) {
+            const idx = (y * png.width + x) * 4;
+            const on = x < png.width && isFieldBorderPixel(png.data[idx], png.data[idx + 1], png.data[idx + 2]);
+            if (on) {
+                if (run === 0) start = x;
+                run++;
+            } else {
+                if (run > 0 && (!best || run > best.w)) best = { x: start, y, w: run };
+                run = 0;
+            }
+        }
+        if (best && best.w >= 60) rows.push(best);
+    }
+    for (let i = 0; i < rows.length; i++) {
+        for (let j = i + 1; j < rows.length; j++) {
+            const top = rows[i];
+            const bottom = rows[j];
+            if (bottom.y < top.y + 26) continue;
+            if (bottom.y > top.y + 36) break;
+            if (Math.abs(bottom.x - top.x) > 4 || Math.abs(bottom.w - top.w) > 6) continue;
+            // The straight top edge starts one 16px radius inside the pill; inset to the text area.
+            return {
+                x: top.x - 12,
+                y: top.y,
+                w: top.w + 24,
+                h: bottom.y - top.y + 1,
+                click: { x: top.x + 2, y: Math.round((top.y + bottom.y) / 2) },
+            };
+        }
+    }
+    return null;
+}
+
+// White label ink on the selected asset tile. Same footer detection as `spriteTileNameInk`
+// (`sprite-selector-item.css:64-72` accent footer, `:90-93` white `0.625rem` label) over the
+// costume/sound list tile; only the name row is measured, the details row below it must not count.
+function assetTileNameInk(png) {
+    const accent = scanRegion(png, FIRST_ASSET_TILE, isAccentPixel);
+    if (!accent.bbox) return null;
+    const footer = selectedTileAccentFooter(png, accent.bbox);
+    if (!footer) return null;
+    const body = scanRegion(png, { x: footer.x, y: footer.y, w: footer.w, h: 2 }, isAccentPixel).bbox;
+    if (!body) return null;
+    const labelRect = {
+        x: body.x + 2,
+        y: footer.y,
+        w: Math.max(10, body.w - 4),
+        h: Math.min(TILE_NAME_ROW_HEIGHT, footer.h),
+    };
+    const ink = scanRegion(png, labelRect, SELECTED_TILE_LABEL_LIGHT);
+    return { footer, labelRect, ink: ink.bbox, inkPx: ink.matches };
+}
+
+// `react-tabs` renders the Code/Costumes/Sounds tabs as `[role="tab"]`
+// (`reference/scratch-gui/src/components/gui/gui.jsx:339-387`).
+async function readTabRects(page) {
+    return page.evaluate(() => {
+        const out = {};
+        for (const el of document.querySelectorAll('[role="tab"]')) {
+            const label = (el.textContent || '').trim();
+            const r = el.getBoundingClientRect();
+            if (label) out[label] = { x: r.x, y: r.y, w: r.width, h: r.height };
+        }
+        return out;
+    });
+}
+
+async function clickRect(page, rect) {
+    await page.mouse.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+}
+
+// Poll until the editor's name pill is on screen. RustWarp is a canvas, so it is found from the
+// rendered border rows; the reference exposes the real `<input>` rect.
+async function waitForNameField(page, isRef, selector, clip) {
+    for (let attempt = 0; attempt < 50; attempt++) {
+        if (isRef) {
+            const dom = await page.evaluate(sel => {
+                const el = document.querySelector(sel);
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                return {
+                    x: r.x,
+                    y: r.y,
+                    w: r.width,
+                    h: r.height,
+                    click: { x: r.x + 12, y: r.y + r.height / 2 },
+                    value: el.value,
+                };
+            }, selector);
+            if (dom && dom.w > 40) return dom;
+        } else {
+            const png = await capturePngSafe(page, { clip });
+            const field = findWideInput(png);
+            if (field) {
+                return {
+                    x: clip.x + field.x,
+                    y: clip.y + field.y,
+                    w: field.w,
+                    h: field.h,
+                    click: { x: clip.x + field.click.x, y: clip.y + field.click.y },
+                };
+            }
+        }
+        await page.waitForTimeout(150);
+    }
+    return null;
+}
+
+async function renameThroughField(page, field, name) {
+    await page.mouse.click(field.click.x, field.click.y);
+    await waitForFrames(page, 4);
+    await page.keyboard.press(`${modKey}+a`);
+    await page.keyboard.type(name);
+    await waitForFrames(page, 3);
+    await page.keyboard.press('Enter');
+}
+
+function readSpriteAssetName(page, isRef, kind) {
+    return page.evaluate(({ isRef, kind }) => {
+        const vm = isRef ? window.__vregGetVm() : window.vm;
+        const list = vm?.editingTarget?.sprite?.[kind] ?? [];
+        return list[0]?.name ?? null;
+    }, { isRef, kind });
+}
+
+async function waitForSpriteAssetName(page, isRef, kind, expected) {
+    try {
+        await page.waitForFunction(
+            ({ isRef, kind, expected }) => {
+                const vm = isRef ? window.__vregGetVm() : window.vm;
+                const list = vm?.editingTarget?.sprite?.[kind] ?? [];
+                return list[0]?.name === expected;
+            },
+            { isRef, kind, expected },
+            { timeout: 8000 }
+        );
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+// Blocks that show the menus under test, at fixed workspace coordinates (no UI drag involved).
+// The shadow field values are deliberately stale: selecting an option must replace them with the
+// renamed asset, which proves the menu really listed the new name.
+function assetDropdownBlocks() {
+    return [
+        {
+            id: 'vreg_17_costume_block',
+            opcode: 'looks_switchcostumeto',
+            inputs: { COSTUME: { name: 'COSTUME', block: 'vreg_17_costume_menu', shadow: 'vreg_17_costume_menu' } },
+            fields: {},
+            next: null,
+            topLevel: true,
+            shadow: false,
+            x: 40,
+            y: 40,
+        },
+        {
+            id: 'vreg_17_costume_menu',
+            opcode: 'looks_costume',
+            parent: 'vreg_17_costume_block',
+            inputs: {},
+            fields: { COSTUME: { name: 'COSTUME', value: 'stale costume' } },
+            next: null,
+            topLevel: false,
+            shadow: true,
+        },
+        {
+            id: 'vreg_17_sound_block',
+            opcode: 'sound_play',
+            inputs: { SOUND_MENU: { name: 'SOUND_MENU', block: 'vreg_17_sound_menu', shadow: 'vreg_17_sound_menu' } },
+            fields: {},
+            next: null,
+            topLevel: true,
+            shadow: false,
+            x: 40,
+            y: 200,
+        },
+        {
+            id: 'vreg_17_sound_menu',
+            opcode: 'sound_sounds_menu',
+            parent: 'vreg_17_sound_block',
+            inputs: {},
+            fields: { SOUND_MENU: { name: 'SOUND_MENU', value: 'stale sound' } },
+            next: null,
+            topLevel: false,
+            shadow: true,
+        },
+    ];
+}
+
+// `scratch-blocks/core/colours.js:34-45`: block body = primary, dropdown pill = secondary.
+const BLOCK_COLOURS = {
+    looks: { body: [153, 102, 255], field: [133, 92, 214] },
+    sound: { body: [207, 99, 207], field: [201, 79, 201] },
+};
+
+function colourBox(png, rect, colour) {
+    const scan = scanRegion(png, rect, (r, g, b) =>
+        Math.abs(r - colour[0]) <= 8 && Math.abs(g - colour[1]) <= 8 && Math.abs(b - colour[2]) <= 8);
+    return scan.matches >= 60 ? scan.bbox : null;
+}
+
+// Vertical centre of the first dark text band inside an open menu. The drop-down item label is
+// `$colour_text` (`scratch-blocks/core/css.js:1106-1110`), so the first band is the first row's
+// label — used to click that row instead of guessing the frame's padding/arrow offsets.
+function firstInkBandCenter(png, rect) {
+    const x0 = Math.max(0, Math.floor(rect.x + 2));
+    const x1 = Math.min(png.width, Math.ceil(rect.x + rect.w - 2));
+    const y0 = Math.max(0, Math.floor(rect.y));
+    const y1 = Math.min(png.height, Math.ceil(rect.y + rect.h));
+    let top = null;
+    let bottom = null;
+    for (let y = y0; y < y1; y++) {
+        let dark = 0;
+        for (let x = x0; x < x1; x++) {
+            const idx = (y * png.width + x) * 4;
+            if (png.data[idx] < 150 && png.data[idx + 1] < 160 && png.data[idx + 2] < 180) dark++;
+        }
+        if (dark >= 3) {
+            if (top === null) top = y;
+            bottom = y;
+        } else if (top !== null && y > top + 12) {
+            break;
+        }
+    }
+    return top === null ? null : Math.round((top + bottom) / 2);
+}
+
+// Open the menu of one injected block, select its first row and read the shadow field back.
+// The pill position comes from its rendered secondary colour; the menu is the region that appears
+// below the block between the closed and open frames.
+async function exerciseDropdown(page, isRef, spec) {
+    // Park the pointer first: the previous menu row click may have left it hovering a block, and a
+    // hover tint would change the body colour the block is located by.
+    await page.mouse.move(760, 640);
+    await waitForFrames(page, 3);
+    await page.waitForTimeout(80);
+    const before = await capturePngSafe(page, {});
+    const block = colourBox(before, WORKSPACE_RECT, BLOCK_COLOURS[spec.colour].body);
+    if (!block) return { missingBlock: true };
+    const pill = colourBox(before, block, BLOCK_COLOURS[spec.colour].field);
+    if (!pill) return { block, missingPill: true };
+
+    const click = { x: Math.round(pill.x + pill.w / 2), y: Math.round(pill.y + pill.h / 2) };
+    await clearTextTelemetry(page);
+    await page.mouse.click(click.x, click.y);
+    await waitForFrames(page, 7);
+    await page.waitForTimeout(250);
+    // Park the pointer away from the block so its hover tint cannot leak into the menu diff, then
+    // let the frame settle before capturing.
+    await page.mouse.move(760, 640);
+    await waitForFrames(page, 3);
+    await page.waitForTimeout(120);
+    const after = await capturePngSafe(page, {});
+
+    const regionX = Math.max(0, block.x - 60);
+    // Start 6px below the block: the drop-down opens with `PADDING_Y` 20px
+    // (`scratch-blocks/core/dropdowndiv.js:89`) below the field, so a border/glow on the block's
+    // own bottom edge can never merge with the menu band.
+    const regionY = Math.max(0, block.y + block.h + 6);
+    const region = {
+        x: regionX,
+        y: regionY,
+        w: Math.min(VIEWPORT.width, block.x + block.w + 260) - regionX,
+        h: Math.min(230, VIEWPORT.height - regionY),
+    };
+    const diff = diffRegion(before, after, region, 18);
+    const menu = diff.bbox && diff.bbox.h >= 28 && diff.bbox.w >= 50 ? diff.bbox : null;
+
+    let itemTexts = null;
+    let itemRects = null;
+    if (isRef) {
+        const menuDom = await page.evaluate(() => {
+            const div = document.querySelector('.blocklyDropDownDiv');
+            if (!div || getComputedStyle(div).display === 'none') return null;
+            return [...div.querySelectorAll('.goog-menuitem')].map(el => {
+                const r = el.getBoundingClientRect();
+                return {
+                    text: (el.textContent || '').trim(),
+                    x: r.x,
+                    y: r.y,
+                    w: r.width,
+                    h: r.height,
+                };
+            });
+        });
+        if (menuDom) {
+            itemTexts = menuDom.map(item => item.text);
+            itemRects = menuDom.map(({ text, ...rect }) => rect);
+        }
+    }
+    // RustWarp's menu text is painted by Chromium (`rw_theme::text::web`); the telemetry was cleared
+    // before the click, so a hit is this menu's option string.
+    const optionPainted = !isRef && menu ? await hasPaintedText(page, spec.expected) : null;
+
+    if (!menu) {
+        await page.keyboard.press('Escape');
+        return { block, pill, click, menu: null, itemTexts, optionPainted };
+    }
+
+    // First row: the reference's `.goog-menuitem` rect, or for RustWarp the first dark label band
+    // inside the painted menu (the sound menu also lists "record…", so the middle of the menu is
+    // not row 1). Falling back to the frame's 10px insets + 16px row centre.
+    const inkY = !isRef && menu ? firstInkBandCenter(after, menu) : null;
+    const rowClick = itemRects?.[0]
+        ? {
+            x: Math.round(itemRects[0].x + Math.min(40, itemRects[0].w / 2)),
+            y: Math.round(itemRects[0].y + itemRects[0].h / 2),
+        }
+        : {
+            x: Math.round(menu.x + Math.min(40, menu.w / 2)),
+            y: inkY ?? Math.round(menu.y + 26),
+        };
+    await page.mouse.click(rowClick.x, rowClick.y);
+    await waitForFrames(page, 6);
+    await page.waitForTimeout(200);
+
+    let fieldAfter = null;
+    try {
+        await page.waitForFunction(
+            ({ isRef, blockId, field, expected }) => {
+                const vm = isRef ? window.__vregGetVm() : window.vm;
+                return vm?.editingTarget?.blocks?._blocks?.[blockId]?.fields?.[field]?.value === expected;
+            },
+            { isRef, blockId: spec.menuBlockId, field: spec.field, expected: spec.expected },
+            { timeout: 4000 }
+        );
+        fieldAfter = spec.expected;
+    } catch {
+        fieldAfter = await page.evaluate(({ isRef, blockId, field }) => {
+            const vm = isRef ? window.__vregGetVm() : window.vm;
+            return vm?.editingTarget?.blocks?._blocks?.[blockId]?.fields?.[field]?.value ?? null;
+        }, { isRef, blockId: spec.menuBlockId, field: spec.field });
+    }
+
+    return { block, pill, click, menu, rowClick, itemTexts, itemRects, optionPainted, fieldAfter };
+}
+
+async function assetRenameScenario(browser, url, isRef, tabs) {
+    const tag = isRef ? 'ref' : 'rw';
+    const { context, page, diag } = await openHost(browser, url, {
+        isRef,
+        addons: { ...DISABLED_ADDONS, 'editor-searchable-dropdowns': { enabled: false } },
+    });
+    const state = { pageErrors: diag.pageErrors };
+    try {
+        if (isRef) state.tabs = await readTabRects(page);
+        const nav = tabs || state.tabs;
+        if (!nav?.Code || !nav?.Costumes || !nav?.Sounds) {
+            return { ...state, missingTab: true };
+        }
+
+        // Fixture sound: the default project has none (`web/default-project/project.json`), and
+        // both builds must start from the same samples/name for the tile ink comparison.
+        await page.evaluate(async ({ isRef, name }) => {
+            const vm = isRef ? window.__vregGetVm() : window.vm;
+            while (vm.editingTarget.sprite.sounds.length > 0) vm.deleteSound(0);
+            const sampleRate = 44100;
+            const n = Math.round(sampleRate * 0.25);
+            const bytes = new Uint8Array(44 + n * 2);
+            const view = new DataView(bytes.buffer);
+            const writeStr = (off, s) => {
+                for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+            };
+            writeStr(0, 'RIFF');
+            view.setUint32(4, 36 + n * 2, true);
+            writeStr(8, 'WAVE');
+            writeStr(12, 'fmt ');
+            view.setUint32(16, 16, true);
+            view.setUint16(20, 1, true);
+            view.setUint16(22, 1, true);
+            view.setUint32(24, sampleRate, true);
+            view.setUint32(28, sampleRate * 2, true);
+            view.setUint16(32, 2, true);
+            view.setUint16(34, 16, true);
+            writeStr(36, 'data');
+            view.setUint32(40, n * 2, true);
+            for (let i = 0; i < n; i++) {
+                const sample = 0.3 * Math.sin((2 * Math.PI * 440 * i) / sampleRate);
+                view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
+            }
+            const storage = vm.runtime.storage;
+            const asset = storage.createAsset(
+                storage.AssetType.Sound, storage.DataFormat.WAV, bytes, null, true
+            );
+            await vm.addSound({
+                name,
+                format: '',
+                dataFormat: 'wav',
+                rate: sampleRate,
+                sampleCount: n,
+                assetId: asset.assetId,
+                md5: `${asset.assetId}.wav`,
+                asset,
+            }, vm.editingTarget.id);
+            vm.emitTargetsUpdate();
+        }, { isRef, name: FIXTURE_SOUND });
+        await page.waitForFunction(
+            () => (window.vm?.editingTarget?.sprite?.sounds?.length ?? 0) === 1 ||
+                ((window.__vregGetVm?.()?.editingTarget?.sprite?.sounds?.length ?? 0) === 1),
+            null,
+            { timeout: 15000 }
+        );
+        await waitForFrames(page, 4);
+        await page.waitForTimeout(200);
+
+        state.costumeBefore = await readSpriteAssetName(page, isRef, 'costumes');
+        state.soundBefore = await readSpriteAssetName(page, isRef, 'sounds');
+
+        // --- costume, through the paint editor's name field --------------------------------
+        await clickRect(page, nav.Costumes);
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(350);
+        const costumeField = await waitForNameField(
+            page, isRef, '[class*="fixed-tools_costume-input"]', ASSET_FIELD_CLIP
+        );
+        if (!costumeField) return { ...state, missingCostumeField: true };
+        state.costumeField = {
+            x: Math.round(costumeField.x),
+            y: Math.round(costumeField.y),
+            w: Math.round(costumeField.w),
+            h: Math.round(costumeField.h),
+        };
+        if (isRef) state.costumeFieldValueBefore = costumeField.value;
+
+        const costumeBeforePng = await capturePngSafe(page, { savePath: shot(`${tag}_costume_rename_before`) });
+        state.costumeTileBefore = assetTileNameInk(costumeBeforePng);
+
+        await renameThroughField(page, costumeField, RENAMED_COSTUME);
+        state.costumeCommitted = await waitForSpriteAssetName(page, isRef, 'costumes', RENAMED_COSTUME);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(250);
+
+        state.costumeAfter = await readSpriteAssetName(page, isRef, 'costumes');
+        const costumeAfterPng = await capturePngSafe(page, { savePath: shot(`${tag}_costume_rename_after`) });
+        state.costumeTileAfter = assetTileNameInk(costumeAfterPng);
+        const costumeFieldRect = {
+            x: Math.max(0, costumeField.x - 3),
+            y: Math.max(0, costumeField.y - 3),
+            w: costumeField.w + 6,
+            h: costumeField.h + 6,
+        };
+        state.costumeFieldDiffPx = diffRegion(costumeBeforePng, costumeAfterPng, costumeFieldRect, 18).changed;
+        state.costumeListDiffPx = diffRegion(costumeBeforePng, costumeAfterPng, FIRST_ASSET_TILE, 18).changed;
+        if (isRef) {
+            state.costumeFieldValueAfter = await page.evaluate(
+                () => document.querySelector('[class*="fixed-tools_costume-input"]')?.value ?? null
+            );
+            state.costumeTileText = await page.evaluate(() =>
+                [...document.querySelectorAll('[class*="sprite-selector-item_sprite-name"]')].map(
+                    el => el.textContent
+                )
+            );
+        }
+
+        // --- sound, through the sound editor's name field ----------------------------------
+        await clickRect(page, nav.Sounds);
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(350);
+        const soundField = await waitForNameField(
+            page, isRef, '[class*="sound-editor_name-input"]', ASSET_FIELD_CLIP
+        );
+        if (!soundField) return { ...state, missingSoundField: true };
+        state.soundField = {
+            x: Math.round(soundField.x),
+            y: Math.round(soundField.y),
+            w: Math.round(soundField.w),
+            h: Math.round(soundField.h),
+        };
+        if (isRef) state.soundFieldValueBefore = soundField.value;
+
+        const soundBeforePng = await capturePngSafe(page, { savePath: shot(`${tag}_sound_rename_before`) });
+        state.soundTileBefore = assetTileNameInk(soundBeforePng);
+
+        await renameThroughField(page, soundField, RENAMED_SOUND);
+        state.soundCommitted = await waitForSpriteAssetName(page, isRef, 'sounds', RENAMED_SOUND);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(250);
+
+        state.soundAfter = await readSpriteAssetName(page, isRef, 'sounds');
+        const soundAfterPng = await capturePngSafe(page, { savePath: shot(`${tag}_sound_rename_after`) });
+        state.soundTileAfter = assetTileNameInk(soundAfterPng);
+        const soundFieldRect = {
+            x: Math.max(0, soundField.x - 3),
+            y: Math.max(0, soundField.y - 3),
+            w: soundField.w + 6,
+            h: soundField.h + 6,
+        };
+        state.soundFieldDiffPx = diffRegion(soundBeforePng, soundAfterPng, soundFieldRect, 18).changed;
+        state.soundListDiffPx = diffRegion(soundBeforePng, soundAfterPng, FIRST_ASSET_TILE, 18).changed;
+        if (isRef) {
+            state.soundFieldValueAfter = await page.evaluate(
+                () => document.querySelector('[class*="sound-editor_name-input"]')?.value ?? null
+            );
+            state.soundTileText = await page.evaluate(() =>
+                [...document.querySelectorAll('[class*="sprite-selector-item_sprite-name"]')].map(
+                    el => el.textContent
+                )
+            );
+        }
+
+        // --- block dropdown option lists ---------------------------------------------------
+        await clickRect(page, nav.Code);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(400);
+        await injectBlocks(page, isRef, assetDropdownBlocks());
+        await page.waitForTimeout(300);
+
+        state.costumeMenu = await exerciseDropdown(page, isRef, {
+            colour: 'looks',
+            menuBlockId: 'vreg_17_costume_menu',
+            field: 'COSTUME',
+            expected: RENAMED_COSTUME,
+        });
+        state.soundMenu = await exerciseDropdown(page, isRef, {
+            colour: 'sound',
+            menuBlockId: 'vreg_17_sound_menu',
+            field: 'SOUND_MENU',
+            expected: RENAMED_SOUND,
+        });
+
+        return state;
+    } finally {
+        await context.close();
+    }
+}
+
+async function checkCostumeSoundRename(browser, rwUrl, refUrl) {
+    const id = 'vreg_17_costume_sound_rename';
+    const title =
+        'Renaming the current costume/sound through the paint/sound editor name fields updates the VM, the asset tile and the switch costume / play sound dropdowns in both editors';
+    const failures = [];
+    const ref = await assetRenameScenario(browser, refUrl, true, null);
+    const rw = await assetRenameScenario(browser, rwUrl, false, ref.tabs || {});
+
+    const tileChecks = [
+        ['costume', 'costumeTileBefore', 'costumeTileAfter'],
+        ['sound', 'soundTileBefore', 'soundTileAfter'],
+    ];
+
+    for (const [name, side] of [
+        ['rustwarp', rw],
+        ['reference', ref],
+    ]) {
+        if (side.missingTab) failures.push(`${name}: could not read the Code/Costumes/Sounds tab rects`);
+        if (side.missingCostumeField) failures.push(`${name}: could not locate the costume editor name field`);
+        if (side.missingSoundField) failures.push(`${name}: could not locate the sound editor name field`);
+
+        if (side.costumeBefore !== 'costume1') {
+            failures.push(`${name}: editing target started with costume ${JSON.stringify(side.costumeBefore)}, expected costume1`);
+        }
+        if (!side.costumeCommitted || side.costumeAfter !== RENAMED_COSTUME) {
+            failures.push(`${name}: VM costume name is ${JSON.stringify(side.costumeAfter)} after the rename`);
+        }
+        if (side.soundBefore !== FIXTURE_SOUND) {
+            failures.push(`${name}: editing target started with sound ${JSON.stringify(side.soundBefore)}, expected ${FIXTURE_SOUND}`);
+        }
+        if (!side.soundCommitted || side.soundAfter !== RENAMED_SOUND) {
+            failures.push(`${name}: VM sound name is ${JSON.stringify(side.soundAfter)} after the rename`);
+        }
+
+        for (const [kind, beforeKey, afterKey] of tileChecks) {
+            const before = side[beforeKey];
+            const after = side[afterKey];
+            if (!before?.ink) failures.push(`${name}: no ${kind} tile label ink before the rename`);
+            if (!after?.ink) failures.push(`${name}: no ${kind} tile label ink after the rename`);
+            if (before?.ink && after?.ink && !(after.ink.w > before.ink.w + 6)) {
+                failures.push(
+                    `${name}: the ${kind} tile label did not widen for ${JSON.stringify(kind === 'costume' ? RENAMED_COSTUME : RENAMED_SOUND)} (${before.ink.w}px -> ${after.ink.w}px)`
+                );
+            }
+        }
+
+        if (!(side.costumeFieldDiffPx >= 10)) {
+            failures.push(`${name}: the costume name field pixels did not repaint (${side.costumeFieldDiffPx}px)`);
+        }
+        if (!(side.soundFieldDiffPx >= 10)) {
+            failures.push(`${name}: the sound name field pixels did not repaint (${side.soundFieldDiffPx}px)`);
+        }
+        if (!(side.costumeListDiffPx >= 20)) {
+            failures.push(`${name}: the costume list did not repaint (${side.costumeListDiffPx}px)`);
+        }
+        if (!(side.soundListDiffPx >= 20)) {
+            failures.push(`${name}: the sound list did not repaint (${side.soundListDiffPx}px)`);
+        }
+
+        for (const [kind, menu, expected] of [
+            ['costume', side.costumeMenu, RENAMED_COSTUME],
+            ['sound', side.soundMenu, RENAMED_SOUND],
+        ]) {
+            if (menu?.missingBlock) failures.push(`${name}: could not locate the ${kind} dropdown block`);
+            if (menu?.missingPill) failures.push(`${name}: could not locate the ${kind} dropdown pill`);
+            if (menu && !menu.missingBlock && !menu.missingPill && !menu.menu) {
+                failures.push(`${name}: clicking the ${kind} dropdown pill did not open a menu`);
+            }
+            if (menu?.menu && menu.fieldAfter !== expected) {
+                failures.push(`${name}: selecting the first ${kind} menu row set ${JSON.stringify(menu.fieldAfter)}, expected ${JSON.stringify(expected)}`);
+            }
+            if (name === 'rustwarp' && menu?.menu && !menu.optionPainted) {
+                failures.push(`${name}: the ${kind} menu never painted the new option text`);
+            }
+            if (name === 'reference' && menu?.menu && !(menu.itemTexts || []).some(t => t === expected)) {
+                failures.push(`reference: the ${kind} menu items are ${JSON.stringify(menu.itemTexts)}`);
+            }
+        }
+
+        if (side.pageErrors.length) failures.push(...side.pageErrors.map(e => `${name} pageError: ${e}`));
+    }
+
+    // Reference DOM text is direct evidence for the field and the tile label.
+    if (ref.costumeFieldValueBefore !== 'costume1') {
+        failures.push(`reference: costume name field showed ${JSON.stringify(ref.costumeFieldValueBefore)}, expected costume1`);
+    }
+    if (ref.costumeFieldValueAfter !== RENAMED_COSTUME) {
+        failures.push(`reference: costume name field shows ${JSON.stringify(ref.costumeFieldValueAfter)} after the rename`);
+    }
+    if (ref.soundFieldValueBefore !== FIXTURE_SOUND) {
+        failures.push(`reference: sound name field showed ${JSON.stringify(ref.soundFieldValueBefore)}, expected ${FIXTURE_SOUND}`);
+    }
+    if (ref.soundFieldValueAfter !== RENAMED_SOUND) {
+        failures.push(`reference: sound name field shows ${JSON.stringify(ref.soundFieldValueAfter)} after the rename`);
+    }
+    if (Array.isArray(ref.costumeTileText) && !ref.costumeTileText.includes(RENAMED_COSTUME)) {
+        failures.push(`reference: asset tile labels are ${JSON.stringify(ref.costumeTileText)} after the costume rename`);
+    }
+    if (Array.isArray(ref.soundTileText) && !ref.soundTileText.includes(RENAMED_SOUND)) {
+        failures.push(`reference: asset tile labels are ${JSON.stringify(ref.soundTileText)} after the sound rename`);
+    }
+
+    // Cross-build: the same label must measure the same ink box, before and after — a stale label
+    // (the old, shorter string) or a different string cannot pass both the growth and the parity.
+    for (const [kind, beforeKey, afterKey] of tileChecks) {
+        for (const [when, a, b] of [
+            ['before', rw[beforeKey]?.ink, ref[beforeKey]?.ink],
+            ['after', rw[afterKey]?.ink, ref[afterKey]?.ink],
+        ]) {
+            if (a && b && Math.abs(a.w - b.w) > 6) {
+                failures.push(`${kind} tile label ink width ${when} differs: rustwarp ${a.w}px vs reference ${b.w}px`);
+            }
+            if (a && b && Math.abs(a.h - b.h) > 4) {
+                failures.push(`${kind} tile label ink height ${when} differs: rustwarp ${a.h}px vs reference ${b.h}px`);
+            }
+        }
+    }
+
+    return checkResult(id, title, failures.length === 0, { rustwarp: rw, reference: ref }, failures.join('; ') || null);
+}
+
+// ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
 
@@ -2811,6 +3513,7 @@ async function main() {
                     await run('vreg_12_undo_redo_block_edit', () => checkUndoRedoBlockEdit(browser, rwUrl, refUrl));
                     await run('vreg_13_sprite_rename_propagates', () => checkSpriteRenamePropagates(browser, rwUrl, refUrl));
                     await run('vreg_15_drag_script_to_sprite', () => checkScriptDragToSprite(browser, rwUrl, refUrl));
+                    await run('vreg_17_costume_sound_rename', () => checkCostumeSoundRename(browser, rwUrl, refUrl));
                 });
             } else {
                 await run('vreg_1_block_field_commit', () => checkBlockFieldInput(browser, rwUrl));
