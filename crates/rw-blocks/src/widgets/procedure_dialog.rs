@@ -313,13 +313,18 @@ impl Editor {
                 let style = TextStyle::gui(13.6).bold();
                 let ok_width = rw_theme::text::measure(ui.ctx(), &ok, style).x + 32.0;
                 let cancel_width = rw_theme::text::measure(ui.ctx(), &cancel, style).x + 34.0;
+                // Both buttons are inline-blocks on one baseline: `.ok-button` sets
+                // `border: $looks-secondary`, an invalid shorthand, so it renders without a
+                // border and sits 1px inside the `Cancel` box (reference capture: Cancel
+                // y 512..552, OK y 513..551).
+                // scratch-gui components/custom-procedures/custom-procedures.css:67-90
                 let ok_rect = Rect::from_min_size(
-                    pos2(content.right() - ok_width, content.bottom() - 41.0),
-                    vec2(ok_width, 40.0),
+                    pos2(content.right() - ok_width, content.bottom() - 40.0),
+                    vec2(ok_width, 39.0),
                 );
                 let cancel_rect = Rect::from_min_size(
                     pos2(ok_rect.left() - 8.0 - cancel_width, ok_rect.top() - 1.0),
-                    vec2(cancel_width, 42.0),
+                    vec2(cancel_width, 41.0),
                 );
                 ui.painter()
                     .rect_filled(ok_rect, 4.0, theme.looks_secondary);
@@ -566,6 +571,21 @@ impl Editor {
                 );
             }
             if field.intersects(preview) {
+                // The dialog opens with the last editor focused and its whole value selected
+                // (`focusLastEditor_`; `htmlInput.select()` in `showEditor_`), and a native
+                // input paints the selected glyphs white over its selection colour.
+                // containers/custom-procedures.jsx:109-112, core/field_textinput.js:273-277
+                let stored_all_selected = egui::TextEdit::load_state(ui.ctx(), part_id)
+                    .and_then(|state| state.cursor.char_range())
+                    .is_some_and(|range| {
+                        let [start, end] = range.sorted_cursors();
+                        start.index == 0 && end.index >= name.chars().count()
+                    });
+                let value_color = if focused && (focus_part == Some(index) || stored_all_selected) {
+                    Color32::WHITE
+                } else {
+                    field_fg
+                };
                 let edit = rw_theme::TextInput::unframed(
                     name,
                     if focused {
@@ -574,7 +594,7 @@ impl Editor {
                         field.shrink2(vec2(4.0, 0.0))
                     },
                     style,
-                    field_fg,
+                    value_color,
                 )
                 .id(part_id)
                 .centered(true);
