@@ -676,7 +676,7 @@ fn labeled_fitted(
                 &spec.label,
                 single_style,
                 text_color,
-                theme,
+                theme.ui_white,
             );
         }
     }
@@ -1634,7 +1634,7 @@ fn color_indicator(
             &title,
             label_style,
             label_color,
-            theme,
+            theme.ui_white,
         );
         cur.skip(2.0 * GRID_UNIT); // scratch-paint components/forms/label.css:16,20
         let sx = cur.take(COLOR_BUTTON_WIDTH);
@@ -1653,7 +1653,7 @@ fn color_indicator(
             &title,
             label_style,
             label_color,
-            theme,
+            theme.ui_white,
         );
         rect
     };
@@ -1767,7 +1767,7 @@ fn color_indicator(
         "▾",
         TextStyle::gui(12.0),
         theme.text_primary.gamma_multiply(opacity),
-        theme,
+        theme.ui_white,
     );
     if enabled {
         let popup_id = id.with("popup");
@@ -2774,7 +2774,7 @@ fn chrome_label(ui: &Ui, center_left: Pos2, text: &str, size: f32, theme: &Theme
         text,
         TextStyle::gui(size).line_height(12.0),
         CHROME_LABEL,
-        theme,
+        theme.ui_white,
     )
 }
 
@@ -2785,21 +2785,30 @@ fn chrome_bold_label(ui: &Ui, center_left: Pos2, text: &str, size: f32, theme: &
         text,
         TextStyle::gui(size).line_height(12.0).bold(),
         CHROME_LABEL,
-        theme,
+        theme.ui_white,
     )
 }
 
 fn paint_label(ui: &Ui, center_left: Pos2, value: &str, theme: &Theme, style: TextStyle) -> f32 {
-    paint_label_color(ui, center_left, value, style, theme.text_primary, theme)
+    // Only used by the color picker, whose `.Popover-body` is `$popover-background`
+    // (scratch-paint components/color-picker/color-picker.css:16-24).
+    paint_label_color(
+        ui,
+        center_left,
+        value,
+        style,
+        theme.text_primary,
+        theme.paint_popover_background,
+    )
 }
 
-/// Paint a caption that sits on the opaque paint-editor background (`theme.ui_white`).
+/// Paint a caption with Chromium's LCD (subpixel) coverage onto an opaque `background`.
 ///
 /// The reference is HTML inside a plain white box, so Chromium rasterizes every fixed-tools /
-/// mode-tools caption with LCD (subpixel) coverage. `tools/pixeldiff` measures that as colored
-/// fringes on the stems: the `costumes-vector` toolbar region carries ~1.7k `>16/255` px that are
-/// exactly the grayscale-vs-LCD difference. `text::paint_opaque` runs the same Skia rasterizer
-/// with `alpha: false` (see `rw-theme/src/text/opaque.rs:96-190`); on non-web builds it does not
+/// mode-tools caption with LCD. `tools/pixeldiff` measures that as colored fringes on the stems:
+/// the `costumes-vector` toolbar region carries ~1.7k `>16/255` px that are exactly the
+/// grayscale-vs-LCD difference. `text::paint_opaque` runs the same Skia rasterizer with
+/// `alpha: false` (see `rw-theme/src/text/opaque.rs:96-190`); on non-web builds it does not
 /// exist, so the grayscale painter stays.
 fn paint_opaque_aligned(
     ui: &Ui,
@@ -2808,7 +2817,7 @@ fn paint_opaque_aligned(
     value: &str,
     style: TextStyle,
     color: Color32,
-    theme: &Theme,
+    background: Color32,
 ) -> f32 {
     let layout = text::layout(ui.ctx(), value, style, Overflow::Visible);
     // Same placement as `rw-theme/src/text.rs:614-621` (`aligned_position`), which is private.
@@ -2823,12 +2832,13 @@ fn paint_opaque_aligned(
         Rect::from_min_size(position, layout.size),
         &layout,
         color,
-        theme.ui_white,
+        background,
     )
     .is_some()
     {
         return layout.size.x;
     }
+    let _ = background;
     layout.paint(ui.painter(), position, color);
     layout.size.x
 }
@@ -2839,7 +2849,7 @@ fn paint_label_color(
     value: &str,
     style: TextStyle,
     color: Color32,
-    theme: &Theme,
+    background: Color32,
 ) -> f32 {
     paint_opaque_aligned(
         ui,
@@ -2848,7 +2858,7 @@ fn paint_label_color(
         value,
         style,
         color,
-        theme,
+        background,
     );
     text::measure(ui.ctx(), value, style).x
 }
