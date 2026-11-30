@@ -38,6 +38,7 @@ source location written next to the assertion.
 | (g) Zoom rendering — scale with zoom, crisp at max | `tools/verify/verify_zoom_pixeldiff.mjs` (all cases) | 20-case matrix `zmin 0.3 / zdefault 0.675 / z1.0 / z2.0 / zmax 3.0` × light/dark × en/ja against Reference TurboWarp, `>16/255` workspace ceilings 0.72–3.13%, 11-region breakdown | Covered; no gap | — (this file also probes the selected-shape paint stall that broke the b4 extras screenshots) |
 | (h) Extra animations — RustWarp fading/animating chrome that TurboWarp switches instantly | — | Nothing asserted timing: menu/context-menu/popup/modal open, tab switch, hover fill and wheel scroll were never compared across frames | egui's `Style::animation_time` (0.2 s) faded every area, window, popup, collapsing header and scroll bar; `ScrollAnimation` animated `scroll_to_rect`; `unprocessed_wheel_delta` spread a mouse-wheel notch over ~0.2 s; the stage-header toggle icons ran an invented `scale(0.92)` press animation | `vreg_11_no_extra_menu_animation` |
 | (i) Bundled addon chrome — a Scratch Addons UI element that RustWarp draws itself (block-count label in the menu bar) | — | The block-count addon had no check at all: nothing asserted the label's text, its slot in `.menu-bar_main-menu`, or that RustWarp's painted label matches TurboWarp's | The addon's label was invented as `Blocks: N` flush against the right edge of the bar; nothing tied the Rust menu-bar painter to the addon's `msg("blocks", {num})` plural span | `vreg_10_block_count_label` |
+| (j) Undo / redo of a block gesture — Ctrl+Z restores a moved block, Ctrl+Shift+Z re-applies it | — | Nothing exercised the block workspace's undo/redo stack at all: no check dragged a block and pressed the shortcut, so a missing history entry, a lost block, or a redo that restored the wrong coordinates would have shipped silently | The workspace history was never compared with TurboWarp's `Blockly.onKeyDown_` undo/redo path, and no rendered assertion tied the VM coordinates to the pixels | `vreg_12_undo_redo_block_edit` |
 | Screenshot reliability (Part 2) | `tools/verify/verify_batches.mjs` :: `b9_settings_modal_dark_and_uploads` | Dark Advanced Settings + sprite uploads | Timed out at `page.screenshot` on `dde28c3` | harness fix in `helpers.mjs` + `vreg_9_selected_shape_screenshot` |
 
 ## What the new checks assert
@@ -93,6 +94,17 @@ source location written next to the assertion.
   installed style sets `animation_time == 0.0` and `scroll_animation == ScrollAnimation::none()`,
   and `crates/rw-app/src/lib.rs` asserts that a wheel notch is delivered to egui as sub-8-point
   pieces so it is applied on the frame it arrives.
+- **`vreg_12_undo_redo_block_edit`** — injects one top-level `move (10) steps` at workspace
+  `(40, 40)` in both editors, drags it 150×150 screen px by a point taken from the rendered
+  Motion-blue ink (`#4C97FF`, `scratch-blocks/core/colours.js:29`), then presses Ctrl/Meta+Z and
+  Ctrl/Meta+Shift+Z. It requires the same four states from both builds: after the drop the VM
+  block moved (`|x-40| > 20`), after undo the VM position is back at `(40, 40)` and the block's
+  painted ink box is within 2px of the pre-drag box, after redo the VM position is the dropped one
+  and the ink box is back within 2px of the moved box. The frames are also compared with
+  `diffRegion`: the undo frame must match the pre-drag frame (≤150px at `>16/255`) and must differ
+  from the redo frame (>300px). Cross-build, the start and undone ink boxes agree within 3px and
+  the dropped/redone boxes within 8px (drag rounding). `scratch-blocks/core/blockly.js:212-251`
+  maps Ctrl/Cmd+Z to undo and Ctrl/Cmd+Shift+Z (or Ctrl+Y) to redo.
 
 ## Screenshot timeout (integration `dde28c3`, run 46147554222)
 
@@ -143,6 +155,11 @@ Final run: [46245563855](https://github.com/rbstxt/rustwarp/actions/runs/4624556
 | `vreg_8_locale_live_switch` | pass | `vm.getLocale()==='ja'`, block region changed 1237px, `歩動かす` / `ファイル` / `コード` painted without a reload |
 | `vreg_9_selected_shape_screenshot` | pass | 60fps, max gap 17ms; clipped 50ms, full 78ms, Settings modal 52ms |
 | `vreg_10_block_count_label` | pass | all four combinations: label `0 blocks` / `0 ブロック` equal to the reference, ink gap 9px after the button (ref 9–10), ink box identical, ink-mass ratio 0.993–1.006, glyph-coverage L1 0.083–0.140 at a 0.40–0.45px phase — see *`vreg_10` — why it failed on `integration`* |
+| `vreg_12_undo_redo_block_edit` | pass | run [46508958843](https://github.com/rbstxt/rustwarp/actions/runs/46508958843) (12/12): both builds start at ink `(339,121)` 99×36, drop at `(489,271)`, undo back to `(339,121)`, redo to `(489,271)`; VM `(40,40)` → `(262,262)` → `(40,40)` → `(262,262)` (reference drops at `262.222`); the undo frame is 0px from the pre-drag frame in both and 6964 (RustWarp) / 6971 (reference) px from the redo frame |
+
+The new `vreg_12` check was dispatched on `test/verify-coverage-gap` with
+`only=extras -f extras="vreg"`; that run is 12/12 (the table above keeps the earlier 11-check run
+for the historical numbers).
 
 ### Branch vs integration (Verify)
 
