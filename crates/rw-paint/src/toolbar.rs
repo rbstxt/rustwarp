@@ -2825,19 +2825,29 @@ fn paint_opaque_aligned(
     if align.y() == egui::Align::Center {
         position.y = position.y.round();
     }
+    // Chromium only turns on subpixel coverage for fully opaque text: the `.mod-disabled` /
+    // `.disabled` wrappers composite the control with `opacity < 1`
+    // (scratch-paint components/button/button.css:16, components/input-group/input-group.css:18),
+    // and the reference capture shows those captions as pure grayscale (chroma 0, e.g. the
+    // disabled Group/Forward titles) while every enabled caption carries colored fringes
+    // (chroma up to 148 on Costume/Copy).
     #[cfg(target_arch = "wasm32")]
-    if text::paint_opaque(
-        ui.ctx(),
-        ui.painter(),
-        Rect::from_min_size(position, layout.size),
-        &layout,
-        color,
-        background,
-    )
-    .is_some()
     {
-        return layout.size.x;
+        if color.a() == u8::MAX
+            && text::paint_opaque(
+                ui.ctx(),
+                ui.painter(),
+                Rect::from_min_size(position, layout.size),
+                &layout,
+                color,
+                background,
+            )
+            .is_some()
+        {
+            return layout.size.x;
+        }
     }
+    #[cfg(not(target_arch = "wasm32"))]
     let _ = background;
     layout.paint(ui.painter(), position, color);
     layout.size.x
