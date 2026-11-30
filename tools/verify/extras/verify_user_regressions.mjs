@@ -11,7 +11,15 @@
 //       after the Feedback button vs Reference TurboWarp (check 10);
 //   (h) zoom rendering — covered by verify_zoom_pixeldiff.mjs (see docs/verify-coverage.md);
 //       this file adds the "selected-shape paint screenshot" reliability probe that failed
-//       Verify Extras (b4) on integration dde28c3.
+//       Verify Extras (b4) on integration dde28c3;
+//   (i) undo/redo of a block gesture — drag a block, Ctrl+Z restores the position,
+//       Ctrl+Shift+Z re-applies it (check 12), against Reference TurboWarp;
+//   (j) renaming a sprite through the sprite-info name field — the new name must reach the VM,
+//       the name field itself and the sprite-pane tile label (check 13), against Reference
+//       TurboWarp;
+//   (k) sharing a script between sprites — dragging a block script from the workspace onto another
+//       sprite's tile copies it to that sprite, raises the tile while the script is dragged, and
+//       the `of [sprite]` menu lists a renamed sprite (check 15), against Reference TurboWarp.
 //
 // Checks that compare pixels take the Reference TurboWarp build as the source of truth
 // (the same pinned scratch-gui build the Verify workflow already builds). Checks that do not
@@ -39,8 +47,10 @@ import {
     diffRegion,
     getChromiumLaunchOptions,
     getTextTelemetry,
+    hasPaintedText,
     installTelemetryScript,
     scanRegion,
+    SELECTED_TILE_LABEL_LIGHT,
     waitForEditorReady,
     waitForFrames,
 } from '../helpers.mjs';
@@ -1674,6 +1684,1780 @@ async function checkNoExtraAnimations(browser, rwUrl) {
 }
 
 // ---------------------------------------------------------------------------
+// CHECK 12: undo/redo of a block gesture — Ctrl+Z puts a moved block back
+// ---------------------------------------------------------------------------
+
+// The Motion category's primary colour `#4C97FF` (reference/scratch-blocks/core/colours.js:29)
+// is the injected `motion_movesteps` block's own ink; no other saturated blue is painted inside
+// the workspace region (`tools/verify/region_diff.mjs:45-55`, workspace starts at x = 310).
+const MOTION_BLUE = [0x4c, 0x97, 0xff];
+// scratch-gui/lib/layout-constants.js:39 BLOCKS_DEFAULT_SCALE — both editors start at this zoom
+// with the workspace at its zero pan.
+const BLOCKS_SCALE = 0.675;
+
+function motionInkBox(png, rect) {
+    const near = (value, expected) => Math.abs(value - expected) <= 8;
+    const scan = scanRegion(
+        png,
+        rect,
+        (r, g, b) => near(r, MOTION_BLUE[0]) && near(g, MOTION_BLUE[1]) && near(b, MOTION_BLUE[2])
+    );
+    if (!scan.bbox || scan.matches < 150) return null;
+    const box = { ...scan.bbox, matches: scan.matches };
+    // Drag from the block's left edge over the "move" label (inside the body, away from the
+    // white number pill) at mid height. The point is derived from the rendered ink, never a
+    // fixed screen coordinate.
+    box.grab = { x: box.x + 8, y: box.y + Math.round(box.h / 2) };
+    return box;
+}
+
+function boxNear(a, b, tol) {
+    return (
+        Boolean(a && b) &&
+        Math.abs(a.x - b.x) <= tol &&
+        Math.abs(a.y - b.y) <= tol &&
+        Math.abs(a.w - b.w) <= tol + 2 &&
+        Math.abs(a.h - b.h) <= tol + 2
+    );
+}
+
+function unionRect(a, b, pad = 6) {
+    const x0 = Math.min(a.x, b.x) - pad;
+    const y0 = Math.min(a.y, b.y) - pad;
+    const x1 = Math.max(a.x + a.w, b.x + b.w) + pad;
+    const y1 = Math.max(a.y + a.h, b.y + b.h) + pad;
+    return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
+}
+
+// One editor's side of check 12: inject a top-level `move (10) steps`, drag it, undo, redo.
+async function undoGestureScenario(browser, url, isRef, prefix) {
+    const { context, page, diag } = await openHost(browser, url, { isRef });
+    const state = { isRef };
+    try {
+        const setReferenceView = async () => {
+            if (!isRef) return;
+            // The reference restores per-target zoom/scroll from Redux; pin the canonical view so
+            // both builds start at the same scale and pan (same call as verify_drag_parity.mjs).
+            await page.evaluate(scale => {
+                const ws = window.ScratchBlocks?.getMainWorkspace?.();
+                if (!ws) return;
+                ws.setScale(scale);
+                const metrics = ws.getMetrics();
+                ws.scrollbar?.set(-metrics.contentLeft, -metrics.contentTop);
+                ws.scrollX = 0;
+                ws.scrollY = 0;
+                ws.translate(metrics.absoluteLeft, metrics.absoluteTop);
+                ws.grid_?.moveTo(metrics.absoluteLeft, metrics.absoluteTop);
+            }, BLOCKS_SCALE);
+        };
+        await injectBlocks(page, isRef, [
+            {
+                id: 'vreg_undo_move',
+                opcode: 'motion_movesteps',
+                inputs: { STEPS: { name: 'STEPS', block: 'vreg_undo_num', shadow: 'vreg_undo_num' } },
+                fields: {},
+                next: null,
+                topLevel: true,
+                shadow: false,
+                x: 40,
+                y: 40,
+            },
+            {
+                id: 'vreg_undo_num',
+                opcode: 'math_number',
+                parent: 'vreg_undo_move',
+                inputs: {},
+                fields: { NUM: { name: 'NUM', value: '10' } },
+                next: null,
+                topLevel: false,
+                shadow: true,
+            },
+        ]);
+        await setReferenceView();
+        await page.evaluate(isRef => {
+            window.__vregVm = isRef ? window.__vregGetVm() : window.vm;
+        }, isRef);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(300);
+
+        const readPos = () =>
+            page.evaluate(() => {
+                const block = window.__vregVm?.editingTarget?.blocks?.getBlock('vreg_undo_move');
+                return block ? { x: block.x ?? null, y: block.y ?? null } : null;
+            });
+        const waitFor = async (fn, arg, timeout = 8000) => {
+            try {
+                await page.waitForFunction(fn, arg, { timeout });
+                return true;
+            } catch {
+                return false;
+            }
+        };
+
+        const initialPng = await capturePngSafe(page, { savePath: shot(`${prefix}_undo_initial`) });
+        const initial = motionInkBox(initialPng, WORKSPACE_RECT);
+        if (!initial) throw new Error(`${prefix}: could not find the injected motion block in the workspace`);
+        state.initial = initial;
+        state.positions = { initial: await readPos() };
+
+        const start = initial.grab;
+        const drop = { x: start.x + 150, y: start.y + 150 };
+        await page.mouse.move(start.x, start.y);
+        await page.mouse.down();
+        for (let step = 1; step <= 12; step++) {
+            const t = step / 12;
+            await page.mouse.move(start.x + (drop.x - start.x) * t, start.y + (drop.y - start.y) * t);
+        }
+        await page.mouse.up();
+        state.flags = {};
+        state.flags.moved = await waitFor(() => {
+            const block = window.__vregVm?.editingTarget?.blocks?.getBlock('vreg_undo_move');
+            return Boolean(block) && Math.abs(block.x - 40) > 20;
+        });
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(200);
+        const movedPng = await capturePngSafe(page, { savePath: shot(`${prefix}_undo_moved`) });
+        const moved = motionInkBox(movedPng, WORKSPACE_RECT);
+        state.moved = moved;
+        state.positions.moved = await readPos();
+
+        // scratch-blocks `Blockly.onKeyDown_` (core/blockly.js:212-251) maps Ctrl/Meta+Z to
+        // `Blockly.mainWorkspace.undo()` and Ctrl/Meta+Shift+Z (or Ctrl+Y) to redo; RustWarp
+        // mirrors it in `crates/rw-blocks/src/input.rs::shortcuts`.
+        await page.keyboard.press(`${modKey}+Z`);
+        state.flags.undone = await waitFor(() => {
+            const block = window.__vregVm?.editingTarget?.blocks?.getBlock('vreg_undo_move');
+            return Boolean(block) && Math.abs(block.x - 40) <= 1 && Math.abs(block.y - 40) <= 1;
+        });
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(200);
+        const undonePng = await capturePngSafe(page, { savePath: shot(`${prefix}_undo_undone`) });
+        const undone = motionInkBox(undonePng, WORKSPACE_RECT);
+        state.undone = undone;
+        state.positions.undone = await readPos();
+
+        const movedPos = state.positions.moved;
+        await page.keyboard.press(`${modKey}+Shift+Z`);
+        state.flags.redone = await waitFor(
+            expected => {
+                const block = window.__vregVm?.editingTarget?.blocks?.getBlock('vreg_undo_move');
+                return (
+                    Boolean(block) &&
+                    Math.abs(block.x - expected.x) <= 1 &&
+                    Math.abs(block.y - expected.y) <= 1
+                );
+            },
+            movedPos
+        );
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(200);
+        const redonePng = await capturePngSafe(page, { savePath: shot(`${prefix}_undo_redone`) });
+        const redone = motionInkBox(redonePng, WORKSPACE_RECT);
+        state.redone = redone;
+        state.positions.redone = await readPos();
+
+        // Painted proof: the undo frame is the same image as the pre-drag frame, and the redo
+        // frame differs from it (the block really went back and forth on screen).
+        if (initial && undone) {
+            state.pixels = {
+                undoneVsInitial: diffRegion(initialPng, undonePng, unionRect(initial, initial, 4), 16).changed,
+                undoneVsRedone: diffRegion(undonePng, redonePng, unionRect(undone, redone, 8), 16).changed,
+            };
+        }
+        state.pageErrors = diag.pageErrors;
+        return state;
+    } finally {
+        await context.close();
+    }
+}
+
+async function checkUndoRedoBlockEdit(browser, rwUrl, refUrl) {
+    const id = 'vreg_12_undo_redo_block_edit';
+    const title = 'Dragging a block, Ctrl+Z puts it back and Ctrl+Shift+Z moves it again, like Reference TurboWarp';
+    const failures = [];
+    const rw = await undoGestureScenario(browser, rwUrl, false, 'rw');
+    const ref = await undoGestureScenario(browser, refUrl, true, 'ref');
+
+    // Both editors must walk the same four states.
+    for (const [name, side] of [['rustwarp', rw], ['reference', ref]]) {
+        if (!side.flags.moved) failures.push(`${name}: the dragged block did not move in the VM`);
+        if (!side.flags.undone) failures.push(`${name}: Ctrl+Z did not restore the pre-drag position`);
+        if (!side.flags.redone) failures.push(`${name}: Ctrl+Shift+Z did not re-apply the drag`);
+        if (!side.moved) failures.push(`${name}: no moved block ink after the drag`);
+        if (!side.undone) failures.push(`${name}: no block ink after undo (the block was lost)`);
+        if (side.undone && !boxNear(side.undone, side.initial, 2)) {
+            failures.push(`${name}: undo left the block at ${side.undone.x},${side.undone.y} instead of ${side.initial.x},${side.initial.y}`);
+        }
+        if (side.moved && side.redone && !boxNear(side.redone, side.moved, 2)) {
+            failures.push(`${name}: redo left the block at ${side.redone.x},${side.redone.y} instead of ${side.moved.x},${side.moved.y}`);
+        }
+        if (side.pixels && !(side.pixels.undoneVsRedone > 300)) {
+            failures.push(`${name}: redo changed only ${side.pixels.undoneVsRedone}px of the workspace`);
+        }
+        if (side.pixels && !(side.pixels.undoneVsInitial <= 150)) {
+            failures.push(`${name}: the undo frame differs from the pre-drag frame by ${side.pixels.undoneVsInitial}px`);
+        }
+        failures.push(...side.pageErrors.map(e => `${name} pageError: ${e}`));
+    }
+
+    if (!boxNear(rw.initial, ref.initial, 3)) {
+        failures.push(`start position rw=${JSON.stringify(rw.initial && { x: rw.initial.x, y: rw.initial.y })} vs ref=${JSON.stringify(ref.initial && { x: ref.initial.x, y: ref.initial.y })}`);
+    }
+    if (!boxNear(rw.moved, ref.moved, 8)) {
+        failures.push(`dropped position rw=${JSON.stringify(rw.moved && { x: rw.moved.x, y: rw.moved.y })} vs ref=${JSON.stringify(ref.moved && { x: ref.moved.x, y: ref.moved.y })}`);
+    }
+    if (!boxNear(rw.undone, ref.undone, 3)) {
+        failures.push(`undone position rw=${JSON.stringify(rw.undone && { x: rw.undone.x, y: rw.undone.y })} vs ref=${JSON.stringify(ref.undone && { x: ref.undone.x, y: ref.undone.y })}`);
+    }
+    if (!boxNear(rw.redone, ref.redone, 8)) {
+        failures.push(`redone position rw=${JSON.stringify(rw.redone && { x: rw.redone.x, y: rw.redone.y })} vs ref=${JSON.stringify(ref.redone && { x: ref.redone.x, y: ref.redone.y })}`);
+    }
+
+    return checkResult(id, title, failures.length === 0, { rustwarp: rw, reference: ref }, failures.join('; '));
+}
+
+// ---------------------------------------------------------------------------
+// CHECK 13: renaming a sprite through the sprite-info name field
+// ---------------------------------------------------------------------------
+
+// `components/forms/input.css:4-17` — an input is a 1px `$ui-black-transparent` border around
+// `$input-background` (`#ffffff` in the light theme) with a `2rem` pill radius. The sprite name
+// field is `.sprite-input` (`components/sprite-info/sprite-info.css:75-77` `width: 8rem`), i.e.
+// 128 CSS px of fill plus the two border columns. It is the only 8rem input in the sprite-info
+// panel, so it is located from the rendered pixels instead of hard-coding its position.
+const NAME_INPUT_WIDTH = 8 * 16; // 8rem
+const NAME_INPUT_HEIGHT = 32; // `components/forms/input.css` height: 2rem
+// `sprite_info` / `sprite_list` region bounds (tools/verify/region_diff.mjs:45-55).
+const SPRITE_INFO_RECT = { x: 782, y: 464, w: 426, h: 96 };
+const FIRST_SPRITE_TILE_RECT = {
+    x: SPRITE_LIST_RECT.x,
+    y: SPRITE_LIST_RECT.y,
+    w: 110,
+    h: SPRITE_LIST_RECT.h,
+};
+// The sprite tile label is `0.625rem` white on the accent footer
+// (`sprite-selector-item.css:64-72,90-93`); only the first line is the name, the `0.5rem`
+// `.sprite-details` row below it (sprite-selector-item.jsx) must not contribute ink.
+const TILE_NAME_ROW_HEIGHT = 16;
+
+function isAccentPixel(r, g, b) {
+    return (
+        Math.abs(r - ACCENT_RED[0]) <= 30 &&
+        Math.abs(g - ACCENT_RED[1]) <= 30 &&
+        Math.abs(b - ACCENT_RED[2]) <= 30
+    );
+}
+
+// Accent footer of the selected tile. `helpers.selectedTileFooterRect` needs 50% of a row to be
+// accent, which stops early at the name row as soon as the label covers most of the footer (a long
+// or ellipsized name). A quarter is enough: the thumbnail rows above the footer only carry the
+// tile's 2px accent side borders (~5% of the width).
+function selectedTileAccentFooter(png, tile) {
+    const x0 = Math.max(0, Math.floor(tile.x));
+    const x1 = Math.min(png.width, Math.floor(tile.x + tile.w));
+    const width = x1 - x0;
+    if (width < 10) return null;
+    const bottom = Math.min(png.height - 1, Math.floor(tile.y + tile.h) - 1);
+    let top = null;
+    for (let y = bottom; y >= Math.max(0, Math.floor(tile.y)); y--) {
+        let accent = 0;
+        for (let x = x0; x < x1; x++) {
+            const idx = (y * png.width + x) * 4;
+            if (isAccentPixel(png.data[idx], png.data[idx + 1], png.data[idx + 2])) accent++;
+        }
+        if (accent < width * 0.25) break;
+        top = y;
+    }
+    return top === null ? null : { x: x0, y: top, w: width, h: bottom - top + 1 };
+}
+
+// Width of the `Sprite1` / `Sprite Bot` ink painted on the selected sprite tile's footer.
+function spriteTileNameInk(png) {
+    const accent = scanRegion(png, FIRST_SPRITE_TILE_RECT, isAccentPixel);
+    if (!accent.bbox) return null;
+    const footer = selectedTileAccentFooter(png, accent.bbox);
+    if (!footer) return null;
+    // The selected tile paints a red delete badge overhanging its top-right corner, so the accent
+    // bbox (and with it the tile width) is wider than the footer. Take the footer's own columns
+    // from its two top rows, which sit above the glyphs: the badge overhang, the 4px
+    // `$looks-transparent` ring and the `$ui-secondary` list background are then outside the
+    // measurement window and cannot be mistaken for the white label ink.
+    const body = scanRegion(png, { x: footer.x, y: footer.y, w: footer.w, h: 2 }, isAccentPixel).bbox;
+    if (!body) return null;
+    const labelRect = {
+        x: body.x + 2,
+        y: footer.y,
+        w: Math.max(10, body.w - 4),
+        h: Math.min(TILE_NAME_ROW_HEIGHT, footer.h),
+    };
+    const ink = scanRegion(png, labelRect, SELECTED_TILE_LABEL_LIGHT);
+    return { footer, labelRect, ink: ink.bbox, inkPx: ink.matches };
+}
+
+function isInputBorderPixel(r, g, b) {
+    const max = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    return max - min <= 18 && min >= 160 && max <= 248;
+}
+
+// Find the 8rem sprite-name input in the sprite-info panel from the rendered pixels: the two
+// vertical border columns of the pill are 128±8px apart and share a few rows around its vertical
+// centre (the 2rem radius makes the side borders vertical only there). The primary row is the
+// first row of the panel, so the topmost such pair is the name field.
+function findSpriteNameInput(png) {
+    const runs = [];
+    const xEnd = SPRITE_INFO_RECT.x + SPRITE_INFO_RECT.w;
+    const yEnd = SPRITE_INFO_RECT.y + SPRITE_INFO_RECT.h;
+    for (let x = SPRITE_INFO_RECT.x; x < xEnd; x++) {
+        let start = null;
+        for (let y = SPRITE_INFO_RECT.y; y <= yEnd; y++) {
+            const idx = (y * png.width + x) * 4;
+            const border = y < yEnd && isInputBorderPixel(png.data[idx], png.data[idx + 1], png.data[idx + 2]);
+            if (border) {
+                if (start === null) start = y;
+            } else if (start !== null) {
+                if (y - start >= 4) runs.push({ x, y0: start, y1: y - 1 });
+                start = null;
+            }
+        }
+    }
+    let best = null;
+    for (const left of runs) {
+        for (const right of runs) {
+            const width = right.x - left.x;
+            if (width < NAME_INPUT_WIDTH - 8 || width > NAME_INPUT_WIDTH + 8) continue;
+            const overlap = Math.min(left.y1, right.y1) - Math.max(left.y0, right.y0);
+            if (overlap < 3) continue;
+            const y = Math.round((Math.max(left.y0, right.y0) + Math.min(left.y1, right.y1)) / 2);
+            if (!best || y < best.y || (y === best.y && Math.abs(width - NAME_INPUT_WIDTH) < Math.abs(best.width - NAME_INPUT_WIDTH))) {
+                best = { left: left.x, right: right.x, y, width };
+            }
+        }
+    }
+    if (!best) return null;
+    return {
+        x: best.left,
+        y: best.y - NAME_INPUT_HEIGHT / 2,
+        w: best.right - best.left + 1,
+        h: NAME_INPUT_HEIGHT,
+        click: { x: best.left + 12, y: best.y },
+    };
+}
+
+const RENAMED_SPRITE = 'Sprite Bot';
+
+async function spriteRenameScenario(browser, url, isRef) {
+    const prefix = isRef ? 'ref' : 'rw';
+    const { context, page, diag } = await openHost(browser, url, { isRef });
+    const state = { pageErrors: diag.pageErrors };
+    try {
+        const readName = () =>
+            page.evaluate(isRef => {
+                const vm = isRef ? window.__vregGetVm() : window.vm;
+                return vm?.editingTarget?.getName?.() ?? null;
+            }, isRef);
+        state.nameBefore = await readName();
+
+        const beforePng = await capturePngSafe(page, { savePath: shot(`${prefix}_rename_before`) });
+        state.tileBefore = spriteTileNameInk(beforePng);
+
+        let input;
+        if (isRef) {
+            // The reference is DOM: take the field's real rect and value.
+            const dom = await page.evaluate(() => {
+                const el = document.querySelector('[class*="sprite-info_sprite-input"]');
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                return { x: r.x, y: r.y, w: r.width, h: r.height, value: el.value };
+            });
+            if (!dom) {
+                return { ...state, missingInput: true };
+            }
+            input = { ...dom, click: { x: dom.x + 12, y: dom.y + dom.h / 2 } };
+            state.inputBefore = dom.value;
+        } else {
+            input = findSpriteNameInput(beforePng);
+            if (!input) {
+                return { ...state, missingInput: true };
+            }
+        }
+        state.input = { x: Math.round(input.x), y: Math.round(input.y), w: Math.round(input.w), h: Math.round(input.h) };
+
+        await page.mouse.click(input.click.x, input.click.y);
+        await waitForFrames(page, 4);
+        await page.keyboard.press(`${modKey}+a`);
+        await page.keyboard.type(RENAMED_SPRITE);
+        await waitForFrames(page, 3);
+        await page.keyboard.press('Enter');
+
+        try {
+            await page.waitForFunction(
+                ({ isRef, expected }) => {
+                    const vm = isRef ? window.__vregGetVm() : window.vm;
+                    return vm?.editingTarget?.getName?.() === expected;
+                },
+                { isRef, expected: RENAMED_SPRITE },
+                { timeout: 8000 }
+            );
+            state.committed = true;
+        } catch {
+            state.committed = false;
+        }
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(250);
+
+        state.nameAfter = await readName();
+        const afterPng = await capturePngSafe(page, { savePath: shot(`${prefix}_rename_after`) });
+        state.tileAfter = spriteTileNameInk(afterPng);
+
+        const inputRect = {
+            x: Math.max(0, input.x - 3),
+            y: Math.max(0, input.y - 3),
+            w: input.w + 6,
+            h: input.h + 6,
+        };
+        state.inputDiffPx = diffRegion(beforePng, afterPng, inputRect, 18).changed;
+        state.spriteListDiffPx = diffRegion(beforePng, afterPng, SPRITE_LIST_RECT, 18).changed;
+
+        if (isRef) {
+            state.inputAfter = await page.evaluate(
+                () => document.querySelector('[class*="sprite-info_sprite-input"]')?.value ?? null
+            );
+            state.tileText = await page.evaluate(() =>
+                [...document.querySelectorAll('[class*="sprite-selector-item_sprite-name"]')].map(
+                    el => el.textContent
+                )
+            );
+        } else {
+            // A brand-new string has to be rasterized, so Canvas2D telemetry records it the first
+            // time the sprite list / name field paints it (static runs stay cached in the atlas).
+            state.paintedNew = await hasPaintedText(page, RENAMED_SPRITE);
+        }
+        return state;
+    } finally {
+        await context.close();
+    }
+}
+
+async function checkSpriteRenamePropagates(browser, rwUrl, refUrl) {
+    const id = 'vreg_13_sprite_rename_propagates';
+    const title =
+        'Renaming a sprite in the name field repaints the name field and the sprite pane tile in both editors';
+    const failures = [];
+    const rw = await spriteRenameScenario(browser, rwUrl, false);
+    const ref = await spriteRenameScenario(browser, refUrl, true);
+
+    for (const [name, side] of [
+        ['rustwarp', rw],
+        ['reference', ref],
+    ]) {
+        if (side.missingInput) {
+            failures.push(`${name}: could not locate the sprite-info name input`);
+        }
+        if (!side.committed) failures.push(`${name}: Enter did not commit the new sprite name to the VM`);
+        if (side.nameBefore !== 'Sprite1') failures.push(`${name}: editing target started as ${JSON.stringify(side.nameBefore)}, expected Sprite1`);
+        if (side.nameAfter !== RENAMED_SPRITE) failures.push(`${name}: VM sprite name is ${JSON.stringify(side.nameAfter)} after the rename`);
+        if (!side.tileBefore?.ink) failures.push(`${name}: no sprite tile label ink before the rename`);
+        if (!side.tileAfter?.ink) failures.push(`${name}: no sprite tile label ink after the rename`);
+        if (side.tileBefore?.ink && side.tileAfter?.ink && !(side.tileAfter.ink.w > side.tileBefore.ink.w + 8)) {
+            failures.push(
+                `${name}: the tile label did not widen for ${JSON.stringify(RENAMED_SPRITE)} (${side.tileBefore.ink.w}px -> ${side.tileAfter.ink.w}px)`
+            );
+        }
+        if (!(side.inputDiffPx >= 10)) failures.push(`${name}: the name field pixels did not repaint (${side.inputDiffPx}px)`);
+        if (!(side.spriteListDiffPx >= 40)) failures.push(`${name}: the sprite pane did not repaint (${side.spriteListDiffPx}px)`);
+        if (side.pageErrors.length) failures.push(...side.pageErrors.map(e => `${name} pageError: ${e}`));
+    }
+
+    if (ref.inputBefore !== 'Sprite1') failures.push(`reference: name field showed ${JSON.stringify(ref.inputBefore)}, expected Sprite1`);
+    if (ref.inputAfter !== RENAMED_SPRITE) failures.push(`reference: name field shows ${JSON.stringify(ref.inputAfter)} after the rename`);
+    if (ref.tileText && !ref.tileText.includes(RENAMED_SPRITE)) {
+        failures.push(`reference: sprite pane labels are ${JSON.stringify(ref.tileText)}`);
+    }
+    if (ref.tileText && ref.tileText.includes('Sprite1')) {
+        failures.push('reference: the sprite pane still lists Sprite1');
+    }
+    if (!rw.paintedNew && !rw.missingInput) failures.push('rustwarp: the new name was never rasterized/painted');
+
+    // Cross-build: the same string must measure the same on the accent footer. `Sprite Bot` is
+    // longer than `Sprite1` but still fits the tile (an ellipsized label measures differently in
+    // the two builds), so the ~same ink width is what makes the pixel match meaningful: a stale
+    // tile label would keep the old box and a different string would not measure the same.
+    for (const [when, before, after] of [
+        ['before', rw.tileBefore?.ink, ref.tileBefore?.ink],
+        ['after', rw.tileAfter?.ink, ref.tileAfter?.ink],
+    ]) {
+        if (before && after && Math.abs(before.w - after.w) > 6) {
+            failures.push(`tile label ink width ${when} differs: rustwarp ${before.w}px vs reference ${after.w}px`);
+        }
+        if (before && after && Math.abs(before.h - after.h) > 4) {
+            failures.push(`tile label ink height ${when} differs: rustwarp ${before.h}px vs reference ${after.h}px`);
+        }
+    }
+
+    return checkResult(id, title, failures.length === 0, { rustwarp: rw, reference: ref }, failures.join('; ') || null);
+}
+
+// ---------------------------------------------------------------------------
+// CHECK 15: dragging a script from the workspace onto another sprite's tile
+// ---------------------------------------------------------------------------
+
+// `$drop-highlight` with the default red accent (`reference/scratch-gui/src/lib/themes/accent/red.js:16`
+// `#FF8C8C`) is the tile background `.raised` paints while blocks are dragged
+// (`components/sprite-selector/sprite-selector.css:88-95`; the same token in
+// `crates/rw-theme/src/theme.rs:553`).
+const DROP_HIGHLIGHT = [255, 140, 140];
+// `$ui-secondary` (`lib/themes/gui/light.js:5` `#E9F1FC`) is the pane behind the tiles
+// (`sprite-selector.css:10`). Both seed values are the theme's own, not measured.
+const SPRITE_PANE_BG = [233, 241, 252];
+// `sensing_of`'s primary colour `#5CB1D6` (`reference/scratch-blocks/core/colours.js:37`) is the
+// injected reporter's own ink; nothing else in the workspace is that teal.
+const SENSING_BLUE = [0x5c, 0xb1, 0xd6];
+// The second sprite's name. It is never painted anywhere before the rename, so the `of [sprite]`
+// menu has to rasterise it for the first time when it opens.
+const SECOND_SPRITE_NAME = 'Robot 2';
+
+function isSpritePanePixel(r, g, b) {
+    return (
+        Math.abs(r - SPRITE_PANE_BG[0]) <= 6 &&
+        Math.abs(g - SPRITE_PANE_BG[1]) <= 6 &&
+        Math.abs(b - SPRITE_PANE_BG[2]) <= 6
+    );
+}
+
+function countDropHighlight(png, rect) {
+    return scanRegion(
+        png,
+        rect,
+        (r, g, b) =>
+            Math.abs(r - DROP_HIGHLIGHT[0]) <= 12 &&
+            Math.abs(g - DROP_HIGHLIGHT[1]) <= 24 &&
+            Math.abs(b - DROP_HIGHLIGHT[2]) <= 24
+    ).matches;
+}
+
+function padRect(rect, pad) {
+    return { x: rect.x - pad, y: rect.y - pad, w: rect.w + 2 * pad, h: rect.h + 2 * pad };
+}
+
+// Both sprite tiles in the `sprite_list` region, located from the rendered pixels:
+//
+//   1. The editing target's tile is the pane's only `$looks-secondary` (`#FF4C4C`) card: the
+//      selected tile is filled `$ui-white` with an accent border and an accent `.sprite-info`
+//      footer (`components/sprite-selector-item/sprite-selector-item.css:24-29,63-72`). The
+//      bottom-most run of rows whose accent span is wide (the footer / the 2px border rows) is
+//      the card's bottom; every row above it is mostly card (white fill, thumbnail, glyphs) until
+//      the pane background starts, which gives the card's top. The delete badge overhangs the
+//      tile's top-right corner by 10px (`sprite-selector-item.css:96-99`, `top: -.625rem`), but it
+//      covers far less than half a row, so it cannot lift the detected top.
+//   2. The second tile is the next full-height card column to the right, found by scanning past
+//      the 4px `$looks-transparent` selection ring (`sprite-selector-item.css:25-29`) and the 8px
+//      `$space` gap between wrappers (`sprite-selector.css:33` `margin: calc($space / 2)`,
+//      `css/units.css:4` `$space: 0.5rem`). It shares the first tile's row and size.
+function locateSpriteTiles(png) {
+    const region = SPRITE_LIST_RECT;
+    const x0 = Math.max(0, region.x);
+    const x1 = Math.min(png.width, region.x + region.w);
+    const y0 = Math.max(0, region.y);
+    const y1 = Math.min(png.height, region.y + region.h);
+    const accentRow = y => {
+        let count = 0;
+        let minX = Infinity;
+        let maxX = -1;
+        for (let x = x0; x < x1; x++) {
+            const idx = (y * png.width + x) * 4;
+            if (isAccentPixel(png.data[idx], png.data[idx + 1], png.data[idx + 2])) {
+                count++;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+            }
+        }
+        const width = maxX - minX + 1;
+        if (count === 0 || width < 50 || count < width * 0.5) return null;
+        return { minX, maxX };
+    };
+    let bottom = null;
+    for (let y = y1 - 1; y >= y0; y--) {
+        if (accentRow(y)) {
+            bottom = y;
+            break;
+        }
+    }
+    if (bottom === null) return null;
+    let top = bottom;
+    let minX = Infinity;
+    let maxX = -1;
+    for (let y = bottom; y >= y0; y--) {
+        const row = accentRow(y);
+        if (!row) break;
+        top = y;
+        minX = Math.min(minX, row.minX);
+        maxX = Math.max(maxX, row.maxX);
+    }
+    if (maxX - minX + 1 < 50) return null;
+    const cardWidth = maxX - minX + 1;
+    const rowCardRatio = y => {
+        let n = 0;
+        let total = 0;
+        for (let x = minX; x <= maxX; x++) {
+            const idx = (y * png.width + x) * 4;
+            total++;
+            if (!isSpritePanePixel(png.data[idx], png.data[idx + 1], png.data[idx + 2])) n++;
+        }
+        return total ? n / total : 0;
+    };
+    let cardTop = top;
+    while (cardTop - 1 >= y0 && rowCardRatio(cardTop - 1) >= 0.5) cardTop--;
+    const first = { x: minX, y: cardTop, w: cardWidth, h: bottom - cardTop + 1 };
+    const columnRatio = x => {
+        let n = 0;
+        let total = 0;
+        for (let y = first.y; y < first.y + first.h; y++) {
+            const idx = (y * png.width + x) * 4;
+            total++;
+            if (!isSpritePanePixel(png.data[idx], png.data[idx + 1], png.data[idx + 2])) n++;
+        }
+        return total ? n / total : 0;
+    };
+    let second = null;
+    for (let x = minX + cardWidth + 7; x + 8 < x1; x++) {
+        if (columnRatio(x) >= 0.6) {
+            second = { x, y: first.y, w: cardWidth, h: first.h };
+            break;
+        }
+    }
+    if (!second) return null;
+    return { first, second };
+}
+
+function sensingInkBox(png) {
+    const near = (value, expected) => Math.abs(value - expected) <= 12;
+    const scan = scanRegion(
+        png,
+        WORKSPACE_RECT,
+        (r, g, b) => near(r, SENSING_BLUE[0]) && near(g, SENSING_BLUE[1]) && near(b, SENSING_BLUE[2])
+    );
+    if (!scan.bbox || scan.matches < 150) return null;
+    return { ...scan.bbox, matches: scan.matches };
+}
+
+// One editor's side of check 15: add a second sprite, drag the first sprite's script block onto
+// that sprite's tile in the sprite pane, then rename the second sprite and open the first
+// sprite's `of [sprite]` menu.
+async function scriptDragScenario(browser, url, isRef) {
+    const prefix = isRef ? 'ref' : 'rw';
+    const { context, page, diag } = await openHost(browser, url, { isRef });
+    const state = { isRef, flags: {}, pageErrors: diag.pageErrors };
+    try {
+        const setReferenceView = async () => {
+            if (!isRef) return;
+            // Same canonical view as check 12 (and verify_drag_parity.mjs): the reference restores
+            // per-target zoom/scroll from Redux, so pin the default scale and zero pan
+            // (`scratch-gui/src/lib/layout-constants.js:39` BLOCKS_DEFAULT_SCALE 0.675).
+            await page.evaluate(scale => {
+                const ws = window.ScratchBlocks?.getMainWorkspace?.();
+                if (!ws) return;
+                ws.setScale(scale);
+                const metrics = ws.getMetrics();
+                ws.scrollbar?.set(-metrics.contentLeft, -metrics.contentTop);
+                ws.scrollX = 0;
+                ws.scrollY = 0;
+                ws.translate(metrics.absoluteLeft, metrics.absoluteTop);
+                ws.grid_?.moveTo(metrics.absoluteLeft, metrics.absoluteTop);
+            }, BLOCKS_SCALE);
+        };
+
+        // 1. A second sprite, with the same VM call the sprite pane's Duplicate action ends with
+        //    (`scratch-vm src/virtual-machine.js:1444 duplicateSprite`); the clone is appended to
+        //    `runtime.targets`, which is the sprite pane's tile order
+        //    (`src/engine/runtime.js:addTarget`).
+        state.setup = await page.evaluate(async isRef => {
+            const vm = isRef ? window.__vregGetVm() : window.vm;
+            const first = vm.runtime.targets.find(t => !t.isStage);
+            if (!first) return null;
+            const before = new Set(vm.runtime.targets.map(t => t.id));
+            await vm.duplicateSprite(first.id);
+            const second = vm.runtime.targets.find(t => !before.has(t.id));
+            if (!second) return null;
+            vm.setEditingTarget(first.id);
+            vm.emitTargetsUpdate();
+            window.__vregVm = vm;
+            window.__vregFirst = first.id;
+            window.__vregSecond = second.id;
+            return { first: first.id, second: second.id, secondName: second.getName() };
+        }, isRef);
+        if (!state.setup) throw new Error(`${prefix}: could not add a second sprite through duplicateSprite`);
+
+        // 2. One top-level `move (10) steps` script in the first (editing) sprite.
+        await injectBlocks(page, isRef, [
+            {
+                id: 'vreg15_move',
+                opcode: 'motion_movesteps',
+                inputs: { STEPS: { name: 'STEPS', block: 'vreg15_num', shadow: 'vreg15_num' } },
+                fields: {},
+                next: null,
+                topLevel: true,
+                shadow: false,
+                x: 40,
+                y: 40,
+            },
+            {
+                id: 'vreg15_num',
+                opcode: 'math_number',
+                parent: 'vreg15_move',
+                inputs: {},
+                fields: { NUM: { name: 'NUM', value: '10' } },
+                next: null,
+                topLevel: false,
+                shadow: true,
+            },
+        ]);
+        await setReferenceView();
+        // Costume thumbnails arrive asynchronously from the VM/storage.
+        await page.waitForTimeout(1200);
+        await waitForFrames(page, 6);
+
+        const idlePng = await capturePngSafe(page, { savePath: shot(`${prefix}_drag_idle`) });
+        const tiles = locateSpriteTiles(idlePng);
+        if (!tiles) return { ...state, missingTile: true };
+        state.tiles = tiles;
+        const ink = motionInkBox(idlePng, WORKSPACE_RECT);
+        if (!ink) return { ...state, missingBlock: true };
+        state.script = { x: ink.x, y: ink.y, w: ink.w, h: ink.h };
+
+        const target = tiles.second;
+        const panePoint = {
+            x: Math.min(SPRITE_LIST_RECT.x + SPRITE_LIST_RECT.w - 6, target.x + target.w + 26),
+            y: Math.round(target.y + target.h / 2),
+        };
+        const dropPoint = {
+            x: Math.round(target.x + target.w / 2),
+            y: Math.round(target.y + target.h / 2),
+        };
+        state.idleHighlightPx = countDropHighlight(idlePng, target);
+
+        // 3. Drag the script out of the workspace. scratch-blocks marks a block drag "outside"
+        //    once the pointer leaves the blocks area (`core/block_dragger.js:186-218`), which is
+        //    what raises every non-editing tile (`sprite-list.jsx:68-77`); RustWarp mirrors it in
+        //    `crates/rw-gui/src/target_pane/sprite_list.rs:283-295`.
+        let current = { x: ink.grab.x, y: ink.grab.y };
+        const glide = async (to, steps) => {
+            for (let step = 1; step <= steps; step++) {
+                const t = step / steps;
+                await page.mouse.move(
+                    Math.round(current.x + (to.x - current.x) * t),
+                    Math.round(current.y + (to.y - current.y) * t)
+                );
+            }
+            current = { ...to };
+        };
+        await page.mouse.move(current.x, current.y);
+        await page.mouse.down();
+        await glide(panePoint, 10);
+        // `.raised { transition: all 0.25s ease }` (`sprite-selector.css:88-91`): let the
+        // `$drop-highlight` fill settle before measuring it.
+        await page.waitForTimeout(400);
+        await waitForFrames(page, 4);
+        const raisedPng = await capturePngSafe(page, { savePath: shot(`${prefix}_drag_raised`) });
+        state.raisedHighlightPx = countDropHighlight(raisedPng, target);
+        state.raisedTileDiffPx = diffRegion(idlePng, raisedPng, padRect(target, 12), 18).changed;
+
+        await glide(dropPoint, 6);
+        await page.waitForTimeout(300);
+        await waitForFrames(page, 4);
+        const hoverPng = await capturePngSafe(page, { savePath: shot(`${prefix}_drag_over_tile`) });
+        state.hoverTileDiffPx = diffRegion(idlePng, hoverPng, padRect(target, 16), 18).changed;
+        await page.mouse.up();
+
+        // 4. TurboWarp shares the dragged script with the hovered tile on drag end
+        //    (`containers/target-pane.jsx:163-171` -> `vm.shareBlocksToTarget`,
+        //    `src/virtual-machine.js:1618-1645`); RustWarp does the same from its block drag
+        //    (`crates/rw-blocks/src/input.rs:888-906`). The source script is put back by the
+        //    editor (scratch-blocks `core/block_dragger.js:265-270` `ws.undo()`).
+        try {
+            await page.waitForFunction(
+                () => {
+                    const vm = window.__vregVm;
+                    const target = vm?.runtime?.getTargetById(window.__vregSecond);
+                    const blocks = target?.blocks?._blocks ?? {};
+                    return Object.values(blocks).some(block => block.opcode === 'motion_movesteps' && !block.shadow);
+                },
+                null,
+                { timeout: 8000 }
+            );
+            state.flags.copied = true;
+        } catch {
+            state.flags.copied = false;
+        }
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(350);
+        state.vm = await page.evaluate(() => {
+            const vm = window.__vregVm;
+            const read = target => {
+                const blocks = target.blocks?._blocks ?? {};
+                const ids = Object.keys(blocks);
+                return {
+                    id: target.id,
+                    name: target.getName(),
+                    blockCount: ids.length,
+                    opcodes: ids.map(id => blocks[id].opcode).sort(),
+                    moves: ids
+                        .map(id => blocks[id])
+                        .filter(block => block.opcode === 'motion_movesteps')
+                        .map(block => {
+                            const shadowId = block.inputs?.STEPS?.block ?? null;
+                            return {
+                                id: block.id,
+                                topLevel: Boolean(block.topLevel),
+                                num: shadowId ? (blocks[shadowId]?.fields?.NUM?.value ?? null) : null,
+                            };
+                        }),
+                };
+            };
+            return {
+                sprites: vm.runtime.targets.filter(t => !t.isStage).map(read),
+                first: window.__vregFirst,
+                second: window.__vregSecond,
+            };
+        });
+
+        // 5. The remaining gap from check 13: rename the second sprite and require the
+        //    `of [sprite]` menu of the first sprite to list the new name. The reporter is injected
+        //    before the rename so the menu is built from the live target list, not from the block's
+        //    creation time (scratch-gui `lib/blocks.js:119-133,211-216` spriteMenu; RustWarp
+        //    `crates/rw-blocks/src/toolbox.rs:1056-1067`).
+        await injectBlocks(page, isRef, [
+            {
+                id: 'vreg15_of',
+                opcode: 'sensing_of',
+                inputs: { OBJECT: { name: 'OBJECT', block: 'vreg15_of_obj', shadow: 'vreg15_of_obj' } },
+                fields: { PROPERTY: { name: 'PROPERTY', value: 'backdrop #' } },
+                next: null,
+                topLevel: true,
+                shadow: false,
+                x: 40,
+                y: 220,
+            },
+            {
+                id: 'vreg15_of_obj',
+                opcode: 'sensing_of_object_menu',
+                parent: 'vreg15_of',
+                inputs: {},
+                // The stage, so the selection is observable: `renameSprite` rewrites every
+                // `sensing_of_object_menu` field that still holds the sprite's old name
+                // (`scratch-vm src/engine/blocks.js:1045-1066`), which would hide a stale menu.
+                fields: { OBJECT: { name: 'OBJECT', value: '_stage_' } },
+                next: null,
+                topLevel: false,
+                shadow: true,
+            },
+        ]);
+        await page.evaluate(name => {
+            window.__vregVm.renameSprite(window.__vregSecond, name);
+            window.__vregVm.emitTargetsUpdate();
+        }, SECOND_SPRITE_NAME);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(350);
+
+        const ofPng = await capturePngSafe(page, { savePath: shot(`${prefix}_of_block`) });
+        const box = sensingInkBox(ofPng);
+        if (!box) return { ...state, missingSensing: true };
+        state.sensingBlock = { x: box.x, y: box.y, w: box.w, h: box.h };
+        // The menu opens under the pill; only the region below the reporter can change when it
+        // does (`scratch-blocks/core/dropdowndiv.js:249`, RustWarp's field popup).
+        const menuX = Math.max(0, WORKSPACE_RECT.x - 40);
+        const menuY = box.y + box.h + 1;
+        const menuRegion = {
+            x: menuX,
+            y: menuY,
+            w: Math.min(VIEWPORT.width - menuX, 540),
+            h: Math.max(40, Math.min(400, VIEWPORT.height - 8 - menuY)),
+        };
+
+        // The OBJECT pill is the reporter's right-most dropdown: `[x position] of [Sprite2]`. Probe
+        // from the rendered ink's right edge instead of using a fixed coordinate.
+        const offsets = [30, 22, 38, 14, 46, 54, 62];
+        let opened = null;
+        for (const dx of offsets) {
+            const point = { x: Math.round(box.x + box.w - dx), y: Math.round(box.y + box.h / 2) };
+            if (isRef) {
+                await page.mouse.click(point.x, point.y);
+                await waitForFrames(page, 4);
+                await page.waitForTimeout(150);
+                const menu = await page.evaluate(() => {
+                    const div = document.querySelector('.blocklyDropDownDiv');
+                    if (!div || getComputedStyle(div).display === 'none') return null;
+                    const items = [...div.querySelectorAll('.goog-menuitem-content')].map(el => el.textContent.trim());
+                    const rows = [...div.querySelectorAll('.goog-menuitem')].map(el => {
+                        const rect = el.getBoundingClientRect();
+                        return { x: rect.x, y: rect.y, w: rect.width, h: rect.height };
+                    });
+                    const rect = div.getBoundingClientRect();
+                    return { items, rows, rect: { x: rect.x, y: rect.y, w: rect.width, h: rect.height } };
+                });
+                if (menu && menu.items.length > 0) {
+                    opened = { point, menu };
+                    break;
+                }
+            } else {
+                await clearTextTelemetry(page);
+                await page.mouse.click(point.x, point.y);
+                await waitForFrames(page, 6);
+                await page.waitForTimeout(250);
+                const afterPng = await capturePngSafe(page, { savePath: shot(`${prefix}_of_menu_${dx}`) });
+                const diff = diffRegion(ofPng, afterPng, menuRegion, 18);
+                if (diff.changed >= 150 && diff.bbox && diff.bbox.h >= 20) {
+                    const telemetry = await getTextTelemetry(page);
+                    opened = {
+                        point,
+                        box: diff.bbox,
+                        changed: diff.changed,
+                        texts: [...new Set(telemetry.fillTexts.map(entry => entry.text))],
+                    };
+                    break;
+                }
+            }
+        }
+        state.menuProbe = opened ? opened.point : null;
+        if (!opened) return { ...state, menu: { opened: false, probes: offsets.length } };
+
+        // Menu rows come from `[['Stage', '_stage_'], ...spriteMenu()]` (scratch-gui
+        // `lib/blocks.js:119-133,211-216`), so the renamed sprite is the second row in both builds.
+        // Clicking it selects the value the row paints: the label and the value are the same string.
+        if (isRef) {
+            const row = opened.menu.rows[1] ?? opened.menu.rect;
+            await page.mouse.click(Math.round(row.x + Math.min(40, row.w / 2)), Math.round(row.y + row.h / 2));
+        } else {
+            await page.mouse.click(
+                Math.round(opened.box.x + 14),
+                Math.round(opened.box.y + opened.box.h * 0.72)
+            );
+        }
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(250);
+        state.menu = {
+            opened: true,
+            items: opened.menu?.items ?? null,
+            rowCount: opened.menu ? opened.menu.items.length : null,
+            box: opened.box ? { x: opened.box.x, y: opened.box.y, w: opened.box.w, h: opened.box.h } : null,
+            menuDiffPx: opened.changed ?? null,
+            paintedTexts: opened.texts ?? null,
+        };
+        state.menuFieldValue = await page.evaluate(() => {
+            const blocks = window.__vregVm?.editingTarget?.blocks?._blocks ?? {};
+            return blocks.vreg15_of_obj?.fields?.OBJECT?.value ?? null;
+        });
+        state.pageErrors = diag.pageErrors;
+        return state;
+    } finally {
+        await context.close();
+    }
+}
+
+async function checkScriptDragToSprite(browser, rwUrl, refUrl) {
+    const id = 'vreg_15_drag_script_to_sprite';
+    const title =
+        'Dragging a script onto another sprite\'s tile copies it there (and the of [sprite] menu lists a renamed sprite)';
+    const failures = [];
+    const rw = await scriptDragScenario(browser, rwUrl, false);
+    const ref = await scriptDragScenario(browser, refUrl, true);
+
+    for (const [name, side] of [
+        ['rustwarp', rw],
+        ['reference', ref],
+    ]) {
+        if (side.missingTile) {
+            failures.push(`${name}: could not locate both sprite tiles in the sprite pane`);
+            continue;
+        }
+        if (side.missingBlock) failures.push(`${name}: could not locate the injected motion block in the workspace`);
+        if (side.missingSensing) failures.push(`${name}: could not locate the injected of [sprite] reporter`);
+        const sprites = side.vm?.sprites ?? [];
+        const source = sprites[0];
+        const target = sprites[1];
+        if (sprites.length < 2) {
+            failures.push(`${name}: the VM has ${sprites.length} sprite(s) after adding a second one`);
+        } else {
+            if (!side.flags.copied) {
+                failures.push(
+                    `${name}: the drop put no script on the target sprite (target opcodes ${JSON.stringify(target.opcodes)})`
+                );
+            }
+            if (target.moves.length === 0) {
+                failures.push(`${name}: the target sprite has no motion_movesteps block`);
+            } else {
+                if (target.moves[0].num !== '10') {
+                    failures.push(`${name}: the copied script lost its number input (NUM=${JSON.stringify(target.moves[0].num)})`);
+                }
+                if (!target.moves[0].topLevel) failures.push(`${name}: the copied block is not a top-level script`);
+            }
+            if (source.moves.length === 0) {
+                failures.push(`${name}: the source sprite lost its script after the drop (opcodes ${JSON.stringify(source.opcodes)})`);
+            } else if (source.moves[0].num !== '10') {
+                failures.push(`${name}: the source script lost its number input (NUM=${JSON.stringify(source.moves[0].num)})`);
+            }
+            if (target.moves.length && source.moves.length && target.moves[0].id === source.moves[0].id) {
+                failures.push(`${name}: the target sprite references the source's block id (a move, not a copy)`);
+            }
+        }
+        // Drop feedback while the script is dragged over the pane: `.raised` fills every
+        // non-editing tile with `$drop-highlight` (`sprite-selector.css:88-95`).
+        if (!(side.idleHighlightPx <= 200)) {
+            failures.push(`${name}: the idle target tile already showed ${side.idleHighlightPx} drop-highlight pixels`);
+        }
+        if (!(side.raisedHighlightPx >= 1200)) {
+            failures.push(
+                `${name}: the target tile showed no drop-highlight while a script was dragged over the pane (${side.raisedHighlightPx}px)`
+            );
+        }
+        if (!(side.raisedTileDiffPx >= 300)) {
+            failures.push(`${name}: the target tile did not repaint when the script left the workspace (${side.raisedTileDiffPx}px)`);
+        }
+        if (!(side.hoverTileDiffPx >= 200)) {
+            failures.push(`${name}: the target tile did not repaint while the script hovered it (${side.hoverTileDiffPx}px)`);
+        }
+        const menu = side.menu;
+        if (!menu || !menu.opened) {
+            failures.push(`${name}: the of [sprite] dropdown did not open`);
+        } else {
+            if (menu.rowCount !== null && menu.rowCount < 2) {
+                failures.push(`${name}: the of [sprite] menu lists ${menu.rowCount} row(s)`);
+            }
+            if (side.menuFieldValue !== SECOND_SPRITE_NAME) {
+                failures.push(
+                    `${name}: the of [sprite] menu did not provide ${JSON.stringify(SECOND_SPRITE_NAME)} (OBJECT=${JSON.stringify(side.menuFieldValue)})`
+                );
+            }
+            if (menu.items && menu.items[1] !== SECOND_SPRITE_NAME) {
+                failures.push(`${name}: of [sprite] menu items are ${JSON.stringify(menu.items)}`);
+            }
+        }
+        failures.push(...side.pageErrors.map(error => `${name} pageError: ${error}`));
+    }
+
+    if (rw.tiles && ref.tiles) {
+        if (!boxNear(rw.tiles.first, ref.tiles.first, 6) || !boxNear(rw.tiles.second, ref.tiles.second, 6)) {
+            failures.push(
+                `tile geometry differs: rustwarp ${JSON.stringify(rw.tiles)} vs reference ${JSON.stringify(ref.tiles)}`
+            );
+        }
+    }
+    if (rw.raisedHighlightPx != null && ref.raisedHighlightPx != null) {
+        const rwRatio = rw.raisedHighlightPx / Math.max(1, rw.tiles.second.w * rw.tiles.second.h);
+        const refRatio = ref.raisedHighlightPx / Math.max(1, ref.tiles.second.w * ref.tiles.second.h);
+        if (Math.abs(rwRatio - refRatio) > 0.25) {
+            failures.push(
+                `drop-highlight coverage differs: rustwarp ${(rwRatio * 100).toFixed(1)}% vs reference ${(refRatio * 100).toFixed(1)}% of the tile`
+            );
+        }
+    }
+
+    return checkResult(id, title, failures.length === 0, { rustwarp: rw, reference: ref }, failures.join('; ') || null);
+}
+
+// ---------------------------------------------------------------------------
+// CHECK 17: renaming the current costume / sound through the editor name fields
+// ---------------------------------------------------------------------------
+//
+// Renaming an asset must reach every surface that names it:
+//   1. the VM (`renameCostume` / `renameSound`),
+//   2. the name field itself (paint editor `fixed-tools_costume-input`, sound editor
+//      `sound-editor_name-input` — `scratch-paint components/forms/input.css:4-25`,
+//      `scratch-gui components/sound-editor/sound-editor.css:55-57`),
+//   3. the selected tile in the left asset list (`sprite-selector-item.css:64-72,90-93`: white
+//      `0.625rem` label on the accent footer),
+//   4. the `switch costume to [ ]` / `play sound [ ]` block dropdown option lists
+//      (`scratch-blocks/core/field_dropdown.js`, scratch-vm `looks_costume` / `sound_sounds_menu`
+//      menus built from the target's costumes / sounds at open time).
+//
+// The fields are located from rendered pixels in RustWarp (the editors are egui canvases) and from
+// the rendered DOM rect in Reference TurboWarp; the tab rects are read from the reference DOM and
+// used for both builds because both must place the tabs at the same pixels. No control coordinate
+// is hard-coded.
+const RENAMED_COSTUME = 'costume two';
+const RENAMED_SOUND = 'sound two';
+// The default project ships no sounds, so both builds get the same fixture sound first.
+const FIXTURE_SOUND = 'snd1';
+// First row of the costume / sound editor: the 2rem-high name pill (`components/forms/input.css:13`)
+// sits at y≈106 (paint) / y≈116 (sound), left of the undo group.
+const ASSET_FIELD_CLIP = { x: 150, y: 96, width: 400, height: 70 };
+// First selected asset tile of the left list (`asset-panel` `selector_list`), which ends right
+// below the shape/sound thumbnail plus the accent footer holding the name and details lines.
+const FIRST_ASSET_TILE = { x: 0, y: 92, w: 150, h: 100 };
+
+// `ui-black-transparent` (`scratch-gui lib/themes/gui/light.js:19`, `hsl(0,0,0,0.15)`) over the
+// white input fill (`lib/themes/gui/light.js:64` `#ffffff`) renders as rgb(217,217,217); the rounded
+// ends and the 1px egui stroke anti-alias up to ~236.
+function isFieldBorderPixel(r, g, b) {
+    const max = Math.max(r, g, b);
+    return max - Math.min(r, g, b) <= 6 && min3(r, g, b) >= 205 && max <= 238;
+}
+
+function min3(r, g, b) {
+    return Math.min(r, Math.min(g, b));
+}
+
+// Locate a wide (>= 60px straight edge) pill input from the rendered pixels. The 2rem radius makes
+// the side borders round, so the two long horizontal border rows (top and bottom, 32px apart,
+// `components/forms/input.css:4-17`) are the reliable feature; no other control in the editors'
+// top row is that wide.
+function findWideInput(png) {
+    const rows = [];
+    for (let y = 0; y < png.height; y++) {
+        let run = 0;
+        let start = 0;
+        let best = null;
+        for (let x = 0; x <= png.width; x++) {
+            const idx = (y * png.width + x) * 4;
+            const on = x < png.width && isFieldBorderPixel(png.data[idx], png.data[idx + 1], png.data[idx + 2]);
+            if (on) {
+                if (run === 0) start = x;
+                run++;
+            } else {
+                if (run > 0 && (!best || run > best.w)) best = { x: start, y, w: run };
+                run = 0;
+            }
+        }
+        if (best && best.w >= 60) rows.push(best);
+    }
+    for (let i = 0; i < rows.length; i++) {
+        for (let j = i + 1; j < rows.length; j++) {
+            const top = rows[i];
+            const bottom = rows[j];
+            if (bottom.y < top.y + 26) continue;
+            if (bottom.y > top.y + 36) break;
+            if (Math.abs(bottom.x - top.x) > 4 || Math.abs(bottom.w - top.w) > 6) continue;
+            // The straight top edge starts one 16px radius inside the pill; inset to the text area.
+            return {
+                x: top.x - 12,
+                y: top.y,
+                w: top.w + 24,
+                h: bottom.y - top.y + 1,
+                click: { x: top.x + 2, y: Math.round((top.y + bottom.y) / 2) },
+            };
+        }
+    }
+    return null;
+}
+
+// White label ink on the selected asset tile. Same footer detection as `spriteTileNameInk`
+// (`sprite-selector-item.css:64-72` accent footer, `:90-93` white `0.625rem` label) over the
+// costume/sound list tile; only the name row is measured, the details row below it must not count.
+function assetTileNameInk(png) {
+    const accent = scanRegion(png, FIRST_ASSET_TILE, isAccentPixel);
+    if (!accent.bbox) return null;
+    const footer = selectedTileAccentFooter(png, accent.bbox);
+    if (!footer) return null;
+    const body = scanRegion(png, { x: footer.x, y: footer.y, w: footer.w, h: 2 }, isAccentPixel).bbox;
+    if (!body) return null;
+    const labelRect = {
+        x: body.x + 2,
+        y: footer.y,
+        w: Math.max(10, body.w - 4),
+        h: Math.min(TILE_NAME_ROW_HEIGHT, footer.h),
+    };
+    const ink = scanRegion(png, labelRect, SELECTED_TILE_LABEL_LIGHT);
+    return { footer, labelRect, ink: ink.bbox, inkPx: ink.matches };
+}
+
+// `react-tabs` renders the Code/Costumes/Sounds tabs as `[role="tab"]`
+// (`reference/scratch-gui/src/components/gui/gui.jsx:339-387`).
+async function readTabRects(page) {
+    return page.evaluate(() => {
+        const out = {};
+        for (const el of document.querySelectorAll('[role="tab"]')) {
+            const label = (el.textContent || '').trim();
+            const r = el.getBoundingClientRect();
+            if (label) out[label] = { x: r.x, y: r.y, w: r.width, h: r.height };
+        }
+        return out;
+    });
+}
+
+async function clickRect(page, rect) {
+    await page.mouse.click(rect.x + rect.w / 2, rect.y + rect.h / 2);
+}
+
+// Poll until the editor's name pill is on screen. RustWarp is a canvas, so it is found from the
+// rendered border rows; the reference exposes the real `<input>` rect.
+async function waitForNameField(page, isRef, selector, clip) {
+    for (let attempt = 0; attempt < 50; attempt++) {
+        if (isRef) {
+            const dom = await page.evaluate(sel => {
+                const el = document.querySelector(sel);
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                return {
+                    x: r.x,
+                    y: r.y,
+                    w: r.width,
+                    h: r.height,
+                    click: { x: r.x + 12, y: r.y + r.height / 2 },
+                    value: el.value,
+                };
+            }, selector);
+            if (dom && dom.w > 40) return dom;
+        } else {
+            const png = await capturePngSafe(page, { clip });
+            const field = findWideInput(png);
+            if (field) {
+                return {
+                    x: clip.x + field.x,
+                    y: clip.y + field.y,
+                    w: field.w,
+                    h: field.h,
+                    click: { x: clip.x + field.click.x, y: clip.y + field.click.y },
+                };
+            }
+        }
+        await page.waitForTimeout(150);
+    }
+    return null;
+}
+
+async function renameThroughField(page, field, name) {
+    await page.mouse.click(field.click.x, field.click.y);
+    await waitForFrames(page, 4);
+    await page.keyboard.press(`${modKey}+a`);
+    await page.keyboard.type(name);
+    await waitForFrames(page, 3);
+    await page.keyboard.press('Enter');
+}
+
+function readSpriteAssetName(page, isRef, kind) {
+    return page.evaluate(({ isRef, kind }) => {
+        const vm = isRef ? window.__vregGetVm() : window.vm;
+        const list = vm?.editingTarget?.sprite?.[kind] ?? [];
+        return list[0]?.name ?? null;
+    }, { isRef, kind });
+}
+
+async function waitForSpriteAssetName(page, isRef, kind, expected) {
+    try {
+        await page.waitForFunction(
+            ({ isRef, kind, expected }) => {
+                const vm = isRef ? window.__vregGetVm() : window.vm;
+                const list = vm?.editingTarget?.sprite?.[kind] ?? [];
+                return list[0]?.name === expected;
+            },
+            { isRef, kind, expected },
+            { timeout: 8000 }
+        );
+        return true;
+    } catch {
+        return false;
+    }
+}
+
+// Blocks that show the menus under test, at fixed workspace coordinates (no UI drag involved).
+// The shadow field values are deliberately stale: selecting an option must replace them with the
+// renamed asset, which proves the menu really listed the new name.
+function assetDropdownBlocks() {
+    return [
+        {
+            id: 'vreg_17_costume_block',
+            opcode: 'looks_switchcostumeto',
+            inputs: { COSTUME: { name: 'COSTUME', block: 'vreg_17_costume_menu', shadow: 'vreg_17_costume_menu' } },
+            fields: {},
+            next: null,
+            topLevel: true,
+            shadow: false,
+            x: 40,
+            y: 40,
+        },
+        {
+            id: 'vreg_17_costume_menu',
+            opcode: 'looks_costume',
+            parent: 'vreg_17_costume_block',
+            inputs: {},
+            fields: { COSTUME: { name: 'COSTUME', value: 'stale costume' } },
+            next: null,
+            topLevel: false,
+            shadow: true,
+        },
+        {
+            id: 'vreg_17_sound_block',
+            opcode: 'sound_play',
+            inputs: { SOUND_MENU: { name: 'SOUND_MENU', block: 'vreg_17_sound_menu', shadow: 'vreg_17_sound_menu' } },
+            fields: {},
+            next: null,
+            topLevel: true,
+            shadow: false,
+            x: 40,
+            y: 200,
+        },
+        {
+            id: 'vreg_17_sound_menu',
+            opcode: 'sound_sounds_menu',
+            parent: 'vreg_17_sound_block',
+            inputs: {},
+            fields: { SOUND_MENU: { name: 'SOUND_MENU', value: 'stale sound' } },
+            next: null,
+            topLevel: false,
+            shadow: true,
+        },
+    ];
+}
+
+// `scratch-blocks/core/colours.js:34-45`: block body = primary, dropdown pill = secondary.
+const BLOCK_COLOURS = {
+    looks: { body: [153, 102, 255], field: [133, 92, 214] },
+    sound: { body: [207, 99, 207], field: [201, 79, 201] },
+};
+
+function colourBox(png, rect, colour) {
+    const scan = scanRegion(png, rect, (r, g, b) =>
+        Math.abs(r - colour[0]) <= 8 && Math.abs(g - colour[1]) <= 8 && Math.abs(b - colour[2]) <= 8);
+    return scan.matches >= 60 ? scan.bbox : null;
+}
+
+// Vertical centre of the first dark text band inside an open menu. The drop-down item label is
+// `$colour_text` (`scratch-blocks/core/css.js:1106-1110`), so the first band is the first row's
+// label — used to click that row instead of guessing the frame's padding/arrow offsets.
+function firstInkBandCenter(png, rect) {
+    const x0 = Math.max(0, Math.floor(rect.x + 2));
+    const x1 = Math.min(png.width, Math.ceil(rect.x + rect.w - 2));
+    const y0 = Math.max(0, Math.floor(rect.y));
+    const y1 = Math.min(png.height, Math.ceil(rect.y + rect.h));
+    let top = null;
+    let bottom = null;
+    for (let y = y0; y < y1; y++) {
+        let dark = 0;
+        for (let x = x0; x < x1; x++) {
+            const idx = (y * png.width + x) * 4;
+            if (png.data[idx] < 150 && png.data[idx + 1] < 160 && png.data[idx + 2] < 180) dark++;
+        }
+        if (dark >= 3) {
+            if (top === null) top = y;
+            bottom = y;
+        } else if (top !== null && y > top + 12) {
+            break;
+        }
+    }
+    return top === null ? null : Math.round((top + bottom) / 2);
+}
+
+// Open the menu of one injected block, select its first row and read the shadow field back.
+// The pill position comes from its rendered secondary colour; the menu is the region that appears
+// below the block between the closed and open frames.
+async function exerciseDropdown(page, isRef, spec) {
+    // Park the pointer first: the previous menu row click may have left it hovering a block, and a
+    // hover tint would change the body colour the block is located by.
+    await page.mouse.move(760, 640);
+    await waitForFrames(page, 3);
+    await page.waitForTimeout(80);
+    const before = await capturePngSafe(page, {});
+    const block = colourBox(before, WORKSPACE_RECT, BLOCK_COLOURS[spec.colour].body);
+    if (!block) return { missingBlock: true };
+    const pill = colourBox(before, block, BLOCK_COLOURS[spec.colour].field);
+    if (!pill) return { block, missingPill: true };
+
+    const click = { x: Math.round(pill.x + pill.w / 2), y: Math.round(pill.y + pill.h / 2) };
+    await clearTextTelemetry(page);
+    await page.mouse.click(click.x, click.y);
+    await waitForFrames(page, 7);
+    await page.waitForTimeout(250);
+    // Park the pointer away from the block so its hover tint cannot leak into the menu diff, then
+    // let the frame settle before capturing.
+    await page.mouse.move(760, 640);
+    await waitForFrames(page, 3);
+    await page.waitForTimeout(120);
+    const after = await capturePngSafe(page, {});
+
+    const regionX = Math.max(0, block.x - 60);
+    // Start 6px below the block: the drop-down opens with `PADDING_Y` 20px
+    // (`scratch-blocks/core/dropdowndiv.js:89`) below the field, so a border/glow on the block's
+    // own bottom edge can never merge with the menu band.
+    const regionY = Math.max(0, block.y + block.h + 6);
+    const region = {
+        x: regionX,
+        y: regionY,
+        w: Math.min(VIEWPORT.width, block.x + block.w + 260) - regionX,
+        h: Math.min(230, VIEWPORT.height - regionY),
+    };
+    const diff = diffRegion(before, after, region, 18);
+    const menu = diff.bbox && diff.bbox.h >= 28 && diff.bbox.w >= 50 ? diff.bbox : null;
+
+    let itemTexts = null;
+    let itemRects = null;
+    if (isRef) {
+        const menuDom = await page.evaluate(() => {
+            const div = document.querySelector('.blocklyDropDownDiv');
+            if (!div || getComputedStyle(div).display === 'none') return null;
+            return [...div.querySelectorAll('.goog-menuitem')].map(el => {
+                const r = el.getBoundingClientRect();
+                return {
+                    text: (el.textContent || '').trim(),
+                    x: r.x,
+                    y: r.y,
+                    w: r.width,
+                    h: r.height,
+                };
+            });
+        });
+        if (menuDom) {
+            itemTexts = menuDom.map(item => item.text);
+            itemRects = menuDom.map(({ text, ...rect }) => rect);
+        }
+    }
+    // RustWarp's menu text is painted by Chromium (`rw_theme::text::web`); the telemetry was cleared
+    // before the click, so a hit is this menu's option string.
+    const optionPainted = !isRef && menu ? await hasPaintedText(page, spec.expected) : null;
+
+    if (!menu) {
+        await page.keyboard.press('Escape');
+        return { block, pill, click, menu: null, itemTexts, optionPainted };
+    }
+
+    // First row: the reference's `.goog-menuitem` rect, or for RustWarp the first dark label band
+    // inside the painted menu (the sound menu also lists "record…", so the middle of the menu is
+    // not row 1). Falling back to the frame's 10px insets + 16px row centre.
+    const inkY = !isRef && menu ? firstInkBandCenter(after, menu) : null;
+    const rowClick = itemRects?.[0]
+        ? {
+            x: Math.round(itemRects[0].x + Math.min(40, itemRects[0].w / 2)),
+            y: Math.round(itemRects[0].y + itemRects[0].h / 2),
+        }
+        : {
+            x: Math.round(menu.x + Math.min(40, menu.w / 2)),
+            y: inkY ?? Math.round(menu.y + 26),
+        };
+    await page.mouse.click(rowClick.x, rowClick.y);
+    await waitForFrames(page, 6);
+    await page.waitForTimeout(200);
+
+    let fieldAfter = null;
+    try {
+        await page.waitForFunction(
+            ({ isRef, blockId, field, expected }) => {
+                const vm = isRef ? window.__vregGetVm() : window.vm;
+                return vm?.editingTarget?.blocks?._blocks?.[blockId]?.fields?.[field]?.value === expected;
+            },
+            { isRef, blockId: spec.menuBlockId, field: spec.field, expected: spec.expected },
+            { timeout: 4000 }
+        );
+        fieldAfter = spec.expected;
+    } catch {
+        fieldAfter = await page.evaluate(({ isRef, blockId, field }) => {
+            const vm = isRef ? window.__vregGetVm() : window.vm;
+            return vm?.editingTarget?.blocks?._blocks?.[blockId]?.fields?.[field]?.value ?? null;
+        }, { isRef, blockId: spec.menuBlockId, field: spec.field });
+    }
+
+    return { block, pill, click, menu, rowClick, itemTexts, itemRects, optionPainted, fieldAfter };
+}
+
+async function assetRenameScenario(browser, url, isRef, tabs) {
+    const tag = isRef ? 'ref' : 'rw';
+    const { context, page, diag } = await openHost(browser, url, {
+        isRef,
+        addons: { ...DISABLED_ADDONS, 'editor-searchable-dropdowns': { enabled: false } },
+    });
+    const state = { pageErrors: diag.pageErrors };
+    try {
+        if (isRef) state.tabs = await readTabRects(page);
+        const nav = tabs || state.tabs;
+        if (!nav?.Code || !nav?.Costumes || !nav?.Sounds) {
+            return { ...state, missingTab: true };
+        }
+
+        // Fixture sound: the default project has none (`web/default-project/project.json`), and
+        // both builds must start from the same samples/name for the tile ink comparison.
+        await page.evaluate(async ({ isRef, name }) => {
+            const vm = isRef ? window.__vregGetVm() : window.vm;
+            while (vm.editingTarget.sprite.sounds.length > 0) vm.deleteSound(0);
+            const sampleRate = 44100;
+            const n = Math.round(sampleRate * 0.25);
+            const bytes = new Uint8Array(44 + n * 2);
+            const view = new DataView(bytes.buffer);
+            const writeStr = (off, s) => {
+                for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i));
+            };
+            writeStr(0, 'RIFF');
+            view.setUint32(4, 36 + n * 2, true);
+            writeStr(8, 'WAVE');
+            writeStr(12, 'fmt ');
+            view.setUint32(16, 16, true);
+            view.setUint16(20, 1, true);
+            view.setUint16(22, 1, true);
+            view.setUint32(24, sampleRate, true);
+            view.setUint32(28, sampleRate * 2, true);
+            view.setUint16(32, 2, true);
+            view.setUint16(34, 16, true);
+            writeStr(36, 'data');
+            view.setUint32(40, n * 2, true);
+            for (let i = 0; i < n; i++) {
+                const sample = 0.3 * Math.sin((2 * Math.PI * 440 * i) / sampleRate);
+                view.setInt16(44 + i * 2, Math.round(sample * 32767), true);
+            }
+            const storage = vm.runtime.storage;
+            const asset = storage.createAsset(
+                storage.AssetType.Sound, storage.DataFormat.WAV, bytes, null, true
+            );
+            await vm.addSound({
+                name,
+                format: '',
+                dataFormat: 'wav',
+                rate: sampleRate,
+                sampleCount: n,
+                assetId: asset.assetId,
+                md5: `${asset.assetId}.wav`,
+                asset,
+            }, vm.editingTarget.id);
+            vm.emitTargetsUpdate();
+        }, { isRef, name: FIXTURE_SOUND });
+        await page.waitForFunction(
+            () => (window.vm?.editingTarget?.sprite?.sounds?.length ?? 0) === 1 ||
+                ((window.__vregGetVm?.()?.editingTarget?.sprite?.sounds?.length ?? 0) === 1),
+            null,
+            { timeout: 15000 }
+        );
+        await waitForFrames(page, 4);
+        await page.waitForTimeout(200);
+
+        state.costumeBefore = await readSpriteAssetName(page, isRef, 'costumes');
+        state.soundBefore = await readSpriteAssetName(page, isRef, 'sounds');
+
+        // --- costume, through the paint editor's name field --------------------------------
+        await clickRect(page, nav.Costumes);
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(350);
+        const costumeField = await waitForNameField(
+            page, isRef, '[class*="fixed-tools_costume-input"]', ASSET_FIELD_CLIP
+        );
+        if (!costumeField) return { ...state, missingCostumeField: true };
+        state.costumeField = {
+            x: Math.round(costumeField.x),
+            y: Math.round(costumeField.y),
+            w: Math.round(costumeField.w),
+            h: Math.round(costumeField.h),
+        };
+        if (isRef) state.costumeFieldValueBefore = costumeField.value;
+
+        const costumeBeforePng = await capturePngSafe(page, { savePath: shot(`${tag}_costume_rename_before`) });
+        state.costumeTileBefore = assetTileNameInk(costumeBeforePng);
+
+        await renameThroughField(page, costumeField, RENAMED_COSTUME);
+        state.costumeCommitted = await waitForSpriteAssetName(page, isRef, 'costumes', RENAMED_COSTUME);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(250);
+
+        state.costumeAfter = await readSpriteAssetName(page, isRef, 'costumes');
+        const costumeAfterPng = await capturePngSafe(page, { savePath: shot(`${tag}_costume_rename_after`) });
+        state.costumeTileAfter = assetTileNameInk(costumeAfterPng);
+        const costumeFieldRect = {
+            x: Math.max(0, costumeField.x - 3),
+            y: Math.max(0, costumeField.y - 3),
+            w: costumeField.w + 6,
+            h: costumeField.h + 6,
+        };
+        state.costumeFieldDiffPx = diffRegion(costumeBeforePng, costumeAfterPng, costumeFieldRect, 18).changed;
+        state.costumeListDiffPx = diffRegion(costumeBeforePng, costumeAfterPng, FIRST_ASSET_TILE, 18).changed;
+        if (isRef) {
+            state.costumeFieldValueAfter = await page.evaluate(
+                () => document.querySelector('[class*="fixed-tools_costume-input"]')?.value ?? null
+            );
+            state.costumeTileText = await page.evaluate(() =>
+                [...document.querySelectorAll('[class*="sprite-selector-item_sprite-name"]')].map(
+                    el => el.textContent
+                )
+            );
+        }
+
+        // --- sound, through the sound editor's name field ----------------------------------
+        await clickRect(page, nav.Sounds);
+        await waitForFrames(page, 6);
+        await page.waitForTimeout(350);
+        const soundField = await waitForNameField(
+            page, isRef, '[class*="sound-editor_name-input"]', ASSET_FIELD_CLIP
+        );
+        if (!soundField) return { ...state, missingSoundField: true };
+        state.soundField = {
+            x: Math.round(soundField.x),
+            y: Math.round(soundField.y),
+            w: Math.round(soundField.w),
+            h: Math.round(soundField.h),
+        };
+        if (isRef) state.soundFieldValueBefore = soundField.value;
+
+        const soundBeforePng = await capturePngSafe(page, { savePath: shot(`${tag}_sound_rename_before`) });
+        state.soundTileBefore = assetTileNameInk(soundBeforePng);
+
+        await renameThroughField(page, soundField, RENAMED_SOUND);
+        state.soundCommitted = await waitForSpriteAssetName(page, isRef, 'sounds', RENAMED_SOUND);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(250);
+
+        state.soundAfter = await readSpriteAssetName(page, isRef, 'sounds');
+        const soundAfterPng = await capturePngSafe(page, { savePath: shot(`${tag}_sound_rename_after`) });
+        state.soundTileAfter = assetTileNameInk(soundAfterPng);
+        const soundFieldRect = {
+            x: Math.max(0, soundField.x - 3),
+            y: Math.max(0, soundField.y - 3),
+            w: soundField.w + 6,
+            h: soundField.h + 6,
+        };
+        state.soundFieldDiffPx = diffRegion(soundBeforePng, soundAfterPng, soundFieldRect, 18).changed;
+        state.soundListDiffPx = diffRegion(soundBeforePng, soundAfterPng, FIRST_ASSET_TILE, 18).changed;
+        if (isRef) {
+            state.soundFieldValueAfter = await page.evaluate(
+                () => document.querySelector('[class*="sound-editor_name-input"]')?.value ?? null
+            );
+            state.soundTileText = await page.evaluate(() =>
+                [...document.querySelectorAll('[class*="sprite-selector-item_sprite-name"]')].map(
+                    el => el.textContent
+                )
+            );
+        }
+
+        // --- block dropdown option lists ---------------------------------------------------
+        await clickRect(page, nav.Code);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(400);
+        await injectBlocks(page, isRef, assetDropdownBlocks());
+        await page.waitForTimeout(300);
+
+        state.costumeMenu = await exerciseDropdown(page, isRef, {
+            colour: 'looks',
+            menuBlockId: 'vreg_17_costume_menu',
+            field: 'COSTUME',
+            expected: RENAMED_COSTUME,
+        });
+        state.soundMenu = await exerciseDropdown(page, isRef, {
+            colour: 'sound',
+            menuBlockId: 'vreg_17_sound_menu',
+            field: 'SOUND_MENU',
+            expected: RENAMED_SOUND,
+        });
+
+        return state;
+    } finally {
+        await context.close();
+    }
+}
+
+async function checkCostumeSoundRename(browser, rwUrl, refUrl) {
+    const id = 'vreg_17_costume_sound_rename';
+    const title =
+        'Renaming the current costume/sound through the paint/sound editor name fields updates the VM, the asset tile and the switch costume / play sound dropdowns in both editors';
+    const failures = [];
+    const ref = await assetRenameScenario(browser, refUrl, true, null);
+    const rw = await assetRenameScenario(browser, rwUrl, false, ref.tabs || {});
+
+    const tileChecks = [
+        ['costume', 'costumeTileBefore', 'costumeTileAfter'],
+        ['sound', 'soundTileBefore', 'soundTileAfter'],
+    ];
+
+    for (const [name, side] of [
+        ['rustwarp', rw],
+        ['reference', ref],
+    ]) {
+        if (side.missingTab) failures.push(`${name}: could not read the Code/Costumes/Sounds tab rects`);
+        if (side.missingCostumeField) failures.push(`${name}: could not locate the costume editor name field`);
+        if (side.missingSoundField) failures.push(`${name}: could not locate the sound editor name field`);
+
+        if (side.costumeBefore !== 'costume1') {
+            failures.push(`${name}: editing target started with costume ${JSON.stringify(side.costumeBefore)}, expected costume1`);
+        }
+        if (!side.costumeCommitted || side.costumeAfter !== RENAMED_COSTUME) {
+            failures.push(`${name}: VM costume name is ${JSON.stringify(side.costumeAfter)} after the rename`);
+        }
+        if (side.soundBefore !== FIXTURE_SOUND) {
+            failures.push(`${name}: editing target started with sound ${JSON.stringify(side.soundBefore)}, expected ${FIXTURE_SOUND}`);
+        }
+        if (!side.soundCommitted || side.soundAfter !== RENAMED_SOUND) {
+            failures.push(`${name}: VM sound name is ${JSON.stringify(side.soundAfter)} after the rename`);
+        }
+
+        for (const [kind, beforeKey, afterKey] of tileChecks) {
+            const before = side[beforeKey];
+            const after = side[afterKey];
+            if (!before?.ink) failures.push(`${name}: no ${kind} tile label ink before the rename`);
+            if (!after?.ink) failures.push(`${name}: no ${kind} tile label ink after the rename`);
+            if (before?.ink && after?.ink && !(after.ink.w > before.ink.w + 6)) {
+                failures.push(
+                    `${name}: the ${kind} tile label did not widen for ${JSON.stringify(kind === 'costume' ? RENAMED_COSTUME : RENAMED_SOUND)} (${before.ink.w}px -> ${after.ink.w}px)`
+                );
+            }
+        }
+
+        if (!(side.costumeFieldDiffPx >= 10)) {
+            failures.push(`${name}: the costume name field pixels did not repaint (${side.costumeFieldDiffPx}px)`);
+        }
+        if (!(side.soundFieldDiffPx >= 10)) {
+            failures.push(`${name}: the sound name field pixels did not repaint (${side.soundFieldDiffPx}px)`);
+        }
+        if (!(side.costumeListDiffPx >= 20)) {
+            failures.push(`${name}: the costume list did not repaint (${side.costumeListDiffPx}px)`);
+        }
+        if (!(side.soundListDiffPx >= 20)) {
+            failures.push(`${name}: the sound list did not repaint (${side.soundListDiffPx}px)`);
+        }
+
+        for (const [kind, menu, expected] of [
+            ['costume', side.costumeMenu, RENAMED_COSTUME],
+            ['sound', side.soundMenu, RENAMED_SOUND],
+        ]) {
+            if (menu?.missingBlock) failures.push(`${name}: could not locate the ${kind} dropdown block`);
+            if (menu?.missingPill) failures.push(`${name}: could not locate the ${kind} dropdown pill`);
+            if (menu && !menu.missingBlock && !menu.missingPill && !menu.menu) {
+                failures.push(`${name}: clicking the ${kind} dropdown pill did not open a menu`);
+            }
+            if (menu?.menu && menu.fieldAfter !== expected) {
+                failures.push(`${name}: selecting the first ${kind} menu row set ${JSON.stringify(menu.fieldAfter)}, expected ${JSON.stringify(expected)}`);
+            }
+            if (name === 'rustwarp' && menu?.menu && !menu.optionPainted) {
+                failures.push(`${name}: the ${kind} menu never painted the new option text`);
+            }
+            if (name === 'reference' && menu?.menu && !(menu.itemTexts || []).some(t => t === expected)) {
+                failures.push(`reference: the ${kind} menu items are ${JSON.stringify(menu.itemTexts)}`);
+            }
+        }
+
+        if (side.pageErrors.length) failures.push(...side.pageErrors.map(e => `${name} pageError: ${e}`));
+    }
+
+    // Reference DOM text is direct evidence for the field and the tile label.
+    if (ref.costumeFieldValueBefore !== 'costume1') {
+        failures.push(`reference: costume name field showed ${JSON.stringify(ref.costumeFieldValueBefore)}, expected costume1`);
+    }
+    if (ref.costumeFieldValueAfter !== RENAMED_COSTUME) {
+        failures.push(`reference: costume name field shows ${JSON.stringify(ref.costumeFieldValueAfter)} after the rename`);
+    }
+    if (ref.soundFieldValueBefore !== FIXTURE_SOUND) {
+        failures.push(`reference: sound name field showed ${JSON.stringify(ref.soundFieldValueBefore)}, expected ${FIXTURE_SOUND}`);
+    }
+    if (ref.soundFieldValueAfter !== RENAMED_SOUND) {
+        failures.push(`reference: sound name field shows ${JSON.stringify(ref.soundFieldValueAfter)} after the rename`);
+    }
+    if (Array.isArray(ref.costumeTileText) && !ref.costumeTileText.includes(RENAMED_COSTUME)) {
+        failures.push(`reference: asset tile labels are ${JSON.stringify(ref.costumeTileText)} after the costume rename`);
+    }
+    if (Array.isArray(ref.soundTileText) && !ref.soundTileText.includes(RENAMED_SOUND)) {
+        failures.push(`reference: asset tile labels are ${JSON.stringify(ref.soundTileText)} after the sound rename`);
+    }
+
+    // Cross-build: the same label must measure the same ink box, before and after — a stale label
+    // (the old, shorter string) or a different string cannot pass both the growth and the parity.
+    for (const [kind, beforeKey, afterKey] of tileChecks) {
+        for (const [when, a, b] of [
+            ['before', rw[beforeKey]?.ink, ref[beforeKey]?.ink],
+            ['after', rw[afterKey]?.ink, ref[afterKey]?.ink],
+        ]) {
+            if (a && b && Math.abs(a.w - b.w) > 6) {
+                failures.push(`${kind} tile label ink width ${when} differs: rustwarp ${a.w}px vs reference ${b.w}px`);
+            }
+            if (a && b && Math.abs(a.h - b.h) > 4) {
+                failures.push(`${kind} tile label ink height ${when} differs: rustwarp ${a.h}px vs reference ${b.h}px`);
+            }
+        }
+    }
+
+    return checkResult(id, title, failures.length === 0, { rustwarp: rw, reference: ref }, failures.join('; ') || null);
+}
+
+// ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
 
@@ -1726,6 +3510,10 @@ async function main() {
                     await run('vreg_9_selected_shape_screenshot', () => checkSelectedShapeScreenshot(browser, rwUrl));
                     await run('vreg_10_block_count_label', () => checkBlockCountLabel(browser, rwUrl, refUrl));
                     await run('vreg_11_no_extra_menu_animation', () => checkNoExtraAnimations(browser, rwUrl));
+                    await run('vreg_12_undo_redo_block_edit', () => checkUndoRedoBlockEdit(browser, rwUrl, refUrl));
+                    await run('vreg_13_sprite_rename_propagates', () => checkSpriteRenamePropagates(browser, rwUrl, refUrl));
+                    await run('vreg_15_drag_script_to_sprite', () => checkScriptDragToSprite(browser, rwUrl, refUrl));
+                    await run('vreg_17_costume_sound_rename', () => checkCostumeSoundRename(browser, rwUrl, refUrl));
                 });
             } else {
                 await run('vreg_1_block_field_commit', () => checkBlockFieldInput(browser, rwUrl));

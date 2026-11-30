@@ -3,6 +3,7 @@ name: Retry runner capacity failures
 # GitHub's hosted macOS arm64 pool is capacity-constrained: jobs sometimes fail with
 # "The job was not acquired by Runner of type hosted even after multiple attempts" before a
 # single step runs. Those failures say nothing about the code, so re-run the failed jobs once.
+# GitHub records those jobs as `cancelled` (sometimes `failure`), so both are inspected.
 # Real failures (any other annotation) are left alone, and run_attempt < 2 caps it at one retry.
 on:
   workflow_run:
@@ -25,7 +26,7 @@ jobs:
           RUN: ${{ github.event.workflow_run.id }}
           R: ${{ github.repository }}
         run: |
-          for j in $(gh api "repos/$R/actions/runs/$RUN/jobs" --jq '.jobs[]|select(.conclusion=="failure")|.id'); do
+          for j in $(gh api "repos/$R/actions/runs/$RUN/jobs" --jq '.jobs[]|select(.conclusion=="failure" or .conclusion=="cancelled")|.id'); do
             if gh api "repos/$R/check-runs/$j/annotations" --jq '.[].message' | grep -q 'was not acquired by Runner'; then
               echo "job $j never got a runner; re-running failed jobs of run $RUN"
               gh run rerun "$RUN" --failed -R "$R"
