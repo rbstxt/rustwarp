@@ -185,6 +185,9 @@ pub fn show(
     let drag_id = ui.make_persistent_id("sprite_list_drag");
     let menu_id = egui::Id::unique("rw_sprite_context_menu");
 
+    // `.items-wrapper` content box (`sprite-selector.css:62-70`): `100%` for the tile width is the
+    // list width minus its 4px left and right padding.
+    let content_w = list_rect.width() - MARGIN * 2.0;
     // `sprite-selector.css:33-35`: the tile is `width: calc((100% / $sprites-per-row) - $space)`
     // clamped by `min-width: 4rem` and `max-width: 6rem`. `$sprites-per-row` is the constant 5
     // (`css/units.css:6`), not the number of tiles that fit: a small-stage pane therefore renders
