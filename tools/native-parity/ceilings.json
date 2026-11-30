@@ -82,9 +82,9 @@
     "pen-thin-lines/480x360/gpu": 0.25,
     "pen-thin-lines/960x720/cpu": 0.25,
     "pen-thin-lines/960x720/gpu": 0.25,
-    "vector-layering/480x360/cpu": 3.1,
-    "vector-layering/480x360/gpu": 3.105,
-    "vector-layering/960x720/cpu": 3.73,
-    "vector-layering/960x720/gpu": 3.732
+    "vector-layering/480x360/cpu": 0.324,
+    "vector-layering/480x360/gpu": 0.322,
+    "vector-layering/960x720/cpu": 0.327,
+    "vector-layering/960x720/gpu": 0.328
   }
 }

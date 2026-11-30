@@ -150,12 +150,23 @@ Capture runs need Playwright from `tools/pixeldiff`, the Reference build, and a 
 
 ### Known mismatches
 
-- **Vector costume antialiasing.** `>16/255` for `vector-layering` is 2.9 % at 480×360 and 3.5 % at
-  960×720, but the `>64/255` share of the same frame is 0.15 % / 0.39 %: the shape bounds agree to
-  the pixel (`x=34,y=54,w=397` for both) and the differences are confined to shape edges. TurboWarp
-  rasterizes SVG costumes with the browser's canvas antialiasing
-  (`scratch-render src/SVGSkin.js:109-152`) and native uses `resvg` + `tiny-skia`, so edge pixels
-  do not have identical coverage. Bitmap fixtures, which skip that rasterization, are 0.02–0.15 %.
+- **Vector costume MIPs.** Native SVG skins used to draw every costume from their 1x image, so
+  `vector-layering` measured 2.9 % at 480×360 and 3.5 % at 960×720 with a soft two-pixel edge. Two
+  bugs caused it, both fixed: the tree that `SvgSkin::ensure_mip` rasterizes higher MIPs from was
+  only stored by `set_svg`, which the embedded VM never calls (it goes through
+  `create_svg_skin_with_rasterizer`), and `GpuStageRenderer::sync_skin_texture` consulted its
+  texture cache before the MIP for the drawn size existed, so the first rendered size froze the
+  texture for every later one. Both paths now follow `SVGSkin.js:146-186`. The fixture measures
+  0.072–0.078 % on both backends at both sizes; the remaining edge pixels are `resvg` +
+  `tiny-skia` coverage against the browser's canvas antialiasing, the same 0.02–0.15 % band the
+  bitmap fixtures sit in.
+- **Mosaic block seams.** `effect-mosaic` is the largest remaining non-bubble case (0.412 % at
+  480×360 CPU, 0.310 % at 960×720 GPU, 0.000 % at 480×360 GPU). Every `>16/255` pixel sits on a
+  mosaic block boundary, where `fract(u_mosaic * texcoord0)` (`scratch-render
+  src/shaders/sprite.frag:121-123`) puts a pixel on one side of the discontinuity or the other. The
+  effect value and transform agree — the same fixture is exact through the GPU rasterizer at
+  480×360 — so this is sub-pixel tie-breaking between Chromium's interpolated `v_texCoord` and
+  native's per-pixel inverse matrix, not a wrong effect value (`ShaderManager.js:136-140`).
 - **Bubble text density.** Native bubble skins are rasterized once at a fixed 2 texels per Scratch
   unit (`DENSITY` in `cb_text_skin`, `crates/rw-native-runtime/src/stage_bindings.rs`), while
   `TextBubbleSkin.getTexture` re-rasterizes on the drawn scale
