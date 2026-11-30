@@ -1,7 +1,7 @@
 use egui::{Rect, Vec2, pos2};
 
 #[cfg(target_arch = "wasm32")]
-use egui::{Color32, Painter, Pos2, TextureHandle, TextureOptions, cache::FramePublisher};
+use egui::{Color32, Painter, Pos2, TextureHandle, TextureOptions, cache::FramePublisher, vec2};
 #[cfg(target_arch = "wasm32")]
 use js_sys::{
     Array, Function, Reflect, Uint8ClampedArray,
@@ -131,6 +131,10 @@ type LabelTiles = FramePublisher<egui::Id, TextureHandle>;
 
 /// Paint the CSS category label on its opaque row color so the browser can use
 /// the same LCD text rasterizer as the HTML toolbox (scratch-blocks/core/css.js:859-865,1330-1342).
+///
+/// `align` is the CSS `text-align` of the run: the toolbox rows centre it, while the
+/// `goog-menuitem` rows of a context menu left-align it (`scratch-blocks/core/css.js:1097-1104`
+/// is HTML text, so Chromium gives it LCD coverage just like the toolbox labels).
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn paint_opaque_label(
     painter: &Painter,
@@ -139,6 +143,7 @@ pub(crate) fn paint_opaque_label(
     style: TextStyle,
     foreground: Color32,
     background: Color32,
+    align: egui::Align,
 ) -> Option<()> {
     if background.a() != u8::MAX || rect.is_negative() || !rect.is_finite() {
         return None;
@@ -149,10 +154,23 @@ pub(crate) fn paint_opaque_label(
     if size.contains(&0) || size.into_iter().max()? > painter.ctx().input(|i| i.max_texture_side) {
         return None;
     }
-    let offset = rect.center_top().to_vec2() * ppp - tile.min.to_vec2();
+    let (anchor_x, text_align) = match align {
+        egui::Align::Min => (rect.left(), "left"),
+        egui::Align::Max => (rect.right(), "right"),
+        egui::Align::Center => (rect.center().x, "center"),
+    };
+    let offset = vec2(anchor_x * ppp, rect.top() * ppp) - tile.min.to_vec2();
     let font = style.canvas_font();
     let rtl = rw_theme::text::is_rtl();
-    let mut id = egui::Id::new((&font, rtl, foreground, background, size, ppp.to_bits()));
+    let mut id = egui::Id::new((
+        &font,
+        rtl,
+        foreground,
+        background,
+        size,
+        ppp.to_bits(),
+        text_align,
+    ));
     id = id.with((offset.x.to_bits(), offset.y.to_bits()));
     for line in &layout.lines {
         id = id.with((&line.text, line.baseline.to_bits(), line.height.to_bits()));
@@ -184,7 +202,7 @@ pub(crate) fn paint_opaque_label(
             )?;
             set(&context, "font", font)?;
             set(&context, "direction", if rtl { "rtl" } else { "ltr" })?;
-            set(&context, "textAlign", "center")?;
+            set(&context, "textAlign", text_align)?;
             set(&context, "fillStyle", css_color(foreground))?;
             let mut line_top = 0.0;
             for line in &layout.lines {
