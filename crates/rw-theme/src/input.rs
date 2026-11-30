@@ -815,6 +815,14 @@ impl Widget for TextInput<'_> {
             response.mark_changed();
         }
         let focused = response.has_focus();
+        // Captured before the cursor range is re-stored (which moves `output.state`): an empty
+        // selection is what lets the focused run use the opaque LCD tile under the caret.
+        #[cfg(target_arch = "wasm32")]
+        let focused_selection_empty = output
+            .state
+            .cursor
+            .char_range()
+            .is_none_or(|range| range.primary.index == range.secondary.index);
         if !focused && ime_state.active {
             ime_state.clear();
         }
@@ -984,15 +992,10 @@ impl Widget for TextInput<'_> {
             #[cfg(target_arch = "wasm32")]
             let lcd = {
                 let mut painted = false;
-                let selection_empty = output
-                    .state
-                    .cursor
-                    .char_range()
-                    .is_none_or(|range| range.primary.index == range.secondary.index);
                 if focused
                     && !self.multiline
                     && !ime_active
-                    && selection_empty
+                    && focused_selection_empty
                     && let Some(background) = fill
                     && let Some(row) = output.galley.rows.first()
                     && let Some(glyph) = row.glyphs.first()
