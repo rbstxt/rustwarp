@@ -30,14 +30,14 @@ const FULL_SIZE_PAINT: f32 = 1256.0; // scratch-paint css/units.css:26 ($full-si
 const FULL_SIZE_EDITOR_MIN_WIDTH: f32 = 1274.0; // scratch-paint lib/layout-constants.js:2 (fullSizeEditorMinWidth: 1274)
 const BORDER_RADIUS: f32 = 4.0; // scratch-paint components/paint-editor/paint-editor.css:49, components/fixed-tools/fixed-tools.css:28, components/tool-select-base/tool-select-base.css:5 (0.25rem)
 const LABELED_HEIGHT: f32 = 46.0; // scratch-paint components/paint-editor/paint-editor.css:46 (2.85rem), components/labeled-icon-button/labeled-icon-button.css:10,20,31-32
+const ICON_ONLY_HEIGHT: f32 = 32.0; // scratch-paint components/labeled-icon-button/labeled-icon-button.css:10,19-20 (24px icon + 4px padding on either side)
 const OPTIONS_HEIGHT: f32 = 48.0; // scratch-paint components/mode-tools/mode-tools.css:7 (min-height: 3rem)
 const SMALL_BUTTON: f32 = 32.1875; // scratch-paint components/paint-editor/paint-editor.css:53-56,104-106, components/fixed-tools/fixed-tools.css:32-35,83-86 (padding .35rem + icon 1.25rem + border 1px)
-const BITMAP_FIXED_ROW_HEIGHT: f32 = SMALL_BUTTON + 1.0; // scratch-paint components/fixed-tools/fixed-tools.css:32-35,83-86 (shared undo/redo border)
+const COMPACT_FIXED_ROW_HEIGHT: f32 = SMALL_BUTTON + 1.0; // scratch-paint components/fixed-tools/fixed-tools.css:32-35,83-86 (undo/redo is taller than icon-only buttons)
 // Center the 1px dashed border on its raster row (scratch-paint components/paint-editor/paint-editor.css:19-21).
-const BITMAP_RULE_OFFSET: f32 = 0.5;
-const VECTOR_RULE_OFFSET: f32 = -0.5;
-pub(crate) const FORMAT_CANVAS_HEIGHT_DELTA: f32 =
-    (LABELED_HEIGHT + VECTOR_RULE_OFFSET) - (BITMAP_FIXED_ROW_HEIGHT + BITMAP_RULE_OFFSET);
+const COMPACT_RULE_OFFSET: f32 = 0.5;
+const LABELED_RULE_OFFSET: f32 = -0.5;
+
 const SMALL_BUTTON_ICON: f32 = 20.0; // scratch-paint components/paint-editor/paint-editor.css:105-106, components/fixed-tools/fixed-tools.css:84-85 (1.25rem)
 const MIN_EDITOR_WIDTH: f32 = 524.0; // scratch-paint components/paint-editor/paint-editor.css:29 (min-width: 524px)
 const MODE_SELECTOR_WIDE: f32 = 120.0; // scratch-paint components/paint-editor/paint-editor.css:144 (max-width: 7.5rem)
@@ -84,6 +84,24 @@ const CARET: Icon = asset!("dropdown/dropdown-caret.svg");
 const UNDO: Icon = asset!("fixed-tools/icons/undo.svg");
 const REDO: Icon = asset!("fixed-tools/icons/redo.svg");
 const TRANSPARENT: Icon = asset!("color-button/no-fill.svg");
+
+fn show_tool_labels() -> bool {
+    // scratch-paint lib/hide-label.js:1-30
+    !matches!(
+        rw_i18n::locale_code(),
+        "ab" | "ca" | "cy" | "de" | "et" | "el" | "ga" | "gd" | "gl" | "mi" | "nl"
+            | "ja" | "ja-Hira" | "nb" | "nn" | "rap" | "th" | "sr" | "sk" | "sl" | "fi"
+            | "sv" | "sw" | "vi" | "tr" | "uk"
+    )
+}
+
+pub(crate) fn format_canvas_height_delta() -> f32 {
+    if show_tool_labels() {
+        (LABELED_HEIGHT + LABELED_RULE_OFFSET) - (COMPACT_FIXED_ROW_HEIGHT + COMPACT_RULE_OFFSET)
+    } else {
+        0.0
+    }
+}
 
 pub(crate) fn name_id() -> Id {
     Id::unique("paint-costume-name")
@@ -275,8 +293,10 @@ fn show_inner(
     let mut body = ui.new_child(egui::UiBuilder::new().max_rect(editor_rect));
     body.set_clip_rect(clip);
     body.spacing_mut().item_spacing = Vec2::ZERO;
-    let fixed_height = if editor.document.is_bitmap() {
-        BITMAP_FIXED_ROW_HEIGHT
+    let show_labels = show_tool_labels();
+    let compact_fixed = editor.document.is_bitmap() || !show_labels;
+    let fixed_height = if compact_fixed {
+        COMPACT_FIXED_ROW_HEIGHT
     } else {
         LABELED_HEIGHT
     };
@@ -294,16 +314,18 @@ fn show_inner(
     // container on rows 235..633 (`tools/pixeldiff/reference/costumes-vector/reference.png`); painting
     // it a pixel lower shifted the whole tool column down 1px and shortened the paper view from the
     // reference's 465x395 to 465x394, which moved the fitted zoom off 1.11839 (the reference's 8.9471px
-    // checkerboard tile) to 1.11556. Bitmap mode's first row is 33.1875 tall, so its border already
-    // lands on row 202 (`reference/costumes-bitmap-brush/reference.png`) and must stay put.
-    let rule_offset = if editor.document.is_bitmap() {
-        BITMAP_RULE_OFFSET
+    // checkerboard tile) to 1.11556. The compact 33.1875px row (bitmap or vector with hidden
+    // labels) places the border on row 202 in the English bitmap reference capture.
+    let rule_offset = if compact_fixed {
+        COMPACT_RULE_OFFSET
     } else {
-        VECTOR_RULE_OFFSET
+        LABELED_RULE_OFFSET
     };
     let rule_y = second.bottom() + 2.0 * GRID_UNIT + rule_offset;
-    fixed(editor, &mut body, first, theme, wide_fixed, rtl);
-    options(editor, &mut body, second, theme, wide_modes, rtl);
+    fixed(editor, &mut body, first, theme, wide_fixed, rtl, show_labels);
+    options(
+        editor, &mut body, second, theme, wide_modes, rtl, show_labels,
+    );
     dashed(
         body.painter(),
         pos2(editor_rect.left(), rule_y),
@@ -561,14 +583,14 @@ fn group(
     clicked
 }
 
-fn labeled_width(ui: &Ui, label: &str) -> f32 {
+fn labeled_width(ui: &Ui, label: &str, show_label: bool) -> f32 {
     // scratch-paint components/labeled-icon-button/labeled-icon-button.css:10,13,32 (padding-x .325rem*2 = 10.4px, min-width: 3rem = 48px, font-size: .625rem = 10px)
-    let style = TextStyle::gui(FONT_SIZE_LABEL).line_height(12.0);
-    (text::measure(ui.ctx(), label, style).x + 10.4).max(48.0)
-}
-
-fn labeled(ui: &Ui, start: Pos2, spec: &ButtonSpec, theme: &Theme, recolor: bool) -> (f32, bool) {
-    labeled_fitted(ui, start, spec, theme, recolor, None)
+    if show_label {
+        let style = TextStyle::gui(FONT_SIZE_LABEL).line_height(12.0);
+        (text::measure(ui.ctx(), label, style).x + 10.4).max(48.0)
+    } else {
+        48.0
+    }
 }
 
 fn labeled_fitted(
@@ -577,16 +599,22 @@ fn labeled_fitted(
     spec: &ButtonSpec,
     theme: &Theme,
     recolor: bool,
+    show_label: bool,
     max_width: Option<f32>,
-) -> (f32, bool) {
+) -> bool {
     let single_style = TextStyle::gui(10.0).line_height(12.0);
-    let natural = labeled_width(ui, &spec.label);
+    let natural = labeled_width(ui, &spec.label, show_label);
     let width = max_width.map_or(natural, |limit| natural.min(limit.max(36.0)));
-    let rect = Rect::from_min_size(start, vec2(width, LABELED_HEIGHT));
+    // scratch-paint components/labeled-icon-button/labeled-icon-button.jsx:29-36
+    let height = if show_label { LABELED_HEIGHT } else { ICON_ONLY_HEIGHT };
+    let rect = Rect::from_min_size(
+        start + vec2(0.0, (LABELED_HEIGHT - height) / 2.0),
+        vec2(width, height),
+    );
     let response = button(ui, rect, spec, theme).on_hover_text(&spec.label);
     let alpha = if spec.enabled { 255 } else { 128 };
     let text_color = CHROME_LABEL.gamma_multiply(f32::from(alpha) / 255.0);
-    if max_width.is_some() && natural > width + 0.5 {
+    if show_label && max_width.is_some() && natural > width + 0.5 {
         // Fit multi-word non-English labels onto up to 2 compact centered lines without clipping.
         let inner_w = (width - 4.0).max(20.0);
         let compact_style = TextStyle::gui(9.5).line_height(10.5);
@@ -640,16 +668,18 @@ fn labeled_fitted(
             spec.flip_x,
             theme,
         );
-        text::paint_aligned(
-            ui.painter(),
-            pos2(rect.center().x, rect.top() + 36.0),
-            Align2::CENTER_CENTER,
-            &spec.label,
-            single_style,
-            text_color,
-        );
+        if show_label {
+            text::paint_aligned(
+                ui.painter(),
+                pos2(rect.center().x, rect.top() + 36.0),
+                Align2::CENTER_CENTER,
+                &spec.label,
+                single_style,
+                text_color,
+            );
+        }
     }
-    (width, response.clicked() && spec.enabled)
+    response.clicked() && spec.enabled
 }
 
 fn more_button_width(ui: &Ui, label: &str) -> f32 {
@@ -657,7 +687,15 @@ fn more_button_width(ui: &Ui, label: &str) -> f32 {
     (text::measure(ui.ctx(), label, TextStyle::gui(FONT_SIZE_DROPDOWN)).x + 36.0).max(65.0)
 }
 
-fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool, rtl: bool) {
+fn fixed(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    row: Rect,
+    theme: &Theme,
+    wide: bool,
+    rtl: bool,
+    show_labels: bool,
+) {
     let mut cur = RowCursor::new(row, rtl);
     if wide {
         let title = t("paint.paintEditor.costume", "Costume");
@@ -751,7 +789,12 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
         ),
     ];
 
-    let widths: Vec<f32> = items.iter().map(|(_, _, title, _)| labeled_width(ui, title)).collect();
+    // scratch-paint components/fixed-tools/fixed-tools.jsx:163-219
+    let label_top = row.center().y - LABELED_HEIGHT / 2.0;
+    let widths: Vec<f32> = items
+        .iter()
+        .map(|(_, _, title, _)| labeled_width(ui, title, show_labels))
+        .collect();
     let total_all_w: f32 = widths.iter().sum::<f32>() + 17.0 * 2.0;
 
     if wide && total_all_w <= cur.remaining(row) {
@@ -762,8 +805,7 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
             }
             let spec = ButtonSpec::new(*icon, title.clone()).enabled(editor.can(*action));
             let x = cur.take(w);
-            let (_, chosen) = labeled(ui, pos2(x, row.top()), &spec, theme, true);
-            if chosen {
+            if labeled_fitted(ui, pos2(x, label_top), &spec, theme, true, show_labels, None) {
                 editor.action(*action);
             }
             prev_grp = Some(*grp);
@@ -792,8 +834,7 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
             }
             let spec = ButtonSpec::new(*icon, title.clone()).enabled(editor.can(*action));
             let x = cur.take(w);
-            let (_, chosen) = labeled(ui, pos2(x, row.top()), &spec, theme, true);
-            if chosen {
+            if labeled_fitted(ui, pos2(x, label_top), &spec, theme, true, show_labels, None) {
                 editor.action(*action);
             }
             prev_grp = Some(*grp);
@@ -843,8 +884,25 @@ fn fixed(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool,
     }
 }
 
-fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: bool, rtl: bool) {
+fn options(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    row: Rect,
+    theme: &Theme,
+    wide: bool,
+    rtl: bool,
+    show_labels: bool,
+) {
     let bitmap = editor.document.is_bitmap();
+    // scratch-paint components/mode-tools/mode-tools.jsx:206-241 uses the locale list for
+    // Copy/Paste/Delete and shows the two Flip labels only in English.
+    let show_select_label = |index| {
+        if index < 3 {
+            show_labels
+        } else {
+            rw_i18n::locale_code() == "en"
+        }
+    };
     // Measure mode tools up-front so long locales can switch Fill/Outline to stacked labels
     // rather than hard-clipping Flip Vertical or other trailing controls at 1280x720.
     let natural_mode_w = match editor.mode {
@@ -856,7 +914,12 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 t("paint.modeTools.flipHorizontal", "Flip Horizontal"),
                 t("paint.modeTools.flipVertical", "Flip Vertical"),
             ];
-            labels.iter().map(|s| labeled_width(ui, s)).sum::<f32>() + 21.0 * 2.0
+            labels
+                .iter()
+                .enumerate()
+                .map(|(index, label)| labeled_width(ui, label, show_select_label(index)))
+                .sum::<f32>()
+                + 21.0 * 2.0
         }
         Mode::Reshape => {
             let labels = [
@@ -864,7 +927,11 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 t("paint.modeTools.pointed", "Pointed"),
                 t("paint.modeTools.delete", "Delete"),
             ];
-            labels.iter().map(|s| labeled_width(ui, s)).sum::<f32>() + 21.0
+            labels
+                .iter()
+                .map(|label| labeled_width(ui, label, show_labels))
+                .sum::<f32>()
+                + 21.0
         }
         _ => 0.0,
     };
@@ -964,7 +1031,11 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                     Action::Flip(false),
                 ),
             ];
-            let natural_widths: Vec<f32> = specs.iter().map(|(_, l, _)| labeled_width(ui, l)).collect();
+            let natural_widths: Vec<f32> = specs
+                .iter()
+                .enumerate()
+                .map(|(index, (_, label, _))| labeled_width(ui, label, show_select_label(index)))
+                .collect();
             let sum_natural: f32 = natural_widths.iter().sum();
             let remaining = cur.remaining(row);
             let compact = sum_natural + 21.0 * 2.0 > remaining;
@@ -996,8 +1067,15 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 };
                 let w = limit.map_or(nat_w, |l| nat_w.min(l.max(36.0)));
                 let x = cur.take(w);
-                let (_, chosen) = labeled_fitted(ui, pos2(x, labeled_top), &spec, theme, true, limit);
-                if chosen {
+                if labeled_fitted(
+                    ui,
+                    pos2(x, labeled_top),
+                    &spec,
+                    theme,
+                    true,
+                    show_select_label(index),
+                    limit,
+                ) {
                     editor.action(action);
                 }
             }
@@ -1020,7 +1098,10 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                     Action::Delete,
                 ),
             ];
-            let natural_widths: Vec<f32> = specs.iter().map(|(_, l, _)| labeled_width(ui, l)).collect();
+            let natural_widths: Vec<f32> = specs
+                .iter()
+                .map(|(_, label, _)| labeled_width(ui, label, show_labels))
+                .collect();
             let sum_natural: f32 = natural_widths.iter().sum();
             let remaining = cur.remaining(row);
             let compact = sum_natural + 21.0 > remaining;
@@ -1052,8 +1133,7 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 };
                 let w = limit.map_or(nat_w, |l| nat_w.min(l.max(36.0)));
                 let x = cur.take(w);
-                let (_, chosen) = labeled_fitted(ui, pos2(x, labeled_top), &spec, theme, true, limit);
-                if chosen {
+                if labeled_fitted(ui, pos2(x, labeled_top), &spec, theme, true, show_labels, limit) {
                     editor.action(action);
                 }
             }
@@ -1105,9 +1185,9 @@ fn options(editor: &mut Editor, ui: &mut Ui, row: Rect, theme: &Theme, wide: boo
                 (outline, t("paint.modeTools.outlined", "Outlined"), false),
             ] {
                 let spec = ButtonSpec::new(icon, text).selected(filled == editor.filled);
-                let w = labeled_width(ui, &spec.label);
+                let w = labeled_width(ui, &spec.label, true);
                 let x = cur.take(w);
-                let (_, chosen) = labeled(ui, pos2(x, labeled_top), &spec, theme, false);
+                let chosen = labeled_fitted(ui, pos2(x, labeled_top), &spec, theme, false, true, None);
                 cur.skip(8.0);
                 if chosen {
                     editor.set_bitmap_filled(filled);
@@ -2718,12 +2798,12 @@ fn divider_cur(ui: &Ui, row: Rect, cur: &mut RowCursor, theme: &Theme) {
     let x = cur.take(17.0);
     // Chromium snaps the 1px border to one device pixel: the reference line sits at
     // `ceil(group_right) - 0.5` (e.g. x=538 for the Group/Ungroup group), not at the
-    // fractional CSS edge. The border also spans the full 46px row height.
+    // fractional CSS edge. The border spans the height of the fixed-tools group.
     let line_x = if cur.rtl { x + 8.5 } else { x.ceil() + 8.5 };
     dashed(
         ui.painter(),
         pos2(line_x, row.top()),
-        pos2(line_x, row.top() + LABELED_HEIGHT),
+        pos2(line_x, row.top() + row.height().min(LABELED_HEIGHT)),
         theme,
     );
 }
