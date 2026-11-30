@@ -465,6 +465,7 @@ async function spriteInfoScenario(browser, url, isRef, refLayout, lib) {
                 });
             const from = at(SPRITE_DIRECTION);
             const to = at(SPRITE_DIAL_DIRECTION);
+            const beforeDragVm = await readVm();
             await page.mouse.move(from.x, from.y);
             await page.mouse.down();
             await lib.waitForFrames(page, 3);
@@ -477,6 +478,7 @@ async function spriteInfoScenario(browser, url, isRef, refLayout, lib) {
             const draggedPng = await capture('dial_dragged');
             dial.from = from;
             dial.to = to;
+            dial.vmBefore = beforeDragVm;
             dial.dragged = true;
             dial.dragDiffPx = lib.diffRegion(openPng, draggedPng, dialRegion, 18).changed;
             dial.vm = await readVm();
@@ -785,10 +787,22 @@ export default {
                     const vm = dial.vm;
                     if (!vm || Math.abs(vm.direction - SPRITE_DIAL_DIRECTION) > 2) {
                         failures.push(
-                            `${name}: dragging the dial to ${SPRITE_DIAL_DIRECTION} degrees set direction=${vm?.direction}`
+                            `${name}: dragging the dial from ${SPRITE_DIRECTION} to ${SPRITE_DIAL_DIRECTION} degrees set direction=${vm?.direction}`
                         );
                     }
                     if (!dial.ink) failures.push(`${name}: the direction field shows no value after the dial drag`);
+                    // Only the direction may change: the popover has to swallow the pointer, like the
+                    // reference's DOM popover does, instead of letting the drag reach the stage below.
+                    const before = dial.vmBefore;
+                    if (before && vm && dial.from && dial.to) {
+                        for (const key of ['x', 'y', 'size']) {
+                            if (typeof vm[key] !== 'number' || Math.abs(vm[key] - before[key]) > 0.01) {
+                                failures.push(
+                                    `${name}: dragging the dial (${dial.from.x},${dial.from.y}) -> (${dial.to.x},${dial.to.y}) also moved the sprite (${key} ${before[key]} -> ${vm[key]}); the dial popover does not block stage pointer input`
+                                );
+                            }
+                        }
+                    }
                 }
             }
 
