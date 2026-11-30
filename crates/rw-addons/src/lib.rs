@@ -306,10 +306,13 @@ impl Addons {
         if !self.active.enabled("mediarecorder") || !self.desired.enabled("mediarecorder") {
             self.stage.media_recorder_modal = None;
         }
-        // scratch-gui addons/tw-disable-cloud-variables/userscript.js:2-5
+        // scratch-gui addons/addons/tw-disable-cloud-variables/userscript.js:1-6 dispatches only
+        // `tw/SET_CLOUD {cloud: false}`. It must not touch the capability
+        // (`containers/tw-cloud-toggler.jsx:57`), because the addon manifest promises
+        // "You can still re-enable them using the Edit > Enable cloud variables menu"
+        // (addons/addons/tw-disable-cloud-variables/_manifest_entry.js).
         if self.active.enabled("tw-disable-cloud-variables") {
             state.cloud_variables_enabled = false;
-            state.can_use_cloud_variables = false;
         }
         if ctx
             .data_mut(|data| {
@@ -495,7 +498,7 @@ mod tests {
     }
 
     #[test]
-    fn tw_disable_cloud_variables_clears_cloud_flags_in_before_frame() {
+    fn tw_disable_cloud_variables_clears_only_the_cloud_state() {
         let mut addons = Addons::default();
         addons
             .settings_mut()
@@ -511,7 +514,10 @@ mod tests {
         };
         addons.before_frame(&ctx, &mut state, &mut rt);
         assert!(!state.cloud_variables_enabled);
-        assert!(!state.can_use_cloud_variables);
+        // Only `tw/SET_CLOUD {cloud:false}` is dispatched, so the capability survives and the
+        // Edit menu can offer "Enable Cloud Variables" again
+        // (scratch-gui addons/addons/tw-disable-cloud-variables/_manifest_entry.js).
+        assert!(state.can_use_cloud_variables);
     }
 
     #[test]
