@@ -2,8 +2,8 @@
   "schema": "rustwarp-scenario-pixeldiff-ceilings/v1",
   "policy": "Per-scenario ceilings for the canonical set in tools/pixeldiff/scenarios.json. ceil(measured + 0.05 pt to 0.01), minimum 0.01. The table is a ratchet: `--init-ceilings` never raises a value. `unimplemented` lists scenarios RustWarp cannot capture yet; each entry must name why, and the run fails once such a scenario starts producing a capture. Entries marked `seededFromNoisyCapture` were measured before capture-reference.mjs waited for the flyout scroll to settle and carry a one-time noise band; the first settled measurement replaces them outright, after which they ratchet. Rebuild from a measured run with `node tools/pixeldiff/scenarios-ci.mjs --init-ceilings --from-report=<report.json>`.",
   "source": {
-    "generatedAt": "2026-11-30T05:39:20.795Z",
-    "runUrl": "https://github.com/rbstxt/rustwarp/actions/runs/46359689534",
+    "generatedAt": "2026-11-30T07:43:44Z",
+    "runUrl": "https://github.com/rbstxt/rustwarp/actions/runs/46372854720",
     "workflow": "pixeldiff-scenarios",
     "profile": "canonical"
   },
@@ -85,8 +85,8 @@
       "ceilingPct": 0.67
     },
     "code-variables": {
-      "measuredPct": 1.505,
-      "ceilingPct": 1.56
+      "measuredPct": 0.502,
+      "ceilingPct": 0.56
     },
     "context-block": {
       "measuredPct": 0.647,
@@ -269,16 +269,16 @@
       "ceilingPct": 0.33
     },
     "modal-list": {
-      "measuredPct": 0.44,
-      "ceilingPct": 0.5
+      "measuredPct": 0.123,
+      "ceilingPct": 0.18
     },
     "modal-make-a-block": {
       "measuredPct": 0.973,
       "ceilingPct": 0.99
     },
     "modal-variable": {
-      "measuredPct": 0.444,
-      "ceilingPct": 0.5
+      "measuredPct": 0.127,
+      "ceilingPct": 0.18
     },
     "sounds": {
       "measuredPct": 1.171,
