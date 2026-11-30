@@ -635,12 +635,15 @@ impl Editor {
                         palette.get("checkboxInactiveBorder"),
                     )
                 };
+                // SVG strokes are centred on the path (the flyout checkbox is a plain
+                // `<rect rx=5 ry=5>` with the CSS `stroke`; scratch-blocks
+                // core/flyout_vertical.js:617-623, core/css.js:1277-1280).
                 fp.rect(
                     rect,
                     5.0 * fview.zoom,
                     fill,
                     Stroke::new(fview.zoom, border),
-                    StrokeKind::Inside,
+                    StrokeKind::Middle,
                 );
                 if checked {
                     let pts = [
@@ -652,7 +655,9 @@ impl Editor {
                         pts.iter()
                             .map(|(x, y)| rect.min + vec2(rect.width() * x, rect.height() * y))
                             .collect(),
-                        Stroke::new(4.0 * fview.zoom, palette.get("checkboxCheck")),
+                        // `.checked > .blocklyFlyoutCheckboxPath { stroke-width: 3 }`
+                        // (scratch-blocks core/css.js:1287-1297).
+                        Stroke::new(3.0 * fview.zoom, palette.get("checkboxCheck")),
                     ));
                 }
             }
