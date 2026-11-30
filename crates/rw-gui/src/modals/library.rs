@@ -11,7 +11,8 @@ use std::sync::Arc;
 use crate::target_pane::thumbnails;
 
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+    Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, emath::GuiRounding,
+    pos2, vec2,
 };
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, LibraryKind, LibraryUiState, ModalKind, VariableScope};
@@ -1519,7 +1520,13 @@ fn paint_sized_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture) {
         .min(rect.height() / texture.size.y)
         .min(1.0);
     let size = texture.size * scale;
-    let dest = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.top()), size);
+    let mut dest = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.top()), size);
+    if scale >= 1.0 {
+        // CSS `max-width/max-height` never upscale (`library-item.css:80-83`), so this is the
+        // reference's literal size: a vector tile already rasterized at it must land on the
+        // device pixel grid or the GPU resamples it a second time and softens the edges.
+        dest = dest.round_to_pixels(ui.pixels_per_point());
+    }
     ui.painter().image(
         texture.id,
         dest,
@@ -1537,14 +1544,14 @@ fn paint_library_thumbnail(
     fallback_url: Option<&str>,
 ) -> bool {
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
-        thumbnails::load_boxed(ui.ctx(), source, rect.size())
+        thumbnails::load_boxed(ui.ctx(), source, rect)
     {
         paint_sized_texture(ui, rect, texture);
         return true;
     }
     if let Some(fallback) = fallback_url
         && let Ok(egui::load::TexturePoll::Ready { texture }) =
-            thumbnails::load_boxed(ui.ctx(), egui::ImageSource::Uri(fallback.into()), rect.size())
+            thumbnails::load_boxed(ui.ctx(), egui::ImageSource::Uri(fallback.into()), rect)
     {
         paint_sized_texture(ui, rect, texture);
     }
@@ -1707,7 +1714,7 @@ fn featured_item(
         if let Some(uri) = source.uri() {
             track_library_uri(uri);
         }
-        match thumbnails::load(ui.ctx(), source, image_rect.size()) {
+        match thumbnails::load(ui.ctx(), source, image_rect) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
                 ui.painter().image(
                     texture.id,

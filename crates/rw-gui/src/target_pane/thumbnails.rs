@@ -298,20 +298,24 @@ pub fn request_visible(ctx: &egui::Context, state: &AppState, rt: &mut dyn Runti
 }
 
 /// Load at the same size and with the same filtering as the regular egui image.
+///
+/// `rect` is the CSS-pixel box the image is painted into. SVGs are rasterized once, at exactly
+/// the device-pixel size and sub-pixel origin they are painted at, so that the GPU samples the
+/// texture 1:1 (see `deferred::decode_svg`).
 pub(crate) fn load(
     ctx: &egui::Context,
     source: ImageSource<'_>,
-    size: egui::Vec2,
+    rect: egui::Rect,
 ) -> egui::load::TextureLoadResult {
     #[cfg(target_arch = "wasm32")]
     {
-        return deferred::load(ctx, source, size, false);
+        return deferred::load(ctx, source, rect, false);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    egui::Image::new(source).load_for_size(ctx, size)
+    egui::Image::new(source).load_for_size(ctx, rect.size())
 }
 
-/// Load a library tile raster at the exact device-pixel geometry the browser gives the `<img>`.
+/// Load a library tile at the exact device-pixel geometry the browser gives the `<img>`.
 ///
 /// scratch-gui `components/library-item/library-item.css:51-59,80-83` gives the image a *fractional*
 /// CSS box (`max-width: 100%; max-height: 100%` inside the 124px-wide content box), e.g. a 350×326
@@ -324,17 +328,27 @@ pub(crate) fn load(
 /// Instead the raster is drawn into a canvas covering the whole destination box at the exact
 /// fractional offset, so the texture is already the device-pixel raster the browser would have
 /// painted, and `paint_sized_texture` gets `scale == 1` and paints it 1:1.
+///
+/// Vectors (and animated images) never take the canvas path: they go through `load`, which
+/// rasterizes an SVG once at the same device-pixel span from `rect` itself (`decode_svg`).
 pub(crate) fn load_boxed(
     ctx: &egui::Context,
     source: ImageSource<'_>,
-    size: egui::Vec2,
+    rect: egui::Rect,
 ) -> egui::load::TextureLoadResult {
+    if source.uri().is_some_and(|uri| {
+        ["svg", "gif", "webp"]
+            .iter()
+            .any(|ext| egui::load::has_extension(uri, ext))
+    }) {
+        return load(ctx, source, rect);
+    }
     #[cfg(target_arch = "wasm32")]
     {
-        return deferred::load(ctx, source, size, true);
+        return deferred::load(ctx, source, rect, true);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    egui::Image::new(source).load_for_size(ctx, size)
+    egui::Image::new(source).load_for_size(ctx, rect.size())
 }
 
 /// Number of library/target thumbnails the deferred loader still has queued.
@@ -408,8 +422,10 @@ mod deferred {
         key: Id,
         uri: String,
         hint: SizeHint,
-        /// Device-pixel box for [`load_boxed`] tiles: the raster is rendered into a canvas of this
-        /// size at the exact fractional position, so it can be painted 1:1.
+        /// The CSS-pixel box the image is painted into, for `decode_svg`.
+        box_rect: egui::Rect,
+        /// Device-pixel box for [`load_boxed`] rasters: the bitmap is rendered into a canvas of
+        /// this size at the exact fractional position, so it can be painted 1:1.
         box_px: Option<Vec2>,
     }
 
@@ -459,7 +475,7 @@ mod deferred {
     pub(super) fn load(
         ctx: &Context,
         source: ImageSource<'_>,
-        size: Vec2,
+        box_rect: egui::Rect,
         boxed: bool,
     ) -> TextureLoadResult {
         let (uri, bytes) = match source {
@@ -472,18 +488,34 @@ mod deferred {
             if let Some(bytes) = bytes {
                 ctx.include_bytes(uri.to_string(), bytes);
             }
-            return egui::Image::new(ImageSource::Uri(uri)).load_for_size(ctx, size);
+            return egui::Image::new(ImageSource::Uri(uri)).load_for_size(ctx, box_rect.size());
         }
-        let hint = egui::widgets::ImageSize::default().hint(size, ctx.pixels_per_point());
+        let hint =
+            egui::widgets::ImageSize::default().hint(box_rect.size(), ctx.pixels_per_point());
         let svg = egui::load::has_extension(&uri, "svg");
-        let box_px = boxed.then(|| {
+        // A boxed raster is rendered into a canvas covering the whole destination box, so the
+        // device-pixel box is fixed at load time.
+        let box_px = (boxed && !svg).then(|| {
             let scale = ctx.pixels_per_point();
             Vec2::new(
-                (size.x * scale).ceil().max(1.0),
-                (size.y * scale).ceil().max(1.0),
+                (box_rect.width() * scale).ceil().max(1.0),
+                (box_rect.height() * scale).ceil().max(1.0),
             )
         });
-        let key = Id::new((&uri, svg.then_some(hint), box_px.is_some()));
+        // An SVG's texture is rasterized for one exact device-pixel rect, so the box's position is
+        // part of its identity; two cards showing the same vector at different sub-pixel offsets
+        // need different textures.
+        let key = Id::new((
+            &uri,
+            svg.then_some((
+                hint,
+                box_rect.min.x.to_bits(),
+                box_rect.min.y.to_bits(),
+                box_rect.width().to_bits(),
+                box_rect.height().to_bits(),
+            )),
+            box_px.map(|box_px| (box_px.x.to_bits(), box_px.y.to_bits())),
+        ));
         let cache = ctx.data_mut(|data| {
             data.get_temp_mut_or_default::<SharedCache>(Id::new("rw-thumbnail-textures")).clone()
         });
@@ -536,6 +568,7 @@ mod deferred {
                 key,
                 uri: uri.into_owned(),
                 hint,
+                box_rect,
                 box_px,
             });
             if cache.scheduled {
@@ -567,6 +600,7 @@ mod deferred {
                 key,
                 uri,
                 hint,
+                box_rect,
                 box_px,
             }) = job
             else {
@@ -583,7 +617,20 @@ mod deferred {
             let raster = !["svg", "gif", "webp"]
                 .iter()
                 .any(|ext| egui::load::has_extension(&uri, ext));
-            if raster
+            let svg = egui::load::has_extension(&uri, "svg");
+            if svg
+                && let Ok(BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(&uri)
+            {
+                let image = decode_svg(&bytes, box_rect, ctx.pixels_per_point())
+                    .or_else(|| match ctx.try_load_image(&uri, hint) {
+                        Ok(ImagePoll::Ready { image }) => Some(image),
+                        _ => None,
+                    });
+                let result =
+                    image.ok_or_else(|| LoadError::Loading("thumbnail decode failed".into()));
+                store(&ctx, &cache, key, uri, result);
+                repaint = true;
+            } else if raster
                 && let Ok(BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(&uri)
             {
                 let ctx = ctx.clone();
@@ -728,6 +775,96 @@ mod deferred {
         // above the intrinsic size would only waste memory.
         target.min(natural).max(Vec2::splat(1.0))
     }
+
+    /// Rasterize an SVG tile at the device-pixel rect it is actually painted into.
+    ///
+    /// The reference paints every library tile as an `<img>`
+    /// (scratch-gui `components/library-item/library-item.jsx:224-232`) whose
+    /// `.library-item-image { max-width: 100%; max-height: 100% }`
+    /// (`library-item.css:80-83`) lays it out at `min(natural, box)` and lets Chromium rasterize
+    /// the vector *once*, at that layout size, on the device pixel grid — with the layout box's
+    /// sub-pixel origin baked into the rasterization.
+    ///
+    /// egui's `SvgLoader` instead fills the hint box (upscaling a 46px sprite to 100×100) and the
+    /// GPU then minifies it onto the card, and painting at a fractional origin resamples it a
+    /// second time; both blur the vector's edges. Rasterizing into the exact device-pixel span
+    /// (`svg_target`) leaves a 1:1 texture, so the tile is a single analytic rasterization like
+    /// the reference's `<img>`.
+    fn decode_svg(bytes: &[u8], box_rect: egui::Rect, ppp: f32) -> Option<Arc<egui::ColorImage>> {
+        let options = resvg::usvg::Options::default();
+        let tree = resvg::usvg::Tree::from_data(bytes, &options).ok()?;
+        let natural = Vec2::new(tree.size().width(), tree.size().height());
+        if natural.x <= 0.0 || natural.y <= 0.0 {
+            return None;
+        }
+        let target = svg_target(box_rect, natural, ppp);
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(target.width, target.height)?;
+        resvg::render(
+            &tree,
+            resvg::tiny_skia::Transform::from_row(
+                target.scale.x,
+                0.0,
+                0.0,
+                target.scale.y,
+                target.offset.x,
+                target.offset.y,
+            ),
+            &mut pixmap.as_mut(),
+        );
+        // `source_size` is the texture's size in points: the caller paints it into exactly this
+        // rect (`paint_sized_texture` fits it into the same box), so texels land on device pixels.
+        let size = Vec2::new(target.width as f32, target.height as f32) / ppp;
+        Some(Arc::new(
+            egui::ColorImage::from_rgba_premultiplied(
+                [target.width as usize, target.height as usize],
+                pixmap.data(),
+            )
+            .with_source_size(size),
+        ))
+    }
+
+    /// The device-pixel span a library `<img>` occupies inside `box_rect`, and the transform that
+    /// maps the SVG's user coordinates into it.
+    ///
+    /// CSS `max-width`/`max-height` never upscale, so a 84.94×75.56 Beetle stays that size inside
+    /// the 124×100 box (`library-item.css:80-83`). Horizontally the box centres the image
+    /// (`text-align: center` inherited from `.library-item`, `library-item.css:17`), vertically
+    /// the inline `<img>` sits on the first line box's top (`library-item.jsx:224-232` inside
+    /// `.library-item-image-container`, `library-item.css:35-39`).
+    ///
+    /// The span is grown symmetrically around the box's centre to whole device pixels, so the
+    /// caller's centred paint rect lands exactly on the texture's pixel grid; the fractional part
+    /// moves into `offset` and is applied during rasterization.
+    fn svg_target(box_rect: egui::Rect, natural: Vec2, ppp: f32) -> SvgTarget {
+        let scale = (box_rect.width() / natural.x)
+            .min(box_rect.height() / natural.y)
+            .min(1.0);
+        let size = natural * scale * ppp;
+        // The layout position snapped to the device grid, exactly like `paint_sized_texture`'s
+        // `round_to_pixels`, so the caller's rect and this texture describe the same pixels.
+        let left_px = (box_rect.center().x * ppp).round();
+        let top_px = (box_rect.top() * ppp).round();
+        let half = (size.x / 2.0).ceil();
+        SvgTarget {
+            width: (2.0 * half).max(1.0) as u32,
+            height: (box_rect.top() * ppp - top_px + size.y).ceil().max(1.0) as u32,
+            scale: Vec2::new(size.x / natural.x, size.y / natural.y),
+            offset: Vec2::new(
+                half - size.x / 2.0 + (box_rect.center().x * ppp - left_px),
+                box_rect.top() * ppp - top_px,
+            ),
+        }
+    }
+
+    /// One SVG rasterization target: texture size in device pixels, user-space scale and the
+    /// fractional origin inside the first texel.
+    struct SvgTarget {
+        width: u32,
+        height: u32,
+        scale: Vec2,
+        offset: Vec2,
+    }
+
 
     fn paint_bitmap(
         window: &web_sys::Window,

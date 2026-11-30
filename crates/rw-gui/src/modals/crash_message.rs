@@ -29,7 +29,7 @@
 use std::cell::RefCell;
 
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
+    Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use rw_bridge::Runtime;
 use rw_core::Command;
@@ -218,16 +218,22 @@ pub fn show(
         Rect::from_min_size(pos2(center_x - ICON_SIZE.x * 0.5, y), ICON_SIZE),
     );
     y += ICON_SIZE.y + icon_line_gap;
-    paint_centered(&painter, &header_layout, center_x, y);
+    // `.crash-wrapper` paints an opaque `$menu-bar-background` (light theme `$looks-secondary`
+    // `#ff4c4c`, `lib/themes/gui/light.js:58`) behind the whole body, so Chromium keeps LCD
+    // (subpixel) coverage for `.body p` / `.header` / `.error-message` instead of dropping to
+    // grayscale. The canonical `crash-message` capture shows the per-channel fringes (|G-B| up to
+    // 57) on every text band; `text::paint_baseline` would paint flat gray coverage there.
+    let text_bg = theme.menu_bar_background;
+    paint_centered(&painter, &header_layout, center_x, y, text_bg);
     y += header_layout.size.y;
-    paint_centered(&painter, &desc_layout, center_x, y);
+    paint_centered(&painter, &desc_layout, center_x, y, text_bg);
     y += desc_layout.size.y;
     if let Some(layout) = &error_layout {
-        paint_centered(&painter, layout, center_x, y);
+        paint_centered(&painter, layout, center_x, y, text_bg);
         y += layout.size.y;
     }
     if let Some(layout) = &event_layout {
-        paint_centered(&painter, layout, center_x, y);
+        paint_centered(&painter, layout, center_x, y, text_bg);
         y += layout.size.y;
     }
 
@@ -248,14 +254,7 @@ pub fn show(
         Stroke::new(BUTTON_BORDER, theme.motion_primary),
         StrokeKind::Inside,
     );
-    text::paint_aligned(
-        &painter,
-        btn_rect.center(),
-        Align2::CENTER_CENTER,
-        &reload_label,
-        btn_style,
-        theme.motion_primary,
-    );
+    paint_button_label(&painter, btn_rect, &reload_label, btn_style, theme.motion_primary);
     if resp.clicked() {
         // `containers/error-boundary.jsx:44-46` reloads `origin + pathname`; `tw.reload` reloads the
         // document, which is the same page for every route RustWarp serves.
@@ -282,18 +281,95 @@ pub fn show(
 }
 
 /// `text-align: center` centres each wrapped line independently inside the `.body` column.
-fn paint_centered(painter: &egui::Painter, layout: &text::TextLayout, center_x: f32, top: f32) {
+///
+/// Each line is rasterized through Chromium's LCD (subpixel) rasterizer onto the opaque
+/// `$menu-bar-background` the reference draws it over; `text::paint_baseline` (grayscale Canvas2D
+/// coverage) is the fallback for native builds and a failed tile.
+fn paint_centered(
+    painter: &egui::Painter,
+    layout: &text::TextLayout,
+    center_x: f32,
+    top: f32,
+    background: Color32,
+) {
     let mut line_top = top;
     for line in &layout.lines {
+        let x = center_x - line.width * 0.5;
+        if paint_line_opaque(painter, layout, line, x, line_top, Color32::WHITE, background) {
+            line_top += line.height;
+            continue;
+        }
         text::paint_baseline(
             painter,
-            pos2(center_x - line.width * 0.5, line_top + line.baseline),
+            pos2(x, line_top + line.baseline),
             &line.text,
             layout.style,
             Color32::WHITE,
         );
         line_top += line.height;
     }
+}
+
+/// `.reloadButton` label: `text-align: center` inside the white button box
+/// (`crash-message.css:21-31`), which the reference also rasterizes with LCD coverage.
+fn paint_button_label(
+    painter: &egui::Painter,
+    btn_rect: Rect,
+    label: &str,
+    style: TextStyle,
+    color: Color32,
+) {
+    let layout = text::layout(painter.ctx(), label, style, Overflow::Visible);
+    // `text::paint_aligned`'s `CENTER_CENTER` anchor: round the vertical centring like Blink.
+    let position = pos2(
+        btn_rect.center().x - layout.size.x * 0.5,
+        (btn_rect.center().y - layout.size.y * 0.5).round(),
+    );
+    if let Some(line) = layout.lines.first() {
+        if paint_line_opaque(
+            painter,
+            &layout,
+            line,
+            position.x,
+            position.y,
+            color,
+            Color32::WHITE,
+        ) {
+            return;
+        }
+    }
+    layout.paint(painter, position, color);
+}
+
+/// Paint one line of `layout` through the LCD tile, or return `false` for the grayscale fallback.
+fn paint_line_opaque(
+    painter: &egui::Painter,
+    layout: &text::TextLayout,
+    line: &text::Line,
+    x: f32,
+    top: f32,
+    color: Color32,
+    background: Color32,
+) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    {
+        // `paint_opaque` rasterizes a whole layout left-aligned from its line-box top-left, so a
+        // single-line copy of `line` keeps the wrapped line's exact width, height and baseline.
+        let single = text::TextLayout {
+            lines: vec![line.clone()],
+            size: vec2(line.width, line.height),
+            line_height: line.height,
+            baseline: line.baseline,
+            elided: false,
+            style: layout.style,
+        };
+        let rect = Rect::from_min_size(pos2(x, top), vec2(single.size.x + 1.0, single.size.y));
+        if text::paint_opaque(painter.ctx(), painter, rect, &single, color, background).is_some() {
+            return true;
+        }
+    }
+    let _ = (layout, line, x, top, color, background);
+    false
 }
 
 /// The localized strings the DOM copy (`web/env-support.js` `showCrashMessage`) draws, as JSON.

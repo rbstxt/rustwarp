@@ -126,7 +126,7 @@ fn paint_thumbnail(
     let project_thumbnail = matches!(&source, ImageSource::Bytes { uri, .. }
         if uri.starts_with("bytes://costume-thumb/"));
     let texture = if project_thumbnail {
-        super::thumbnails::load(painter.ctx(), source, rect.size())
+        super::thumbnails::load(painter.ctx(), source, rect)
     } else {
         egui::Image::new(source).load_for_size(painter.ctx(), rect.size())
     };
