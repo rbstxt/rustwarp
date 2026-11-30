@@ -4,6 +4,7 @@ import {out, profiles, root, screenshot, selection, settle, viewport, withBrowse
 
 import {withStaticSite} from './static-site.mjs';
 import {stubFeaturedProjects} from './featured-fixture.mjs';
+import {stubExtensionGallery} from './extension-fixture.mjs';
 
 const {names, states} = selection('canonical');
 
@@ -53,6 +54,9 @@ async function capture(address) {
                 try {
                     await withPage(browser, profile, async page => {
                         if (name.startsWith('homepage')) await stubFeaturedProjects(page);
+                        // Same pinned gallery the reference capture uses (`extension-fixture.mjs`):
+                        // both builds render the identical card art instead of racing the CDN.
+                        if (name === 'library-extension') await stubExtensionGallery(page);
                         await page.goto(url.href, {waitUntil: 'domcontentloaded', timeout: 15000});
                         const hasHook = await page.waitForFunction(
                             () => typeof window.rustwarpTest?.goto === 'function', null, {timeout: 8000}
