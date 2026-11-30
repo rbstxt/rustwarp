@@ -9,8 +9,8 @@
 // (`userscript.js:17-35, 63-96`). This suite samples the flyout's x offset over time in both
 // editors, on hover and on leave, for every animation speed and for all three "Toggle on..."
 // modes, and compares both the curve and the end states. The two editors run at different frame
-// rates (a RustWarp wasm frame can take ~200 ms under the CI software GPU), so the curves are
-// anchored at each transition's own start instead of at the sample loop's first tick.
+// rates (a RustWarp wasm frame can take ~200 ms under the CI software GPU), so each curve is
+// placed on its transition's own start instead of on the sample loop's first tick.
 //
 // Usage:
 //   node verify_hide_flyout.mjs --build=<web/dist> --ref-build=<ref build> [--out=<json>] [--shots]
@@ -54,8 +54,8 @@ const SPEEDS = {
 // The two editors do not share a clock: Reference TurboWarp samples its real CSS transition every
 // rAF tick (~60 Hz), while a RustWarp wasm frame can take ~200 ms on the CI software GPU. The
 // RustWarp mirror therefore carries the transition time each sample belongs to
-// (`slideElapsedMs`), and both curves are anchored at the start of the transition (see
-// `referenceCurve` / `rustWarpCurve`); only the progress values are compared, with the value
+// (`slideElapsedMs`), and the reference curve is placed on the flyout's `transitionstart`
+// (`referenceCurve` / `rustWarpCurve`); only the progress values are compared, with the value
 // tolerance below.
 const CURVE_VALUE_TOLERANCE = 0.09;
 const END_STATE_TOLERANCE_PX = 2;
@@ -118,6 +118,19 @@ async function createCtx(browser, { isRef, addons }) {
             window.__hfGen = 0;
             window.__hfSample = [];
             window.__rwHfSample = [];
+            // The CSS transition's own `transitionstart` (hooked in `waitForRefEditor`) is the
+            // exact origin of the sampled curve; the initiating `mousemove` is the fallback. Both
+            // are real instants, unlike the first sample that already moved, which is a whole rAF
+            // tick late (~20 ms, >10% of the 0.2s setting).
+            window.__hfMoveAt = null;
+            window.__hfTransitionAt = null;
+            document.addEventListener(
+                'mousemove',
+                () => {
+                    if (window.__hfMoveAt === null) window.__hfMoveAt = performance.now();
+                },
+                { capture: true, passive: true }
+            );
             window.__hfSampleFlyout = () => {
                 const flyout = document.querySelector('.blocklyFlyout');
                 if (!flyout) return;
@@ -152,6 +165,8 @@ async function createCtx(browser, { isRef, addons }) {
                 window.__hfGen += 1;
                 window.__hfSample = [];
                 window.__rwHfSample = [];
+                window.__hfMoveAt = null;
+                window.__hfTransitionAt = null;
                 const gen = window.__hfGen;
                 const start = performance.now();
                 requestAnimationFrame(() => window.__hfSampleFrame(gen, start));
@@ -201,6 +216,17 @@ async function waitForRefEditor(page, timeout = 30000) {
     }, null, { timeout });
     // The addon's `waitForElement('.blocklyFlyout')` loop and its `autoLock()` need the flyout.
     await page.locator('.blocklyFlyout').first().waitFor({ timeout: 15000 });
+    // Record the exact instant the CSS `margin` transition starts on the flyout. The addon's
+    // `transition-property: margin` (hide-flyout/style.css:33-36) fires `transitionstart` when the
+    // browser commits the style change, which is the origin the sampled curve belongs to.
+    await page.evaluate(() => {
+        const flyout = document.querySelector('.blocklyFlyout');
+        if (!flyout || flyout.__hfTransitionProbe) return;
+        flyout.__hfTransitionProbe = true;
+        flyout.addEventListener('transitionstart', event => {
+            if (event.propertyName.startsWith('margin')) window.__hfTransitionAt = performance.now();
+        });
+    });
     await waitForFrames(page, 8);
     await page.waitForTimeout(300);
 }
@@ -256,9 +282,18 @@ async function sampleMove(page, isRef, to, durationMs) {
     if (rest > 0) await page.waitForTimeout(rest);
     const internal = await page.evaluate(() => {
         window.__hfStopSampling();
-        return { ref: window.__hfSample, rw: window.__rwHfSample };
+        return {
+            ref: window.__hfSample,
+            rw: window.__rwHfSample,
+            moveAt: window.__hfMoveAt,
+            transitionAt: window.__hfTransitionAt,
+        };
     });
-    return { internal: isRef ? internal.ref : internal.rw };
+    return {
+        internal: isRef ? internal.ref : internal.rw,
+        moveAt: internal.moveAt,
+        transitionAt: internal.transitionAt,
+    };
 }
 
 /// Convert a sampled x series into normalised progress (0 = closed margin, 1 = open margin).
@@ -269,19 +304,22 @@ function normalise(samples, openX, closedX) {
         .map(s => ({ t: s.t, p: span === 0 ? 1 : (s.x - closedX) / span }));
 }
 
-/// Reference curve anchored at the first sample where progress left its start value. The sample
-/// loop starts a few ms before the pointer move and the move lands between two rAF ticks, so the
-/// first sample's time is not the transition's start; comparing from it would charge that
-/// scheduling offset to the curve.
-function referenceCurve(samples, openX, closedX, startValue) {
+/// Reference curve in the transition's own clock. `transitionAt` is the `transitionstart`
+/// timestamp of the flyout's `margin` transition and `moveAt` the initiating `mousemove`; either
+/// is a real instant, unlike the first sample that already moved (one rAF tick late). When both
+/// are missing, fall back to the first sample that left the start value.
+function referenceCurve(samples, openX, closedX, startValue, origin) {
     const curve = normalise(samples, openX, closedX);
-    const moved = curve.findIndex(s => Math.abs(s.p - startValue) > 0.005);
-    if (moved <= 0) {
-        const origin = curve[0]?.t ?? 0;
+    if (typeof origin === 'number') {
         return curve.map(s => ({ t: s.t - origin, p: s.p }));
     }
-    const origin = curve[moved].t;
-    return curve.slice(moved).map(s => ({ t: s.t - origin, p: s.p }));
+    const moved = curve.findIndex(s => Math.abs(s.p - startValue) > 0.005);
+    if (moved <= 0) {
+        const base = curve[0]?.t ?? 0;
+        return curve.map(s => ({ t: s.t - base, p: s.p }));
+    }
+    const base = curve[moved - 1].t;
+    return curve.slice(moved - 1).map(s => ({ t: s.t - base, p: s.p }));
 }
 
 /// RustWarp curve in the transition's own clock: the app publishes `progress` together with the
@@ -382,9 +420,21 @@ function curveVerdict(refResult, rwResult) {
     const refOpen = refResult.open?.x ?? 0;
     const rwClosed = rwResult.closed?.x ?? 0;
     const rwOpen = rwResult.open?.x ?? 0;
-    const refOpenCurve = referenceCurve(refResult.opening.internal, refOpen, refClosed, 0);
+    const refOpenCurve = referenceCurve(
+        refResult.opening.internal,
+        refOpen,
+        refClosed,
+        0,
+        refResult.opening.transitionAt ?? refResult.opening.moveAt
+    );
     const rwOpenCurve = rustWarpCurve(rwResult.opening.internal, 0);
-    const refCloseCurve = referenceCurve(refResult.closing.internal, refOpen, refClosed, 1);
+    const refCloseCurve = referenceCurve(
+        refResult.closing.internal,
+        refOpen,
+        refClosed,
+        1,
+        refResult.closing.transitionAt ?? refResult.closing.moveAt
+    );
     const rwCloseCurve = rustWarpCurve(rwResult.closing.internal, 1);
     return {
         open: compareCurves(refOpenCurve, rwOpenCurve),
