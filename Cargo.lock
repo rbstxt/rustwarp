@@ -3436,6 +3436,7 @@ dependencies = [
  "egui_extras",
  "js-sys",
  "log",
+ "resvg",
  "rfd",
  "rw-addons",
  "rw-bridge",
