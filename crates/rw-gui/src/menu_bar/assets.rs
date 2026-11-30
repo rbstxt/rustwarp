@@ -152,9 +152,13 @@ impl Icon {
 /// Rainbow は `<img src=tw-accent-rainbow.svg>`（tw-theme-accent.jsx:44-53）で、
 /// `border-radius: 100%` が置換要素の内容を内側の円で切り抜く
 /// （settings-menu.css:71-79: 24px 枠・3px ボーダー・`box-sizing: border-box`・scale(90%)）。
-/// 画像を正方形のまま貼ったあと、同じ 2.7px の白リングを上から描き直すと、
-/// 角がリングの外へはみ出さず、内側の円で切り抜いたのと同じ被覆になる。
+/// ブラウザではこの 1 枚を canvas で同じ手順（円クリップ → 画像 → 3px リング）で描く。
 fn paint_accent(ui: &Ui, rect: Rect, accent: Accent, tint: Option<Color32>) {
+    if accent == Accent::Rainbow
+        && super::browser_icon::paint_accent_rainbow(ui, rect, tint)
+    {
+        return;
+    }
     let painter = ui.painter();
     let outer = rect.shrink(rect.width() * 0.05);
     let radius = outer.width() / 2.0;
@@ -177,12 +181,6 @@ fn paint_accent(ui: &Ui, rect: Rect, accent: Accent, tint: Option<Color32>) {
                 image = image.tint(tint);
             }
             image.paint_at(ui, inner);
-            // 内側の円で切り抜いた分を、リングを描き直して再現する。
-            painter.circle_stroke(
-                outer.center(),
-                radius - ring * 0.5,
-                egui::Stroke::new(ring, white),
-            );
         }
         _ => {
             let color = accent_color(accent);

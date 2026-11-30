@@ -143,6 +143,127 @@ pub(super) fn paint_rotated(
     false
 }
 
+/// `.accent-icon-outer` の Rainbow アイコン（24px 枠・3px の白ボーダー・
+/// `border-radius: 100%` で内容を内側の円に切り抜き・`transform: scale(90%)`）を、
+/// リファレンスと同じ Chromium のラスタライザで描く。
+///
+/// settings-menu.css:71-79。`rect` は scale 前の 24×24 レイアウトボックスで、
+/// 描画は同じ中心の 21.6×21.6 に置かれる。
+#[cfg(target_arch = "wasm32")]
+pub(super) fn paint_accent_rainbow(ui: &egui::Ui, rect: Rect, tint: Option<Color32>) -> bool {
+    const SVG_KEY: &str = "components/menu-bar/tw-accent-rainbow.svg";
+    let svg: &'static [u8] = include_bytes!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../assets/gui/",
+        "components/menu-bar/tw-accent-rainbow.svg"
+    ));
+    let ppp = ui.pixels_per_point();
+    let side = (24.0 * ppp).round().max(1.0) as u32;
+    let Some(handle) = rainbow_texture(ui.ctx(), SVG_KEY, svg, side) else {
+        return false;
+    };
+    // `transform: scale(90%)`（settings-menu.css:78）は 24px の描画結果を中心に縮小する。
+    let scaled = egui::vec2(24.0 * 0.9, 24.0 * 0.9);
+    ui.painter().image(
+        handle.id(),
+        Rect::from_center_size(rect.center(), scaled),
+        Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)),
+        tint.unwrap_or(Color32::WHITE),
+    );
+    true
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn paint_accent_rainbow(
+    _ui: &egui::Ui,
+    _rect: Rect,
+    _tint: Option<Color32>,
+) -> bool {
+    false
+}
+
+#[cfg(target_arch = "wasm32")]
+fn rainbow_texture(
+    ctx: &Context,
+    key: &'static str,
+    svg: &'static [u8],
+    side: u32,
+) -> Option<TextureHandle> {
+    let id = egui::Id::new(("rw_menu_bar_rainbow", key, side));
+    if let Some(handle) = ctx
+        .memory_mut(|mem| mem.caches.cache::<IconTiles>().get(&id).cloned())
+    {
+        return Some(handle);
+    }
+    let image = rasterize_rainbow(ready_image(ctx, key, svg)?, side)?;
+    // 参照の 0.9 倍は合成時の縮小なので、同じ補間（バイリニア）で貼る。
+    let handle = ctx.load_texture("menu bar rainbow", image, TextureOptions::LINEAR);
+    ctx.memory_mut(|mem| mem.caches.cache::<IconTiles>().set(id, handle.clone()));
+    Some(handle)
+}
+
+#[cfg(target_arch = "wasm32")]
+fn rasterize_rainbow(img: JsValue, side: u32) -> Option<ColorImage> {
+    let side_f = f64::from(side);
+    let document = get(&js_sys::global(), "document")?;
+    let canvas = call(&document, "createElement", [JsValue::from_str("canvas")])?;
+    set(&canvas, "width", JsValue::from_f64(side_f))?;
+    set(&canvas, "height", JsValue::from_f64(side_f))?;
+    let options = js_sys::Object::new();
+    set(&options, "willReadFrequently", JsValue::TRUE)?;
+    let context = call(&canvas, "getContext", [JsValue::from_str("2d"), options.into()])?;
+    call(
+        &context,
+        "setTransform",
+        [side_f / 24.0, 0.0, 0.0, side_f / 24.0, 0.0, 0.0].map(JsValue::from),
+    )?;
+    // `border-radius: 100%` + `border: 3px`: 内容は 24 - 2*3 = 18px の円（半径 9）で切られる。
+    call(&context, "save", std::iter::empty::<JsValue>())?;
+    call(&context, "beginPath", std::iter::empty::<JsValue>())?;
+    call(
+        &context,
+        "arc",
+        [12.0, 12.0, 9.0, 0.0, std::f64::consts::TAU, false].map(JsValue::from),
+    )?;
+    call(&context, "clip", std::iter::empty::<JsValue>())?;
+    call(
+        &context,
+        "drawImage",
+        [
+            img,
+            0.0.into(),
+            0.0.into(),
+            24.0.into(),
+            24.0.into(),
+        ],
+    )?;
+    call(&context, "restore", std::iter::empty::<JsValue>())?;
+    // 3px の白いボーダーは半径 10.5 の線上（9..12）。
+    set(&context, "strokeStyle", JsValue::from_str("#ffffff"))?;
+    set(&context, "lineWidth", JsValue::from_f64(3.0))?;
+    call(&context, "beginPath", std::iter::empty::<JsValue>())?;
+    call(
+        &context,
+        "arc",
+        [12.0, 12.0, 10.5, 0.0, std::f64::consts::TAU, false].map(JsValue::from),
+    )?;
+    call(&context, "stroke", std::iter::empty::<JsValue>())?;
+    let data = call(
+        &context,
+        "getImageData",
+        [0.0, 0.0, side_f, side_f].map(JsValue::from),
+    )?;
+    let pixels = get(&data, "data")?.dyn_into::<Uint8ClampedArray>().ok()?;
+    let pixels = pixels.to_vec();
+    if pixels.len() != side as usize * side as usize * 4 {
+        return None;
+    }
+    Some(ColorImage::from_rgba_unmultiplied(
+        [side as usize, side as usize],
+        &pixels,
+    ))
+}
+
 #[cfg(target_arch = "wasm32")]
 fn rotated_texture(
     ctx: &Context,
