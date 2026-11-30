@@ -901,14 +901,12 @@ mod deferred {
     ) -> Option<Arc<egui::ColorImage>> {
         let target = svg_target(box_rect, natural, ppp);
         let (_canvas, context) = canvas_2d(window, target.width, target.height)?;
-        let draw = natural * target.scale;
-        let _ = context.draw_image_with_html_image_element_and_dw_and_dh(
-            img,
-            f64::from(target.offset.x),
-            f64::from(target.offset.y),
-            f64::from(draw.x),
-            f64::from(draw.y),
-        );
+        // Draw through the canvas transform, not a destination rect: the vector has to be
+        // rasterized on the layout's sub-pixel grid (the fractional `offset`), and the scale lives
+        // in the CTM exactly like the CSS layout scales the `<img>`.
+        let _ = context.translate(f64::from(target.offset.x), f64::from(target.offset.y));
+        let _ = context.scale(f64::from(target.scale.x), f64::from(target.scale.y));
+        let _ = context.draw_image_with_html_image_element(img, 0.0, 0.0);
         let data = context
             .get_image_data(0.0, 0.0, f64::from(target.width), f64::from(target.height))
             .ok()?
