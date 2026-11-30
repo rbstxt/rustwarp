@@ -2130,6 +2130,7 @@ fn build_text_batch(
         ink_left: i32,
         ink_top: i32,
         glyph: AtlasGlyph,
+        subpixel: bool,
     }
 
     let mut pending: Vec<PendingUpload> = Vec::new();
@@ -2181,7 +2182,7 @@ fn build_text_batch(
                     // device scale rasterizes the glyphs unhinted (scratch-blocks
                     // core/workspace_svg.js:878-880). Integer scales keep Blink's default
                     // grid fitting, matching the reference there.
-                    subpixel: (build_scale * p.raster_scale).fract().abs() > 1e-3,
+                    subpixel: p.subpixel,
                 }
             })
             .collect();
@@ -2419,6 +2420,7 @@ fn build_text_batch(
                 ink_left: item.left,
                 ink_top: item.top,
                 glyph,
+                subpixel: raster_scale.fract().abs() > 1e-3,
             });
         }
         break 'pack;
