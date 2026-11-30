@@ -105,8 +105,8 @@
       "ceilingPct": 0.63
     },
     "context-workspace": {
-      "measuredPct": 0.685,
-      "ceilingPct": 0.74
+      "measuredPct": 0.578,
+      "ceilingPct": 0.63
     },
     "costumes-bitmap": {
       "measuredPct": 1.065,
@@ -329,32 +329,32 @@
       "ceilingPct": 0.62
     },
     "sprite-info-focus-direction": {
-      "measuredPct": 0.598,
-      "ceilingPct": 0.65
+      "measuredPct": 0.589,
+      "ceilingPct": 0.64
     },
     "sprite-info-focus-hide": {
       "measuredPct": 0.58,
       "ceilingPct": 0.63
     },
     "sprite-info-focus-name": {
-      "measuredPct": 0.599,
-      "ceilingPct": 0.65
+      "measuredPct": 0.578,
+      "ceilingPct": 0.63
     },
     "sprite-info-focus-show": {
       "measuredPct": 0.58,
       "ceilingPct": 0.63
     },
     "sprite-info-focus-size": {
-      "measuredPct": 0.59,
-      "ceilingPct": 0.64
+      "measuredPct": 0.578,
+      "ceilingPct": 0.63
     },
     "sprite-info-focus-x": {
-      "measuredPct": 0.583,
-      "ceilingPct": 0.64
+      "measuredPct": 0.578,
+      "ceilingPct": 0.63
     },
     "sprite-info-focus-y": {
-      "measuredPct": 0.583,
-      "ceilingPct": 0.64
+      "measuredPct": 0.578,
+      "ceilingPct": 0.63
     },
     "stage-full": {
       "measuredPct": 0.593,

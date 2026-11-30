@@ -1494,6 +1494,7 @@ impl Editor {
                         label_style,
                         label_color,
                         background,
+                        egui::Align::Center,
                     )
                     .is_some()
                     {
@@ -1902,7 +1903,7 @@ impl Editor {
             );
         }
         let mut chosen = None;
-        let popup = if let Some(point) = self.capture_context {
+        let mut popup = if let Some(point) = self.capture_context {
             popup.open(true).anchor(point)
         } else {
             popup
@@ -1954,7 +1955,8 @@ impl Editor {
                 let is_proc_def = block.opcode == "procedures_definition";
                 let heal = !is_proc_def;
                 let del_count = self.workspace.delete_count(id, heal);
-                let delete_label = if del_count <= 1 {
+                // scratch-blocks core/contextmenu.js:242: only a single descendant is "Delete Block".
+                let delete_label = if del_count == 1 {
                     definitions::block_msg_or("DELETE_BLOCK", "Delete Block").into_owned()
                 } else {
                     definitions::block_msg_or("DELETE_X_BLOCKS", "Delete %1 Blocks")
@@ -2145,7 +2147,9 @@ impl Editor {
                 MenuAction::Cleanup
             };
             push_entry(
-                self.block_count() > 0,
+                // scratch-blocks core/contextmenu.js:358-363: clean up needs more than one top
+                // block (`numTopBlocks > 1`), not merely one block anywhere.
+                self.workspace.roots.len() > 1,
                 clean_label,
                 clean_action,
                 &mut next_separator,
@@ -2157,7 +2161,9 @@ impl Editor {
                 &mut next_separator,
             );
             let count = self.block_count();
-            let label = if count <= 1 {
+            // scratch-blocks core/workspace_svg.js:1610: only one block is "Delete Block"; zero
+            // blocks still reads "Delete 0 Blocks".
+            let label = if count == 1 {
                 definitions::block_msg_or("DELETE_BLOCK", "Delete Block").into_owned()
             } else {
                 definitions::block_msg_or("DELETE_X_BLOCKS", "Delete %1 Blocks")
@@ -2307,6 +2313,44 @@ impl Editor {
             .fold(0.0_f32, f32::max)
             + 28.0
             + 91.0;
+        // scratch-blocks flips a menu that would leave the viewport to `anchor.top -
+        // widgetSize.height` (scratch-blocks/core/widgetdiv.js:332-344), where Closure's
+        // `getSize` measures the content box and therefore excludes the 1px border: the flipped
+        // border box sits 2px lower than egui's border-box flip.
+        let menu_height = 8.0
+            + 2.0
+            + entries
+                .iter()
+                .map(|e| 23.0 + if e.separator_before { 9.0 } else { 0.0 })
+                .sum::<f32>();
+        if !self.context_from_flyout
+            && self.capture_context.is_none()
+            && !entries.is_empty()
+        {
+            let anchor = self.view(workspace).point(self.context_at);
+            let screen = ui.ctx().content_rect();
+            if anchor.y + (menu_height - 2.0) >= screen.bottom() {
+                // `widgetSize` is the content box, so the clamp uses `width - 2`.
+                let content_width = width - 2.0;
+                let left = if rtl {
+                    (anchor.x - content_width)
+                        .max(screen.left())
+                        .min(screen.right() - content_width)
+                } else {
+                    anchor
+                        .x
+                        .min(screen.right() - content_width)
+                        .max(screen.left())
+                };
+                popup = popup
+                    .at_position(pos2(
+                        left,
+                        (anchor.y - (menu_height - 2.0)).max(screen.top()),
+                    ))
+                    .align(egui::RectAlign::BOTTOM_START)
+                    .align_alternatives(&[]);
+            }
+        }
         let (menu_fill, menu_border, menu_hover) = menu_colors.map_or_else(
             || {
                 (
@@ -2322,6 +2366,12 @@ impl Editor {
             .fill(menu_fill)
             .corner_radius(4)
             .stroke(Stroke::new(1.0, menu_border));
+        // The two canonical captures show Chromium giving the workspace menu LCD coverage but the
+        // menu opened on a block plain grayscale coverage (the block sits on a composited
+        // `.blocklyBlockCanvas` layer, `scratch-blocks/core/css.js:559-561`), so only the
+        // workspace-background menu uses the browser's LCD tile painter below.
+        #[cfg(target_arch = "wasm32")]
+        let lcd_text = self.context_block.is_none();
         popup.frame(frame).width(width).show(|ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             for item in entries {
@@ -2357,12 +2407,61 @@ impl Editor {
                         "contextMenuDisabledForeground"
                     })
                 };
-                let (anchor, align) = if rtl {
-                    (rect.right_center() - vec2(28.0, 0.0), Align2::RIGHT_CENTER)
+                // `.goog-menuitem` is HTML text (`scratch-blocks/core/css.js:1097-1104`), so Chromium
+                // paints it with LCD coverage over the opaque `.goog-menu` background. Paint it on an
+                // opaque tile so the browser rasterizer matches; the grayscale painter is the
+                // fallback on native and on translucent addon themes.
+                let text_layout = rw_theme::text::layout(
+                    ui.ctx(),
+                    &item.label,
+                    text_style,
+                    rw_theme::text::Overflow::Visible,
+                );
+                let text_left = if rtl {
+                    rect.right() - 28.0 - text_layout.size.x
                 } else {
-                    (rect.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER)
+                    rect.left() + 28.0
                 };
-                render::paint_text(ui.painter(), anchor, align, &item.label, text_style, text_color);
+                let text_rect = Rect::from_min_size(
+                    pos2(text_left, rect.center().y - text_layout.size.y / 2.0),
+                    text_layout.size,
+                );
+                #[cfg(target_arch = "wasm32")]
+                let painted = {
+                    if !lcd_text {
+                        false
+                    } else {
+                        // Keep the anchor edge fixed and pad the far edge by one device pixel so a
+                        // glyph with a negative side bearing is not clipped by the tile.
+                        let tile_rect = if rtl {
+                            Rect::from_min_max(
+                                text_rect.min - vec2(1.0, 0.0),
+                                text_rect.max + vec2(0.0, 1.0),
+                            )
+                        } else {
+                            Rect::from_min_max(text_rect.min, text_rect.max + vec2(1.0, 1.0))
+                        };
+                        browser_text::paint_opaque_label(
+                            ui.painter(),
+                            tile_rect,
+                            &text_layout,
+                            text_style,
+                            text_color,
+                            if item.enabled && (response.hovered() || response.has_focus()) {
+                                menu_hover
+                            } else {
+                                menu_fill
+                            },
+                            if rtl { egui::Align::Max } else { egui::Align::Min },
+                        )
+                        .is_some()
+                    }
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                let painted = false;
+                if !painted {
+                    text_layout.paint(ui.painter(), text_rect.min, text_color);
+                }
                 if response.clicked() {
                     chosen = Some(item.action);
                     ui.close();
