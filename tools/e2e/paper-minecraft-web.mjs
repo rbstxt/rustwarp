@@ -696,13 +696,12 @@ function installFrameTools() {
             }
             return undefined;
         };
-        let blockData = [];
-        for (const id in stage?.lists ?? {}) {
-            if (stage.lists[id]?.name === '_BLOCK_DATA') blockData = stage.lists[id].value;
-        }
+        // TurboWarp's scratch-vm keeps lists in `target.variables` as `Variable.LIST_TYPE`
+        // (`lookupOrCreateList`), so the list value comes from the same lookup as the scalars.
+        const blockData = variable('_BLOCK_DATA');
         const under = Number(variable('_UnderCursor'));
         const dmul = Number(variable('_DMUL')) || 21;
-        const t = Number(blockData[under * dmul + 9]);
+        const t = Number(Array.isArray(blockData) ? blockData[under * dmul + 9] : NaN);
         const screen = [117, 12, 47, 48, 49, 50, 51].includes(under);
         const item = [11, 20, 22].includes(t);
         return {under, t, screen, item, interactive: !Number.isFinite(under) || under <= 0 || screen || item};
