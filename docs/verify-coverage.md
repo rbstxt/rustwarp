@@ -207,6 +207,7 @@ Final run: [46245563855](https://github.com/rbstxt/rustwarp/actions/runs/4624556
 | `vreg_10_block_count_label` | pass | all four combinations: label `0 blocks` / `0 ブロック` equal to the reference, ink gap 9px after the button (ref 9–10), ink box identical, ink-mass ratio 0.993–1.006, glyph-coverage L1 0.083–0.140 at a 0.40–0.45px phase — see *`vreg_10` — why it failed on `integration`* |
 | `vreg_12_undo_redo_block_edit` | pass | run [46508958843](https://github.com/rbstxt/rustwarp/actions/runs/46508958843) (12/12): both builds start at ink `(339,121)` 99×36, drop at `(489,271)`, undo back to `(339,121)`, redo to `(489,271)`; VM `(40,40)` → `(262,262)` → `(40,40)` → `(262,262)` (reference drops at `262.222`); the undo frame is 0px from the pre-drag frame in both and 6964 (RustWarp) / 6971 (reference) px from the redo frame |
 | `vreg_13_sprite_rename_propagates` | pass | run [46516577957](https://github.com/rbstxt/rustwarp/actions/runs/46516577957) (13/13): both builds rename `Sprite1` → `Sprite Bot`; the name field repaints (388 / 496 px), the sprite pane 304 / 303 px, and the tile label ink widens `30×8` → `43×8` (RustWarp) and `30×10` → `43×10` (reference) at the same `x=813`, with the reference's tile text reading `Sprite Bot` |
+| `vreg_17_costume_sound_rename` | pass | run [46526789253](https://github.com/rbstxt/rustwarp/actions/runs/46526789253) (14/14): both builds locate the paint-editor field at `(215,112)` 128×32 and the sound-editor field at `(207,116)` 160×32, rename `costume1` → `costume two` and `snd1` → `sound two` in the VM, repaint the fields (539 / 526 and 696 / 681 px) and the lists (338 / 344 and 257 / 261 px), and widen the tile label ink `42×8` → `55×7` (costume) and `20×8` → `44×8` (sound) identically in both builds; the `switch costume to` menu lists `costume two` and the `play sound` menu lists `sound two`, `record...`, and selecting the first row sets the shadow field in both (`optionPainted: true` in RustWarp) |
 
 The new `vreg_12` check was dispatched on `test/verify-coverage-gap` with
 `only=extras -f extras="vreg"`; that run is 12/12 (the table above keeps the earlier 11-check run
@@ -225,6 +226,14 @@ label is renamed to `Sprite Bot`, which fits the 69px tile (no ellipsis, so both
 same ink; an ellipsized label is 48px in RustWarp vs 54px in the reference). Re-run on the merged
 head `b200d22` ([46520495838](https://github.com/rbstxt/rustwarp/actions/runs/46520495838)):
 13/13 again.
+
+`vreg_17` was dispatched the same way on `test/verify-asset-rename`
+([46526789253](https://github.com/rbstxt/rustwarp/actions/runs/46526789253), `only=extras -f
+extras=vreg`): **14/14 passed** on the first run. The check passed unweakened — the fields, tile
+label inks and dropdown option lists all matched the reference, so it found no RustWarp bug in this
+area. Not asserted by design: the drop-down *frame* is 187×53 px in RustWarp vs 221×57 px in the
+reference for `switch costume to` (a pre-existing menu-width difference outside this check's
+rename-propagation scope; it would be a separate menu-geometry check).
 
 ### Branch vs integration (Verify)
 
