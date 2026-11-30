@@ -217,20 +217,20 @@
       "ceilingPct": 0.56
     },
     "library-costume": {
-      "measuredPct": 1.104,
-      "ceilingPct": 1.16
+      "measuredPct": 0.942,
+      "ceilingPct": 1.00
     },
     "library-extension": {
       "measuredPct": 0.778,
       "ceilingPct": 0.83
     },
     "library-sound": {
-      "measuredPct": 0.984,
-      "ceilingPct": 1.04
+      "measuredPct": 0.487,
+      "ceilingPct": 0.54
     },
     "library-sprite": {
-      "measuredPct": 1.138,
-      "ceilingPct": 1.19
+      "measuredPct": 1.114,
+      "ceilingPct": 1.17
     },
     "loading-project": {
       "measuredPct": 0.409,
