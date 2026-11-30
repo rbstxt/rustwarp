@@ -117,6 +117,7 @@ thread_local! {
     static LINE_METRICS: RefCell<LineMetricsCache> = RefCell::new(HashMap::new());
     /// Word x offsets, keyed by the run; `None` when the run is a single word.
     static WORD_OFFSETS: RefCell<HashMap<RunKey, Option<Vec<f32>>>> = RefCell::new(HashMap::new());
+    static DOM_WIDTHS: RefCell<HashMap<RunKey, Option<f32>>> = RefCell::new(HashMap::new());
     static FONTS_INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -395,6 +396,52 @@ pub(super) fn word_offsets(value: &str, style: TextStyle) -> Option<Vec<f32>> {
         });
     }
     result
+}
+
+/// Width of `value` as one line of DOM text, in CSS px.
+///
+/// The canvas' `measureText` drops the `kern` pairs that straddle a space but Blink's line box
+/// keeps them, so a centred label measured with the canvas lands `kern / 2` too far left:
+/// `A Bass` is 50.37px through `fillText` and 49.49px as DOM text, which is the 0.44px the
+/// `library-sound` names were off by. `inline-block` makes the probe box hug the line, and
+/// `white-space: pre` keeps the run on one line.
+pub(super) fn dom_width(value: &str, style: TextStyle) -> Option<f32> {
+    if value.is_empty() {
+        return None;
+    }
+    let key = RunKey::new(value, style);
+    if let Some(cached) = DOM_WIDTHS.with_borrow(|cache| cache.get(&key).copied()) {
+        return cached;
+    }
+    let width = measure_dom_width(value, style);
+    if value.len() <= 256 {
+        DOM_WIDTHS.with_borrow_mut(|cache| {
+            if cache.len() >= 8192 {
+                cache.clear();
+            }
+            cache.insert(key, width);
+        });
+    }
+    width
+}
+
+fn measure_dom_width(value: &str, style: TextStyle) -> Option<f32> {
+    let document = web_sys::window()?.document()?;
+    let row = document
+        .create_element("div")
+        .ok()?
+        .dyn_into::<web_sys::HtmlElement>()
+        .ok()?;
+    row.style().set_css_text(&format!(
+        "all:initial;position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre;display:inline-block;font:{};letter-spacing:{}px",
+        style.canvas_font(),
+        style.letter_spacing,
+    ));
+    row.set_text_content(Some(value));
+    document.body()?.append_child(&row).ok()?;
+    let width = row.get_bounding_client_rect().width() as f32;
+    row.remove();
+    width.is_finite().then_some(width)
 }
 
 fn measure_word_offsets(value: &str, style: TextStyle, starts: &[u32]) -> Option<Vec<f32>> {
