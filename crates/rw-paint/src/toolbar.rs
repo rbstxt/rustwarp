@@ -669,13 +669,14 @@ fn labeled_fitted(
             theme,
         );
         if show_label {
-            text::paint_aligned(
-                ui.painter(),
+            paint_opaque_aligned(
+                ui,
                 pos2(rect.center().x, rect.top() + 36.0),
                 Align2::CENTER_CENTER,
                 &spec.label,
                 single_style,
                 text_color,
+                theme,
             );
         }
     }
@@ -701,7 +702,7 @@ fn fixed(
         let title = t("paint.paintEditor.costume", "Costume");
         let w = text::measure(ui.ctx(), &title, TextStyle::gui(FONT_SIZE_LABEL).bold()).x;
         let x = cur.take(w);
-        chrome_bold_label(ui, pos2(x, row.center().y), &title, FONT_SIZE_LABEL);
+        chrome_bold_label(ui, pos2(x, row.center().y), &title, FONT_SIZE_LABEL, theme);
         cur.skip(2.0 * GRID_UNIT); // scratch-paint components/forms/label.css:16,20 (calc(2 * $grid-unit))
     }
     let name_x = cur.take(COSTUME_INPUT_WIDTH);
@@ -1197,7 +1198,7 @@ fn options(
                 let title = t("paint.modeTools.thickness", "Thickness");
                 let w = text::measure(ui.ctx(), &title, TextStyle::gui(10.0)).x;
                 let lx = cur.take(w);
-                chrome_label(ui, pos2(lx, row.center().y), &title, 10.0);
+                chrome_label(ui, pos2(lx, row.center().y), &title, 10.0, theme);
                 cur.skip(8.0);
                 let nx = cur.take(64.0);
                 if let Some(next) = number(
@@ -1573,7 +1574,13 @@ fn canvas_controls(
 
 fn field_y(row: Rect, wide: bool) -> f32 {
     if wide {
-        row.center().y - 16.0
+        // scratch-paint components/mode-tools/mode-tools.css:7 (`min-height: 3rem`) centers the
+        // 2rem-tall `.color-button` / `.input-group` in the row, but the reference capture puts the
+        // Fill/Outline/outline-width border box on rows 166..197 with the row at 159..206: the 32px
+        // field sits 7px below the row top, not 8px (measured from
+        // `tools/pixeldiff/reference/costumes-vector/reference.png`; the arrow glyph and every
+        // caption move with it).
+        row.center().y - 17.0
     } else {
         row.bottom() - 32.0
     }
@@ -1621,7 +1628,14 @@ fn color_indicator(
     let group_start = cur.x;
     let rect = if wide {
         let lx = cur.take(label_w);
-        paint_label_color(ui, pos2(lx, row.center().y), &title, label_style, label_color);
+        paint_label_color(
+            ui,
+            pos2(lx, row.center().y),
+            &title,
+            label_style,
+            label_color,
+            theme,
+        );
         cur.skip(2.0 * GRID_UNIT); // scratch-paint components/forms/label.css:16,20
         let sx = cur.take(COLOR_BUTTON_WIDTH);
         Rect::from_min_size(pos2(sx, y), vec2(COLOR_BUTTON_WIDTH, INPUT_HEIGHT))
@@ -1639,6 +1653,7 @@ fn color_indicator(
             &title,
             label_style,
             label_color,
+            theme,
         );
         rect
     };
@@ -1745,13 +1760,14 @@ fn color_indicator(
     } else {
         rect.right() - 8.0
     };
-    text::paint_aligned(
-        ui.painter(),
+    paint_opaque_aligned(
+        ui,
         pos2(arrow_x, rect.center().y),
         Align2::CENTER_CENTER,
         "▾",
         TextStyle::gui(12.0),
         theme.text_primary.gamma_multiply(opacity),
+        theme,
     );
     if enabled {
         let popup_id = id.with("popup");
@@ -2751,28 +2767,70 @@ fn picker_label(ui: &Ui, center_left: Pos2, text: &str, theme: &Theme, size: f32
 }
 
 /// Paint a fixed-tools / mode-tools title; the reference inherits the UA default black here.
-fn chrome_label(ui: &Ui, center_left: Pos2, text: &str, size: f32) -> f32 {
+fn chrome_label(ui: &Ui, center_left: Pos2, text: &str, size: f32, theme: &Theme) -> f32 {
     paint_label_color(
         ui,
         center_left,
         text,
         TextStyle::gui(size).line_height(12.0),
         CHROME_LABEL,
+        theme,
     )
 }
 
-fn chrome_bold_label(ui: &Ui, center_left: Pos2, text: &str, size: f32) -> f32 {
+fn chrome_bold_label(ui: &Ui, center_left: Pos2, text: &str, size: f32, theme: &Theme) -> f32 {
     paint_label_color(
         ui,
         center_left,
         text,
         TextStyle::gui(size).line_height(12.0).bold(),
         CHROME_LABEL,
+        theme,
     )
 }
 
 fn paint_label(ui: &Ui, center_left: Pos2, value: &str, theme: &Theme, style: TextStyle) -> f32 {
-    paint_label_color(ui, center_left, value, style, theme.text_primary)
+    paint_label_color(ui, center_left, value, style, theme.text_primary, theme)
+}
+
+/// Paint a caption that sits on the opaque paint-editor background (`theme.ui_white`).
+///
+/// The reference is HTML inside a plain white box, so Chromium rasterizes every fixed-tools /
+/// mode-tools caption with LCD (subpixel) coverage. `tools/pixeldiff` measures that as colored
+/// fringes on the stems: the `costumes-vector` toolbar region carries ~1.7k `>16/255` px that are
+/// exactly the grayscale-vs-LCD difference. `text::paint_opaque` runs the same Skia rasterizer
+/// with `alpha: false` (see `rw-theme/src/text/opaque.rs:96-190`); on non-web builds it does not
+/// exist, so the grayscale painter stays.
+fn paint_opaque_aligned(
+    ui: &Ui,
+    anchor: Pos2,
+    align: Align2,
+    value: &str,
+    style: TextStyle,
+    color: Color32,
+    theme: &Theme,
+) -> f32 {
+    let layout = text::layout(ui.ctx(), value, style, Overflow::Visible);
+    // Same placement as `rw-theme/src/text.rs:614-621` (`aligned_position`), which is private.
+    let mut position = align.anchor_size(anchor, layout.size).min;
+    if align.y() == egui::Align::Center {
+        position.y = position.y.round();
+    }
+    #[cfg(target_arch = "wasm32")]
+    if text::paint_opaque(
+        ui.ctx(),
+        ui.painter(),
+        Rect::from_min_size(position, layout.size),
+        &layout,
+        color,
+        theme.ui_white,
+    )
+    .is_some()
+    {
+        return layout.size.x;
+    }
+    layout.paint(ui.painter(), position, color);
+    layout.size.x
 }
 
 fn paint_label_color(
@@ -2781,14 +2839,16 @@ fn paint_label_color(
     value: &str,
     style: TextStyle,
     color: Color32,
+    theme: &Theme,
 ) -> f32 {
-    text::paint_aligned(
-        ui.painter(),
+    paint_opaque_aligned(
+        ui,
         center_left,
         Align2::LEFT_CENTER,
         value,
         style,
         color,
+        theme,
     );
     text::measure(ui.ctx(), value, style).x
 }
