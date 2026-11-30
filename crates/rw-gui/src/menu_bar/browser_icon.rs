@@ -223,7 +223,14 @@ fn rasterize_rainbow(img: JsValue, side: u32) -> Option<ColorImage> {
     call(
         &context,
         "arc",
-        [12.0, 12.0, 9.0, 0.0, std::f64::consts::TAU, false].map(JsValue::from),
+        [
+            JsValue::from_f64(12.0),
+            JsValue::from_f64(12.0),
+            JsValue::from_f64(9.0),
+            JsValue::from_f64(0.0),
+            JsValue::from_f64(std::f64::consts::TAU),
+            JsValue::FALSE,
+        ],
     )?;
     call(&context, "clip", std::iter::empty::<JsValue>())?;
     call(
@@ -245,7 +252,14 @@ fn rasterize_rainbow(img: JsValue, side: u32) -> Option<ColorImage> {
     call(
         &context,
         "arc",
-        [12.0, 12.0, 10.5, 0.0, std::f64::consts::TAU, false].map(JsValue::from),
+        [
+            JsValue::from_f64(12.0),
+            JsValue::from_f64(12.0),
+            JsValue::from_f64(10.5),
+            JsValue::from_f64(0.0),
+            JsValue::from_f64(std::f64::consts::TAU),
+            JsValue::FALSE,
+        ],
     )?;
     call(&context, "stroke", std::iter::empty::<JsValue>())?;
     let data = call(
