@@ -621,25 +621,14 @@ mod deferred {
             if svg
                 && let Ok(BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(&uri)
             {
-                // The browser's own SVG rasterizer is what the reference paints with (an `<img>`
-                // of the vector), so the tile has to go through it asynchronously and be
-                // `drawImage`d back at the fitted device-pixel rect. resvg is only the fallback.
-                let ctx = ctx.clone();
-                let cache = cache.clone();
-                let ppp = ctx.pixels_per_point();
-                spawn_local(async move {
-                    let image = decode_svg_browser(&bytes, box_rect, ppp)
-                        .await
-                        .or_else(|| decode_svg(&bytes, box_rect, ppp))
-                        .or_else(|| match ctx.try_load_image(&uri, hint) {
-                            Ok(ImagePoll::Ready { image }) => Some(image),
-                            _ => None,
-                        });
-                    let result =
-                        image.ok_or_else(|| LoadError::Loading("thumbnail decode failed".into()));
-                    store(&ctx, &cache, key, uri, result);
-                    ctx.request_repaint();
-                });
+                let image = decode_svg(&bytes, box_rect, ctx.pixels_per_point())
+                    .or_else(|| match ctx.try_load_image(&uri, hint) {
+                        Ok(ImagePoll::Ready { image }) => Some(image),
+                        _ => None,
+                    });
+                let result =
+                    image.ok_or_else(|| LoadError::Loading("thumbnail decode failed".into()));
+                store(&ctx, &cache, key, uri, result);
                 repaint = true;
             } else if raster
                 && let Ok(BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(&uri)
@@ -834,136 +823,12 @@ mod deferred {
         ))
     }
 
-    /// Rasterize an SVG tile with the browser's own SVG rasterizer.
-    ///
-    /// The reference paints every vector tile as an `<img>` of the vector
-    /// (scratch-gui `components/library-item/library-item.jsx:224-232`) laid out by CSS to
-    /// `min(natural, box)` — `library-item.css:80-83` `.library-item-image
-    /// { max-width: 100%; max-height: 100% }` — so the edge coverage comes from Chromium's Skia
-    /// SVG rasterizer on the device grid. resvg/tiny-skia (`decode_svg`) draws the exact same
-    /// geometry with different anti-aliasing on every edge; that was the whole residual of the
-    /// library scenarios.
-    ///
-    /// This mirrors the reference literally: blob-decode the SVG into an `<img>`, `drawImage` it
-    /// at the fitted device-pixel rect from [`svg_target`] (same span, same sub-pixel origin, so
-    /// the geometry is unchanged), and read the raster back. `None` when the browser cannot
-    /// decode the vector; the caller then falls back to resvg.
-    async fn decode_svg_browser(
-        bytes: &[u8],
-        box_rect: egui::Rect,
-        ppp: f32,
-    ) -> Option<Arc<egui::ColorImage>> {
-        let window = web_sys::window()?;
-        let document = window.document()?;
-        let parts = js_sys::Array::of1(js_sys::Uint8Array::from(bytes).as_ref());
-        let options = web_sys::BlobPropertyBag::new();
-        // An `<img>` only decodes an SVG blob URL when the blob carries the SVG MIME type.
-        options.set_type("image/svg+xml");
-        let blob =
-            web_sys::Blob::new_with_u8_array_sequence_and_options(&parts, &options).ok()?;
-        // `components/library-item/library-item.jsx:224-232` uses `src={iconURL}`; a blob URL is
-        // the same decode path without a base64 round trip.
-        let url = web_sys::Url::create_object_url_with_blob(&blob).ok()?;
-        let img: web_sys::HtmlImageElement = document
-            .create_element("img")
-            .ok()?
-            .dyn_into()
-            .ok()?;
-        img.set_src(&url);
-        let decoded = JsFuture::from(img.decode()).await.is_ok();
-        let image = if decoded {
-            // The intrinsic size the CSS lays the `<img>` out at.
-            let natural = Vec2::new(img.natural_width() as f32, img.natural_height() as f32);
-            if natural.x > 0.0 && natural.y > 0.0 {
-                rasterize_svg_image(&window, &img, natural, box_rect, ppp)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-        let _ = web_sys::Url::revoke_object_url(&url);
-        image
-    }
-
-    /// `drawImage` a decoded SVG `<img>` into the device-pixel span [`svg_target`] computed and
-    /// read the pixels back.
-    ///
-    /// Chromium replays the vector at the destination scale (the canvas CTM), so this is the same
-    /// analytic rasterization the layout would produce, including the fractional origin; the
-    /// texture stays a 1:1 device-pixel raster for the paint in `paint_sized_texture`.
-    fn rasterize_svg_image(
-        window: &web_sys::Window,
-        img: &web_sys::HtmlImageElement,
-        natural: Vec2,
-        box_rect: egui::Rect,
-        ppp: f32,
-    ) -> Option<Arc<egui::ColorImage>> {
-        let target = svg_target(box_rect, natural, ppp);
-        let (_canvas, context) = canvas_2d(window, target.width, target.height)?;
-        // Draw through the canvas transform, not a destination rect: the vector has to be
-        // rasterized on the layout's sub-pixel grid (the fractional `offset`), and the scale lives
-        // in the CTM exactly like the CSS layout scales the `<img>`.
-        let _ = context.translate(0.0, 0.0);
-        let _ = context.scale(f64::from(target.scale.x), f64::from(target.scale.y));
-        let _ = context.draw_image_with_html_image_element(img, 0.0, 0.0);
-        let data = context
-            .get_image_data(0.0, 0.0, f64::from(target.width), f64::from(target.height))
-            .ok()?
-            .data();
-        // Same `source_size` convention as `decode_svg`: the texture's size in points, so layout
-        // is identical and only the texel count changes.
-        let size = Vec2::new(target.width as f32, target.height as f32) / ppp;
-        Some(Arc::new(
-            egui::ColorImage::from_rgba_unmultiplied(
-                [target.width as usize, target.height as usize],
-                &data.0,
-            )
-            .with_source_size(size),
-        ))
-    }
-
-    /// A 2D canvas backed by a CPU-friendly context, for readback after `drawImage`.
-    ///
-    /// `imageSmoothingEnabled`/`Quality` default to `true`/`"low"`; "high" is the area-average
-    /// filter the browser uses for a `<img>` scaled by CSS, which is what these tiles replace
-    /// (`library-item.css:80-83` `.library-item-image max-width/max-height`).
-    fn canvas_2d(
-        window: &web_sys::Window,
-        width: u32,
-        height: u32,
-    ) -> Option<(web_sys::HtmlCanvasElement, web_sys::CanvasRenderingContext2d)> {
-        let canvas: web_sys::HtmlCanvasElement = window
-            .document()?
-            .create_element("canvas")
-            .ok()?
-            .dyn_into()
-            .ok()?;
-        canvas.set_width(width);
-        canvas.set_height(height);
-        let options = web_sys::ContextAttributes2d::new();
-        options.set_will_read_frequently(true);
-        let context: web_sys::CanvasRenderingContext2d = canvas
-            .get_context_with_context_options("2d", &options)
-            .ok()??
-            .dyn_into()
-            .ok()?;
-        context.set_image_smoothing_enabled(true);
-        let _ = js_sys::Reflect::set(
-            &context,
-            &wasm_bindgen::JsValue::from_str("imageSmoothingQuality"),
-            &wasm_bindgen::JsValue::from_str("high"),
-        );
-        Some((canvas, context))
-    }
-
     /// Tolerance for the whole-device-pixel span of an SVG tile (see [`svg_target`]).
     ///
-    /// The fitted size is `natural * (box / natural)`, which in `f32` is not exactly `box`: a
-    /// backdrop whose Chromium intrinsic size is 482×362 yields `124.00002` for a 124px box, and
-    /// `ceil(scale)`/`ceil(height)` then round a phantom device pixel (or two, through the
-    /// symmetric span) into the texture. That put the whole image 1px in and 2px short on the
-    /// right and bottom, which is what made `library-backdrop` worse than resvg. The error is
+    /// The fitted size is `natural * (box / natural)`, which in `f32` is not always exactly `box`:
+    /// an asset whose intrinsic width is 482 gives `124.00002` for a 124px box, and the `ceil`
+    /// below then rounds a phantom device *pair* into the texture (126px with a 1px offset),
+    /// which painted the whole tile 1px in and 2px short on the right and bottom. The excess is
     /// float noise, never a real fraction of a pixel, so it must not count.
     const SPAN_EPSILON: f32 = 1e-3;
 
@@ -1041,7 +906,23 @@ mod deferred {
         };
         let width = canvas_size.x as u32;
         let height = canvas_size.y as u32;
-        let (_canvas, context) = canvas_2d(window, width, height)?;
+        let canvas: web_sys::HtmlCanvasElement =
+            window.document()?.create_element("canvas").ok()?.dyn_into().ok()?;
+        canvas.set_width(width);
+        canvas.set_height(height);
+        let options = web_sys::ContextAttributes2d::new();
+        options.set_will_read_frequently(true);
+        let context: web_sys::CanvasRenderingContext2d =
+            canvas.get_context_with_context_options("2d", &options).ok()??.dyn_into().ok()?;
+        // `imageSmoothingEnabled`/`Quality` default to `true`/`"low"`; "high" is the
+        // area-average filter the browser uses for a `<img>` scaled by CSS, which is what these
+        // tiles replace (`library-item.css:80-83` `.library-item-image max-width/max-height`).
+        context.set_image_smoothing_enabled(true);
+        let _ = js_sys::Reflect::set(
+            &context,
+            &wasm_bindgen::JsValue::from_str("imageSmoothingQuality"),
+            &wasm_bindgen::JsValue::from_str("high"),
+        );
         let _ = context.draw_image_with_image_bitmap_and_dw_and_dh(
             bitmap,
             f64::from(offset.x),
