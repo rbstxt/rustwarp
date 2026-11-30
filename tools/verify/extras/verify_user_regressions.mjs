@@ -46,7 +46,6 @@ import {
     clearTextTelemetry,
     diffRegion,
     getChromiumLaunchOptions,
-    getPixel,
     getTextTelemetry,
     hasPaintedText,
     installTelemetryScript,
@@ -3111,14 +3110,21 @@ async function openRustWarpFileMenu(page, prefix) {
         return null;
     };
 
+    // egui applies `.menu-bar-item`'s PointingHand (`rw-gui/src/menu_bar.rs`,
+    // `response.hovered()`) to the canvas' CSS cursor, which is what the other verify suites
+    // already probe; reading it is far cheaper and steadier than a pixel capture per sample.
+    const hoveredAtCursor = () =>
+        page.evaluate(() => {
+            const canvas = document.getElementById('rustwarp-canvas');
+            return canvas ? getComputedStyle(canvas).cursor : '';
+        });
+
     let run = null;
     for (let x = 4; x <= 470; x += 6) {
         await page.mouse.move(x, 24);
         await waitForFrames(page, 4);
-        await page.waitForTimeout(25);
-        const pixel = await capturePngSafe(page, { clip: { x, y: 4, width: 2, height: 2 } });
-        const [r, g, b] = getPixel(pixel, 1, 1);
-        if (isMenuBackground(r, g, b)) {
+        const hovered = (await hoveredAtCursor()) === 'pointer';
+        if (hovered) {
             if (run) {
                 run.x1 = x;
                 run.samples.push(x);

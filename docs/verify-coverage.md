@@ -164,11 +164,12 @@ source location written next to the assertion.
   feeds the captured bytes back through the file chooser.
   1. **Menu located from rendered text/rects** — the reference build's DOM is asked for the `File`
      `.menu-bar-item` box and the `Save to your computer`/`Load from your computer` `<li>` rects
-     (never a fixed coordinate). In RustWarp the item boxes come from a hover sweep of the bar
-     (`.menu-bar-item` paints `$ui-black-transparent` while hovered, `menu-bar.css:64-67`), the
-     File item is the one whose drop-down paints `Save to your computer`, and the rows are the
-     white ink bands measured inside the painted accent drop-down rectangle
-     (`components/menu/menu.css:1-31`), in the order the labels were rasterized.
+     (never a fixed coordinate). In RustWarp the item boxes come from a sweep of the bar that reads
+     egui's PointingHand canvas cursor (every `.menu-bar-item` sets it while hovered,
+     `menu-bar.css:64-67`, `rw-gui/src/menu_bar.rs`), the File item is the one whose drop-down
+     paints `Save to your computer`, and the rows are the white ink bands measured inside the
+     painted accent drop-down rectangle (`components/menu/menu.css:1-31`), in the order the labels
+     were rasterized.
   2. **The download is a real `.sb3`** — the Playwright download event fires, the suggested name
      ends in `.sb3` and the bytes start with the ZIP magic `PK` (`vm.saveProjectSb3`,
      `web/host.js::saveProject`).
