@@ -1374,16 +1374,13 @@ fn ordinary_item(
         } else {
             rw_theme::gui_asset!("components/play-button/icon--play.svg")
         };
-        // `.play-icon` is an `<img>` the reference rasterizes with Skia
-        // (components/play-button/play-button.jsx), so go through the same loader as the tiles.
-        paint_library_thumbnail(
+        frame::image_fit(
             ui,
             Rect::from_center_size(
                 button.center(),
                 vec2(PLAY_ICON_WIDTH, PLAY_ICON_HEIGHT),
             ),
             icon,
-            None,
         );
         if image_resp.hovered() {
             *hovered_sound_now = Some(data_index);
@@ -1739,9 +1736,7 @@ fn featured_item(
             CornerRadius::same(4),
             Color32::from_rgb(0x0F, 0xBD, 0x8C),
         );
-        // `library-item.css:56-68`: a 3.5rem (56px) box with a 0.25rem (4px) white border and
-        // `.library-item-inset-image { width: 2.5rem }` (40px), flex-centred inside it.
-        paint_library_thumbnail(ui, inset_outer.shrink(8.0), inset.source(), None);
+        egui::Image::new(inset.source()).paint_at(ui, inset_outer.shrink(8.0));
         y = inset_outer.bottom();
     }
 
