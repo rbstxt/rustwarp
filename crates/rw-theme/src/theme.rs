@@ -527,6 +527,166 @@ fn hsl(hue: f32, saturation: u8, lightness: u8, alpha: f64) -> Color32 {
 mod tests {
     use super::*;
 
+    fn theme(mode: Mode, accent: Accent) -> Theme {
+        Theme::new(mode, accent, BlockTheme::Three)
+    }
+
+    /// TurboWarp resolves the GUI palette as `defaultsDeep({}, accent, gui, gui/light)`: an accent
+    /// file wins over the GUI file, which wins over `gui/light.js`. Every expected value below is
+    /// the sRGB result of that cascade, so a token wired to the wrong file or mode fails here.
+    #[test]
+    fn gui_palette_accents_match_scratch_gui_themes() {
+        let red = theme(Mode::Light, Accent::Red);
+        // accent/red.js:2-9,11-16 — the red accent replaces the motion group, the looks group, the
+        // extension group and the drop highlight with its own colours.
+        assert_eq!(red.motion_primary, hex(0xFF4C4C)); // accent/red.js:2
+        assert_eq!(red.motion_primary_transparent, hexa(0xFF4C4CE6)); // accent/red.js:3
+        assert_eq!(red.motion_tertiary, hex(0xCC3333)); // accent/red.js:4
+        assert_eq!(red.looks_secondary, hex(0xFF4C4C)); // accent/red.js:6
+        assert_eq!(red.looks_transparent, hexa(0xFF4D4D59)); // accent/red.js:7
+        assert_eq!(red.looks_light_transparent, hexa(0xFF4D4D26)); // accent/red.js:8
+        assert_eq!(red.looks_secondary_dark, hex(0xB74E4E)); // accent/red.js:9
+        assert_eq!(red.extensions_primary, hex(0xF2735A)); // accent/red.js:11
+        assert_eq!(red.extensions_tertiary, hex(0xBD2C0F)); // accent/red.js:12
+        assert_eq!(red.extensions_transparent, hexa(0xF2735A59)); // accent/red.js:13
+        assert_eq!(red.extensions_light, hex(0xEFCAC3)); // accent/red.js:14
+        assert_eq!(red.drop_highlight, hex(0xFF8C8C)); // accent/red.js:16
+        // gui/light.js:11,8,58 derive from the accent colours above.
+        assert_eq!(red.ui_modal_header_background, hex(0xFF4C4C)); // gui/light.js:11
+        assert_eq!(red.ui_modal_overlay, hexa(0xFF4C4CE6)); // gui/light.js:8
+        assert_eq!(red.menu_bar_background, hex(0xFF4C4C)); // gui/light.js:58
+
+        // accent/blue.js:2-5 replaces only the looks group; motion, extensions and drop-highlight
+        // keep the gui/light.js values.
+        let blue = theme(Mode::Light, Accent::Blue);
+        assert_eq!(blue.looks_secondary, hex(0x4D97FF)); // accent/blue.js:2
+        assert_eq!(blue.looks_transparent, hexa(0x4D97FF59)); // accent/blue.js:3
+        assert_eq!(blue.looks_light_transparent, hexa(0x4D97FF26)); // accent/blue.js:4
+        assert_eq!(blue.looks_secondary_dark, hex(0x3373CC)); // accent/blue.js:5
+        assert_eq!(blue.motion_primary, hex(0x4D97FF)); // gui/light.js:24
+        assert_eq!(blue.motion_tertiary, hex(0x3373CC)); // gui/light.js:26
+        assert_eq!(blue.extensions_primary, hex(0x0FBD8C)); // gui/light.js:51
+        assert_eq!(blue.extensions_tertiary, hex(0x0B8E69)); // gui/light.js:52
+        assert_eq!(blue.extensions_transparent, hexa(0x0FBD8C59)); // gui/light.js:53
+        assert_eq!(blue.extensions_light, hex(0xC3EFE2)); // gui/light.js:54
+        assert_eq!(blue.drop_highlight, hex(0x8ABBFF)); // gui/light.js:56
+        assert_eq!(blue.menu_bar_background, hex(0x4D97FF)); // gui/light.js:58
+
+        // accent/purple.js:2-9 moves the motion group too.
+        let purple = theme(Mode::Light, Accent::Purple);
+        assert_eq!(purple.motion_primary, hex(0x855CD6)); // accent/purple.js:2
+        assert_eq!(purple.motion_primary_transparent, hexa(0x855CD6E6)); // accent/purple.js:3
+        assert_eq!(purple.motion_tertiary, hex(0x714EB7)); // accent/purple.js:4
+        assert_eq!(purple.looks_secondary, hex(0x855CD6)); // accent/purple.js:6
+        assert_eq!(purple.looks_transparent, hexa(0x855CD659)); // accent/purple.js:7
+        assert_eq!(purple.looks_light_transparent, hexa(0x855CD626)); // accent/purple.js:8
+        assert_eq!(purple.looks_secondary_dark, hex(0x714EB7)); // accent/purple.js:9
+        assert_eq!(purple.extensions_primary, hex(0x0FBD8C)); // gui/light.js:51
+        assert_eq!(purple.drop_highlight, hex(0x8ABBFF)); // gui/light.js:56
+        assert_eq!(purple.menu_bar_background, hex(0x855CD6)); // gui/light.js:58
+
+        // accent/rainbow.js:2-16 is accent/red.js plus the menu-bar gradient (line 19).
+        let rainbow = theme(Mode::Light, Accent::Rainbow);
+        assert_eq!(rainbow.motion_primary, red.motion_primary);
+        assert_eq!(rainbow.looks_secondary, red.looks_secondary);
+        assert_eq!(rainbow.looks_secondary_dark, red.looks_secondary_dark);
+        assert_eq!(rainbow.extensions_primary, red.extensions_primary);
+        assert_eq!(rainbow.drop_highlight, red.drop_highlight);
+        assert_eq!(rainbow.menu_bar_background, hex(0xFF4C4C)); // gui/light.js:58
+        let rainbow_bar = rainbow.menu_bar_background_image.expect("rainbow gradient");
+        assert_eq!(rainbow_bar.stops.len(), 11); // accent/rainbow.js:19, one stop per 10%
+        assert_eq!(rainbow_bar.stops[0], (0.0, hexa(0xFF0000BF)));
+        assert_eq!(rainbow_bar.stops[3], (0.3, hexa(0x4FDC4ABF)));
+        assert_eq!(rainbow_bar.stops[5], (0.5, hexa(0x2FC9E2BF)));
+        assert_eq!(rainbow_bar.stops[7], (0.7, hexa(0x5F15F2BF)));
+        assert_eq!(rainbow_bar.stops[10], (1.0, hexa(0xFF0000BF)));
+        assert_eq!(
+            rainbow_bar.css,
+            "linear-gradient(90deg, rgba(255, 0, 0, 0.75) 0%, rgba(255, 154, 0, 0.75) 10%, \
+             rgba(208, 222, 33, 0.75) 20%, rgba(79, 220, 74, 0.75) 30%, rgba(63, 218, 216, 0.75) \
+             40%, rgba(47, 201, 226, 0.75) 50%, rgba(28, 127, 238, 0.75) 60%, rgba(95, 21, 242, \
+             0.75) 70%, rgba(186, 12, 248, 0.75) 80%, rgba(251, 7, 217, 0.75) 90%, rgba(255, 0, \
+             0, 0.75) 100%)" // accent/rainbow.js:19
+        );
+        // Only the rainbow accent paints an image; every other accent leaves `none`.
+        assert!(red.menu_bar_background_image.is_none()); // gui/light.js:59
+        assert!(blue.menu_bar_background_image.is_none());
+    }
+
+    #[test]
+    fn gui_palette_modes_match_scratch_gui_themes() {
+        let light = theme(Mode::Light, Accent::Red);
+        // gui/light.js:4-6,9-12,14-19,21-22,70-82
+        assert_eq!(light.ui_primary, hex(0xE5F0FF)); // gui/light.js:4
+        assert_eq!(light.ui_secondary, hex(0xE9F1FC)); // gui/light.js:5
+        assert_eq!(light.ui_tertiary, hex(0xD9E3F2)); // gui/light.js:6
+        assert_eq!(light.ui_modal_background, hex(0xFFFFFF)); // gui/light.js:9
+        assert_eq!(light.ui_modal_foreground, hex(0x575E75)); // gui/light.js:10
+        assert_eq!(light.ui_modal_header_foreground, hex(0xFFFFFF)); // gui/light.js:12
+        assert_eq!(light.ui_white, hex(0xFFFFFF)); // gui/light.js:14
+        assert_eq!(light.ui_white_dim, hexa(0xFFFFFFBF)); // gui/light.js:15
+        assert_eq!(light.ui_white_transparent, hexa(0xFFFFFF40)); // gui/light.js:16
+        assert_eq!(light.ui_transparent, hexa(0xFFFFFF00)); // gui/light.js:17
+        assert_eq!(light.ui_black_transparent, hexa(0x00000026)); // gui/light.js:19
+        assert_eq!(light.text_primary, hex(0x575E75)); // gui/light.js:21
+        assert_eq!(light.text_primary_transparent, hexa(0x575E75BF)); // gui/light.js:22
+        assert_eq!(light.menu_bar_foreground, hex(0xFFFFFF)); // gui/light.js:60
+        assert_eq!(light.assets_background, hex(0xFFFFFF)); // gui/light.js:62
+        assert_eq!(light.input_background, hex(0xFFFFFF)); // gui/light.js:64
+        assert_eq!(light.popover_background, hex(0xFFFFFF)); // gui/light.js:66
+        assert_eq!(light.badge_background, hex(0xDBEBFF)); // gui/light.js:70
+        assert_eq!(light.badge_border, hex(0xB9D6FF)); // gui/light.js:71
+        assert_eq!(light.fullscreen_background, hex(0xFFFFFF)); // gui/light.js:73
+        assert_eq!(light.fullscreen_accent, hex(0xE8EDF1)); // gui/light.js:74
+        assert_eq!(light.page_background, hex(0xFFFFFF)); // gui/light.js:76
+        assert_eq!(light.page_foreground, hex(0x000000)); // gui/light.js:77
+        assert_eq!(light.project_title_inactive, hexa(0xFFFFFF40)); // gui/light.js:79
+        assert_eq!(light.project_title_hover, hexa(0xFFFFFF7F)); // gui/light.js:80
+        assert_eq!(light.link_color, hex(0x2255DD)); // gui/light.js:82
+
+        let dark = theme(Mode::Dark, Accent::Red);
+        // gui/dark.js:4-6,8-12,14,16,18,20,22-40
+        assert_eq!(dark.ui_primary, hex(0x111111)); // gui/dark.js:4
+        assert_eq!(dark.ui_secondary, hex(0x1E1E1E)); // gui/dark.js:5
+        assert_eq!(dark.ui_tertiary, hex(0x2E2E2E)); // gui/dark.js:6
+        assert_eq!(dark.ui_modal_overlay, hexa(0x333333AA)); // gui/dark.js:8
+        assert_eq!(dark.ui_modal_background, hex(0x111111)); // gui/dark.js:9
+        assert_eq!(dark.ui_modal_foreground, hex(0xEEEEEE)); // gui/dark.js:10
+        assert_eq!(dark.ui_modal_header_background, hex(0x333333)); // gui/dark.js:11
+        assert_eq!(dark.ui_white, hex(0x111111)); // gui/dark.js:14
+        // gui/dark.js leaves ui-white-* unset, so they stay the white alpha ramp.
+        assert_eq!(dark.ui_white_dim, hexa(0xFFFFFFBF));
+        assert_eq!(dark.ui_white_transparent, hexa(0xFFFFFF40));
+        assert_eq!(dark.ui_black_transparent, hexa(0xFFFFFF26)); // gui/dark.js:16
+        assert_eq!(dark.text_primary, hex(0xEEEEEE)); // gui/dark.js:18
+        assert_eq!(dark.menu_bar_background, hex(0x333333)); // gui/dark.js:20
+        assert_eq!(dark.menu_bar_foreground, hex(0xFFFFFF)); // gui/light.js:60
+        assert_eq!(dark.assets_background, hex(0x111111)); // gui/dark.js:22
+        assert_eq!(dark.input_background, hex(0x1E1E1E)); // gui/dark.js:24
+        assert_eq!(dark.popover_background, hex(0x1E1E1E)); // gui/dark.js:26
+        assert_eq!(dark.badge_background, hex(0x16202C)); // gui/dark.js:28
+        assert_eq!(dark.badge_border, hex(0x203652)); // gui/dark.js:29
+        assert_eq!(dark.fullscreen_background, hex(0x111111)); // gui/dark.js:31
+        assert_eq!(dark.fullscreen_accent, hex(0x111111)); // gui/dark.js:32
+        assert_eq!(dark.page_background, hex(0x111111)); // gui/dark.js:34
+        assert_eq!(dark.page_foreground, hex(0xEEEEEE)); // gui/dark.js:35
+        assert_eq!(dark.project_title_inactive, hex(0x1E1E1E)); // gui/dark.js:37
+        assert_eq!(dark.project_title_hover, hexa(0xFFFFFF3F)); // gui/dark.js:38
+        assert_eq!(dark.link_color, hex(0x44AAFF)); // gui/dark.js:40
+        assert_eq!(dark.filter_icon_black, "invert(100%)"); // gui/dark.js:42
+        assert_eq!(dark.filter_icon_gray, "grayscale(100%) brightness(1.7)"); // gui/dark.js:43
+        assert_eq!(dark.filter_icon_white, "brightness(0) invert(100%)"); // gui/dark.js:44
+        assert_eq!(dark.paint_filter_icon_gray, "brightness(1.7)"); // gui/dark.js:46
+
+        // The accent still wins over gui/dark.js for the template colours.
+        let dark_blue = theme(Mode::Dark, Accent::Blue);
+        assert_eq!(dark_blue.looks_secondary, hex(0x4D97FF)); // accent/blue.js:2
+        assert_eq!(dark_blue.menu_bar_background, hex(0x333333)); // gui/dark.js:20
+        let dark_rainbow = theme(Mode::Dark, Accent::Rainbow);
+        assert_eq!(dark_rainbow.menu_bar_background, hex(0x333333)); // gui/dark.js:20
+        assert!(dark_rainbow.menu_bar_background_image.is_some()); // accent/rainbow.js:19
+    }
+
     #[test]
     fn hsl_matches_chromium_css_color4_rounding() {
         let blue = Theme::new(Mode::Light, Accent::Blue, BlockTheme::Three);
