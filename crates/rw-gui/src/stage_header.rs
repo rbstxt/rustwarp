@@ -536,6 +536,13 @@ fn show_editor_buttons(
             .interact(rect, id, Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(tooltip);
+        // A mouse click gives the DOM button focus, and `.button:focus::before`
+        // (scratch-gui components/toggle-buttons/toggle-buttons.css:41-49) paints the
+        // 1px `$looks-secondary` ring over the button's border box even for pointer
+        // focus (`:focus`, not `:focus-visible`). egui only focuses on request.
+        if response.clicked() {
+            response.request_focus();
+        }
         let (selected, icon) = match *item {
             ToggleItem::HideStage => (stage_hidden, Icon::HideStage),
             ToggleItem::Size(mode, icon) => (!stage_hidden && state.stage_size == mode, icon),

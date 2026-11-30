@@ -326,8 +326,10 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
         }
         "stage-running" => {
             app.rt.send(Command::GreenFlag);
-            // The default empty project halts immediately; retain the pressed capture state.
-            state.running = true;
+            // The default project has no green-flag scripts, so the VM emits
+            // PROJECT_RUN_START followed immediately by PROJECT_RUN_STOP; the stopped
+            // chrome (no `.green-flag.is-active`, `.stop-all { opacity: 0.5 }`) is what
+            // TurboWarp shows in the reference capture. Do not force `state.running`.
         }
         "loading-project" => {
             state
