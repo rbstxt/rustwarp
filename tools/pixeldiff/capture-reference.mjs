@@ -6,6 +6,7 @@ import {layoutJson, platformFonts, readLayout} from './layout.mjs';
 import {stubFeaturedStudio, waitForFeaturedStudio} from './featured-stub.mjs';
 import {withReference} from './reference-source.mjs';
 import {stubFeaturedProjects} from './featured-fixture.mjs';
+import {stubExtensionGallery} from './extension-fixture.mjs';
 
 const {names, states} = selection('all');
 const stage = '[class*="stage_stage_"] canvas';
@@ -183,6 +184,10 @@ async function capture(page, dir, editor, state, profile, provenance) {
     // `tw-studioview/studioview.js` creates the nine placeholder wells synchronously before
     // sending the XHR, so holding the request keeps them on screen (the wait below pins it).
     if (state.name === 'stage-player') await stubFeaturedStudio(page);
+    // The extension gallery's metadata and card art are two live CDN round trips
+    // (`extension-library.jsx:45,65`). Serve the pinned copies so both captures show the
+    // same gallery (`extension-fixture.mjs` explains the 0.517 %/0.778 % spread this fixes).
+    if (state.name === 'library-extension') await stubExtensionGallery(page);
     if (state.page === 'crash') {
         // `containers/error-boundary.jsx:78-84`: a project document that cannot be parsed throws out
         // of `containers/gui.jsx:79-91` and the whole tree becomes the crash screen. Serve the
@@ -252,6 +257,11 @@ async function capture(page, dir, editor, state, profile, provenance) {
         });
     }
     if (state.name.startsWith('library-')) {
+        // `library-item.jsx` renders the card art as an `<img loading="lazy">`; a capture taken
+        // while one is still decoding draws the empty 2px border box, which moved
+        // `library-extension` by up to 0.26 % between runs. Wait for every on-screen card image
+        // to be complete *and* have intrinsic pixels before the shot; `decode()` alone can
+        // resolve for an image the compositor has not painted yet.
         await page.evaluate(async () => {
             const images = [...document.querySelectorAll('[class*="library-item_"] img')].filter(image => {
                 const card = image.closest('[class*="library-item_library-item_"]');
@@ -260,7 +270,11 @@ async function capture(page, dir, editor, state, profile, provenance) {
             });
             for (const image of images) image.loading = 'eager';
             const failures = await Promise.race([
-                Promise.all(images.map(image => image.decode().then(() => null, () => image.currentSrc || image.src))),
+                Promise.all(images.map(async image => {
+                    await image.decode();
+                    if (!image.complete || !image.naturalWidth) return image.currentSrc || image.src;
+                    return null;
+                }).catch(() => image.currentSrc || image.src)),
                 new Promise((_, reject) => setTimeout(() => reject(new Error('Library images did not finish loading')), 15000))
             ]);
             const missing = failures.filter(Boolean);
