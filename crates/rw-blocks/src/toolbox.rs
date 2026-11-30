@@ -25,6 +25,10 @@ pub(crate) const CATEGORY_LABEL_TOP_OFFSET: f32 =
 pub(crate) const FLYOUT_WIDTH: f32 = 250.0; // scratch-blocks/core/flyout_vertical.js:82 (DEFAULT_WIDTH)
 pub(crate) const START_SCALE: f32 = 0.675; // scratch-gui/src/lib/layout-constants.js:39 (BLOCKS_DEFAULT_SCALE)
 pub(crate) const MARGIN: f32 = 12.0; // scratch-blocks/core/flyout_base.js:183 (MARGIN)
+/// Gap after every variable/list flyout block: `Blockly.DataCategory.addBlock` stamps
+/// `gap="10"` on each generated block (scratch-blocks/core/data_category.js:433), overriding the
+/// flyout default `GAP_Y = MARGIN` (scratch-blocks/core/flyout_base.js:199, 526).
+pub(crate) const DATA_CATEGORY_BLOCK_GAP: f32 = 10.0; // scratch-blocks/core/data_category.js:433
 
 pub(crate) fn flyout_label_anchor(edge: Rect, width: f32, rtl: bool) -> egui::Pos2 {
     // The label box is measured before the SVG transform and the text is
@@ -721,12 +725,15 @@ fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &
             id: Some(id.clone()),
             variable_type: Some(kind.into()),
         };
-        // Variable/list items carry no `gap` attribute: their following gap is the flyout
-        // default GAP_Y = MARGIN = 12 (scratch-blocks/core/flyout_base.js:192-199, 496);
+        // Every generated block carries `gap="10"` (scratch-blocks/core/data_category.js:433);
         // `setAttribute('gap', 28)` only follows the last variable/list reporter
         // (core/data_category.js:55,73).
         for (idx, (id, var)) in vars.iter().enumerate() {
-            let gap = if idx + 1 == vars.len() { 28.0 } else { MARGIN };
+            let gap = if idx + 1 == vars.len() {
+                28.0
+            } else {
+                DATA_CATEGORY_BLOCK_GAP
+            };
             add_block_with_gap(
                 workspace,
                 entries,
@@ -752,14 +759,18 @@ fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &
             );
         };
         if kind.is_empty() {
-            add("data_setvariableto", &[("VALUE", "text", "0")], MARGIN);
+            add(
+                "data_setvariableto",
+                &[("VALUE", "text", "0")],
+                DATA_CATEGORY_BLOCK_GAP,
+            );
             add(
                 "data_changevariableby",
                 &[("VALUE", "math_number", "1")],
-                MARGIN,
+                DATA_CATEGORY_BLOCK_GAP,
             );
-            add("data_showvariable", &[], MARGIN);
-            add("data_hidevariable", &[], MARGIN);
+            add("data_showvariable", &[], DATA_CATEGORY_BLOCK_GAP);
+            add("data_hidevariable", &[], DATA_CATEGORY_BLOCK_GAP);
         } else {
             let item = default_item.as_str();
             // `addSep` after Add/Replace/Contains sets a 36 gap
@@ -768,25 +779,33 @@ fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &
             add(
                 "data_deleteoflist",
                 &[("INDEX", "math_integer", "1")],
-                MARGIN,
+                DATA_CATEGORY_BLOCK_GAP,
             );
-            add("data_deletealloflist", &[], MARGIN);
+            add("data_deletealloflist", &[], DATA_CATEGORY_BLOCK_GAP);
             add(
                 "data_insertatlist",
                 &[("INDEX", "math_integer", "1"), ("ITEM", "text", item)],
-                MARGIN,
+                DATA_CATEGORY_BLOCK_GAP,
             );
             add(
                 "data_replaceitemoflist",
                 &[("INDEX", "math_integer", "1"), ("ITEM", "text", item)],
                 36.0,
             );
-            add("data_itemoflist", &[("INDEX", "math_integer", "1")], MARGIN);
-            add("data_itemnumoflist", &[("ITEM", "text", item)], MARGIN);
-            add("data_lengthoflist", &[], MARGIN);
+            add(
+                "data_itemoflist",
+                &[("INDEX", "math_integer", "1")],
+                DATA_CATEGORY_BLOCK_GAP,
+            );
+            add(
+                "data_itemnumoflist",
+                &[("ITEM", "text", item)],
+                DATA_CATEGORY_BLOCK_GAP,
+            );
+            add("data_lengthoflist", &[], DATA_CATEGORY_BLOCK_GAP);
             add("data_listcontainsitem", &[("ITEM", "text", item)], 36.0);
-            add("data_showlist", &[], MARGIN);
-            add("data_hidelist", &[], MARGIN);
+            add("data_showlist", &[], DATA_CATEGORY_BLOCK_GAP);
+            add("data_hidelist", &[], DATA_CATEGORY_BLOCK_GAP);
         }
     }
 }
