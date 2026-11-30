@@ -45,6 +45,27 @@ pub fn clear_crash() {
     CRASH.with_borrow_mut(|slot| *slot = None);
 }
 
+/// The `Component stack:` continuation `containers/error-boundary.jsx:60-69` appends.
+///
+/// The boundary wraps the whole editor at `containers/gui.jsx:216`
+/// (`ErrorBoundaryHOC('Top Level App')`), so every error it catches reports the same top-level React
+/// tree: the first two trimmed lines of `errorInfo.componentStack`, joined with a space and followed
+/// by ` ...` (`containers/error-boundary.jsx:60-69`). RustWarp has no React tree, but its crash
+/// screen is the same top-level boundary, so it renders the same continuation instead of a shorter
+/// `.error-message` paragraph that would shift every centred box.
+const TOP_LEVEL_COMPONENT_STACK: &str =
+    "in GUI (created by Connect(GUI)) in Connect(GUI) (created by InjectIntl(Connect(GUI)))";
+
+/// `containers/error-boundary.jsx:51-69` `formatErrorMessage`: the error string followed by
+/// `\nComponent stack: <first two trimmed lines> ...`.
+///
+/// Callers pass the *rendered* error to [`capture_crash`], exactly like the reference renders
+/// `formatErrorMessage()` before handing it to `CrashMessage`. Panics and host errors have no React
+/// component stack, so they keep passing their message through unchanged.
+pub fn format_crash_message(error: &str) -> String {
+    format!("{error}\nComponent stack: {TOP_LEVEL_COMPONENT_STACK} ...")
+}
+
 /// エディタ中央のタブ。TurboWarp の「コード / コスチューム / 音」。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum EditorTab {
@@ -884,7 +905,10 @@ impl AppState {
                     self.modals.hide_loader();
                     self.modals.close_all();
                     self.project_load_error = None;
-                    capture_crash(message.clone());
+                    // `containers/error-boundary.jsx:51-69`: the screen renders `formatErrorMessage`,
+                    // not the bare error, so the monospace paragraph keeps its `Component stack:`
+                    // continuation and the body stays the reference height.
+                    capture_crash(format_crash_message(&message));
                 } else if matches!(
                     op,
                     "saveProject" | "tw.saveToHandle" | "tw.saveAsNew" | "tw.smartSave"
