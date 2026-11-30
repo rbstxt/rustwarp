@@ -46,6 +46,24 @@ const BORDER_WIDTH: f32 = 1.0;
 // (components/toggle-buttons/toggle-buttons.css:79-81). Painting the icon at its full content box
 // on every frame is therefore what the reference shows.
 
+/// `.button:focus::before` (components/toggle-buttons/toggle-buttons.css:41-49) の対象のボタンを
+/// 撮影時だけ focus させるための egui temp-data キー。
+///
+/// pixeldiff の RustWarp 側ドライバはシナリオのクリックを再現せず `stage_size` を直接設定する
+/// （`crates/rw-app/src/pixel_test.rs`）。リファレンスはトグルを実際にクリックするので、その
+/// DOM ボタンが `:focus` を持ち、1px `$looks-secondary` のリングが写る。撮影時だけ同じ
+/// フォーカス状態を作る。
+const CAPTURE_FOCUS_ID: &str = "rw_stage_size_toggle_capture_focus";
+
+/// ステージサイズのトグルに撮影用のフォーカスを与える（撮影ドライバ専用）。
+pub fn focus_size_toggle_for_capture(ctx: &egui::Context, mode: StageSizeMode) {
+    let id = egui::Id::new(CAPTURE_FOCUS_ID);
+    if ctx.data(|data| data.get_temp::<StageSizeMode>(id)) != Some(mode) {
+        ctx.data_mut(|data| data.insert_temp(id, mode));
+    }
+}
+
+
 /// ステージヘッダーを描くための矩形と状態。
 #[derive(Clone, Copy, Debug)]
 pub struct StageHeaderLayout {
@@ -497,6 +515,8 @@ fn show_editor_buttons(
     let count = buttons.len();
     let dark = theme.mode == rw_theme::Mode::Dark;
     let mut focused_button: Option<(Rect, CornerRadius)> = None;
+    // 選択中ボタンのリングが次のボタンの内側ボーダーに重なる位置（LTR は右端、RTL は左端）。
+    let mut focus_end_divider: Option<f32> = None;
     for (index, item) in buttons.iter().enumerate() {
         // `editor-buttons-reverse-order` moves the toggle group as a unit without reversing
         // `[Hide, Small, Large, Full]` internally; only `rtl` mirrors internal order.
@@ -536,10 +556,27 @@ fn show_editor_buttons(
             .interact(rect, id, Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(tooltip);
+        // A mouse click gives the DOM button focus, and `.button:focus::before`
+        // (scratch-gui components/toggle-buttons/toggle-buttons.css:41-49) paints the
+        // 1px `$looks-secondary` ring over the button's border box even for pointer
+        // focus (`:focus`, not `:focus-visible`). egui only focuses on request.
+        // The pixeldiff driver sets `stage_size` directly instead of clicking, so the
+        // matching toggle takes the same focus through `focus_size_toggle_for_capture`.
+        let capture_focus = ui
+            .ctx()
+            .data(|data| data.get_temp::<StageSizeMode>(egui::Id::new(CAPTURE_FOCUS_ID)));
+        let focus_requested = match *item {
+            ToggleItem::Size(mode, _) => capture_focus == Some(mode),
+            ToggleItem::HideStage => false,
+        };
+        if response.clicked() || focus_requested {
+            response.request_focus();
+        }
         let (selected, icon) = match *item {
             ToggleItem::HideStage => (stage_hidden, Icon::HideStage),
             ToggleItem::Size(mode, icon) => (!stage_hidden && state.stage_size == mode, icon),
         };
+        let dom_last = index + 1 == count;
         // scratch-gui components/toggle-buttons/toggle-buttons.css:79-81 (:active).
         let pressed = response.contains_pointer()
             && ui.input(|input| {
@@ -556,7 +593,22 @@ fn show_editor_buttons(
                 .rect_filled(rect, corners, theme.looks_light_transparent);
         }
         if response.has_focus() {
-            focused_button = Some((rect, corners));
+            // `.button:focus::before` (scratch-gui components/toggle-buttons/toggle-buttons.css:41-49)
+            // is inset `1px` from the button's padding box. A button that is not the last DOM
+            // child drops its end-side border (`border-right: none` in LTR,
+            // `border-left: none` in RTL), so its padding box is 1px wider on that side and the
+            // ring's end edge lands 1px past the button box, on the next button's border.
+            let mut ring = rect;
+            if !dom_last {
+                if rtl {
+                    ring.min.x -= BORDER_WIDTH;
+                    focus_end_divider = Some(ring.min.x + 0.5);
+                } else {
+                    ring.max.x += BORDER_WIDTH;
+                    focus_end_divider = Some(ring.max.x - 0.5);
+                }
+            }
+            focused_button = Some((ring, corners));
         }
         let filter = if selected {
             Filter::Accent
@@ -573,7 +625,6 @@ fn show_editor_buttons(
         // アイコンはこの内容ボックスをそのまま満たす。
         // scratch-gui components/toggle-buttons/toggle-buttons.css:11-13,27-34
         // scratch-gui components/stage-header/stage-header.jsx:214-241 (iconClassName)
-        let dom_last = index + 1 == count;
         let (border_left, border_right) = if rtl {
             (if dom_last { BORDER_WIDTH } else { 0.0 }, BORDER_WIDTH)
         } else {
@@ -635,6 +686,14 @@ fn show_editor_buttons(
             focus_corners,
             Stroke::new(BORDER_WIDTH, theme.looks_secondary),
             StrokeKind::Inside,
+        );
+    }
+    if let Some(div_x) = focus_end_divider {
+        // 次の DOM ボタンの内側ボーダーはリングより後に描かれるため、リングの端を覆う。
+        // scratch-gui components/toggle-buttons/toggle-buttons.css:27-34 (.button:not(:last-child))
+        ui.painter().line_segment(
+            [pos2(div_x, y), pos2(div_x, y + btn_h)],
+            Stroke::new(BORDER_WIDTH, theme.ui_black_transparent),
         );
     }
     let Some(addons) = addons else {

@@ -295,6 +295,17 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
     } else if name == "stage-small" {
         state.stage_size = StageSizeMode::Small;
     }
+    // リファレンスはトグルをクリックするので、そのボタンが `:focus` を持つ
+    // （`components/toggle-buttons/toggle-buttons.css:41-49`）。ここでは `stage_size` を
+    // 直接設定するため、同じフォーカス状態を明示的に作る。
+    if let Some(mode) = match name {
+        "stage-small" => Some(StageSizeMode::Small),
+        "stage-large" => Some(StageSizeMode::Large),
+        "stage-full" => Some(StageSizeMode::Full),
+        _ => None,
+    } {
+        rw_gui::stage_header::focus_size_toggle_for_capture(ctx, mode);
+    }
 
     if previous_size.width != state.custom_stage_size.width
         || previous_size.height != state.custom_stage_size.height
@@ -326,8 +337,10 @@ pub(super) fn prepare(app: &mut RustWarpApp, ctx: &Context) -> Option<String> {
         }
         "stage-running" => {
             app.rt.send(Command::GreenFlag);
-            // The default empty project halts immediately; retain the pressed capture state.
-            state.running = true;
+            // The default project has no green-flag scripts, so the VM emits
+            // PROJECT_RUN_START followed immediately by PROJECT_RUN_STOP; the stopped
+            // chrome (no `.green-flag.is-active`, `.stop-all { opacity: 0.5 }`) is what
+            // TurboWarp shows in the reference capture. Do not force `state.running`.
         }
         "loading-project" => {
             state
