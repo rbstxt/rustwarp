@@ -137,17 +137,35 @@ const ACTION_BUTTON_GAP: f32 = 13.0; // alert.css:93,97 (margin-right/left: 13px
 const ACTION_BUTTON_RADIUS: u8 = 6; // alert.css:78 (border-radius: 0.35rem = 5.6px ≈ 6px)
 const ACTION_BUTTON_STYLE: TextStyle = TextStyle::gui(12.32).bold(); // alert.css:81-82 (font-weight: 700; font-size: 0.77rem = 12.32px)
 const ALERT_TOP_OFFSET: f32 = 53.0; // scratch-gui components/gui/gui.css:315 (margin-top: 53px)
-const ALERT_MAX_WIDTH: f32 = 548.0; // scratch-gui components/alerts/alerts.css:3 (max-width: 548px)
+// scratch-gui components/alerts/alerts.css:3-5 (`.alerts-inner-container { min-width: 200px;
+// max-width: 548px }`). `.alert` is `width: 100%` with `box-sizing: content-box`
+// (alert.css:15 `padding: 0 1rem`, alert.css:17/23/29 `border: 1px`), so the card Blink paints is
+// the inner container width plus 2 * (16 + 1) = 34px.
+const ALERTS_INNER_MIN_WIDTH: f32 = 200.0; // alerts.css:3
+const ALERTS_INNER_MAX_WIDTH: f32 = 548.0; // alerts.css:4
+const ALERT_BOX_EXTRA_WIDTH: f32 = 34.0; // alert.css:14-17 (2 * (1rem padding + 1px border))
 const ALERT_MARGIN_BOTTOM: f32 = 7.0; // scratch-gui components/alerts/alert.css:16 (margin-bottom: 7px)
 const ALERT_RADIUS: u8 = 8; // scratch-gui components/alerts/alert.css:11 (border-radius: $space = 8px)
+// alert.css:11-16 (`.alert { padding-top/bottom: .875rem; padding-left/right: 1rem;
+// border: 1px; min-height: 1.5rem }` — the default `content-box` sizing applies).
+const ALERT_PAD_Y: f32 = 14.0; // alert.css:12-13 (.875rem = 14px)
+const ALERT_PAD_X: f32 = 16.0; // alert.css:14-15 (1rem = 16px)
+const ALERT_BORDER_WIDTH: f32 = 1.0; // alert.css:17,23,29 (border: 1px solid)
+const ALERT_MIN_CONTENT_HEIGHT: f32 = 24.0; // alert.css:16 (min-height: 1.5rem = 24px)
+/// `padding + border` on one side, i.e. where the content box starts inside the card.
+const ALERT_SIDE_INSET: f32 = ALERT_PAD_X + ALERT_BORDER_WIDTH; // 17px
 const ALERT_MSG_FONT_SIZE: f32 = 13.0; // scratch-gui components/alerts/alert.css:51 (font-size: .8125rem = 13px)
 const ALERT_MSG_LINE_HEIGHT: f32 = 14.0; // scratch-gui components/alerts/alert.css:52 (line-height: .875rem = 14px)
+const ALERT_MSG_PAD_RIGHT: f32 = 8.0; // scratch-gui components/alerts/alert.css:53 (padding-right: .5rem)
 const ALERT_MSG_COLOR: Color32 = Color32::from_rgb(0x55, 0x55, 0x55); // scratch-gui components/alerts/alert.css:49 (color: #555)
 const ALERT_WARN_BG: Color32 = Color32::from_rgb(0xFF, 0xF0, 0xDF); // scratch-gui components/alerts/alert.css:22 (#FFF0DF)
 const ALERT_WARN_BORDER: Color32 = Color32::from_rgb(0xFF, 0x8C, 0x1A); // scratch-gui components/alerts/alert.css:23,79 (#FF8C1A)
 const CLOSE_CONTAINER_SIZE: f32 = 30.0; // scratch-gui components/alerts/alert.css:69-70 (30px x 30px)
 const CLOSE_CIRCLE_RADIUS: f32 = 14.0; // scratch-gui components/close-button/close-button.css:36-37 (1.75rem = 28px -> r = 14px)
 const CLOSE_RING_WIDTH: f32 = 2.0; // scratch-gui components/close-button/close-button.css:38,43 (box-shadow: 0 0 0 2px)
+const CLOSE_ICON_SIZE: f32 = 12.0; // scratch-gui components/close-button/close-button.css:60-63 (.large .close-icon: 0.75rem = 12px)
+const CLOSE_ICON_ORANGE_SCALE: f32 = 1.4; // scratch-gui components/close-button/close-button.css:47-50 (.close-icon.orange: transform: scale(1.4))
+const SPINNER_OUTER_SIZE: f32 = 26.0; // scratch-gui components/spinner/spinner.css:3-8 (1.25rem + 2 * .1875rem border)
 
 // scratch-gui components/alerts/alert.css:24 (rgba(255, 140, 26, 0.25))
 fn alert_warn_shadow() -> Color32 {
@@ -169,6 +187,17 @@ fn icon_slot_width(alert: &Alert) -> f32 {
     match alert.icon {
         Some(AlertIcon::Spinner) => 42.0,
         Some(AlertIcon::Success) | Some(AlertIcon::Extension(_)) => 36.0,
+        None => 0.0,
+    }
+}
+
+/// Height of the `.icon-section` row (`alert.css:35-38`): `min-height: 1.25rem` plus whatever the
+/// icon itself needs. The spinner is a `content-box` 1.25rem square with a `.1875rem` border on
+/// every side (`spinner.css:3-8`), so it is 26px tall; the success/extension images are 24px.
+fn icon_slot_height(alert: &Alert) -> f32 {
+    match alert.icon {
+        Some(AlertIcon::Spinner) => SPINNER_OUTER_SIZE,
+        Some(AlertIcon::Success) | Some(AlertIcon::Extension(_)) => 24.0,
         None => 0.0,
     }
 }
@@ -239,13 +268,11 @@ fn layout_buttons(
                 ACTION_BUTTON_STYLE,
                 Overflow::Wrap(wrap_w),
             );
-            let height = if layout.lines.len() <= 1 {
-                ACTION_BUTTON_MIN_HEIGHT
-            } else {
-                (layout.size.y + ACTION_BUTTON_PAD_Y * 2.0)
-                    .ceil()
-                    .max(ACTION_BUTTON_MIN_HEIGHT)
-            };
+            // `.alert-connection-button { min-height: 2rem; padding: 0.55rem 0.9rem }`
+            // (alert.css:75-77) and `align-self: stretch` (alert.css:84): one line box plus the
+            // vertical padding, never below the 32px min-height. The DOM measures 32.59375px for
+            // one 12.32px line, and Blink paints the button snapped down to 32 rows.
+            let height = (layout.size.y + ACTION_BUTTON_PAD_Y * 2.0).max(ACTION_BUTTON_MIN_HEIGHT);
             LaidOutButton {
                 width,
                 height,
@@ -302,9 +329,19 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 .map(|b| measure_button_width(ctx, &b.label))
                 .collect();
             let trailing_w = buttons_total_width(&btn_widths, alert.close_button);
-            (msg_w + icon_w + trailing_w + 76.0).clamp(234.0, ALERT_MAX_WIDTH)
+            let content_w = msg_w + icon_w + trailing_w + ALERT_MSG_PAD_RIGHT;
+            // `.alerts-inner-container` is a shrink-to-fit flex item, so its content width is the
+            // alert's max-content *border box* (content + 34), clamped to 200..548px
+            // (alerts.css:3-4). `.alert { width: 100% }` then fills that content box and adds its
+            // own 16px padding + 1px border again (alert.css:14-17), hence +34 twice.
+            let inner_w = (content_w + ALERT_BOX_EXTRA_WIDTH)
+                .clamp(ALERTS_INNER_MIN_WIDTH, ALERTS_INNER_MAX_WIDTH);
+            inner_w + ALERT_BOX_EXTRA_WIDTH
         })
-        .fold(234.0, f32::max)
+        .fold(
+            ALERTS_INNER_MIN_WIDTH + ALERT_BOX_EXTRA_WIDTH,
+            f32::max,
+        )
         .min(screen.width());
     let pos = pos2(clamped_alerts_x(screen, width, rtl), ALERT_TOP_OFFSET);
 
@@ -327,25 +364,38 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 let icon_w = icon_slot_width(alert);
                 let laid_out_buttons =
                     layout_buttons(ui.ctx(), &buttons, alert.close_button, width, icon_w);
-                let height = alert_height(
-                    ui,
-                    width,
-                    alert,
-                    &msg,
-                    link_label.as_deref(),
-                    &laid_out_buttons,
+                let full_msg = match &link_label {
+                    Some(l) => format!("{msg} {l}"),
+                    None => msg.clone(),
+                };
+                let msg_style = TextStyle::gui(ALERT_MSG_FONT_SIZE)
+                    .bold()
+                    .line_height(ALERT_MSG_LINE_HEIGHT);
+                let msg_width =
+                    alert_message_width(width, icon_w, alert.close_button, &laid_out_buttons);
+                let msg_layout =
+                    text::layout(ui.ctx(), &full_msg, msg_style, Overflow::Wrap(msg_width));
+                let content_h = alert_content_height(alert, &msg_layout, &laid_out_buttons);
+                // Blink paints the border box snapped down to the device pixel grid: the DOM's
+                // 62.59375px warn card shows its 1px bottom border in row 114 (top 53), while the
+                // "Importing…" card is exactly 56px and its border sits in row 108.
+                let card_h =
+                    (content_h + 2.0 * ALERT_PAD_Y + 2.0 * ALERT_BORDER_WIDTH).floor();
+                let (rect, _) = ui.allocate_exact_size(
+                    vec2(width, card_h + ALERT_MARGIN_BOTTOM),
+                    Sense::hover(),
                 );
-                let (rect, _) =
-                    ui.allocate_exact_size(vec2(width, height + ALERT_MARGIN_BOTTOM), Sense::hover());
-                let card = Rect::from_min_size(rect.min, vec2(width, height));
+                let card = Rect::from_min_size(rect.min, vec2(width, card_h));
                 alert_card(
                     ui,
                     card,
+                    content_h,
                     alert,
-                    &msg,
+                    &msg_layout,
                     link_label.as_deref(),
                     &buttons,
                     &laid_out_buttons,
+                    msg_width,
                     index,
                     rtl,
                     &pal,
@@ -391,48 +441,45 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     }
 }
 
-fn alert_height(
-    ui: &egui::Ui,
+/// Width available to the message block: the card minus both insets, the icon section, the
+/// trailing buttons and `.alert-message { padding-right: .5rem }` (alert.css:53).
+fn alert_message_width(
     width: f32,
-    alert: &Alert,
-    msg: &str,
-    link_label: Option<&str>,
+    icon_w: f32,
+    has_close: bool,
     buttons: &[LaidOutButton],
 ) -> f32 {
-    let icon_w = icon_slot_width(alert);
     let btn_widths: Vec<f32> = buttons.iter().map(|b| b.width).collect();
-    let trailing_w = buttons_total_width(&btn_widths, alert.close_button);
-    let text_width = (width - 34.0 - icon_w - trailing_w - 8.0).max(60.0);
-    let full = match link_label {
-        Some(l) => format!("{msg} {l}"),
-        None => msg.to_owned(),
-    };
-    let galley = text::layout(
-        ui.ctx(),
-        &full,
-        TextStyle::gui(ALERT_MSG_FONT_SIZE)
-            .bold()
-            .line_height(ALERT_MSG_LINE_HEIGHT),
-        Overflow::Wrap(text_width),
-    );
-    let max_btn_h = buttons.iter().map(|b| b.height).fold(0.0f32, f32::max);
-    let min_h = if !buttons.is_empty() {
-        (max_btn_h + 30.0).max(62.59375)
-    } else {
-        54.0
-    };
-    (galley.size.y + 30.0).max(min_h)
+    let trailing_w = buttons_total_width(&btn_widths, has_close);
+    (width - 2.0 * ALERT_SIDE_INSET - icon_w - trailing_w - ALERT_MSG_PAD_RIGHT).max(60.0)
+}
+
+/// CSS content-box height of one alert (`alert.css:11-16`): `.alert` is a flex row, so its content
+/// box is as tall as the tallest child — the icon section, the message line box, the button row —
+/// and never shorter than `min-height: 1.5rem`.
+fn alert_content_height(
+    alert: &Alert,
+    msg: &text::TextLayout,
+    buttons: &[LaidOutButton],
+) -> f32 {
+    let mut height = ALERT_MIN_CONTENT_HEIGHT.max(icon_slot_height(alert)).max(msg.size.y);
+    for button in buttons {
+        height = height.max(button.height);
+    }
+    height
 }
 
 #[allow(clippy::too_many_arguments)]
 fn alert_card(
     ui: &mut egui::Ui,
     rect: Rect,
+    content_h: f32,
     alert: &Alert,
-    msg: &str,
+    msg_layout: &text::TextLayout,
     link_label: Option<&str>,
     buttons: &[ButtonSpec],
     laid_out_buttons: &[LaidOutButton],
+    msg_width: f32,
     index: usize,
     rtl: bool,
     pal: &Palette,
@@ -464,27 +511,46 @@ fn alert_card(
         StrokeKind::Inside,
     );
 
+    // `.alert` content box origin: `padding-top: .875rem` below the 1px border (alert.css:12,17).
+    let content_top = rect.top() + ALERT_PAD_Y + ALERT_BORDER_WIDTH;
+
     let icon_w = icon_slot_width(alert);
     if let Some(icon) = alert.icon {
         let icon_rect = if rtl {
             Rect::from_min_size(
-                pos2(rect.right() - 17.0 - 24.0, rect.center().y - 12.0),
+                pos2(rect.right() - ALERT_SIDE_INSET - 24.0, content_top),
                 vec2(24.0, 24.0),
             )
         } else {
             Rect::from_min_size(
-                pos2(rect.left() + 17.0, rect.center().y - 12.0),
+                pos2(rect.left() + ALERT_SIDE_INSET, content_top),
                 vec2(24.0, 24.0),
             )
         };
         match icon {
             AlertIcon::Spinner => {
+                // `.icon-section { min-width: 1.25rem; padding-right: 1rem }` (alert.css:35-38)
+                // puts the 26px content-box spinner at x+17, flush with the content top.
+                let center = if rtl {
+                    pos2(
+                        rect.right() - ALERT_SIDE_INSET - SPINNER_OUTER_SIZE / 2.0,
+                        content_top + SPINNER_OUTER_SIZE / 2.0,
+                    )
+                } else {
+                    pos2(
+                        rect.left() + ALERT_SIDE_INSET + SPINNER_OUTER_SIZE / 2.0,
+                        content_top + SPINNER_OUTER_SIZE / 2.0,
+                    )
+                };
+                // `.spinner.success { border-color: $extensions-transparent }` and
+                // `.spinner.success::after { border-top-color: $extensions-primary }`
+                // (scratch-gui components/spinner/spinner.css:63-71).
                 super::paint_spinner(
                     ui.painter(),
-                    icon_rect.center() + vec2(1.0, 0.0),
-                    26.0,
-                    pal.extensions_light,
-                    pal.extensions_tertiary,
+                    center,
+                    SPINNER_OUTER_SIZE,
+                    pal.extensions_transparent,
+                    pal.extensions_primary,
                 );
             }
             AlertIcon::Success => {
@@ -506,40 +572,61 @@ fn alert_card(
     let trailing_w = buttons_total_width(&btn_widths, alert.close_button);
     let (msg_left, msg_right) = if rtl {
         (
-            rect.left() + 17.0 + trailing_w + if trailing_w > 0.0 { 8.0 } else { 0.0 },
-            rect.right() - 17.0 - icon_w,
+            rect.left()
+                + ALERT_SIDE_INSET
+                + trailing_w
+                + if trailing_w > 0.0 {
+                    ALERT_MSG_PAD_RIGHT
+                } else {
+                    0.0
+                },
+            rect.right() - ALERT_SIDE_INSET - icon_w,
         )
     } else {
         (
-            rect.left() + 17.0 + icon_w,
-            rect.right() - 17.0 - trailing_w - if trailing_w > 0.0 { 8.0 } else { 0.0 },
+            rect.left() + ALERT_SIDE_INSET + icon_w,
+            rect.right()
+                - ALERT_SIDE_INSET
+                - trailing_w
+                - if trailing_w > 0.0 {
+                    ALERT_MSG_PAD_RIGHT
+                } else {
+                    0.0
+                },
         )
     };
-    let msg_w = (msg_right - msg_left).max(40.0);
-    let msg_style = TextStyle::gui(ALERT_MSG_FONT_SIZE)
-        .bold()
-        .line_height(ALERT_MSG_LINE_HEIGHT);
     let msg_color = if alert.level == AlertLevel::Info {
         pal.text_primary
     } else {
         ALERT_MSG_COLOR
     };
+    // `.alert-message { display: flex; align-items: center; line-height: .875rem }`
+    // (alert.css:46-55): the line box is centred in the content box.
+    let msg_top = content_top + (content_h - msg_layout.size.y) / 2.0;
+    // `.alert-message` is a flex item: it takes its max-content width and shrinks to the space
+    // left by the icon section and the buttons when the card hits `max-width` (alert.css:46,53).
+    let message_w = if msg_layout.lines.len() > 1 {
+        msg_width
+    } else {
+        msg_layout.size.x
+    };
+    let msg_x = if rtl { msg_right - message_w } else { msg_left };
+    // `.alert { overflow: hidden; border-radius: $space }` (alert.css:6-11) puts the text inside a
+    // clipped rounded box, which is exactly the case where Blink disables LCD (subpixel) text: the
+    // reference's glyph coverage is a plain alpha blend (`#555` over `#FFF0DF` gives
+    // `rgb(210,199,187)` at 26% coverage), so keep the grayscale painter here.
+    msg_layout.paint(ui.painter(), pos2(msg_x, msg_top), msg_color);
 
-    let actual_msg_w = if let (Some(label), Some(url)) = (link_label, alert.link_url.as_deref()) {
-        let combined = format!("{msg} {label}");
-        let galley = text::layout(ui.ctx(), &combined, msg_style, Overflow::Wrap(msg_w));
-        let top_y = rect.center().y - galley.size.y / 2.0;
-        let x = if rtl { msg_right - galley.size.x } else { msg_left };
-        galley.paint(ui.painter(), pos2(x, top_y), msg_color);
-        let link_w = text::measure(ui.ctx(), label, msg_style).x;
+    if let (Some(label), Some(url)) = (link_label, alert.link_url.as_deref()) {
+        let link_w = text::measure(ui.ctx(), label, msg_layout.style).x;
         let link_rect = Rect::from_min_size(
             pos2(
                 if rtl {
-                    x
+                    msg_x
                 } else {
-                    x + (galley.size.x - link_w).max(0.0)
+                    msg_x + (message_w - link_w).max(0.0)
                 },
-                top_y + galley.size.y - 14.0,
+                msg_top + msg_layout.size.y - 14.0,
             ),
             vec2(link_w, 15.0),
         );
@@ -560,41 +647,31 @@ fn alert_card(
         if link_resp.clicked() {
             *open_url = Some(url.to_owned());
         }
-        galley.size.x
-    } else {
-        let galley = text::layout(ui.ctx(), msg, msg_style, Overflow::Wrap(msg_w));
-        let x = if rtl { msg_right - galley.size.x } else { msg_left };
-        galley.paint(
-            ui.painter(),
-            pos2(x, rect.center().y - galley.size.y / 2.0),
-            msg_color,
-        );
-        galley.size.x
-    };
+    }
 
     // `.alert { justify-content: flex-start }` + `.alert-message { padding-right: 0.5rem }`
     // Buttons follow the message directly rather than being flush to the far edge.
+    let actual_msg_w = message_w;
     let mut cursor = if rtl {
-        (msg_right - actual_msg_w - 8.0).min(rect.right() - 16.0)
+        (msg_right - actual_msg_w - ALERT_MSG_PAD_RIGHT).min(rect.right() - ALERT_PAD_X)
     } else {
-        (msg_left + actual_msg_w + 8.0).max(rect.left() + 16.0)
+        (msg_left + actual_msg_w + ALERT_MSG_PAD_RIGHT).max(rect.left() + ALERT_PAD_X)
     };
 
     for (btn_idx, (spec, laid_out)) in buttons.iter().zip(laid_out_buttons).enumerate() {
         let btn_w = laid_out.width;
-        let btn_h = laid_out.height;
+        // `align-self: stretch` (alert.css:84) plus `min-height`/padding (alert.css:75-77); the
+        // fractional 32.59375px box is painted snapped down to whole rows like Blink.
+        let btn_h = laid_out.height.floor();
         let btn_rect = if rtl {
             let r = Rect::from_min_size(
-                pos2(cursor - btn_w, rect.center().y - btn_h / 2.0),
+                pos2(cursor - btn_w, content_top),
                 vec2(btn_w, btn_h),
             );
             cursor -= btn_w + ACTION_BUTTON_GAP;
             r
         } else {
-            let r = Rect::from_min_size(
-                pos2(cursor, rect.center().y - btn_h / 2.0),
-                vec2(btn_w, btn_h),
-            );
+            let r = Rect::from_min_size(pos2(cursor, content_top), vec2(btn_w, btn_h));
             cursor += btn_w + ACTION_BUTTON_GAP;
             r
         };
@@ -610,18 +687,15 @@ fn alert_card(
             CornerRadius::same(ACTION_BUTTON_RADIUS),
             ALERT_WARN_BORDER,
         );
-        let mut line_y = btn_rect.center().y - laid_out.layout.size.y / 2.0;
-        for line in &laid_out.layout.lines {
-            let line_x = btn_rect.center().x - line.width / 2.0;
-            text::paint_baseline(
-                ui.painter(),
-                pos2(line_x, line_y + line.baseline),
-                &line.text,
-                ACTION_BUTTON_STYLE,
-                Color32::WHITE,
-            );
-            line_y += line.height;
-        }
+        // `justify-content: center; align-items: center` (alert.css:83-84) centre the label in the
+        // stretched button box, whose real height is the unstretched 32.59375px, not the painted one.
+        // The label sits inside the same clipped, rounded `.alert` box, so Blink rasterizes it with
+        // grayscale coverage too (white over `#FF8C1A` gives a flat `rgb(255,181,108)` blend).
+        let label_center = pos2(btn_rect.center().x, content_top + laid_out.height / 2.0);
+        let label_min = label_center - laid_out.layout.size / 2.0;
+        laid_out
+            .layout
+            .paint(ui.painter(), label_min, Color32::WHITE);
         if resp.clicked() {
             *triggered_button = Some((index, spec.kind.clone()));
         }
@@ -634,8 +708,9 @@ fn alert_card(
         } else {
             cursor + half_container
         };
+        // `.alert-close-button-container { align-self: center }` (alert.css:68-71).
         let button = Rect::from_center_size(
-            pos2(btn_center_x, rect.center().y),
+            pos2(btn_center_x, content_top + content_h / 2.0),
             vec2(CLOSE_CONTAINER_SIZE, CLOSE_CONTAINER_SIZE),
         );
         let resp = ui
@@ -659,8 +734,15 @@ fn alert_card(
             CLOSE_CIRCLE_RADIUS + ring * 0.5,
             Stroke::new(ring, color),
         );
-        // scratch-gui components/close-button/close-button.css:64-65 (0.75rem = 12px)
-        let icon_rect = Rect::from_center_size(button.center(), vec2(12.0, 12.0));
+        // `icon--close.svg` is a `+` that `.close-icon` rotates 45deg into `×`, but
+        // `.close-icon.orange` overrides `transform` with `scale(1.4)` (close-button.css:41-50),
+        // and `icon--close-orange.svg` already draws an `×`, so the orange icon is drawn
+        // unrotated at 0.75rem * 1.4 = 16.8px.
+        let (icon_size, rotate) = match alert.level {
+            AlertLevel::Warn => (CLOSE_ICON_SIZE * CLOSE_ICON_ORANGE_SCALE, false),
+            AlertLevel::Success | AlertLevel::Info => (CLOSE_ICON_SIZE, true),
+        };
+        let icon_rect = Rect::from_center_size(button.center(), vec2(icon_size, icon_size));
         let close_icon = match alert.level {
             AlertLevel::Warn => {
                 rw_theme::gui_asset!("components/close-button/icon--close-orange.svg")
@@ -669,10 +751,14 @@ fn alert_card(
                 rw_theme::gui_asset!("components/close-button/icon--close.svg")
             }
         };
-        // `icon--close.svg` is a `+` rotated 45 deg into `×` per `close-button.css`.
-        egui::Image::new(close_icon)
-            .rotate(std::f32::consts::FRAC_PI_4, vec2(0.5, 0.5))
-            .paint_at(ui, icon_rect);
+        let image = egui::Image::new(close_icon);
+        if rotate {
+            image
+                .rotate(std::f32::consts::FRAC_PI_4, vec2(0.5, 0.5))
+                .paint_at(ui, icon_rect);
+        } else {
+            image.paint_at(ui, icon_rect);
+        }
         if resp.clicked() {
             *close_index = Some(index);
         }
@@ -740,9 +826,17 @@ mod tests {
             ];
             let laid_en = layout_buttons(ui.ctx(), &en, true, 548.0, 36.0);
             assert_eq!(laid_en[0].width, ACTION_BUTTON_MIN_WIDTH);
-            assert_eq!(laid_en[0].height, ACTION_BUTTON_MIN_HEIGHT);
+            // One 12.32px line box plus `padding: 0.55rem 0.9rem` is at least the 2rem
+            // min-height, so the flex-stretched button is ~32.6px (alert.css:75-77,84).
+            assert!(
+                laid_en[0].height >= ACTION_BUTTON_MIN_HEIGHT
+                    && laid_en[0].height < ACTION_BUTTON_MIN_HEIGHT + 1.0,
+                "unexpected button height {}",
+                laid_en[0].height
+            );
+            assert_eq!(laid_en[0].height.floor(), ACTION_BUTTON_MIN_HEIGHT);
             assert_eq!(laid_en[1].width, ACTION_BUTTON_MIN_WIDTH);
-            assert_eq!(laid_en[1].height, ACTION_BUTTON_MIN_HEIGHT);
+            assert_eq!(laid_en[1].height, laid_en[0].height);
 
             let ru = vec![ButtonSpec {
                 label: "Повторить попытку".into(),

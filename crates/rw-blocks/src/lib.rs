@@ -303,6 +303,13 @@ pub struct Editor {
     /// The last frame's `InputState::time`, so input handlers can continue an in-flight
     /// CSS transition in the same clock domain (`refresh_addon_options` runs earlier in the frame).
     flyout_clock: f64,
+    /// Seconds elapsed inside the current (or most recent) `margin` transition, measured at
+    /// `flyout_clock`. Published with the progress so the Verify suite can pair value and time
+    /// even when a CI software GPU gives the wasm app ~200 ms frames.
+    flyout_elapsed: f64,
+    /// Increments when a new `margin` transition starts, so the suite can tell the current
+    /// transition's samples apart from the previous one's.
+    flyout_seq: u64,
     /// The flyout's fully open rectangle, for hit-testing and the "Palette area hover" area.
     hide_flyout_open_rect: Rect,
     hide_flyout_active: bool,
@@ -385,6 +392,10 @@ pub struct Editor {
     flyout_report_map: BTreeMap<Id, Id>,
     last_motion_xy: Option<(i32, i32)>,
     pending_alerts: Vec<String>,
+    /// Bumped on `ProjectLoaded`. The ingest repair notice is shown once per value.
+    load_generation: u64,
+    /// `load_generation` that already queued the repair/truncation notice.
+    ingest_notice_generation: Option<u64>,
     /// Per-device-pixel coverage of the category bubble disc (see `widgets::BubbleRaster`).
     bubble_raster: widgets::BubbleRaster,
 }
@@ -426,6 +437,8 @@ impl Editor {
             flyout_tab_activated: false,
             flyout_tab_was_code: true,
             flyout_clock: 0.0,
+            flyout_elapsed: 0.0,
+            flyout_seq: 0,
             hide_flyout_open_rect: Rect::NOTHING,
             hide_flyout_active: false,
             hide_flyout_origin_offset: Vec2::ZERO,
@@ -503,6 +516,8 @@ impl Editor {
             flyout_report_map: BTreeMap::new(),
             last_motion_xy: None,
             pending_alerts: Vec::new(),
+            load_generation: 0,
+            ingest_notice_generation: None,
             bubble_raster: widgets::BubbleRaster::default(),
         }
     }
@@ -656,6 +671,8 @@ impl Editor {
                 self.flyout_report_map.clear();
                 self.last_motion_xy = None;
                 self.pending_alerts.clear();
+                self.load_generation = self.load_generation.wrapping_add(1);
+                self.ingest_notice_generation = None;
                 self.monitor_specs.clear();
                 self.monitors.clear();
             }
@@ -664,9 +681,7 @@ impl Editor {
                     if let Some(notice) = report.notice() {
                         // One alert per load, and only when the editor had to repair the payload
                         // (hostile or corrupt scripts). A clean load stays silent.
-                        if !self.pending_alerts.contains(&notice) {
-                            self.pending_alerts.push(notice);
-                        }
+                        self.queue_ingest_notice(notice);
                     }
                     self.pending_binary.remove(target);
                     self.pending.insert(target.clone(), workspace);
@@ -742,6 +757,19 @@ impl Editor {
             }
             _ => {}
         }
+    }
+
+    /// Queue the ingest repair notice once for this project load.
+    ///
+    /// `pending_alerts` is emptied every frame, so comparing the text only collapses duplicates
+    /// that arrive before the next paint. A changed binary snapshot of the same oversized
+    /// workspace would otherwise raise the truncation notice again.
+    fn queue_ingest_notice(&mut self, notice: String) {
+        if self.ingest_notice_generation == Some(self.load_generation) {
+            return;
+        }
+        self.ingest_notice_generation = Some(self.load_generation);
+        self.pending_alerts.push(notice);
     }
 
     fn synchronize(&mut self, state: &mut AppState, rt: &mut dyn Runtime) {
@@ -831,11 +859,9 @@ impl Editor {
             && let Some((next, report)) = Workspace::from_binary_reported(&data)
         {
             if let Some(notice) = report.notice() {
-                // Same one-alert path as `WorkspaceUpdate`: a truncated or repaired binary
-                // payload tells the user. A clean load stays silent.
-                if !self.pending_alerts.contains(&notice) {
-                    self.pending_alerts.push(notice);
-                }
+                // Same one-alert path as `WorkspaceUpdate`. The pending-alert vec is drained
+                // every frame, so a later binary snapshot of this load must not raise it again.
+                self.queue_ingest_notice(notice);
             }
             self.binary_hash = Some(hash);
             if self.workspace != next {
@@ -3497,16 +3523,24 @@ mod tests {
             (f64::from(eased) - crate::addon_hooks::css_ease_pub(0.3)).abs() < 0.02,
             "open at t=90ms/300ms must follow CSS ease, got {eased}"
         );
+        // The Verify suite pairs each published `progress` with the instant it was computed at
+        // (`slideElapsedMs` / `slideSeq`); 50ms -> 140ms is 90ms into the first transition.
+        assert!((editor.flyout_elapsed - 0.09).abs() < 1e-6, "elapsed = {}", editor.flyout_elapsed);
+        assert_eq!(editor.flyout_seq, 1, "starting the slide must bump its sequence");
 
         // The transition finishes at 0.3s exactly (getSpeedValue()["default"] = "0.3").
         hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.36, pos2(30.0, 160.0));
         assert!((editor.flyout_progress() - 1.0).abs() < 1e-6, "palette must be fully open after 0.3s");
+        // A finished transition keeps reporting its full duration, not the idle 0.
+        assert!((editor.flyout_elapsed - 0.3).abs() < 1e-6, "elapsed = {}", editor.flyout_elapsed);
 
         // mouseleave closes over the same 0.3s and starts from the open margin.
         hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.4, pos2(650.0, 350.0));
         assert!(!editor.flyout_visible(), "leaving the palette closes it");
         let closing = editor.flyout_progress();
         assert!(closing > 0.95, "the closing slide starts at the open margin, got {closing}");
+        assert_eq!(editor.flyout_seq, 2, "the close is a new transition");
+        assert!(editor.flyout_elapsed < 1e-6, "the close restarts the elapsed time");
         hide_flyout_frame(&ctx, &mut editor, &mut state, &mut rt, &theme, screen, 0.75, pos2(650.0, 350.0));
         assert!(editor.flyout_progress() < 1e-6, "palette must be fully closed after 0.3s");
     }
@@ -4375,5 +4409,108 @@ mod tests {
         assert_eq!(render::middle_baseline_offset(Some(8.0), 1.0, 18.0, 14.0), 4.0);
         // Fallback when x-height is unavailable uses baseline - line_height / 2.
         assert_eq!(render::middle_baseline_offset(None, 1.0, 18.0, 14.0), 5.0);
+    }
+
+    /// Two-block RWB1 cycle. `x` changes the payload hash without changing the repair.
+    fn cyclic_workspace_binary(x: f32) -> Vec<u8> {
+        let mut strings: Vec<String> = Vec::new();
+        let mut intern = |value: &str| -> u32 {
+            if let Some(index) = strings.iter().position(|s| s == value) {
+                return index as u32;
+            }
+            strings.push(value.to_owned());
+            (strings.len() - 1) as u32
+        };
+        let b0 = intern("b0");
+        let b1 = intern("b1");
+        let opcode0 = intern("event_whenflagclicked");
+        let opcode1 = intern("motion_movesteps");
+
+        let mut body = Vec::new();
+        let mut u32le = |body: &mut Vec<u8>, value: u32| {
+            body.extend_from_slice(&value.to_le_bytes());
+        };
+        u32le(&mut body, 0);
+        u32le(&mut body, 0);
+        u32le(&mut body, 1);
+        u32le(&mut body, b0);
+        u32le(&mut body, 2);
+        for (id, opcode, next, at_x) in [(b0, opcode0, b1, x), (b1, opcode1, b0, 0.0)] {
+            u32le(&mut body, id);
+            u32le(&mut body, opcode);
+            body.extend_from_slice(&at_x.to_le_bytes());
+            body.extend_from_slice(&0f32.to_le_bytes());
+            body.push(0b10);
+            u32le(&mut body, next);
+            body.extend_from_slice(&0u16.to_le_bytes());
+            body.extend_from_slice(&0u16.to_le_bytes());
+        }
+
+        let mut payload = Vec::new();
+        payload.extend_from_slice(&0x5257_4231u32.to_le_bytes());
+        payload.extend_from_slice(&(strings.len() as u32).to_le_bytes());
+        for string in &strings {
+            payload.extend_from_slice(&(string.len() as u32).to_le_bytes());
+            payload.extend_from_slice(string.as_bytes());
+        }
+        payload.extend_from_slice(&body);
+        payload
+    }
+
+    fn paint_frame(editor: &mut Editor, state: &mut AppState, runtime: &mut RecordingRuntime) {
+        editor.synchronize(state, runtime);
+        for msg in editor.pending_alerts.drain(..) {
+            state.modals.alert(rw_core::Alert::warn(msg));
+        }
+    }
+
+    #[test]
+    fn ingest_notice_is_shown_once_per_project_load() {
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            ..Default::default()
+        };
+        let first = cyclic_workspace_binary(0.0);
+        let second = cyclic_workspace_binary(12.0);
+        assert_ne!(hash_bytes(&first), hash_bytes(&second));
+
+        editor.on_event(&Event::ProjectLoaded);
+        editor.on_event(&Event::WorkspaceBinary {
+            target: "sprite".into(),
+            data: first.clone(),
+        });
+        paint_frame(&mut editor, &mut state, &mut runtime);
+        assert_eq!(state.modals.alerts.len(), 1);
+        assert!(
+            state.modals.alerts[0].message.contains("repaired"),
+            "{}",
+            state.modals.alerts[0].message
+        );
+
+        editor.on_event(&Event::WorkspaceBinary {
+            target: "sprite".into(),
+            data: second,
+        });
+        paint_frame(&mut editor, &mut state, &mut runtime);
+        assert_eq!(editor.workspace.blocks["b0"].at.x, 12.0);
+        assert_eq!(
+            state.modals.alerts.len(),
+            1,
+            "a changed snapshot of the same load must not raise the notice again"
+        );
+
+        editor.on_event(&Event::ProjectLoaded);
+        editor.on_event(&Event::WorkspaceBinary {
+            target: "sprite".into(),
+            data: first,
+        });
+        paint_frame(&mut editor, &mut state, &mut runtime);
+        assert_eq!(
+            state.modals.alerts.len(),
+            2,
+            "the next project load can warn once more"
+        );
     }
 }

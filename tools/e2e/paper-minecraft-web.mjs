@@ -677,6 +677,36 @@ function installFrameTools() {
         return out;
     };
     /**
+     * The block under the pointer in the project's own terms.
+     *
+     * `gui_invrow`'s `Change Mode %n` (the `when e key pressed` handler) branches on
+     * `_UnderCursor` before it ever reaches its inventory branch: a sign (117), chest (12),
+     * crafting table (47), furnace (48/49) or bed (50/51) opens that screen instead, and a block
+     * whose `_BLOCK_DATA[... + 10]` field is 11/20/22 (doors, TNT/pistons/repeaters, pressure
+     * plates/levers) uses the held item. The bed branch runs `Do Sleep Clicked`, whose `Sleep`
+     * broadcast sets `_Mode = "S"` — the observed flake. Scratch lists are 1-based, so field 10
+     * of the block row is `data[under * _DMUL + 9]`.
+     */
+    pm.cursorBlock = () => {
+        const stage = window.vm?.runtime?.getTargetForStage?.();
+        const variable = name => {
+            for (const id in stage?.variables ?? {}) {
+                const value = stage.variables[id];
+                if (value?.name === name) return value.value;
+            }
+            return undefined;
+        };
+        // TurboWarp's scratch-vm keeps lists in `target.variables` as `Variable.LIST_TYPE`
+        // (`lookupOrCreateList`), so the list value comes from the same lookup as the scalars.
+        const blockData = variable('_BLOCK_DATA');
+        const under = Number(variable('_UnderCursor'));
+        const dmul = Number(variable('_DMUL')) || 21;
+        const t = Number(Array.isArray(blockData) ? blockData[under * dmul + 9] : NaN);
+        const screen = [117, 12, 47, 48, 49, 50, 51].includes(under);
+        const item = [11, 20, 22].includes(t);
+        return {under, t, screen, item, interactive: !Number.isFinite(under) || under <= 0 || screen || item};
+    };
+    /**
      * Decodes every sound asset through the *project's own* audio path and reports how each one
      * resolved. Paper Minecraft stores 65 of its 90 sounds as IMA ADPCM WAVs, which
      * `AudioContext.decodeAudioData` rejects; scratch-audio then falls back to its JS
@@ -1520,7 +1550,35 @@ async function main() {
                 colours: toolFrame.colors, changedPx: toolFrame.changedPx}));
 
         // Inventory: `when e key pressed` in `gui_invrow` sets `changeMode`, which the row script
-        // consumes to flip `_Mode` between "" and "i". Press and wait for `_Mode` itself.
+        // consumes to flip `_Mode` between "" and "i". The hat is shared with every world
+        // interaction, though: `Change Mode %n` checks the block under the pointer first, so a bed
+        // (or sign/chest/crafting table/furnace/item block) takes its own branch — the bed runs
+        // `Do Sleep Clicked` and sets `_Mode = "S"` instead of "i", which is exactly the flake seen
+        // in run 46351508630. The pointer is therefore aimed at a plain block first and the aim is
+        // re-read from the project (`_UnderCursor`/`_BLOCK_DATA`) before every bounded retry.
+        const aimAtPlainBlock = async () => {
+            const candidates = [[0, 150], [-150, 150], [150, 150], [0, 175], [-190, 100], [190, 100]];
+            let last = null;
+            for (const [sx, sy] of candidates) {
+                const point = scratchToClient(rect, sx, sy);
+                await page.mouse.move(point.x, point.y);
+                last = await page.evaluate(async () => {
+                    const trace = await window.__pm.traceUntil(
+                        () => window.__pm.cursorBlock(),
+                        (value, samples) => {
+                            const tail = samples.slice(-3);
+                            return !value.interactive && tail.length === 3 &&
+                                tail.every(sample => sample.under === value.under);
+                        },
+                        1500,
+                    );
+                    return {ok: trace.ok, block: window.__pm.cursorBlock(), samples: trace.samples.length};
+                });
+                if (last.ok) return last;
+            }
+            return last;
+        };
+
         const pressUntilMode = (key, want) => page.evaluate(async ({key, want}) => {
             const mode = () => String(window.__pm.globals(['_Mode'])._Mode ?? '');
             const seen = [mode()];
@@ -1537,11 +1595,27 @@ async function main() {
             return {ok, start: seen[0], end: mode(), modes: [...new Set(seen)], elapsed};
         }, {key, want});
 
-        const inventoryOpen = await pressUntilMode('e', 'i');
+        let inventoryOpen = {ok: false, modes: [], aim: null, attempts: 0};
+        for (let attempt = 1; attempt <= 3 && !inventoryOpen.ok; attempt++) {
+            const aim = await aimAtPlainBlock();
+            const press = await pressUntilMode('e', 'i');
+            inventoryOpen = {
+                ok: press.ok,
+                modes: [...new Set([...inventoryOpen.modes, ...press.modes])],
+                aim: aim?.block ?? null,
+                attempts: attempt,
+            };
+            if (!press.ok) {
+                // A diverted press can leave its own panel open (`_Mode` "S", "c", …); close it
+                // through the same hat before aiming elsewhere and retrying.
+                await pressUntilMode('e', '');
+            }
+        }
         const inventoryFrame = await page.evaluate(() => window.__pm.compare('inventory'));
         record('input: inventory "e" switches mode and renders',
             inventoryOpen.ok && inventoryFrame.changedPx > 100,
-            JSON.stringify({modes: inventoryOpen.modes, changedPx: inventoryFrame.changedPx, colours: inventoryFrame.colors}));
+            JSON.stringify({modes: inventoryOpen.modes, changedPx: inventoryFrame.changedPx,
+                colours: inventoryFrame.colors, aim: inventoryOpen.aim, attempts: inventoryOpen.attempts}));
         // Close it again so the following checks run on the world view.
         const inventoryClosed = await pressUntilMode('e', '');
         notes.push(`inventory close: ${JSON.stringify(inventoryClosed)}`);

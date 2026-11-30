@@ -1283,19 +1283,34 @@ fn ordinary_item(
         pos2(content.center().x, image_container.bottom() + 4.0 + 9.0),
         vec2(content.width() * 0.8, 18.0),
     );
+    // `text-overflow: ellipsis` keeps the last retained character (`library-item.css:91-104`), so a
+    // space that fits stays in front of the `…` and pushes it one word gap to the right. The line is
+    // truncated to the whole 80% box, which leaves `text-align: center` no slack, so an elided name
+    // is inked from the name box's left edge. Measured in the TurboWarp capture: elided labels all
+    // start at tile.x + 31, the box at tile.x + 30.3 (content width 124 × 80% centered), plus the
+    // "A" left side bearing — e.g. "Anina Pop …" at x=399 for the tile at x=368.
     let name = text::cached_gui_layout(
-        ui.ctx(), &item.name, TextStyle::gui(16.0), Overflow::Ellipsis(name_rect.width()),
+        ui.ctx(),
+        &item.name,
+        TextStyle::gui(16.0),
+        Overflow::EllipsisKeepingSpace(name_rect.width()),
     );
+    let name_pos = if name.elided {
+        pos2(
+            if rtl {
+                name_rect.right() - name.size.x
+            } else {
+                name_rect.left()
+            },
+            name_rect.center().y - name.size.y / 2.0,
+        )
+    } else {
+        name_rect.center() - name.size / 2.0
+    };
     // `.library-item-name` is HTML text inside a `$ui-white` card (library-item.css:17,91-104), so
     // Chromium paints it with LCD (subpixel) coverage. The reference capture shows the coloured
     // glyph fringes (`max chroma 110`); the grayscale painter only reaches 30.
-    paint_text_on_card(
-        ui,
-        name_rect.center() - name.size / 2.0,
-        &name,
-        pal.text_primary,
-        pal.ui_white,
-    );
+    paint_text_on_card(ui, name_pos, &name, pal.text_primary, pal.ui_white);
 
     // サウンドの再生ボタン (`play-button.css:11-13,24,33,37`: 2.5rem = 40px circle, top/right .5rem = 8px, icon 50% = 20px)
     if kind == LibraryKind::Sound {

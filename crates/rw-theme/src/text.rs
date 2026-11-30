@@ -230,6 +230,11 @@ pub enum Overflow {
     Wrap(f32),
     /// A single line with a trailing U+2026 when needed.
     Ellipsis(f32),
+    /// Same as [`Overflow::Ellipsis`], but the last retained character is not trimmed.
+    ///
+    /// Chromium's `text-overflow: ellipsis` never trims: a space that fits stays in front of the
+    /// `…` and still advances the ellipsis by one word gap (`library-item.css:91-104` name labels).
+    EllipsisKeepingSpace(f32),
 }
 
 #[derive(Clone, Debug)]
@@ -423,6 +428,7 @@ pub fn cached_gui_layout(
             Overflow::Visible => (0, 0),
             Overflow::Wrap(px) => (1, px.to_bits()),
             Overflow::Ellipsis(px) => (2, px.to_bits()),
+            Overflow::EllipsisKeepingSpace(px) => (3, px.to_bits()),
         };
         let id = egui::Id::new((
             value, style.font, style.weight, style.size.to_bits(),
@@ -462,7 +468,8 @@ pub fn layout(ctx: &Context, value: &str, style: TextStyle, overflow: Overflow) 
                 wrap_lines(ctx, style, paragraph, limit.max(0.0), &mut lines);
             }
         }
-        Overflow::Ellipsis(limit) => {
+        Overflow::Ellipsis(limit) | Overflow::EllipsisKeepingSpace(limit) => {
+            let keep_space = matches!(overflow, Overflow::EllipsisKeepingSpace(_));
             let first = value.split('\n').next().unwrap_or_default();
             let first = first.strip_suffix('\r').unwrap_or(first);
             let natural_width = width(ctx, first, style);
@@ -473,10 +480,19 @@ pub fn layout(ctx: &Context, value: &str, style: TextStyle, overflow: Overflow) 
                 if width(ctx, ellipsis, style) > limit {
                     Line::new(String::new(), 0.0)
                 } else {
-                    let count = prefix_that_fits(first, |prefix| {
-                        width(ctx, &format!("{}{ellipsis}", prefix.trim_end()), style) <= limit
-                    });
-                    let text = format!("{}{ellipsis}", first[..count].trim_end());
+                    let fits = |prefix: &str| {
+                        if keep_space {
+                            width(ctx, &format!("{prefix}{ellipsis}"), style) <= limit
+                        } else {
+                            width(ctx, &format!("{}{ellipsis}", prefix.trim_end()), style) <= limit
+                        }
+                    };
+                    let count = prefix_that_fits(first, fits);
+                    let text = if keep_space {
+                        format!("{}{ellipsis}", &first[..count])
+                    } else {
+                        format!("{}{ellipsis}", first[..count].trim_end())
+                    };
                     let advance = width(ctx, &text, style);
                     Line::new(text, advance)
                 }
@@ -724,6 +740,7 @@ impl Widget for Label<'_> {
         let overflow = match self.overflow {
             Overflow::Wrap(_) => Overflow::Wrap(limit),
             Overflow::Ellipsis(_) => Overflow::Ellipsis(limit),
+            Overflow::EllipsisKeepingSpace(_) => Overflow::EllipsisKeepingSpace(limit),
             other => other,
         };
         let layout = layout(ui.ctx(), self.value, self.style, overflow);

@@ -443,6 +443,7 @@ export function createHost(editorCanvas) {
     const {
         updateToolbox,
         invalidateWorkspaceCache,
+        beginProjectLoad,
         respondUnknownPlatform,
         closePlatformPrompts,
         invalidateBlocksJson,
@@ -853,6 +854,10 @@ export function createHost(editorCanvas) {
         stage.finishPress();
         audio?.stopSoundPreview();
         audio?.['soundRecorder.cancel']?.();
+        // Before scratch-vm's first `emitWorkspaceUpdate` of this project. A latch set
+        // by See inside on a rejected graph must not swallow the new sprite's binary.
+        // `deserializeProject` clears it again as its first act.
+        beginProjectLoad();
         vm.quit();
 
         const fastStatus = await tryFastLoadSb3(vm, data, json =>

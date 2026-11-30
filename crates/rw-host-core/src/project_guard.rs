@@ -270,6 +270,26 @@ const INPUT_SAME_BLOCK_SHADOW: u64 = 1;
 const INPUT_BLOCK_NO_SHADOW: u64 = 2;
 const INPUT_DIFF_BLOCK_SHADOW: u64 = 3;
 
+/// SB3 descriptor kind, matching scratch-vm's `===` and `web/project-guard.js`.
+///
+/// JSON may spell an integer as `4` or `4.0`. `Value::as_u64` only sees the first form, so a
+/// numeric literal `[1, [4.0, "0"]]` was not a primitive and the depth check let it through at
+/// 500. `4.5` is not kind 4 (`4.5 === 4` is false in `deserializeInputDesc`).
+fn descriptor_kind(value: &Value) -> Option<u64> {
+    if let Some(kind) = value.as_u64() {
+        return Some(kind);
+    }
+    let kind = value.as_f64()?;
+    if !kind.is_finite() || kind < 0.0 {
+        return None;
+    }
+    let integral = kind.trunc();
+    if integral != kind || integral > 13.0 {
+        return None;
+    }
+    Some(integral as u64)
+}
+
 /// Child block ids of one record, for both the serialized SB3 shape and the hydrated shape.
 fn input_refs(block: &Value) -> Vec<&str> {
     let mut refs = Vec::new();
@@ -278,7 +298,7 @@ fn input_refs(block: &Value) -> Vec<&str> {
     };
     for input in inputs.values() {
         if let Some(desc) = input.as_array() {
-            let kind = desc.first().and_then(Value::as_u64).unwrap_or(0);
+            let kind = desc.first().and_then(descriptor_kind).unwrap_or(0);
             match kind {
                 INPUT_SAME_BLOCK_SHADOW | INPUT_BLOCK_NO_SHADOW => {
                     if let Some(id) = desc.get(1).and_then(Value::as_str) {
@@ -320,7 +340,7 @@ fn is_primitive_desc(value: &Value) -> bool {
     let Some(desc) = value.as_array() else {
         return false;
     };
-    let Some(kind) = desc.first().and_then(Value::as_u64) else {
+    let Some(kind) = desc.first().and_then(descriptor_kind) else {
         return false;
     };
     (4..=13).contains(&kind) && desc.len() >= 2
@@ -338,7 +358,7 @@ fn input_has_primitive_literal(block: &Value) -> bool {
         let Some(desc) = input.as_array() else {
             return false;
         };
-        match desc.first().and_then(Value::as_u64).unwrap_or(0) {
+        match desc.first().and_then(descriptor_kind).unwrap_or(0) {
             1 | 2 => desc.get(1).is_some_and(is_primitive_desc),
             3 => {
                 desc.get(1).is_some_and(is_primitive_desc)
@@ -685,6 +705,35 @@ mod tests {
         assert_eq!(
             count_reachable_blocks(&under, ProjectLimits::default()).unwrap(),
             500
+        );
+    }
+
+    #[test]
+    fn decimal_primitive_kind_counts_as_a_shadow_block() {
+        // `4.0` is an integral f64. scratch-vm (`=== 4`) and the JS guard both treat
+        // `[1, [4.0, "0"]]` as primitive kind 4. `Value::as_u64` used to ignore it, so a
+        // leaf at depth 500 was accepted.
+        let mut over = nested_operator_add(500, false);
+        let literal: Value = serde_json::from_str(r#"[1, [4.0, "0"]]"#).unwrap();
+        over.get_mut("n500").unwrap()["inputs"] = json!({ "NUM1": literal });
+        let err = count_reachable_blocks(&over, ProjectLimits::default()).unwrap_err();
+        assert!(err.message().contains("nesting"), "{}", err.message());
+
+        let mut under = nested_operator_add(499, false);
+        let literal: Value = serde_json::from_str(r#"[1.0, [4.0, "0"]]"#).unwrap();
+        under.get_mut("n499").unwrap()["inputs"] = json!({ "NUM1": literal });
+        assert_eq!(
+            count_reachable_blocks(&under, ProjectLimits::default()).unwrap(),
+            500
+        );
+
+        // `4.5 === 4` is false, so this is not a shadow block and depth 500 stays legal.
+        let mut fractional = nested_operator_add(500, false);
+        let literal: Value = serde_json::from_str(r#"[1, [4.5, "0"]]"#).unwrap();
+        fractional.get_mut("n500").unwrap()["inputs"] = json!({ "NUM1": literal });
+        assert_eq!(
+            count_reachable_blocks(&fractional, ProjectLimits::default()).unwrap(),
+            501
         );
     }
 

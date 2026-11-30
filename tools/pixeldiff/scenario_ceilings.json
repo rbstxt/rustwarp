@@ -9,20 +9,20 @@
   },
   "ceilings": {
     "accent-blue": {
-      "measuredPct": 0.618,
-      "ceilingPct": 0.67
+      "measuredPct": 0.563,
+      "ceilingPct": 0.62
     },
     "accent-purple": {
-      "measuredPct": 0.61,
-      "ceilingPct": 0.66
+      "measuredPct": 0.555,
+      "ceilingPct": 0.61
     },
     "accent-rainbow": {
-      "measuredPct": 0.626,
-      "ceilingPct": 0.68
+      "measuredPct": 0.572,
+      "ceilingPct": 0.63
     },
     "accent-red": {
-      "measuredPct": 0.633,
-      "ceilingPct": 0.69
+      "measuredPct": 0.578,
+      "ceilingPct": 0.63
     },
     "addon-pause": {
       "measuredPct": 0.633,
@@ -33,24 +33,24 @@
       "ceilingPct": 1.37
     },
     "alert-importing": {
-      "measuredPct": 0.797,
-      "ceilingPct": 0.85
+      "measuredPct": 0.593,
+      "ceilingPct": 0.65
     },
     "alert-saved": {
-      "measuredPct": 0.64,
-      "ceilingPct": 0.69
+      "measuredPct": 0.585,
+      "ceilingPct": 0.64
     },
     "alert-saving": {
-      "measuredPct": 0.664,
-      "ceilingPct": 0.72
+      "measuredPct": 0.611,
+      "ceilingPct": 0.67
     },
     "alert-success": {
-      "measuredPct": 0.717,
-      "ceilingPct": 0.77
+      "measuredPct": 0.662,
+      "ceilingPct": 0.72
     },
     "alert-warning": {
-      "measuredPct": 0.891,
-      "ceilingPct": 0.95
+      "measuredPct": 0.721,
+      "ceilingPct": 0.78
     },
     "code-control": {
       "measuredPct": 0.604,
@@ -201,8 +201,8 @@
       "ceilingPct": 3.22
     },
     "editor-code": {
-      "measuredPct": 0.633,
-      "ceilingPct": 0.69
+      "measuredPct": 0.578,
+      "ceilingPct": 0.63
     },
     "homepage": {
       "measuredPct": 1.187,
@@ -213,24 +213,24 @@
       "ceilingPct": 1.25
     },
     "library-backdrop": {
-      "measuredPct": 0.639,
-      "ceilingPct": 0.69
+      "measuredPct": 0.583,
+      "ceilingPct": 0.64
     },
     "library-costume": {
-      "measuredPct": 2.063,
-      "ceilingPct": 2.12
+      "measuredPct": 1.257,
+      "ceilingPct": 1.31
     },
     "library-extension": {
       "measuredPct": 1.087,
       "ceilingPct": 1.14
     },
     "library-sound": {
-      "measuredPct": 1.007,
-      "ceilingPct": 1.06
+      "measuredPct": 0.984,
+      "ceilingPct": 1.04
     },
     "library-sprite": {
-      "measuredPct": 1.482,
-      "ceilingPct": 1.54
+      "measuredPct": 1.4,
+      "ceilingPct": 1.46
     },
     "loading-project": {
       "measuredPct": 0.409,
@@ -333,16 +333,16 @@
       "ceilingPct": 0.65
     },
     "sprite-info-focus-hide": {
-      "measuredPct": 0.647,
-      "ceilingPct": 0.7
+      "measuredPct": 0.58,
+      "ceilingPct": 0.63
     },
     "sprite-info-focus-name": {
       "measuredPct": 0.654,
       "ceilingPct": 0.71
     },
     "sprite-info-focus-show": {
-      "measuredPct": 0.648,
-      "ceilingPct": 0.7
+      "measuredPct": 0.584,
+      "ceilingPct": 0.64
     },
     "sprite-info-focus-size": {
       "measuredPct": 0.645,
@@ -381,8 +381,8 @@
       "ceilingPct": 0.91
     },
     "theme-dark": {
-      "measuredPct": 0.616,
-      "ceilingPct": 0.67
+      "measuredPct": 0.559,
+      "ceilingPct": 0.61
     }
   }
 }
