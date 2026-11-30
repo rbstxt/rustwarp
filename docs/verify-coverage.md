@@ -106,7 +106,7 @@ source location written next to the assertion.
   from the redo frame (>300px). Cross-build, the start and undone ink boxes agree within 3px and
   the dropped/redone boxes within 8px (drag rounding). `scratch-blocks/core/blockly.js:212-251`
   maps Ctrl/Cmd+Z to undo and Ctrl/Cmd+Shift+Z (or Ctrl+Y) to redo.
-- **`vreg_13_sprite_rename_propagates`** — renames `Sprite1` to `Renamed Robot` through the
+- **`vreg_13_sprite_rename_propagates`** — renames `Sprite1` to `Sprite Bot` through the
   sprite-info name field in both editors and requires the whole chain, not just the VM call:
   1. **Field located from pixels** — the name field is the only `width: 8rem`
      (`components/sprite-info/sprite-info.css:75-77`) pill in the `sprite_info` region
@@ -114,10 +114,10 @@ source location written next to the assertion.
      128±8px pill with a ≥4-row vertical run (the `2rem` radius, `components/forms/input.css:4-17`,
      makes the side borders vertical only around the pill's middle) and clicks 12px inside it — no
      hard-coded control coordinate.
-  2. **VM** — after Ctrl/Cmd+A, typing `Renamed Robot` and Enter, the editing target's name is
-     `Renamed Robot` in both builds (`vm.renameSprite`).
+  2. **VM** — after Ctrl/Cmd+A, typing `Sprite Bot` and Enter, the editing target's name is
+     `Sprite Bot` in both builds (`vm.renameSprite`).
   3. **Name field** — its pixels change by ≥10 at `>18/255` in both builds, and the reference's
-     `<input>` value reads `Renamed Robot`.
+     `<input>` value reads `Sprite Bot`.
   4. **Sprite pane** — the pane changes by ≥40px, the selected tile's white label ink on the
      accent footer (`sprite-selector-item.css:64-72,90-93`) is >8px wider than before, and the
      reference's `.sprite-selector-item_sprite-name` no longer contains `Sprite1`.
@@ -177,10 +177,23 @@ Final run: [46245563855](https://github.com/rbstxt/rustwarp/actions/runs/4624556
 | `vreg_9_selected_shape_screenshot` | pass | 60fps, max gap 17ms; clipped 50ms, full 78ms, Settings modal 52ms |
 | `vreg_10_block_count_label` | pass | all four combinations: label `0 blocks` / `0 ブロック` equal to the reference, ink gap 9px after the button (ref 9–10), ink box identical, ink-mass ratio 0.993–1.006, glyph-coverage L1 0.083–0.140 at a 0.40–0.45px phase — see *`vreg_10` — why it failed on `integration`* |
 | `vreg_12_undo_redo_block_edit` | pass | run [46508958843](https://github.com/rbstxt/rustwarp/actions/runs/46508958843) (12/12): both builds start at ink `(339,121)` 99×36, drop at `(489,271)`, undo back to `(339,121)`, redo to `(489,271)`; VM `(40,40)` → `(262,262)` → `(40,40)` → `(262,262)` (reference drops at `262.222`); the undo frame is 0px from the pre-drag frame in both and 6964 (RustWarp) / 6971 (reference) px from the redo frame |
+| `vreg_13_sprite_rename_propagates` | pass | run [46516577957](https://github.com/rbstxt/rustwarp/actions/runs/46516577957) (13/13): both builds rename `Sprite1` → `Sprite Bot`; the name field repaints (388 / 496 px), the sprite pane 304 / 303 px, and the tile label ink widens `30×8` → `43×8` (RustWarp) and `30×10` → `43×10` (reference) at the same `x=813`, with the reference's tile text reading `Sprite Bot` |
 
 The new `vreg_12` check was dispatched on `test/verify-coverage-gap` with
 `only=extras -f extras="vreg"`; that run is 12/12 (the table above keeps the earlier 11-check run
 for the historical numbers).
+
+`vreg_13` was dispatched the same way on `test/verify-coverage-gap-2`
+([46516577957](https://github.com/rbstxt/rustwarp/actions/runs/46516577957), `only=extras -f
+extras="vreg"`): **13/13 passed**, including the new check. The first dispatch
+([46514572728](https://github.com/rbstxt/rustwarp/actions/runs/46514572728)) failed the new check
+only because its tile-label measurement picked up chrome instead of the label: the selected tile's
+red delete badge overhangs the top-right corner (extending the accent bbox past the footer), the
+4px `$looks-transparent` ring and the `$ui-secondary` list background also pass a "light pixel"
+threshold, and the footer's 50%-accent row test stops below the glyphs once the label covers most
+of the row width. The measurement now takes the footer's own columns from its two top rows and the
+label is renamed to `Sprite Bot`, which fits the 69px tile (no ellipsis, so both builds measure the
+same ink; an ellipsized label is 48px in RustWarp vs 54px in the reference).
 
 ### Branch vs integration (Verify)
 
