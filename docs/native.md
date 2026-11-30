@@ -130,6 +130,18 @@ ceilings live in `tools/native-parity/ceilings.json`: each is a measurement plus
 points, `run_parity.mjs` never loosens an entry, and a measurement above its ceiling fails the job.
 Regenerate the file with `--write-ceilings` only when a renderer change is a real improvement.
 
+Both native backends derive a sprite's texture coordinate the way the rasterizer does, from the
+quad corners: WebGL interpolates the vertex shader's per-vertex `a_texCoord`
+(`scratch-render src/shaders/sprite.vert:79-80`, `RenderWebGL.js:2006-2024`) at the pixel centre, and
+the native CPU rasterizer solves the same corner basis in `f64` (`QuadTexCoord` in
+`crates/rw-stage-render/src/renderer.rs`) instead of multiplying by the inverse model matrix.
+The fragment shader solves it from `@builtin(position)` and the corner uniforms. The two routes are
+the same affine function, but the inverse-matrix route and the hardware interpolant are each up to
+an ulp off, and `fract(u_mosaic * texcoord0)` (`sprite.frag:121-123`) ties exactly on every mosaic
+block seam, so the off-by-an-ulp side picked texels from across the seam. Solving the corner basis
+with divisions keeps the dyadic coordinates a stage-aligned quad produces exact, which is what the
+reference frame has.
+
 The job is `.github/workflows/native-stage-parity.yml`; it runs on pushes and pull requests that
 touch `crates/rw-stage-render`, `crates/rw-native-runtime` or `tools/native-parity`.
 The markdown table with `>16/255`, `>64/255`, MAE and RMSE per fixture and size is rendered into
