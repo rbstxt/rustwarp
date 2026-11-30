@@ -579,7 +579,7 @@ impl Editor {
                     .and_then(|state| state.cursor.char_range())
                     .is_some_and(|range| {
                         let [start, end] = range.sorted_cursors();
-                        start.index == 0 && end.index >= name.chars().count()
+                        start.index.0 == 0 && end.index.0 >= name.chars().count()
                     });
                 let value_color = if focused && (focus_part == Some(index) || stored_all_selected) {
                     Color32::WHITE
