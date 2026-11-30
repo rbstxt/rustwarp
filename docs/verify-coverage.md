@@ -40,6 +40,7 @@ source location written next to the assertion.
 | (i) Bundled addon chrome — a Scratch Addons UI element that RustWarp draws itself (block-count label in the menu bar) | — | The block-count addon had no check at all: nothing asserted the label's text, its slot in `.menu-bar_main-menu`, or that RustWarp's painted label matches TurboWarp's | The addon's label was invented as `Blocks: N` flush against the right edge of the bar; nothing tied the Rust menu-bar painter to the addon's `msg("blocks", {num})` plural span | `vreg_10_block_count_label` |
 | (j) Undo / redo of a block gesture — Ctrl+Z restores a moved block, Ctrl+Shift+Z re-applies it | — | Nothing exercised the block workspace's undo/redo stack at all: no check dragged a block and pressed the shortcut, so a missing history entry, a lost block, or a redo that restored the wrong coordinates would have shipped silently | The workspace history was never compared with TurboWarp's `Blockly.onKeyDown_` undo/redo path, and no rendered assertion tied the VM coordinates to the pixels | `vreg_12_undo_redo_block_edit` |
 | (k) Renaming a sprite through the sprite-info name field — the new name reaches the VM, the field itself and the sprite-pane tile | — | Nothing renamed a sprite through its name field and then checked that the rest of the chrome followed: the VM could rename while the field or the tile kept the old string, and no check tied the committed `renameSprite` to any rendered surface | `b12_extra_4` types into the same field but only asserts cursor/IME semantics (the field's own text, never the tile); no check compared the tile label or the field's repaint with TurboWarp | `vreg_13_sprite_rename_propagates` |
+| (l) Sharing a script between sprites — dragging a block script from the workspace onto another sprite's tile copies it there, and the `of [sprite]` menu lists a renamed sprite | — | Nothing dragged a script out of the workspace: the sprite pane's drop path (`handleBlockDragEnd` → `shareBlocksToTarget`), the `.raised` drop-hover tile feedback and the block-to-tile hit test had no coverage, so a drop that did nothing, a copy that lost the script's shadow or a drag that deleted the source would have shipped silently. `vreg_13` left the `of [sprite]` dropdown out of scope because it needs a second target | No check called `vm.shareBlocksToTarget` from the UI, none asserted that a non-editing tile is raised while blocks are dragged, and nothing compared the `sensing_of` object menu with the live target list after a rename | `vreg_15_drag_script_to_sprite` |
 | Screenshot reliability (Part 2) | `tools/verify/verify_batches.mjs` :: `b9_settings_modal_dark_and_uploads` | Dark Advanced Settings + sprite uploads | Timed out at `page.screenshot` on `dde28c3` | harness fix in `helpers.mjs` + `vreg_9_selected_shape_screenshot` |
 
 ## What the new checks assert
@@ -125,7 +126,39 @@ source location written next to the assertion.
      after, so a stale label (the old, shorter string) or a different string cannot pass.
   Out of scope: the `of [sprite]` block dropdown, because upstream `spriteMenu`
   (`reference/scratch-gui/src/lib/blocks.js:119-133`) excludes the editing target, so it needs a
-  second target and an editing-target switch.
+  second target and an editing-target switch — covered by `vreg_15_drag_script_to_sprite`.
+- **`vreg_15_drag_script_to_sprite`** — adds a second sprite through `vm.duplicateSprite`
+  (`scratch-vm src/virtual-machine.js:1444`), injects one top-level `move (10) steps` into the
+  first sprite and drags it out of the workspace onto the second sprite's tile, then renames the
+  second sprite and opens the first sprite's `of [sprite]` menu. Both editors must agree on:
+  1. **Tiles from pixels** — the selected tile is the pane's only accent (`$looks-secondary`)
+     card; its bottom row band gives the card's bottom, the walk up to the pane background gives
+     its top, and the second tile is the next full-height card column to the right, past the 4px
+     selection ring (`sprite-selector-item.css:25-29`) and the 8px `$space` wrapper gap
+     (`sprite-selector.css:33`). No hard-coded tile coordinate; the two builds' rects must agree
+     within 6px.
+  2. **Drop-hover feedback** — with the script held over the sprite pane but not over a tile, the
+     target tile carries `$drop-highlight` (`#FF8C8C`, `lib/themes/accent/red.js:16`) in both
+     builds: `.raised` fills every non-editing tile while blocks are dragged
+     (`sprite-list.jsx:68-77`, `sprite-selector.css:88-95`; RustWarp
+     `crates/rw-gui/src/target_pane/sprite_list.rs:283-295`). Zero such pixels at rest, ≥1200 while
+     dragging, and the covered fraction of the tile within 0.25 of the reference. The tile must
+     also repaint when the script leaves the workspace (≥300px) and while it hovers the tile
+     (≥200px).
+  3. **The copy** — on release over the tile TurboWarp shares the script
+     (`containers/target-pane.jsx:163-171` → `vm.shareBlocksToTarget`,
+     `src/virtual-machine.js:1618-1645`; RustWarp `crates/rw-blocks/src/input.rs:888-906`): the
+     second sprite gains a top-level `motion_movesteps` whose `STEPS` shadow still holds `10`, the
+     first sprite keeps its own script with the same value, and the two blocks are different ids
+     (a copy, not a move).
+  4. **`of [sprite]` menu** — the reporter is injected with its object menu on `_stage_`
+     deliberately (`renameSprite` rewrites a stale object field,
+     `src/engine/blocks.js:1045-1066`, which would hide a bad menu), then the second sprite is
+     renamed to `Robot 2` and the object pill is clicked at a point taken from the reporter's
+     rendered ink. The menu must open in both builds, list `Stage` then `Robot 2` (scratch-gui
+     `lib/blocks.js:119-133,211-216`; RustWarp `crates/rw-blocks/src/toolbox.rs:1056-1067`), and
+     clicking the second row must commit `OBJECT = 'Robot 2'` in the VM — a stale menu cannot pass,
+     because its second row would select the old name.
 
 ## Screenshot timeout (integration `dde28c3`, run 46147554222)
 
