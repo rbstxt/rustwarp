@@ -899,21 +899,25 @@ impl Widget for TextInput<'_> {
         if output.galley.text().is_empty() && !self.hint.is_empty() && !focused {
             let hint_style = self.hint_style.unwrap_or(style).weight(text::Weight::Regular);
             let layout = text::layout(ui.ctx(), &self.hint, hint_style, Overflow::Visible);
-            let anchor = pos2(
+            // The placeholder's line box is built from the *field's* font, not the hint's:
+            // `components/filter/filter.css:104-123` sets `.filter-input { font-size: .75rem }`
+            // with `line-height: normal`, and `filter.css:125-131`
+            // `.filter-input::placeholder { font-size: .875rem }` only overrides the glyph size.
+            // The inner editor centres that 12px strut inside the field (`align-items: center`),
+            // so the taller placeholder run hangs on the strut's baseline instead of being
+            // centred by its own metrics — one CSS px higher than `Align2::CENTER` on the hint
+            // layout gives. Measured in the TurboWarp capture: the "Search" ink spans y 79–89
+            // there, and 80–90 when the 14px run is centred by its own line box.
+            let (strut_height, strut_baseline) = text::line_metrics(ui.ctx(), "", style);
+            let position = pos2(
                 if self.right_aligned {
-                    clip_rect.right() - self.hint_inset
+                    clip_rect.right() - self.hint_inset - layout.size.x
                 } else {
                     clip_rect.left() + self.hint_inset
                 },
-                response.rect.center().y,
+                response.rect.center().y - strut_height / 2.0 + strut_baseline - layout.baseline,
             );
-            let align = if self.right_aligned {
-                Align2::RIGHT_CENTER
-            } else {
-                Align2::LEFT_CENTER
-            };
             let color = self.color.gamma_multiply(self.hint_alpha);
-            let position = text::aligned_position(anchor, align, layout.size);
             // A placeholder without `opacity` is DOM text on the opaque field fill, so Chromium
             // uses LCD coverage; `opacity < 1` (`filter.css:125-131`) composites it on a
             // translucent layer and stays grayscale.
