@@ -61,6 +61,34 @@ async function setSensingSwatches(page) {
     });
 }
 
+// `library-item.css` `.featured-image { width: 100%; aspect-ratio: 2 }` draws every extension card's
+// art at roughly half its intrinsic size, so the browser paints it from a scaled bitmap that
+// Chromium's image cache keeps. Whether the cache holds a full-resolution decode or a reduced one
+// depends on when the card was first painted; the `library-extension` reference measured 0.517 %
+// and 0.778 % with interior card pixels identical and only the art's edges resampled. Re-request
+// the art through a unique URL once the grid geometry is final, so every run decodes and paints
+// the replacement at the same settled size. (`extension-fixture.mjs` hands the same bytes back.)
+async function rerasterLibraryArt(page) {
+    await page.evaluate(async () => {
+        const images = [...document.querySelectorAll('[class*="library-item_"] img')].filter(image => {
+            const card = image.closest('[class*="library-item_library-item_"]');
+            const rect = card?.getBoundingClientRect();
+            return rect && rect.bottom > 0 && rect.top < innerHeight && image.getAttribute('src');
+        });
+        await Promise.all(images.map(async image => {
+            const source = image.currentSrc || image.src;
+            if (!source || source.startsWith('data:')) return;
+            const url = new URL(source, location.href);
+            url.searchParams.set('pixeldiff-raster', '1');
+            image.loading = 'eager';
+            image.src = url.href;
+            await image.decode();
+            if (!image.complete || !image.naturalWidth) throw new Error(`Missing library art: ${url.href}`);
+        }));
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    });
+}
+
 // scratch-gui switches categories by scrolling the flyout/workspace through requestAnimationFrame, which
 // `animation-play-state: paused` cannot freeze. A screenshot taken mid-scroll moves the flyout blocks by a
 // few pixels and made `code-*` differ from itself by up to 3.1% >16 between two runs on the same runner.
@@ -287,6 +315,7 @@ async function capture(page, dir, editor, state, profile, provenance) {
     }
     await settle(page);
     await waitForStableGeometry(page);
+    if (state.name.startsWith('library-')) await rerasterLibraryArt(page);
     if (state.name === 'stage-player') await waitForFeaturedStudio(page);
     if (state.page === 'loading') {
         await page.locator(loader).evaluate(element => {
