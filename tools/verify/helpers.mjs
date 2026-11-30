@@ -109,8 +109,20 @@ export function installTelemetryScript({ disableWebGPU = false, localStorageInit
             }
         }
 
+        const fillTexts = [];
+        let fragments = [];
+        const flushLine = () => {
+            if (fragments.length === 0) return;
+            const { font, x, y, t } = fragments[0];
+            const text = fragments.sort((a, b) => a.x - b.x).map(entry => entry.text).join(' ');
+            fillTexts.push({ text, font, x, y, t });
+            fragments = [];
+        };
         const state = {
-            fillTexts: [],
+            get fillTexts() {
+                flushLine();
+                return fillTexts;
+            },
             measureTexts: [],
             gpuSubmits: 0,
             webglDraws: 0,
@@ -151,10 +163,25 @@ export function installTelemetryScript({ disableWebGPU = false, localStorageInit
         // Track 2D text measurement and drawing used by rw_theme::text::web
         const origFillText = CanvasRenderingContext2D.prototype.fillText;
         CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
-            if (typeof text === 'string' && text.length > 0 && state.fillTexts.length < 12000) {
-                state.fillTexts.push({ text, font: this.font, x, y, t: performance.now() });
+            if (typeof text === 'string' && text.length > 0) {
+                const canvas = this.canvas;
+                const font = this.font;
+                const previous = fragments.at(-1);
+                if (previous && (previous.canvas !== canvas || previous.font !== font ||
+                    previous.y !== y || previous.x >= x)) {
+                    flushLine();
+                }
+                if (fillTexts.length < 12000) {
+                    fragments.push({ canvas, text, font, x, y, t: performance.now() });
+                }
             }
             return origFillText.call(this, text, x, y, ...rest);
+        };
+        // A readback ends a tile. Later tiles can reuse the same canvas and baseline.
+        const origGetImageData = CanvasRenderingContext2D.prototype.getImageData;
+        CanvasRenderingContext2D.prototype.getImageData = function (...args) {
+            flushLine();
+            return origGetImageData.apply(this, args);
         };
 
         const origMeasureText = CanvasRenderingContext2D.prototype.measureText;

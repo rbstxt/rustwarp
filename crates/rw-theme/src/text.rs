@@ -350,7 +350,7 @@ pub fn measure(ctx: &Context, value: &str, style: TextStyle) -> Vec2 {
     layout(ctx, value, style, Overflow::Visible).size
 }
 
-/// Measure only the single-line horizontal advance width without triggering DOM line-box reflow.
+/// Measure the single-line horizontal advance without looking up vertical line-box metrics.
 pub fn measure_width(ctx: &Context, value: &str, style: TextStyle) -> f32 {
     if value.is_empty() {
         return 0.0;

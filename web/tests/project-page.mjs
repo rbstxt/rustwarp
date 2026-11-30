@@ -91,31 +91,60 @@ const GPU_ARGS = (process.env.PROJECT_PAGE_GPU_ARGS ?? process.env.SMOKE_GPU_ARG
 /**
  * Installs Canvas2D text telemetry (same idea as `tools/verify/helpers.mjs`).
  *
- * Entries are deduplicated per `text + font`, because the page repaints every frame
+ * Lines are deduplicated per `text + font`, because the page repaints every frame
  * and a plain append would fill any cap with the first second of frames and lose the
  * text painted after the project metadata arrives.
  */
 function installTextTelemetry() {
-    const state = {fillTexts: [], measureTexts: []};
+    const fillTexts = [];
     const seenFill = new Set();
     const seenMeasure = new Set();
+    let fragments = [];
+    const flushLine = () => {
+        if (fragments.length === 0) return;
+        const {font} = fragments[0];
+        const text = fragments.sort((a, b) => a.x - b.x).map(entry => entry.text).join(' ');
+        fragments = [];
+        const key = `${font}\u0000${text}`;
+        if (!seenFill.has(key)) {
+            seenFill.add(key);
+            fillTexts.push({text, font});
+        }
+    };
+    const state = {
+        get fillTexts() {
+            flushLine();
+            return fillTexts;
+        },
+        measureTexts: [],
+    };
     window.__rwVerify = state;
     window.__rwResetTexts = () => {
+        fragments = [];
         seenFill.clear();
         seenMeasure.clear();
-        state.fillTexts.length = 0;
+        fillTexts.length = 0;
         state.measureTexts.length = 0;
     };
     const origFill = CanvasRenderingContext2D.prototype.fillText;
     CanvasRenderingContext2D.prototype.fillText = function (text, x, y, ...rest) {
         if (typeof text === 'string' && text.length > 0) {
-            const key = `${this.font}\u0000${text}`;
-            if (!seenFill.has(key)) {
-                seenFill.add(key);
-                state.fillTexts.push({text, font: this.font});
+            const canvas = this.canvas;
+            const font = this.font;
+            const previous = fragments.at(-1);
+            if (previous && (previous.canvas !== canvas || previous.font !== font ||
+                previous.y !== y || previous.x >= x)) {
+                flushLine();
             }
+            fragments.push({canvas, x, y, font, text});
         }
         return origFill.call(this, text, x, y, ...rest);
+    };
+    // The grayscale rasterizer reuses its canvas and baseline for successive tiles.
+    const origRead = CanvasRenderingContext2D.prototype.getImageData;
+    CanvasRenderingContext2D.prototype.getImageData = function (...args) {
+        flushLine();
+        return origRead.apply(this, args);
     };
     const origMeasure = CanvasRenderingContext2D.prototype.measureText;
     CanvasRenderingContext2D.prototype.measureText = function (text) {
@@ -325,9 +354,9 @@ try {
         'title/author/avatar come from project metadata',
         painted.includes(PROJECT_TITLE) &&
             painted.some(text => text.includes('ParityAuthor')) &&
-            painted.some(text => text === 'by ' || text.includes('by ')) &&
+            painted.some(text => /\bby\b/.test(text)) &&
             (await page.title()) === `${PROJECT_TITLE} - RustWarp`,
-        {title: await page.title(), painted: painted.filter(t => /Parity|by /.test(t))},
+        {title: await page.title(), painted: painted.filter(t => /Parity|\bby\b/.test(t))},
         'render-interface.jsx:186-197 + lib/tw-project-meta-fetcher-hoc.jsx:88',
     );
     check(
@@ -462,7 +491,7 @@ try {
         throw error;
     }
     const expanded = await page.evaluate(() => JSON.parse(window.__rustwarpProjectPage()));
-    // Telemetry dedupes per text+font, so waiting two frames is enough to see the
+    // Telemetry dedupes per line+font, so waiting two frames is enough to see the
     // studio view's title/author runs.
     await page.waitForTimeout(600);
     const paintedOpened = await texts();
