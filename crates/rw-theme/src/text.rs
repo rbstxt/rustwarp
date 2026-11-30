@@ -376,6 +376,25 @@ pub fn measure_ink(value: &str, style: TextStyle) -> Option<TextInk> {
     web::measure_ink(value, style.normalized())
 }
 
+/// Blink's x offset for each space-separated word of `value`, in CSS px from the run's left
+/// edge, or `None` for a single word.
+///
+/// Chromium's canvas text drops the `kern` pairs that straddle a space where its DOM text keeps
+/// them (Helvetica kerns `A ` by -0.88px at 16px), so a run painted as one `fillText` puts the
+/// second word too far right. Painting each word at these offsets reproduces the reference.
+/// Always `None` off the web, where text is laid out by egui.
+pub fn word_offsets(value: &str, style: TextStyle) -> Option<Vec<f32>> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        web::word_offsets(value, style.normalized())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let _ = (value, style);
+        None
+    }
+}
+
 /// Specification for one entry to draw into a batched white-on-transparent atlas strip canvas.
 #[cfg(target_arch = "wasm32")]
 #[derive(Clone, Copy)]

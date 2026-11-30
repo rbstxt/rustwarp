@@ -115,6 +115,8 @@ thread_local! {
     static ATLAS_CANVAS: RefCell<Option<Canvas>> = const { RefCell::new(None) };
     static MEASUREMENTS: RefCell<HashMap<RunKey, Measurements>> = RefCell::new(HashMap::new());
     static LINE_METRICS: RefCell<LineMetricsCache> = RefCell::new(HashMap::new());
+    /// Word x offsets, keyed by the run; `None` when the run is a single word.
+    static WORD_OFFSETS: RefCell<HashMap<RunKey, Option<Vec<f32>>>> = RefCell::new(HashMap::new());
     static FONTS_INSTALLED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
@@ -352,6 +354,73 @@ pub(super) fn measure_ink(value: &str, style: TextStyle) -> Option<super::TextIn
         ink_ascent: m.ink_ascent,
         ink_descent: m.ink_descent,
     })
+}
+
+/// Blink's own x offset for every space-separated word of `value`, in CSS px from the run's
+/// left edge.
+///
+/// Chromium's canvas text shapes a run word by word and drops the `kern` pairs that straddle a
+/// space, while its DOM text keeps them: with Helvetica's (`A`, space) = -112/2048 em at 16px,
+/// `A Bass` paints 0.88px narrower as DOM text than as a canvas run. Caret positions come from
+/// the same text-run `ShapeResult` Blink paints, so measuring them on a hidden copy of the
+/// label yields the positions the reference uses, while the canvas still supplies the advances
+/// *inside* a word (which already match). Returns `None` for single-word runs and when the
+/// document is unavailable, so callers can fall back to painting the whole run.
+pub(super) fn word_offsets(value: &str, style: TextStyle) -> Option<Vec<f32>> {
+    // Word starts in UTF-16 code units, the index unit `Range::set_start` takes.
+    let mut starts = Vec::new();
+    let mut after_space = true;
+    for (offset, ch) in value.char_indices() {
+        if ch == ' ' {
+            after_space = true;
+        } else if after_space {
+            starts.push(value[..offset].encode_utf16().count() as u32);
+            after_space = false;
+        }
+    }
+    if starts.len() < 2 {
+        return None;
+    }
+    let key = RunKey::new(value, style);
+    if let Some(cached) = WORD_OFFSETS.with_borrow(|cache| cache.get(&key).cloned()) {
+        return cached;
+    }
+    let result = measure_word_offsets(value, style, &starts);
+    if value.len() <= 256 {
+        WORD_OFFSETS.with_borrow_mut(|cache| {
+            if cache.len() >= 4096 {
+                cache.clear();
+            }
+            cache.insert(key, result.clone());
+        });
+    }
+    result
+}
+
+fn measure_word_offsets(value: &str, style: TextStyle, starts: &[u32]) -> Option<Vec<f32>> {
+    let document = web_sys::window()?.document()?;
+    let row = document.create_element("div").ok()?;
+    row.style().set_css_text(&format!(
+        "all:initial;position:absolute;left:-10000px;top:0;visibility:hidden;white-space:pre;display:block;font:{};letter-spacing:{}px",
+        style.canvas_font(),
+        style.letter_spacing,
+    ));
+    row.set_text_content(Some(value));
+    document.body()?.append_child(&row).ok()?;
+    let base = row.get_bounding_client_rect().left();
+    let node = row.first_child();
+    let range = document.create_range().ok();
+    let mut offsets = Vec::with_capacity(starts.len());
+    if let (Some(node), Some(range)) = (node, range) {
+        for &start in starts {
+            if range.set_start(&node, start).is_err() || range.set_end(&node, start).is_err() {
+                break;
+            }
+            offsets.push((range.get_bounding_client_rect().left() - base) as f32);
+        }
+    }
+    row.remove();
+    (offsets.len() == starts.len()).then_some(offsets)
 }
 
 fn draw_atlas_into_canvas(
