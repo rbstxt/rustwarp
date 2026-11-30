@@ -627,7 +627,12 @@ pub fn project_input(
         // TurboWarp の `<input>` は `outline` を消していないので Chrome の
         // `outline: -webkit-focus-ring-color auto` が付く。参照画像（Linux
         // Chromium 159）の実測: 2px の `#101010`（16,16,16）、左 398-399 /
-        // 右 884-885 / 上 469-470 / 下 503-504、角丸 4px。
+        // 右 884-885 / 上 469-470 / 下 503-504、角丸 2px。
+        // 角丸は `outline` の外側輪郭の実測から取る: 上辺の 1 行目のインクが
+        // x=399（左上）/ x=885（右上）で始まり、2 行目で 398 / 886 に届く。
+        // `project-input.css` は `border-radius` を指定しないので、これは
+        // Chromium の `outline: auto` が付ける半径（半径 2 で 1 行目 0.68px
+        // のインセット）。4 では 2 行目まで 1px 内側に入り角が丸すぎる。
         // `outline` は要素の外側に描かれ、上の 2px はステージとの 8px の隙間に出る。
         // ステージ下の `ScrollArea` は `below_rect` で切るので、枠は画面全体の
         // clip で描く（切ると上辺が欠ける。旧キャプチャはその 2px を失っていた）。
@@ -641,7 +646,7 @@ pub fn project_input(
             Color32::from_rgb(16, 16, 16)
         };
         let painter = ui.ctx().layer_painter(ui.layer_id());
-        painter.rect_stroke(rect, 4, Stroke::new(2.0, ring), StrokeKind::Middle);
+        painter.rect_stroke(rect, 2, Stroke::new(2.0, ring), StrokeKind::Middle);
     } else {
         let bg_resp = ui
             .interact(
@@ -805,7 +810,7 @@ pub fn project_input(
 /// react-tooltip の既定: `font-size: 13px`、`font-weight: 400`、
 /// `line-height: normal`、`padding: 8px 21px`、`border: 1px`、`border-radius: 3px`。
 /// 実測（Chromium 159 / Helvetica Neue）: box 295.15×34（テキスト 251.15 + padding 42 +
-/// border 2）、矢印は 16px 幅・6px 高さで box 下端 y=457 から 462 まで。
+/// border 2）、矢印は 14px 幅・6px 高さで box の最終行 y=457 から 462 まで。
 fn tooltip(ui: &Ui, theme: &Theme, anchor: Rect, label: &str) {
     // `.tooltip { font-family: "Helvetica Neue", ... !important }`（project-input.css:26-32）
     // と ReactTooltip の既定 `font-size: 13px; font-weight: 400`、`padding: 8px 21px`、
@@ -854,12 +859,20 @@ fn tooltip(ui: &Ui, theme: &Theme, anchor: Rect, label: &str) {
         StrokeKind::Inside,
     );
     // `.tooltip:after { border-top-color: $extensions-primary !important }`
-    // （project-input.css:33-35）。`place-top` の矢印は枠の下端中央に、幅 12px・高さ 6px。
+    // （project-input.css:33-35）。`place-top` の矢印は枠の下端中央に、幅 14px・高さ 6px。
+    //
+    // 参照キャプチャの実測（`tools/pixeldiff` の canonical `homepage`）:
+    // 枠の最終行 y=457（`rect.bottom() - 1`）で x=633-646 が塗り色になり、
+    // その下へ y=458: 12px / 459: 10px / 460: 8px / 461: 4px / 462: 2px と
+    // 細くなる（y=463 は背景）。つまり矢印の底辺は枠の border 行に重なり、
+    // 幅 14px（中心 639.575 の ±7px）・高さ 6px。
+    // 以前は border 行の 1px 下から幅 12px で描いていたため、矢印が 1px 低く
+    // 2px 細かった。
     painter.add(egui::Shape::convex_polygon(
         vec![
-            pos2(rect.center().x - 6.0, rect.bottom()),
-            pos2(rect.center().x + 6.0, rect.bottom()),
-            pos2(rect.center().x, rect.bottom() + 6.0),
+            pos2(rect.center().x - 7.0, rect.bottom() - 1.0),
+            pos2(rect.center().x + 7.0, rect.bottom() - 1.0),
+            pos2(rect.center().x, rect.bottom() - 1.0 + 6.0),
         ],
         fill,
         Stroke::NONE,
