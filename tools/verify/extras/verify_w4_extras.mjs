@@ -551,6 +551,46 @@ function diffRegion(pngA, pngB, rect, threshold = 18) {
     return { changed, total, ratio: total ? Number((changed / total).toFixed(4)) : 0 };
 }
 
+// Menu bar item spans from the rendered row.
+//
+// `scratch-gui/src/components/menu-bar/menu-bar.css:48-76` gives the bar `$menu-bar-height`
+// (3rem = 48px, `css/units.css:8`) and every `.menu-bar-item` holds an icon, its label and a caret.
+// `crates/rw-gui/src/menu_bar.rs` lays the items out from the bar's left edge with 4px gaps inside
+// an item, while two items are separated by `GAP` (8px) plus both 8px paddings, i.e. 24px of plain
+// bar fill. Scanning the bar's centre row and merging runs closer than 12px therefore yields one
+// span per item, so the harness clicks the painted rect instead of a hard-coded x.
+function menuBarItemSpans(png) {
+    const y = 24; // centre of the 48px bar
+    const at = (x, yy) => {
+        const idx = (yy * png.width + x) * 4;
+        return [png.data[idx], png.data[idx + 1], png.data[idx + 2]];
+    };
+    const [barR, barG, barB] = at(2, 2); // bar fill; x=2 sits inside the first item's 8px padding
+    const runs = [];
+    let run = null;
+    for (let x = 0; x < Math.min(png.width, 520); x++) {
+        const [r, g, b] = at(x, y);
+        const ink = Math.abs(r - barR) + Math.abs(g - barG) + Math.abs(b - barB) > 90;
+        if (ink) {
+            if (run) run.x1 = x;
+            else run = { x0: x, x1: x };
+        } else if (run) {
+            runs.push(run);
+            run = null;
+        }
+    }
+    if (run) runs.push(run);
+    const spans = [];
+    for (const r of runs) {
+        const prev = spans[spans.length - 1];
+        if (prev && r.x0 - prev.x1 <= 12) prev.x1 = r.x1;
+        else spans.push({ ...r });
+    }
+    return spans
+        .filter(s => s.x1 - s.x0 >= 12)
+        .map(s => ({ x0: s.x0, x1: s.x1, cx: Math.round((s.x0 + s.x1) / 2) }));
+}
+
 function makeResult(id, wp, name, pass, details = {}, reason = null) {
     return {
         id,
@@ -1115,17 +1155,37 @@ async function check_w4_player_metadata_author_description({ baseUrl, editorUrl 
             (r, g, b) => b > 170 && (b - r) > 70 && g < 160
         );
 
-        // Open Edit menu in Player Menu Bar (x = 240, y = 24) and verify Restore is hidden
-        await clearTelemetry(page);
-        await page.mouse.click(240, 24);
-        await waitForFrames(page, 6);
-        await page.waitForTimeout(150);
+        // Open the player Edit menu from its rendered rect. `rw-gui/src/menu_bar.rs` draws the bar
+        // items from the left edge in a fixed order (Settings, File, Edit, Addons, Advanced, with
+        // Compiler only when compile errors exist), so Edit is the third span; clicking a hard-coded
+        // x drifts as soon as the label metrics change. The Edit dropdown is identified by its own
+        // labels (`menu_bar.rs::edit_entries`: "Turn on Turbo Mode", "Turn on/off 60 FPS Mode").
+        const barPng = await capturePng(page, 'w4_player_menu_bar');
+        const barItems = menuBarItemSpans(barPng);
+        const isEditMenu = all => all.some(s => /turbo mode/i.test(s)) && all.some(s => /fps/i.test(s));
+        let editMenuOpened = false;
+        let editMenuTelemetry = { all: [] };
+        let editMenuClick = null;
+        for (const index of [2, 3, 1, 4, 0].filter(i => i < barItems.length)) {
+            const item = barItems[index];
+            await clearTelemetry(page);
+            await page.mouse.click(item.cx, 24);
+            await waitForFrames(page, 6);
+            await page.waitForTimeout(150);
+            const tel = await getTelemetryStrings(page);
+            if (isEditMenu(tel.all)) {
+                editMenuOpened = true;
+                editMenuTelemetry = tel;
+                editMenuClick = { index, cx: item.cx, span: [item.x0, item.x1] };
+                break;
+            }
+            // Clicking the same item again closes the dropdown it just opened, so the next
+            // candidate starts from a clean bar.
+            await page.mouse.click(item.cx, 24);
+            await waitForFrames(page, 3);
+        }
         await capturePng(page, 'w4_player_edit_menu');
 
-        const editMenuTelemetry = await getTelemetryStrings(page);
-        const editMenuOpened = editMenuTelemetry.all.some(s =>
-            /turbo mode|60 fps|change username|advanced settings/i.test(s)
-        );
         const editMenuRestoreHits = editMenuTelemetry.all.filter(s =>
             /^restore(\s+(sprite|costume|sound))?$/i.test(s.trim())
         );
@@ -1168,6 +1228,8 @@ async function check_w4_player_metadata_author_description({ baseUrl, editorUrl 
                 linkifier: { sawAtMention, sawHashtag, sawUrlLink, sawLinkifiedTokens, linkBlueBelowStage: linkBlueBelowStage.matches },
                 editMenu: {
                     opened: editMenuOpened,
+                    click: editMenuClick,
+                    barItems,
                     restoreHits: editMenuRestoreHits,
                     restoreHiddenInEditMenu,
                     sampleStrings: editMenuTelemetry.all.slice(0, 25),
