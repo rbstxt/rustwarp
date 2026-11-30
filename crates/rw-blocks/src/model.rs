@@ -15,12 +15,17 @@ pub(crate) type Id = String;
 /// Anything above a cap is truncated deterministically (never silently expanded), so a hostile
 /// project cannot freeze, exhaust memory or overflow the stack in the editor.
 ///
-/// One workspace is one target. This matches `PROJECT_LIMITS.maxTargetBlocks` in
-/// `web/project-guard.js` and `ProjectLimits::max_target_blocks` (250_000). A payload past the cap
-/// is still fully parsed: records after the cap are consumed and counted on
-/// [`IngestReport::dropped_blocks`], so the load notice is shown and a later record cannot be read
-/// at the wrong offset.
-pub(crate) const MAX_INGEST_BLOCKS: usize = 250_000;
+/// One workspace is one target. The project guard still allows 250_000 block records in one
+/// sprite (`PROJECT_LIMITS.maxTargetBlocks` in `web/project-guard.js`,
+/// `ProjectLimits::max_target_blocks`): the runtime may run a project that large. Only this
+/// editor view is capped, at 50_000. `Layout::build` reserves `block_count * 48` `SolidVertex`
+/// values (28 bytes each; `geometry.rs`) and `block_count * 120` `u32` indices (`layout.rs`)
+/// before drawing anything. It triangulates offscreen blocks, and the first visible draw
+/// uploads that whole batch (`render.rs`). 250_000 blocks would reserve about 435 MiB of CPU
+/// vertex/index buffers; Paper Minecraft's ~15k blocks is about 26 MiB. Every kept block also
+/// allocates a `Measure` and an id. Records past 50_000 are still parsed and counted on
+/// [`IngestReport::dropped_blocks`], so the load notice reports the tail.
+pub(crate) const MAX_INGEST_BLOCKS: usize = 50_000;
 /// roxmltree node budget for one workspace document (elements, attributes, text nodes).
 pub(crate) const MAX_INGEST_XML_NODES: u32 = 1_500_000;
 /// `<mutation>` subtrees are stored as nested [`Xml`] and written/dropped recursively.
@@ -506,21 +511,45 @@ impl Workspace {
                         let Some(block) = self.blocks.get(&id) else {
                             continue;
                         };
-                        for (deepens, child) in outgoing(block) {
+                        let edges = outgoing(block);
+                        // The drop is per child, not per edge. One child can sit in both a
+                        // `SUBSTACK` (which deepens) and `next` (which does not). Deciding from
+                        // the edge that happens to be walked first, then keeping every edge whose
+                        // owner is this block, reports the drop and still leaves the over-depth
+                        // input in place.
+                        let mut drop_children = BTreeSet::new();
+                        for (deepens, child) in &edges {
+                            if *deepens
+                                && depth + 1 > MAX_INPUT_DEPTH
+                                && !on_stack.contains(child)
+                                && !owner.contains_key(child)
+                                && !rejected.contains(child)
+                            {
+                                drop_children.insert(child.clone());
+                            }
+                        }
+                        for child in &drop_children {
+                            if rejected.contains(child) {
+                                continue;
+                            }
+                            let mut dropped = BTreeSet::new();
+                            collect_subtree(&self.blocks, &rejected, child, &mut dropped);
+                            report.deep_inputs += dropped.len();
+                            rejected.extend(dropped);
+                        }
+                        for (deepens, child) in edges {
                             let child_depth = if deepens { depth + 1 } else { depth };
+                            // A dropped child is removed from every parent edge, including the
+                            // same parent's `next`.
+                            if rejected.contains(&child) {
+                                continue;
+                            }
                             if on_stack.contains(&child) {
                                 report.cycles += 1;
                                 continue;
                             }
                             if owner.contains_key(&child) {
                                 report.shared += 1;
-                                continue;
-                            }
-                            if child_depth > MAX_INPUT_DEPTH {
-                                let mut dropped = BTreeSet::new();
-                                collect_subtree(&self.blocks, &rejected, &child, &mut dropped);
-                                report.deep_inputs += dropped.len();
-                                rejected.extend(dropped);
                                 continue;
                             }
                             if discovered.len() >= MAX_INGEST_BLOCKS {
@@ -628,12 +657,14 @@ impl Workspace {
         Self::decode_binary(data, MAX_INGEST_BLOCKS)
     }
 
-    /// Decode an `RWB1` payload, keeping at most `max_blocks` block records.
+    /// Decode an `RWB1` payload, inserting at most `max_blocks` block records.
     ///
-    /// Every record is parsed, including ones past `max_blocks`. Those are counted on
-    /// [`IngestReport::dropped_blocks`] and not inserted. Stopping without consuming them would
-    /// leave the reader mid-record, so a field or mutation after the cap could be parsed as the
-    /// next block. A record that cannot be parsed rejects the payload.
+    /// The block array is the last section of the payload, so a later field cannot be read as
+    /// another block: nothing follows the array. Every record is still parsed, including ones
+    /// past `max_blocks`, because a record that cannot be parsed must reject the payload. An
+    /// early stop would accept a truncated tail. Records past the cap are not inserted.
+    /// [`Self::finish_ingest`] never sees them, so their count is added to
+    /// [`IngestReport::dropped_blocks`] after that pass.
     fn decode_binary(data: &[u8], max_blocks: usize) -> Option<(Self, IngestReport)> {
         if data.len() > MAX_INGEST_BINARY_BYTES {
             return None;
@@ -1975,13 +2006,13 @@ mod tests {
     }
 
     #[test]
-    fn ingest_ceilings_match_the_project_guard() {
-        // `web/project-guard.js` `maxTargetBlocks` / `maxInputDepth`, and the same fields on
-        // `rw_host_core::ProjectLimits`. A 60_000-block sprite is under the block ceiling; the
-        // old 50_000 cap truncated it.
-        assert_eq!(MAX_INGEST_BLOCKS, 250_000);
+    fn editor_block_cap_stays_below_the_project_guard() {
+        // `web/project-guard.js` `maxTargetBlocks` stays 250_000 so the runtime can open the
+        // project. This view keeps 50_000 and reports the rest. Depth still matches the guard.
+        assert_eq!(MAX_INGEST_BLOCKS, 50_000);
         assert_eq!(MAX_INPUT_DEPTH, 500);
-        assert!(60_000 < MAX_INGEST_BLOCKS);
+        assert!(60_000 > MAX_INGEST_BLOCKS);
+        assert!(60_000 < 250_000);
     }
 
     #[test]
@@ -1997,6 +2028,64 @@ mod tests {
         assert_eq!(workspace.roots, vec!["n0".to_string()]);
         let notice = report.notice().expect("nesting past the cap must be announced");
         assert!(notice.contains("depth 500"), "{notice}");
+    }
+
+    #[test]
+    fn over_depth_child_reachable_via_substack_and_next_is_removed_from_both() {
+        // The leaf sits at depth MAX_INPUT_DEPTH. Its `SUBSTACK` would place `extra` one past
+        // the cap; its `next` would place the same child at a legal depth. Dropping `extra`
+        // has to clear both edges. Keeping it on `next` used to leave the `SUBSTACK` too,
+        // because cleanup retains every edge owned by this block.
+        let mut workspace =
+            nested_input_chain("control_forever", "SUBSTACK", true, MAX_INPUT_DEPTH);
+        let leaf = format!("n{MAX_INPUT_DEPTH}");
+        workspace.blocks.get_mut(&leaf).expect("leaf").inputs.insert(
+            "SUBSTACK".into(),
+            Input {
+                statement: true,
+                active: Some("extra".into()),
+                shadow: None,
+            },
+        );
+        workspace.blocks.get_mut(&leaf).expect("leaf").next = Some("extra".into());
+        workspace.blocks.insert(
+            "extra".into(),
+            Block {
+                opcode: "motion_movesteps".into(),
+                next: Some("tail".into()),
+                ..Block::default()
+            },
+        );
+        workspace.blocks.insert(
+            "tail".into(),
+            Block {
+                opcode: "motion_movesteps".into(),
+                ..Block::default()
+            },
+        );
+
+        let mut report = IngestReport::default();
+        workspace.finish_ingest(&mut report);
+        assert!(report.deep_inputs >= 2, "child and its tail are dropped: {report:?}");
+        assert!(!workspace.blocks.contains_key("extra"));
+        assert!(!workspace.blocks.contains_key("tail"));
+        assert_eq!(workspace.blocks[&leaf].next, None);
+        assert_eq!(
+            workspace.blocks[&leaf]
+                .inputs
+                .get("SUBSTACK")
+                .and_then(|input| input.active.as_deref()),
+            None
+        );
+        for block in workspace.blocks.values() {
+            assert_ne!(block.next.as_deref(), Some("extra"));
+            assert_ne!(block.next.as_deref(), Some("tail"));
+            for input in block.inputs.values() {
+                assert_ne!(input.active.as_deref(), Some("extra"));
+                assert_ne!(input.shadow.as_deref(), Some("extra"));
+            }
+        }
+        assert!(report.notice().is_some());
     }
 
     #[test]

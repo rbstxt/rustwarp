@@ -339,6 +339,24 @@ describe('guardProjectJson', () => {
         }
     });
 
+    it('counts a numeric literal at the leaf as the shadow block it becomes', () => {
+        // `[1, [4, '0']]` is an unobscured math_number. scratch-vm's `deserializeInputDesc`
+        // installs that shadow one level deeper than the block holding it, and workspace
+        // encoding then walks the shadow. The literal is not a JSON record, so `walk.blocks`
+        // stays the record count.
+        const over = nestedInputs('operator_add', 'NUM1', 500);
+        over.n500.inputs = {NUM1: [1, [4, '0']]};
+        assert.throws(
+            () => guardProjectJson({targets: [{isStage: true, blocks: over}]}),
+            error => error.message.includes('nesting'),
+        );
+
+        const under = nestedInputs('operator_add', 'NUM1', 499);
+        under.n499.inputs = {NUM1: [1, [4, '0']]};
+        assert.equal(traverseBlockGraph(under, ['n0']).blocks, 500);
+        assert.doesNotThrow(() => guardProjectJson({targets: [{isStage: true, blocks: under}]}));
+    });
+
     it('does not count a next chain of control_forever toward the nesting cap', () => {
         const blocks = {};
         for (let i = 0; i <= 501; i++) {
@@ -352,9 +370,9 @@ describe('guardProjectJson', () => {
         assert.doesNotThrow(() => guardProjectJson({targets: [{isStage: true, blocks}]}));
     });
 
-    it('accepts 60000 blocks in one target, matching the Rust ingest ceiling', () => {
-        // `MAX_INGEST_BLOCKS` in `crates/rw-blocks/src/model.rs` is the same 250_000. A sprite
-        // with 60_000 blocks used to pass this guard and then lose every block past 50_000.
+    it('accepts 60000 blocks in one target', () => {
+        // The runtime guard stays at 250_000. The editor view caps at 50_000 and reports the
+        // tail; this guard must still accept the project.
         assert.equal(PROJECT_LIMITS.maxTargetBlocks, 250_000);
         assert.equal(PROJECT_LIMITS.maxInputDepth, 500);
         const {blocks, roots} = chainGraph(60_000);
