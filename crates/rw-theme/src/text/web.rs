@@ -357,7 +357,7 @@ pub(super) fn line_metrics(
 pub(super) fn measure(value: &str, style: TextStyle) -> Option<RunMetrics> {
     let key = RunKey::new(value, style);
     let mut metrics = measurements(&key, style)?.metrics;
-    if let Some(run) = shared_dom_run(&key, style) {
+    if let Some(run) = corrected_dom_run(&key, style, metrics.width) {
         metrics.width = run.width;
     }
     Some(metrics)
@@ -382,7 +382,11 @@ pub(super) fn measure_ink(value: &str, style: TextStyle) -> Option<super::TextIn
 }
 
 pub(super) fn word_offsets(value: &str, style: TextStyle) -> Option<Vec<f32>> {
-    let run = shared_dom_run(&RunKey::new(value, style), style)?;
+    let key = RunKey::new(value, style);
+    if !can_position_words(&key) {
+        return None;
+    }
+    let run = dom_run(&key, style)?;
     (run.words.len() >= 2).then(|| run.words.iter().map(|word| word.x as f32).collect())
 }
 
@@ -404,15 +408,23 @@ fn can_position_words(key: &RunKey) -> bool {
     // Canvas normalizes these control characters to spaces, while CSS `white-space: pre`
     // preserves line breaks and gives tabs their own advance. Keep the existing canvas behavior.
     // RTL and reordered words also need whole-run bidi shaping.
-    !key.rtl && key.text.contains(' ') && !key.text.contains(['\t', '\n', '\r', '\x0c'])
+    // Block geometry and the block text atlas share Canvas2D measurements at different scales.
+    // Keep their advances in sync until the atlas and block layout can be updated together.
+    key.font != Font::Blocks
+        && !key.rtl
+        && key.text.contains(' ')
+        && !key.text.contains(['\t', '\n', '\r', '\x0c'])
 }
 
-fn shared_dom_run(key: &RunKey, style: TextStyle) -> Option<Rc<DomRun>> {
-    if !can_position_words(key) {
+fn corrected_dom_run(key: &RunKey, style: TextStyle, canvas_width: f32) -> Option<Rc<DomRun>> {
+    // Explicit letter spacing already selects word-by-word shaping in Canvas and Blink.
+    if style.letter_spacing != 0.0 || !can_position_words(key) {
         return None;
     }
     let run = dom_run(key, style)?;
-    (!run.words.is_empty()).then_some(run)
+    // Blink rounds box widths to LayoutUnits. A difference within that rounding alone
+    // does not indicate cross-space kerning, and splitting such a run can shift glyph phases.
+    (run.words.len() >= 2 && (run.width - canvas_width).abs() > X_PHASES.recip()).then_some(run)
 }
 
 fn dom_run(key: &RunKey, style: TextStyle) -> Option<Rc<DomRun>> {
@@ -516,7 +528,12 @@ pub(super) fn fill_run(
     style: TextStyle,
     y: f64,
 ) -> Option<()> {
-    let run = shared_dom_run(&RunKey::new(value, style), style);
+    let key = RunKey::new(value, style);
+    let run = if style.letter_spacing == 0.0 && can_position_words(&key) {
+        measurements(&key, style).and_then(|ink| corrected_dom_run(&key, style, ink.metrics.width))
+    } else {
+        None
+    };
     fill_words(ctx, value, run.as_deref(), y)
 }
 
@@ -729,7 +746,7 @@ fn rasterize(
     style: TextStyle,
     max_side: usize,
 ) -> Option<(ColorImage, [i32; 2])> {
-    let run = shared_dom_run(&key.run, style);
+    let run = corrected_dom_run(&key.run, style, ink.metrics.width);
     if let Some(run) = &run {
         // A kern pair can move a word either way. Use each word's translated ink bounds to
         // allocate the tile so a word moved past the original run's bounds won't be clipped.
