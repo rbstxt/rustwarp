@@ -132,30 +132,45 @@ source location written next to the assertion.
   SVG with a 200×120 `#ff1744` rectangle, imported at 2x into the 960×720 project artboard,
   `scratch-paint helper/layer.js:5-10`) and drives the keyboard contract of
   `reference/scratch-paint/src/hocs/keyboard-shortcuts-hoc.jsx:53-70` in both editors:
-  1. **Located, not hard-coded** — the white artboard is found from the screenshot (rows/columns that
-     are mostly `#ffffff` inside the paint panel) and gives the project→screen mapping; the shape is
-     the `#ff1744` mask inside it (`g ≤ 60` keeps the `#ff4c4c` accent out), and it must map back to
-     the seeded rectangle within 12 project px. The click that selects it is the shape's own centre.
+  1. **Located, not hard-coded** — the seeded shape is found in the screenshot (the `#ff1744` mask in
+     the paint panel; `g ≤ 60` keeps the `#ff4c4c` accent out) and the click that selects it is the
+     shape's own centre. The canvas mapping comes from rendered pixels plus the exported costume: the
+     painted box and the costume's ink box are the same rectangle, so their ratio is the canvas zoom
+     (0.775 at the canonical viewport — the reference's `paper.view.zoom` agrees within 0.02) and the
+     pair gives the 960×720 artboard's screen rect. Both builds must derive the same zoom.
   2. **ArrowRight** — `helper/selection-tools/nudge-tool.js:6,28-31`: `1 / paper.view.zoom` project px,
-     i.e. 2 project px = 1 screen px at the 0.5 default zoom (`helper/view.js:157-158`). Both builds
-     must export a VM costume whose ink box moved by the same amount and paint the shape 1px further
-     right (rejected above 4px, and when the builds differ by more than 1px).
-  3. **Shift+ArrowRight** — `NUDGE_MORE_MULTIPLIER = 15`, so 15 screen px. Each build must show a
-     ratio in 10–20x the plain nudge and the builds must agree within 2px; the reference's
-     `window.paper` item bounds (`containers/paint-editor.jsx:32`) must move by the painted amount.
+     i.e. 1.29 project px = 1 screen px at zoom 0.775. Each build's VM costume ink must move by that
+     amount (±15%) and the canvas must paint the shape 1px further right (rejected above 4px, and when
+     the builds differ by more than 1px).
+  3. **Shift+ArrowRight** — `NUDGE_MORE_MULTIPLIER = 15`, so `15 / zoom` = 19.35 project px = 15
+     screen px. Each build must match that (±2%) and show a 10–20x ratio to the plain nudge; the
+     builds must agree within 2px, and the reference's `window.paper` item bounds
+     (`containers/paint-editor.jsx:32`) must move by the painted amount.
   4. **Delete** — `deleteSelection()` (`helper/selection.js:253-264`): the VM costume has no ink left,
-     the canvas paints no `#ff1744` pixel, and the reference's paper layer has 0 items.
+     the canvas paints no `#ff1744` pixel, and the reference's paper layer holds exactly one item
+     fewer (paper keeps its own guide item, bounds `-240,-180..1200,900`).
   5. **Ctrl/Cmd+Z** — `hocs/undo-hoc.jsx` / `keyboard-shortcuts-hoc.jsx:70-71`: the shape comes back.
      The restored VM bounds must match the pre-delete bounds within 2 project px in each build (6
-     project px across builds, the same tolerance `verify_paint_tools.mjs` uses for costume ink),
-     the painted shape returns to ≥85% of its pixel count, and the reference's paper has its item
-     back.
+     project px across builds, the same tolerance `verify_paint_tools.mjs` uses for costume ink), the
+     painted shape returns to ≥85% of its pixel count, and the reference's paper item count returns
+     to its pre-delete value.
   6. **Escape** — `clearSelection()` (`helper/selection.js:140-143`): after re-selecting the shape
-     (≥100 `#009dec` guide px, `helper/guides.js:5`), Escape must remove the selection box from the
-     canvas (≤10% of its guide pixels, at most 20) and the reference's paper must report 0 selected
-     items.
+     (≥100 `#009dec` guide px, `helper/guides.js:5`), Escape must remove the selection box/handles
+     from the canvas. The pointer is first left over the shape, then moved off it, because RustWarp
+     also paints a `#009dec` outline around a *hovered, unselected* item (see the finding below); the
+     assertion is that the selection overlay drops to ≤10% of its guide pixels (≤30px) and the
+     reference's paper reports 0 selected items.
   Out of scope: pages that need a text input focused, resize/rotate handles, and the bitmap editor's
   `Ctrl/Cmd+A` select-all.
+
+  **Finding from the first run (dispatch 46525146833) — not asserted here:** with the select tool over
+  an unselected vector item, RustWarp paints a 1px `#009dec` outline around its bounds
+  (`crates/rw-paint/src/canvas.rs:1858-1869`). TurboWarp's select tool draws nothing for a hovered item
+  (no `onMouseMove` highlight in `reference/scratch-paint/src/helper/selection-tools/select-tool.js` or
+  `move-tool.js`), and the same frame had 992 guide pixels in RustWarp against 0 in the reference.
+  That is an extra-chrome difference of the same class as `vreg_11`, unrelated to the keyboard
+  contract, so `vreg_16` measures the selection overlay with the pointer off the shape and records the
+  hover outline (`steps.escape.guidesHoveringShape`) as evidence.
 
 ## Screenshot timeout (integration `dde28c3`, run 46147554222)
 
