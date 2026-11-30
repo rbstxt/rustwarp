@@ -16,7 +16,10 @@
 //       Ctrl+Shift+Z re-applies it (check 12), against Reference TurboWarp;
 //   (j) renaming a sprite through the sprite-info name field — the new name must reach the VM,
 //       the name field itself and the sprite-pane tile label (check 13), against Reference
-//       TurboWarp.
+//       TurboWarp;
+//   (k) saving and reloading a project through the File menu — the downloaded .sb3 must come
+//       back with the same blocks, sprite name, variables and costume/sound counts as Reference
+//       TurboWarp (check 14).
 //
 // Checks that compare pixels take the Reference TurboWarp build as the source of truth
 // (the same pinned scratch-gui build the Verify workflow already builds). Checks that do not
@@ -27,7 +30,7 @@
 //                                    [--out=<report.json>] [--shots] [--check=id1,id2]
 
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
@@ -320,7 +323,11 @@ async function waitForPaintedLabel(page, re, { timeoutMs = 10000, intervalMs = 5
 // Host helpers
 // ---------------------------------------------------------------------------
 
-async function openHost(browser, url, { isRef = false, theme = 'light', locale = 'en', addons = DISABLED_ADDONS } = {}) {
+async function openHost(
+    browser,
+    url,
+    { isRef = false, theme = 'light', locale = 'en', addons = DISABLED_ADDONS, initScript = null } = {}
+) {
     const context = await browser.newContext({
         viewport: VIEWPORT,
         deviceScaleFactor: 1,
@@ -328,6 +335,7 @@ async function openHost(browser, url, { isRef = false, theme = 'light', locale =
         timezoneId: 'UTC',
         colorScheme: theme,
         serviceWorkers: 'block',
+        acceptDownloads: true,
     });
     const localStorageInit = {
         'tw:language': locale,
@@ -336,6 +344,9 @@ async function openHost(browser, url, { isRef = false, theme = 'light', locale =
     };
     // Reuse helpers.mjs telemetry (fillText x/y, GPU submits, context loss).
     await context.addInitScript(installTelemetryScript(), { localStorageInit });
+    // Runs before every document load (the round-trip check reloads the page between save and
+    // load), e.g. to hide `showSaveFilePicker` for both builds.
+    if (initScript) await context.addInitScript(initScript);
     const page = await context.newPage();
     const diag = attachPageDiagnostics(page);
     // `web/index.html` (`/`) is the player-only homepage since PR #102 (`web/routing.js`);
@@ -347,23 +358,29 @@ async function openHost(browser, url, { isRef = false, theme = 'light', locale =
     });
     if (isRef) {
         await waitForRefReady(page);
-        await page.evaluate(() => {
-            window.__vregGetVm = () => {
-                const el = document.querySelector('[class*="gui_page-wrapper_"]');
-                if (!el) return null;
-                const fk = Object.keys(el).find(k => k.startsWith('__reactInternalInstance$'));
-                if (!fk) return null;
-                for (let f = el[fk]; f; f = f.return) {
-                    const vm = f.memoizedProps?.store?.getState?.().scratchGui?.vm;
-                    if (vm?.runtime?.targets?.length >= 2) return vm;
-                }
-                return null;
-            };
-        });
+        await installReferenceVmGetter(page);
     } else {
         await waitForEditorReady(page);
     }
     return { context, page, diag };
+}
+
+// The reference is a React app: reach the scratch-vm through the page wrapper's fiber so the
+// checks can read VM state. Installed per document, because a `page.reload()` drops it.
+async function installReferenceVmGetter(page) {
+    await page.evaluate(() => {
+        window.__vregGetVm = () => {
+            const el = document.querySelector('[class*="gui_page-wrapper_"]');
+            if (!el) return null;
+            const fk = Object.keys(el).find(k => k.startsWith('__reactInternalInstance$'));
+            if (!fk) return null;
+            for (let f = el[fk]; f; f = f.return) {
+                const vm = f.memoizedProps?.store?.getState?.().scratchGui?.vm;
+                if (vm?.runtime?.targets?.length >= 2) return vm;
+            }
+            return null;
+        };
+    });
 }
 
 async function waitForRefReady(page, timeout = 25000) {
@@ -2196,6 +2213,601 @@ async function checkSpriteRenamePropagates(browser, rwUrl, refUrl) {
 }
 
 // ---------------------------------------------------------------------------
+// CHECK 14: .sb3 save → load round-trip through the File menu
+// ---------------------------------------------------------------------------
+
+// `.menu-bar { height: $menu-bar-height }` = 3rem (`css/units.css:8`), so the File drop-down
+// starts one bar height below the top edge.
+const MENU_BAR_BOTTOM = 3 * 16;
+
+// The File menu without File System Access (`menu-bar.jsx:580-712`,
+// `containers/sb3-downloader.jsx:203-215`).
+const SB3_FILE_MENU_LABELS = [
+    'New',
+    'Load from your computer',
+    'Save to your computer',
+    'Package project',
+    'Restore points',
+];
+
+const SB3_SPRITE_NAME = 'RoundTrip Bot';
+const SB3_VARIABLE_NAME = 'roundTripVar';
+const SB3_VARIABLE_ID = 'vreg14_var';
+const SB3_VARIABLE_VALUE = 42;
+const SB3_BLOCK_ID = 'vreg14_move';
+const SB3_NUMBER_ID = 'vreg14_num';
+
+// Both builds decide between `saveAsNew` (a native picker Playwright cannot drive) and the
+// plain download from `typeof window.showSaveFilePicker === 'function'`
+// (`web/host.js:471-473`, `scratch-gui src/lib/tw-file-system-access.js`). Hiding it makes the
+// File menu the documented five-item one, whose `Save to your computer` item downloads the
+// project (`menu-bar.jsx:670-688`), in both editors.
+function hideFileSystemAccess() {
+    try {
+        Object.defineProperty(window, 'showSaveFilePicker', { configurable: true, value: undefined });
+    } catch {
+        // An unforgeable global cannot be shadowed; the fallback path is then unavailable and the
+        // check reports the missing item instead of opening a native picker.
+    }
+}
+
+// `$menu-bar-background` / `.menu` background is the accent red (`lib/themes/accent/red.js:6`,
+// `components/menu/menu.css:8`), which is what the File drop-down is painted with.
+function isMenuBackground(r, g, b) {
+    return (
+        Math.abs(r - ACCENT_RED[0]) <= 24 &&
+        Math.abs(g - ACCENT_RED[1]) <= 24 &&
+        Math.abs(b - ACCENT_RED[2]) <= 24
+    );
+}
+
+// The open drop-down is a solid menu-bar-background rectangle below the bar. Its rows are found
+// from the painted rectangle, never from a fixed screen coordinate: scan for the longest accent
+// run per row that contains the clicked item, and take the union of those rows.
+function findMenuPanel(png, anchorX) {
+    let left = Infinity;
+    let right = -1;
+    let top = null;
+    let bottom = null;
+    const xEnd = Math.min(png.width, 560);
+    for (let y = MENU_BAR_BOTTOM + 1; y < Math.min(png.height, MENU_BAR_BOTTOM + 320); y++) {
+        let runStart = -1;
+        let bestStart = -1;
+        let bestLen = 0;
+        for (let x = 0; x <= xEnd; x++) {
+            const inside = x < xEnd;
+            const idx = (y * png.width + x) * 4;
+            const accent =
+                inside && isMenuBackground(png.data[idx], png.data[idx + 1], png.data[idx + 2]);
+            if (accent) {
+                if (runStart < 0) runStart = x;
+                if (x - runStart + 1 > bestLen) {
+                    bestLen = x - runStart + 1;
+                    bestStart = runStart;
+                }
+            } else {
+                runStart = -1;
+            }
+        }
+        if (bestLen < 120) continue;
+        if (anchorX < bestStart || anchorX > bestStart + bestLen - 1) continue;
+        left = Math.min(left, bestStart);
+        right = Math.max(right, bestStart + bestLen - 1);
+        if (top === null) top = y;
+        bottom = y;
+    }
+    if (top === null) return null;
+    return { x: left, y: top, w: right - left + 1, h: bottom - top + 1 };
+}
+
+// `.menu-item` paints `$menu-bar-foreground` (white) text on the accent drop-down
+// (`components/menu/menu.css:1-31`). Every row of label ink is one band, top to bottom, which is
+// the order the labels are painted in (`fillTexts`), so band *i* is item *i*.
+function menuInkBands(png, panel) {
+    const isInk = (r, g, b) => r >= 190 && g >= 190 && b >= 190;
+    const bands = [];
+    let current = null;
+    for (let y = panel.y + 2; y < panel.y + panel.h - 2; y++) {
+        let count = 0;
+        let minX = Infinity;
+        let maxX = -1;
+        for (let x = panel.x + 2; x < panel.x + panel.w - 2; x++) {
+            const idx = (y * png.width + x) * 4;
+            if (isInk(png.data[idx], png.data[idx + 1], png.data[idx + 2])) {
+                count++;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+            }
+        }
+        if (count >= 2) {
+            if (current) {
+                current.h = y - current.y + 1;
+                current.x = Math.min(current.x, minX);
+                current.w = Math.max(maxX, current.x + current.w - 1) - current.x + 1;
+            } else {
+                current = { x: minX, y, w: maxX - minX + 1, h: 1 };
+            }
+        } else if (current) {
+            bands.push(current);
+            current = null;
+        }
+    }
+    if (current) bands.push(current);
+    return bands;
+}
+
+// Telemetry records one entry per painted row, in paint order, so the labels line up with the
+// rendered ink bands. Runs are cached by `rw-theme`, so a menu opened a second time in the same
+// document paints no brand-new `fillText`; the documented File-menu order is then the fallback,
+// and the rendered band count still has to match it. A painted set that is not exactly the five
+// File labels (a stray save-status chip repaint, a cached row) also falls back instead of
+// trusting a shifted index.
+function fileMenuRows(menu) {
+    const unique = new Set(menu.labels);
+    const exact =
+        menu.labels.length === menu.bands.length &&
+        unique.size === menu.labels.length &&
+        menu.labels.length === SB3_FILE_MENU_LABELS.length;
+    return exact ? menu.labels : SB3_FILE_MENU_LABELS;
+}
+
+function fileMenuRow(menu, label) {
+    const rows = fileMenuRows(menu);
+    if (rows.length !== menu.bands.length) return null;
+    const index = rows.indexOf(label);
+    if (index < 0) return null;
+    const band = menu.bands[index];
+    return { index, y: band.y, h: band.h, x: menu.panel.x, w: menu.panel.w };
+}
+
+// Locate the `File` drop-down from the rendered bar. Every `.menu-bar-item` fills its box with
+// `$ui-black-transparent` while hovered (`components/menu-bar/menu-bar.css:64-67`,
+// `crates/rw-gui/src/menu_bar.rs`), so a hover sweep of the bar finds the item boxes; the File
+// item is then the one whose drop-down paints the `Save to your computer` row.
+async function openRustWarpFileMenu(page, prefix) {
+    const runs = [];
+    let run = null;
+    for (let x = 4; x <= 470; x += 6) {
+        await page.mouse.move(x, 24);
+        await waitForFrames(page, 4);
+        const pixel = await capturePngSafe(page, { clip: { x, y: 4, width: 2, height: 2 } });
+        const [r, g, b] = getPixel(pixel, 1, 1);
+        if (isMenuBackground(r, g, b)) {
+            if (run) {
+                runs.push(run);
+                run = null;
+            }
+        } else if (run) {
+            run.x1 = x;
+        } else {
+            run = { x0: x, x1: x };
+        }
+    }
+    if (run) runs.push(run);
+
+    const tried = [];
+    for (const candidate of runs) {
+        const x = Math.round((candidate.x0 + candidate.x1) / 2);
+        await clearTextTelemetry(page);
+        await page.mouse.click(x, 24);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(200);
+        const texts = await getTextTelemetry(page);
+        const labels = texts.fillTexts
+            .map(entry => String(entry.text || '').trim())
+            .filter(text => SB3_FILE_MENU_LABELS.includes(text));
+        const png = await capturePngSafe(page, { savePath: shot(`${prefix}_file_menu`) });
+        const panel = findMenuPanel(png, x);
+        if (labels.includes('Save to your computer') && panel) {
+            const bands = menuInkBands(png, panel);
+            return { anchorX: x, labels, bands, panel };
+        }
+        tried.push({ x, labels, panel: Boolean(panel) });
+        await page.keyboard.press('Escape');
+        await waitForFrames(page, 4);
+        await page.waitForTimeout(80);
+    }
+    return { error: `no File drop-down with "Save to your computer" (hovered items: ${JSON.stringify(tried)})` };
+}
+
+// Reference TurboWarp's menu bar is DOM text: click the `File` span's `.menu-bar-item` box and
+// read the open `.menu`'s items (rendered text + rects) instead of guessing rows.
+async function openReferenceFileMenu(page) {
+    const label = await page.evaluate(() => {
+        const span = [...document.querySelectorAll('[class*="collapsible-label"]')].find(
+            el => (el.textContent || '').trim() === 'File'
+        );
+        if (!span) return null;
+        const item = span.closest('[class*="menu-bar-item"]') || span;
+        const rect = item.getBoundingClientRect();
+        return { x: rect.x, y: rect.y, w: rect.width, h: rect.height };
+    });
+    if (!label) return { error: 'reference "File" menu label not found' };
+    await page.mouse.click(label.x + label.w / 2, label.y + label.h / 2);
+    await page
+        .waitForFunction(
+            () => document.querySelectorAll('[class*="menu_menu-item"]').length > 0,
+            null,
+            { timeout: 5000 }
+        )
+        .catch(() => {});
+    const menu = await page.evaluate(() => {
+        const items = [...document.querySelectorAll('[class*="menu_menu-item"]')];
+        if (items.length === 0) return null;
+        const ul = items[0].closest('ul');
+        const rect = ul.getBoundingClientRect();
+        return {
+            rect: { x: rect.x, y: rect.y, w: rect.width, h: rect.height },
+            items: items.map(el => {
+                const r = el.getBoundingClientRect();
+                return { text: (el.textContent || '').trim(), x: r.x, y: r.y, w: r.width, h: r.height };
+            }),
+        };
+    });
+    if (!menu) return { error: 'reference File drop-down did not open', label };
+    return { label, menu, panel: menu.rect };
+}
+
+async function clickFileMenuItem(page, isRef, prefix, label) {
+    const menu = isRef
+        ? await openReferenceFileMenu(page)
+        : await openRustWarpFileMenu(page, prefix);
+    if (menu.error) return menu;
+    if (isRef) {
+        const item = menu.menu.items.find(entry => entry.text === label);
+        if (!item) {
+            return { error: `reference item ${JSON.stringify(label)} missing (${JSON.stringify(menu.menu.items.map(i => i.text))})` };
+        }
+        await page.mouse.click(item.x + item.w / 2, item.y + item.h / 2);
+        return { opened: true, item: { text: item.text, y: item.y, h: item.h }, panel: menu.menu.rect };
+    }
+    const row = fileMenuRow(menu, label);
+    if (!row) {
+        return { error: `rustwarp item ${JSON.stringify(label)} missing`, labels: menu.labels, bands: menu.bands.length };
+    }
+    await page.mouse.click(menu.panel.x + menu.panel.w / 2, row.y + row.h / 2);
+    return {
+        opened: true,
+        item: { text: label, y: row.y, h: row.h, index: row.index },
+        rows: fileMenuRows(menu),
+        panel: menu.panel,
+    };
+}
+
+function readSb3State(page, isRef) {
+    return page.evaluate(ref => {
+        const vm = ref ? window.__vregGetVm?.() : window.vm;
+        if (!vm) return null;
+        const targets = vm.runtime.targets
+            .filter(target => target.isOriginal)
+            .map(target => {
+                const blocks = Object.values(target.blocks?._blocks ?? {});
+                const variables = Object.values(target.variables ?? {});
+                return {
+                    name: target.getName(),
+                    stage: Boolean(target.isStage),
+                    blocks: blocks
+                        .map(block => [
+                            block.id,
+                            block.opcode,
+                            block.topLevel ? 1 : 0,
+                            block.x ?? null,
+                            block.y ?? null,
+                        ])
+                        .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
+                    variables: variables
+                        .map(variable => [variable.name, String(variable.value), variable.type])
+                        .sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0)),
+                    costumes: (target.sprite?.costumes ?? []).map(costume => costume.name),
+                    sounds: (target.sprite?.sounds ?? []).map(sound => sound.name),
+                };
+            })
+            .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+        return { targets, editingTarget: vm.editingTarget?.getName?.() ?? null };
+    }, isRef);
+}
+
+function sb3Target(state, name) {
+    return state?.targets?.find(target => !target.stage && target.name === name) ?? null;
+}
+
+function sb3Rendered(png) {
+    const workspace = motionInkBox(png, WORKSPACE_RECT);
+    const tile = spriteTileNameInk(png);
+    return {
+        workspace: workspace && {
+            x: workspace.x,
+            y: workspace.y,
+            w: workspace.w,
+            h: workspace.h,
+            px: workspace.matches,
+        },
+        tileInk: tile?.ink ?? null,
+    };
+}
+
+async function sb3Scenario(browser, url, isRef) {
+    const prefix = isRef ? 'ref' : 'rw';
+    const { context, page, diag } = await openHost(browser, url, { isRef, initScript: hideFileSystemAccess });
+    const state = { pageErrors: diag.pageErrors };
+    try {
+        // Build one small project: a top-level `move (10) steps`, a renamed sprite and a variable.
+        await page.evaluate(
+            ({ ref, name, variableId, variableName, value }) => {
+                const vm = ref ? window.__vregGetVm() : window.vm;
+                const target = vm.editingTarget;
+                // `vm.renameSprite` is TurboWarp's own rename entry point
+                // (`virtual-machine.js:1359-1390`); targets have no `setName`.
+                vm.renameSprite(target.id, name);
+                target.createVariable(variableId, variableName, '', false);
+                target.variables[variableId].value = value;
+            },
+            {
+                ref: isRef,
+                name: SB3_SPRITE_NAME,
+                variableId: SB3_VARIABLE_ID,
+                variableName: SB3_VARIABLE_NAME,
+                value: SB3_VARIABLE_VALUE,
+            }
+        );
+        await injectBlocks(page, isRef, [
+            {
+                id: SB3_BLOCK_ID,
+                opcode: 'motion_movesteps',
+                inputs: { STEPS: { name: 'STEPS', block: SB3_NUMBER_ID, shadow: SB3_NUMBER_ID } },
+                fields: {},
+                next: null,
+                topLevel: true,
+                shadow: false,
+                x: 40,
+                y: 40,
+            },
+            {
+                id: SB3_NUMBER_ID,
+                opcode: 'math_number',
+                parent: SB3_BLOCK_ID,
+                inputs: {},
+                fields: { NUM: { name: 'NUM', value: '10' } },
+                next: null,
+                topLevel: false,
+                shadow: true,
+            },
+        ]);
+        await page.mouse.move(640, 400);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(300);
+
+        state.before = await readSb3State(page, isRef);
+        const beforePng = await capturePngSafe(page, { savePath: shot(`${prefix}_sb3_before_save`) });
+        state.beforeRendered = sb3Rendered(beforePng);
+
+        // --- File -> Save to your computer, capture the download ---
+        const downloadPromise = page.waitForEvent('download', { timeout: 30000 }).catch(() => null);
+        const saveClick = await clickFileMenuItem(page, isRef, prefix, 'Save to your computer');
+        state.saveMenu = saveClick;
+        const download = await downloadPromise;
+        if (!download) {
+            state.saveError = saveClick.error || 'no download event after clicking "Save to your computer"';
+            return state;
+        }
+        state.downloadName = download.suggestedFilename();
+        const downloadPath = await download.path();
+        if (!downloadPath) {
+            state.saveError = 'download has no file';
+            return state;
+        }
+        state.sb3 = await readFile(downloadPath);
+        state.sb3Bytes = state.sb3.byteLength;
+        state.sb3Magic = state.sb3.subarray(0, 2).toString('latin1');
+
+        // --- reload the editor, then File -> Load from your computer ---
+        // Saving clears both builds' "project changed" flag (`Event::ProjectSaved`,
+        // `containers/sb3-downloader.jsx::finishedSaving`), so the reload has no `beforeunload`
+        // guard to fight; accept any dialog that still appears rather than hanging the reload.
+        await page.waitForTimeout(500);
+        page.on('dialog', dialog => {
+            dialog.accept().catch(() => {});
+        });
+        await page.reload({ waitUntil: 'domcontentloaded', timeout: 25000 });
+        if (isRef) {
+            await waitForRefReady(page);
+            await installReferenceVmGetter(page);
+        } else {
+            await waitForEditorReady(page);
+        }
+        await page.waitForTimeout(300);
+
+        const fileChooserPromise = page.waitForEvent('filechooser', { timeout: 30000 }).catch(() => null);
+        const loadClick = await clickFileMenuItem(page, isRef, prefix, 'Load from your computer');
+        state.loadMenu = loadClick;
+        const chooser = await fileChooserPromise;
+        if (!chooser) {
+            state.loadError = loadClick.error || 'no file chooser after clicking "Load from your computer"';
+            return state;
+        }
+        await chooser.setFiles({
+            name: state.downloadName,
+            mimeType: 'application/octet-stream',
+            buffer: state.sb3,
+        });
+        try {
+            await page.waitForFunction(
+                ({ ref, name, blockId }) => {
+                    const vm = ref ? window.__vregGetVm?.() : window.vm;
+                    return Boolean(
+                        vm?.runtime?.targets?.some(
+                            target =>
+                                target.isOriginal &&
+                                !target.isStage &&
+                                target.getName() === name &&
+                                Boolean(target.blocks?.getBlock?.(blockId))
+                        )
+                    );
+                },
+                { ref: isRef, name: SB3_SPRITE_NAME, blockId: SB3_BLOCK_ID },
+                { timeout: 30000 }
+            );
+            state.loaded = true;
+        } catch {
+            state.loaded = false;
+        }
+        await page.mouse.move(640, 400);
+        await waitForFrames(page, 8);
+        await page.waitForTimeout(350);
+
+        state.after = await readSb3State(page, isRef);
+        const afterPng = await capturePngSafe(page, { savePath: shot(`${prefix}_sb3_after_load`) });
+        state.afterRendered = sb3Rendered(afterPng);
+        state.loadedDiff = {
+            workspace: diffRegion(beforePng, afterPng, WORKSPACE_RECT, 18).changed,
+            spriteList: diffRegion(beforePng, afterPng, SPRITE_LIST_RECT, 18).changed,
+        };
+        delete state.sb3;
+        state.pageErrors = diag.pageErrors;
+        return state;
+    } finally {
+        await context.close();
+    }
+}
+
+async function checkSb3SaveLoadRoundTrip(browser, rwUrl, refUrl) {
+    const id = 'vreg_14_sb3_save_load_roundtrip';
+    const title =
+        'File > Save to your computer downloads an .sb3 whose File > Load from your computer restores the same blocks, sprite name, variables and costume/sound counts as Reference TurboWarp';
+    const failures = [];
+    const rw = await sb3Scenario(browser, rwUrl, false);
+    const ref = await sb3Scenario(browser, refUrl, true);
+
+    for (const [name, side] of [
+        ['rustwarp', rw],
+        ['reference', ref],
+    ]) {
+        if (side.saveError) failures.push(`${name}: ${side.saveError}`);
+        if (side.loadError) failures.push(`${name}: ${side.loadError}`);
+        if (side.downloadName && !/\.sb3$/i.test(side.downloadName)) {
+            failures.push(`${name}: downloaded ${JSON.stringify(side.downloadName)}, expected an .sb3`);
+        }
+        if (side.sb3Bytes !== undefined && side.sb3Magic !== 'PK') {
+            failures.push(`${name}: downloaded file is not a ZIP/.sb3 (magic ${JSON.stringify(side.sb3Magic)})`);
+        }
+        if (!side.before || !side.after) {
+            failures.push(`${name}: could not read the VM state`);
+            continue;
+        }
+        const beforeSprite = sb3Target(side.before, SB3_SPRITE_NAME);
+        const afterSprite = sb3Target(side.after, SB3_SPRITE_NAME);
+        if (!beforeSprite) failures.push(`${name}: ${SB3_SPRITE_NAME} missing before the save`);
+        if (!side.loaded) failures.push(`${name}: the reloaded project has no ${SB3_SPRITE_NAME} with ${SB3_BLOCK_ID}`);
+        // 1. Within one build the reload must reproduce the saved project exactly.
+        const beforeJson = JSON.stringify(side.before.targets);
+        const afterJson = JSON.stringify(side.after.targets);
+        if (beforeJson !== afterJson) {
+            failures.push(
+                `${name}: VM state changed across save/load; before=${beforeJson.slice(0, 400)} after=${afterJson.slice(0, 400)}`
+            );
+        }
+        if (side.after.editingTarget !== SB3_SPRITE_NAME) {
+            failures.push(`${name}: editing target after load is ${JSON.stringify(side.after.editingTarget)}, expected ${SB3_SPRITE_NAME}`);
+        }
+        // 2. The rendered surfaces must come back too (workspace block ink and tile label).
+        const workspaceBefore = side.beforeRendered?.workspace;
+        const workspaceAfter = side.afterRendered?.workspace;
+        if (!workspaceBefore) failures.push(`${name}: no motion-block ink before the save`);
+        if (!workspaceAfter) failures.push(`${name}: no motion-block ink after the load`);
+        if (workspaceBefore && workspaceAfter && !boxNear(workspaceBefore, workspaceAfter, 4)) {
+            failures.push(
+                `${name}: block ink moved across the round-trip (${workspaceBefore.x},${workspaceBefore.y} → ${workspaceAfter.x},${workspaceAfter.y})`
+            );
+        }
+        const tileBefore = side.beforeRendered?.tileInk;
+        const tileAfter = side.afterRendered?.tileInk;
+        if (!tileBefore) failures.push(`${name}: no sprite-tile label ink before the save`);
+        if (!tileAfter) failures.push(`${name}: no sprite-tile label ink after the load`);
+        if (tileBefore && tileAfter && Math.abs(tileBefore.w - tileAfter.w) > 6) {
+            failures.push(`${name}: sprite-tile label ink changed across the round-trip (${tileBefore.w}px → ${tileAfter.w}px)`);
+        }
+        if (side.loadedDiff && side.loadedDiff.workspace > 900) {
+            failures.push(`${name}: workspace differs by ${side.loadedDiff.workspace}px between the saved and reloaded frames`);
+        }
+        if (side.pageErrors?.length) failures.push(...side.pageErrors.map(entry => `${name} pageError: ${entry}`));
+    }
+
+    // 3. Both builds must agree on what the .sb3 contains.
+    const rwSprite = sb3Target(rw.after, SB3_SPRITE_NAME);
+    const refSprite = sb3Target(ref.after, SB3_SPRITE_NAME);
+    const rwBefore = sb3Target(rw.before, SB3_SPRITE_NAME);
+    const refBefore = sb3Target(ref.before, SB3_SPRITE_NAME);
+    for (const [when, a, b] of [
+        ['before the save', rwBefore, refBefore],
+        ['after the load', rwSprite, refSprite],
+    ]) {
+        if (!a || !b) {
+            failures.push(`cross-build: ${when} one build has no ${SB3_SPRITE_NAME} (rw=${Boolean(a)}, ref=${Boolean(b)})`);
+            continue;
+        }
+        const opcodes = sprite => sprite.blocks.map(block => block[1]).join(',');
+        if (opcodes(a) !== opcodes(b)) {
+            failures.push(`cross-build ${when}: block opcodes rustwarp=${JSON.stringify(opcodes(a))} reference=${JSON.stringify(opcodes(b))}`);
+        }
+        if (JSON.stringify(a.variables) !== JSON.stringify(b.variables)) {
+            failures.push(`cross-build ${when}: variables rustwarp=${JSON.stringify(a.variables)} reference=${JSON.stringify(b.variables)}`);
+        }
+        if (a.costumes.length !== b.costumes.length) {
+            failures.push(`cross-build ${when}: ${a.costumes.length} costumes vs reference ${b.costumes.length}`);
+        }
+        if (a.sounds.length !== b.sounds.length) {
+            failures.push(`cross-build ${when}: ${a.sounds.length} sounds vs reference ${b.sounds.length}`);
+        }
+    }
+    const rwStage = rw.after?.targets?.find(target => target.stage);
+    const refStage = ref.after?.targets?.find(target => target.stage);
+    if (rwStage && refStage) {
+        if (rwStage.costumes.length !== refStage.costumes.length) {
+            failures.push(`cross-build after the load: ${rwStage.costumes.length} backdrops vs reference ${refStage.costumes.length}`);
+        }
+        if (rwStage.sounds.length !== refStage.sounds.length) {
+            failures.push(`cross-build after the load: ${rwStage.sounds.length} stage sounds vs reference ${refStage.sounds.length}`);
+        }
+    }
+    const rwWorkspace = rw.afterRendered?.workspace;
+    const refWorkspace = ref.afterRendered?.workspace;
+    if (rwWorkspace && refWorkspace && !boxNear(rwWorkspace, refWorkspace, 8)) {
+        failures.push(
+            `cross-build: loaded block ink rustwarp=${rwWorkspace.x},${rwWorkspace.y} ${rwWorkspace.w}x${rwWorkspace.h} reference=${refWorkspace.x},${refWorkspace.y} ${refWorkspace.w}x${refWorkspace.h}`
+        );
+    }
+    const rwTile = rw.afterRendered?.tileInk;
+    const refTile = ref.afterRendered?.tileInk;
+    if (rwTile && refTile && Math.abs(rwTile.w - refTile.w) > 6) {
+        failures.push(`cross-build: loaded sprite-tile label ink ${rwTile.w}px vs reference ${refTile.w}px`);
+    }
+    // The menu row must sit in the same place in both builds: the reference DOM item's offset
+    // inside the drop-down has to match RustWarp's derived row offset.
+    if (rw.saveMenu?.item && ref.saveMenu?.item && rw.saveMenu.panel && ref.saveMenu.panel) {
+        const rwOffset = rw.saveMenu.item.y - rw.saveMenu.panel.y;
+        const refOffset = ref.saveMenu.item.y - ref.saveMenu.panel.y;
+        if (Math.abs(rwOffset - refOffset) > 2) {
+            failures.push(`"Save to your computer" row offset rustwarp=${rwOffset}px vs reference=${refOffset}px`);
+        }
+    }
+
+    const details = {
+        rustwarp: stripSb3State(rw),
+        reference: stripSb3State(ref),
+    };
+    return checkResult(id, title, failures.length === 0, details, failures.join('; ') || null);
+}
+
+function stripSb3State(side) {
+    const { sb3, before, after, ...rest } = side;
+    return {
+        ...rest,
+        before: before && { targets: before.targets, editingTarget: before.editingTarget },
+        after: after && { targets: after.targets, editingTarget: after.editingTarget },
+    };
+}
+
+// ---------------------------------------------------------------------------
 // Runner
 // ---------------------------------------------------------------------------
 
@@ -2250,6 +2862,7 @@ async function main() {
                     await run('vreg_11_no_extra_menu_animation', () => checkNoExtraAnimations(browser, rwUrl));
                     await run('vreg_12_undo_redo_block_edit', () => checkUndoRedoBlockEdit(browser, rwUrl, refUrl));
                     await run('vreg_13_sprite_rename_propagates', () => checkSpriteRenamePropagates(browser, rwUrl, refUrl));
+                    await run('vreg_14_sb3_save_load_roundtrip', () => checkSb3SaveLoadRoundTrip(browser, rwUrl, refUrl));
                 });
             } else {
                 await run('vreg_1_block_field_commit', () => checkBlockFieldInput(browser, rwUrl));

@@ -40,6 +40,7 @@ source location written next to the assertion.
 | (i) Bundled addon chrome — a Scratch Addons UI element that RustWarp draws itself (block-count label in the menu bar) | — | The block-count addon had no check at all: nothing asserted the label's text, its slot in `.menu-bar_main-menu`, or that RustWarp's painted label matches TurboWarp's | The addon's label was invented as `Blocks: N` flush against the right edge of the bar; nothing tied the Rust menu-bar painter to the addon's `msg("blocks", {num})` plural span | `vreg_10_block_count_label` |
 | (j) Undo / redo of a block gesture — Ctrl+Z restores a moved block, Ctrl+Shift+Z re-applies it | — | Nothing exercised the block workspace's undo/redo stack at all: no check dragged a block and pressed the shortcut, so a missing history entry, a lost block, or a redo that restored the wrong coordinates would have shipped silently | The workspace history was never compared with TurboWarp's `Blockly.onKeyDown_` undo/redo path, and no rendered assertion tied the VM coordinates to the pixels | `vreg_12_undo_redo_block_edit` |
 | (k) Renaming a sprite through the sprite-info name field — the new name reaches the VM, the field itself and the sprite-pane tile | — | Nothing renamed a sprite through its name field and then checked that the rest of the chrome followed: the VM could rename while the field or the tile kept the old string, and no check tied the committed `renameSprite` to any rendered surface | `b12_extra_4` types into the same field but only asserts cursor/IME semantics (the field's own text, never the tile); no check compared the tile label or the field's repaint with TurboWarp | `vreg_13_sprite_rename_propagates` |
+| (l) Project save / load round-trip — `.sb3` download through the File menu and reload of that file | — | Nothing saved a project and loaded it back: the download path (menu → `vm.saveProjectSb3` → host download) and the load path (`File > Load from your computer` → host load) were each exercised nowhere as a pair, so a serializer or loader that dropped blocks, variables or assets would have shipped silently | `b9_settings_modal_dark_and_uploads` only checks upload formats and titles; no check compared the VM state, the sprite pane or the workspace before the save with the state after the load, and nothing tied the `.sb3` bytes back to the editor | `vreg_14_sb3_save_load_roundtrip` |
 | Screenshot reliability (Part 2) | `tools/verify/verify_batches.mjs` :: `b9_settings_modal_dark_and_uploads` | Dark Advanced Settings + sprite uploads | Timed out at `page.screenshot` on `dde28c3` | harness fix in `helpers.mjs` + `vreg_9_selected_shape_screenshot` |
 
 ## What the new checks assert
@@ -126,6 +127,34 @@ source location written next to the assertion.
   Out of scope: the `of [sprite]` block dropdown, because upstream `spriteMenu`
   (`reference/scratch-gui/src/lib/blocks.js:119-133`) excludes the editing target, so it needs a
   second target and an editing-target switch.
+- **`vreg_14_sb3_save_load_roundtrip`** — builds one small project in both editors (a top-level
+  `move (10) steps` at workspace `(40, 40)` with its `math_number` shadow, the sprite renamed to
+  `RoundTrip Bot`, a sprite variable `roundTripVar = 42`), clicks **File → Save to your computer**
+  and captures the download, reloads the page, then clicks **File → Load from your computer** and
+  feeds the captured bytes back through the file chooser.
+  1. **Menu located from rendered text/rects** — the reference build's DOM is asked for the `File`
+     `.menu-bar-item` box and the `Save to your computer`/`Load from your computer` `<li>` rects
+     (never a fixed coordinate). In RustWarp the item boxes come from a hover sweep of the bar
+     (`.menu-bar-item` paints `$ui-black-transparent` while hovered, `menu-bar.css:64-67`), the
+     File item is the one whose drop-down paints `Save to your computer`, and the rows are the
+     white ink bands measured inside the painted accent drop-down rectangle
+     (`components/menu/menu.css:1-31`), in the order the labels were rasterized.
+  2. **The download is a real `.sb3`** — the Playwright download event fires, the suggested name
+     ends in `.sb3` and the bytes start with the ZIP magic `PK` (`vm.saveProjectSb3`,
+     `web/host.js::saveProject`).
+  3. **The round-trip is exact** — for each build the full target summary (sprite and stage names,
+     every block id/opcode/top-level/x/y, every variable name/value/type, costume and sound
+     names) before the save equals the summary after the load, the loaded editing target is
+     `RoundTrip Bot`, the reloaded project's block ink box is within 4px of the pre-save box, and
+     the selected tile's label ink is unchanged (±6px).
+  4. **Both builds agree** — cross-build, the sprite's block opcodes, variables and costume/sound
+     counts match before the save and after the load, the loaded block ink boxes agree within
+     8px, the tile label ink within 6px, and the `Save to your computer` row's offset inside the
+     drop-down is within 2px of the reference DOM item's offset.
+  The File System Access picker is hidden in both contexts (`hideFileSystemAccess`), so the menu
+  is the documented five-item one whose save item downloads the project
+  (`menu-bar.jsx:670-688`, `containers/sb3-downloader.jsx:203-215`) rather than opening a native
+  picker Playwright cannot drive.
 
 ## Screenshot timeout (integration `dde28c3`, run 46147554222)
 
