@@ -91,15 +91,21 @@ fn draw_panel_wrapper(
     rtl: bool,
 ) {
     let (left, right) = if rtl { (8, 0) } else { (0, 8) };
-    painter.rect(
+    let radius = egui::CornerRadius {
+        nw: left,
+        ne: right,
+        sw: left,
+        se: right,
+    };
+    // CSS paints the background across the whole border box (`background-clip: border-box`
+    // is the initial value), so the translucent border sits on top of the wrapper's own
+    // fill. Painting both in one `rect` call would composite the ring over whatever is
+    // behind the wrapper (the `$ui-primary` page), which is visible as a bluish border.
+    // scratch-gui components/asset-panel/asset-panel.css:4-11
+    painter.rect_filled(rect, radius, fill);
+    painter.rect_stroke(
         rect,
-        egui::CornerRadius {
-            nw: left,
-            ne: right,
-            sw: left,
-            se: right,
-        },
-        fill,
+        radius,
         Stroke::new(1.0, theme.ui_black_transparent),
         StrokeKind::Inside,
     );
