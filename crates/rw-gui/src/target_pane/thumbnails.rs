@@ -305,7 +305,33 @@ pub(crate) fn load(
 ) -> egui::load::TextureLoadResult {
     #[cfg(target_arch = "wasm32")]
     {
-        return deferred::load(ctx, source, size);
+        return deferred::load(ctx, source, size, false);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    egui::Image::new(source).load_for_size(ctx, size)
+}
+
+/// Load a library tile raster at the exact device-pixel geometry the browser gives the `<img>`.
+///
+/// scratch-gui `components/library-item/library-item.css:51-59,80-83` gives the image a *fractional*
+/// CSS box (`max-width: 100%; max-height: 100%` inside the 124px-wide content box), e.g. a 350×326
+/// costume is laid out at 107.36×100 at x=8.32 of the container. Rendering the raster at the
+/// rounded 107×100 and then letting the GPU stretch those 107 texels over 107.36 CSS px blurs every
+/// anti-aliased edge a second time, which is what put the costume tiles 0.5pt above the backdrop
+/// ones: the backdrops all happen to fit their box integrally (480×360 → 124×93 at x=0), so they
+/// had no second resample and matched the capture exactly.
+///
+/// Instead the raster is drawn into a canvas covering the whole destination box at the exact
+/// fractional offset, so the texture is already the device-pixel raster the browser would have
+/// painted, and `paint_sized_texture` gets `scale == 1` and paints it 1:1.
+pub(crate) fn load_boxed(
+    ctx: &egui::Context,
+    source: ImageSource<'_>,
+    size: egui::Vec2,
+) -> egui::load::TextureLoadResult {
+    #[cfg(target_arch = "wasm32")]
+    {
+        return deferred::load(ctx, source, size, true);
     }
     #[cfg(not(target_arch = "wasm32"))]
     egui::Image::new(source).load_for_size(ctx, size)
@@ -362,7 +388,7 @@ mod deferred {
     /// tiles against ~28 visible ones) and evicted tiles that were still on screen.
     const MAX_TILES: usize = VISIBLE_TILES * 4;
 
-    /// Worst retained tile after [`fitted_size`]: the widest library image is a featured extension
+    /// Worst retained tile after `fitted_target`: the widest library image is a featured extension
     /// card (`library-item.css:107-108` 300px minus the 2px border = 296px, `aspect-ratio: 2` →
     /// 296×148 CSS px). At the highest capture profile (DPR 2) that is 592×296 = 175,232 texels,
     /// i.e. 700KiB of `Color32`; a regular 160px tile is 248×200 = 194KiB. Budget with headroom.
@@ -382,6 +408,9 @@ mod deferred {
         key: Id,
         uri: String,
         hint: SizeHint,
+        /// Device-pixel box for [`load_boxed`] tiles: the raster is rendered into a canvas of this
+        /// size at the exact fractional position, so it can be painted 1:1.
+        box_px: Option<Vec2>,
     }
 
     enum Tile {
@@ -427,7 +456,12 @@ mod deferred {
         cache.inflight.len()
     }
 
-    pub(super) fn load(ctx: &Context, source: ImageSource<'_>, size: Vec2) -> TextureLoadResult {
+    pub(super) fn load(
+        ctx: &Context,
+        source: ImageSource<'_>,
+        size: Vec2,
+        boxed: bool,
+    ) -> TextureLoadResult {
         let (uri, bytes) = match source {
             ImageSource::Texture(texture) => return Ok(TexturePoll::Ready { texture }),
             ImageSource::Uri(uri) => (uri, None),
@@ -442,7 +476,14 @@ mod deferred {
         }
         let hint = egui::widgets::ImageSize::default().hint(size, ctx.pixels_per_point());
         let svg = egui::load::has_extension(&uri, "svg");
-        let key = Id::new((&uri, svg.then_some(hint)));
+        let box_px = boxed.then(|| {
+            let scale = ctx.pixels_per_point();
+            Vec2::new(
+                (size.x * scale).ceil().max(1.0),
+                (size.y * scale).ceil().max(1.0),
+            )
+        });
+        let key = Id::new((&uri, svg.then_some(hint), box_px.is_some()));
         let cache = ctx.data_mut(|data| {
             data.get_temp_mut_or_default::<SharedCache>(Id::new("rw-thumbnail-textures")).clone()
         });
@@ -491,7 +532,12 @@ mod deferred {
             // Keep the first enqueue time: a tile handed back to egui's loader is re-enqueued on
             // every frame, and refreshing the stamp would make `INFLIGHT_TIMEOUT_MS` never expire.
             cache.inflight.entry(key).or_insert(now);
-            cache.jobs.push_back(Job { key, uri: uri.into_owned(), hint });
+            cache.jobs.push_back(Job {
+                key,
+                uri: uri.into_owned(),
+                hint,
+                box_px,
+            });
             if cache.scheduled {
                 return Ok(TexturePoll::Pending { size: None });
             }
@@ -517,7 +563,13 @@ mod deferred {
         let mut repaint = false;
         loop {
             let job = cache.lock().unwrap().jobs.pop_front();
-            let Some(Job { key, uri, hint }) = job else {
+            let Some(Job {
+                key,
+                uri,
+                hint,
+                box_px,
+            }) = job
+            else {
                 cache.lock().unwrap().scheduled = false;
                 if repaint {
                     ctx.request_repaint();
@@ -537,7 +589,7 @@ mod deferred {
                 let ctx = ctx.clone();
                 let cache = cache.clone();
                 spawn_local(async move {
-                    let image = decode_raster(&bytes, hint).await;
+                    let image = decode_raster(&bytes, hint, box_px).await;
                     let _perf = crate::scroll_span("thumbnail-decode-upload");
                     let image = image.or_else(|| match ctx.try_load_image(&uri, hint) {
                         Ok(ImagePoll::Ready { image }) => Some(image),
@@ -636,22 +688,27 @@ mod deferred {
     }
 
     /// Decode an already-fetched raster at the tile's size instead of its source resolution.
-    async fn decode_raster(bytes: &[u8], hint: SizeHint) -> Option<Arc<egui::ColorImage>> {
+    async fn decode_raster(
+        bytes: &[u8],
+        hint: SizeHint,
+        box_px: Option<Vec2>,
+    ) -> Option<Arc<egui::ColorImage>> {
         let window = web_sys::window()?;
         let parts = js_sys::Array::of1(js_sys::Uint8Array::from(bytes).as_ref());
         let blob = web_sys::Blob::new_with_u8_array_sequence(&parts).ok()?;
         let bitmap: web_sys::ImageBitmap = JsFuture::from(window.create_image_bitmap_with_blob(&blob).ok()?)
             .await.ok()?.dyn_into().ok()?;
-        let image = paint_bitmap(&window, &bitmap, hint);
+        let image = paint_bitmap(&window, &bitmap, hint, box_px);
         bitmap.close();
         image
     }
 
-    /// The size a decoded raster is kept at: the box the tile paints into, never larger than the
-    /// source. `ImageBitmapOptions.resizeWidth` cannot be used on its own because it needs one
-    /// dimension and the source aspect ratio is only known after decoding, so the shrink is a
-    /// single high-quality `drawImage` into a canvas of exactly this size.
-    fn fitted_size(natural: Vec2, hint: SizeHint) -> [u32; 2] {
+    /// The exact (fractional) size the CSS layout gives the image, never larger than the source.
+    ///
+    /// scratch-gui `components/library-item/library-item.css:80-83` `.library-item-image
+    /// max-width/max-height` only shrinks, so the fitted box keeps the source aspect ratio and is
+    /// clipped to the source size.
+    fn fitted_target(natural: Vec2, hint: SizeHint) -> Vec2 {
         let target = match hint {
             SizeHint::Scale(scale) => natural * scale.into_inner(),
             SizeHint::Width(width) => natural * (width as f32 / natural.x),
@@ -669,20 +726,38 @@ mod deferred {
         };
         // `paint_sized_texture` and `paint_thumbnail` clamp the paint scale to 1, so decoding
         // above the intrinsic size would only waste memory.
-        let target = target.min(natural).max(Vec2::splat(1.0));
-        [
-            target.x.round().max(1.0) as u32,
-            target.y.round().max(1.0) as u32,
-        ]
+        target.min(natural).max(Vec2::splat(1.0))
     }
 
     fn paint_bitmap(
         window: &web_sys::Window,
         bitmap: &web_sys::ImageBitmap,
         hint: SizeHint,
+        box_px: Option<Vec2>,
     ) -> Option<Arc<egui::ColorImage>> {
         let natural = Vec2::new(bitmap.width() as f32, bitmap.height() as f32);
-        let [width, height] = fitted_size(natural, hint);
+        let target = fitted_target(natural, hint);
+        // Boxed tiles: the canvas covers the whole destination box and the raster is drawn at the
+        // exact fractional offset the CSS layout gives the `<img>`, so the result is the device
+        // pixel raster the browser paints and can be blitted 1:1 (`source_size` is the box, so
+        // `paint_sized_texture` resolves `scale == 1`).
+        let (canvas_size, offset, draw_size, source_size) = match box_px {
+            Some(box_px) => {
+                let canvas = Vec2::new(box_px.x.ceil().max(1.0), box_px.y.ceil().max(1.0));
+                (
+                    canvas,
+                    Vec2::new(((canvas.x - target.x) / 2.0).max(0.0), 0.0),
+                    target,
+                    canvas,
+                )
+            }
+            None => {
+                let size = Vec2::new(target.x.round().max(1.0), target.y.round().max(1.0));
+                (size, Vec2::ZERO, size, natural)
+            }
+        };
+        let width = canvas_size.x as u32;
+        let height = canvas_size.y as u32;
         let canvas: web_sys::HtmlCanvasElement =
             window.document()?.create_element("canvas").ok()?.dyn_into().ok()?;
         canvas.set_width(width);
@@ -702,16 +777,16 @@ mod deferred {
         );
         let _ = context.draw_image_with_image_bitmap_and_dw_and_dh(
             bitmap,
-            0.0,
-            0.0,
-            f64::from(width),
-            f64::from(height),
+            f64::from(offset.x),
+            f64::from(offset.y),
+            f64::from(draw_size.x),
+            f64::from(draw_size.y),
         );
         let data = context
             .get_image_data(0.0, 0.0, f64::from(width), f64::from(height))
             .ok()?
             .data();
-        // Keep `source_size` at the natural size so layout (CSS `max-width`/`max-height` gives a
+        // Keep `source_size` at the layout size so layout (CSS `max-width`/`max-height` gives a
         // fractional box, e.g. 126×94.5 for a 960×720 backdrop) is unchanged; only the texel count
         // shrinks.
         Some(Arc::new(
@@ -719,7 +794,7 @@ mod deferred {
                 [width as usize, height as usize],
                 &data.0,
             )
-            .with_source_size(natural),
+            .with_source_size(source_size),
         ))
     }
 
