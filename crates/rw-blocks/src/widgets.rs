@@ -3077,14 +3077,22 @@ impl Editor {
             let (anchor, above) = dropdown_ui::position(field, size, editor, progress);
             (anchor, above, field.center().x)
         } else if dropdown {
-            let above = edit.anchor.bottom() + padding_y + size.y > bounds.bottom()
-                && edit.anchor.top() - padding_y - size.y >= bounds.top();
+            // scratch-blocks positions the menu from the *field row*, not from the painted pill:
+            // `primaryY = position.top + bBox.height` with `bBox.height = size_.height * scale`
+            // and `size_.height = Blockly.BlockSvg.FIELD_HEIGHT` (core/field_dropdown.js:232-241,
+            // core/field.js:53, core/block_render_svg_vertical.js:330). The row is centred on the
+            // field text, so a 22px shadow pill sitting in the 32px row opens its menu 5px lower
+            // than its own bottom edge (`PADDING_Y` 20 on top of that, core/dropdowndiv.js:89).
+            let row_top = edit.anchor.center().y - geometry::FIELD_HEIGHT * 0.5;
+            let row_bottom = edit.anchor.center().y + geometry::FIELD_HEIGHT * 0.5;
+            let above = row_bottom + padding_y + size.y > bounds.bottom()
+                && row_top - padding_y - size.y >= bounds.top();
             let x = (edit.anchor.center().x - size.x / 2.0)
                 .clamp(bounds.left(), (bounds.right() - size.x).max(bounds.left()));
             let y = if above {
-                edit.anchor.top() - size.y - padding_y * progress
+                row_top - size.y - padding_y * progress
             } else {
-                edit.anchor.bottom() + padding_y * progress
+                row_bottom + padding_y * progress
             };
             (pos2(x, y), above, edit.anchor.center().x)
         } else {

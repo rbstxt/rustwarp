@@ -3001,6 +3001,14 @@ async function checkCostumeSoundRename(browser, rwUrl, refUrl) {
                     `${kind} dropdown frame is ${a.w}x${a.h}px in rustwarp vs ${b.w}x${b.h}px in reference (${dw}x${dh}px apart, tolerance 2)`
                 );
             }
+            // `PADDING_Y = 20` below the 32px field row (core/dropdowndiv.js:89,
+            // core/field_dropdown.js:232-241): a menu anchored to the painted pill instead of the
+            // row opens 5px high.
+            if (Math.abs(a.y - b.y) > 2) {
+                failures.push(
+                    `${kind} dropdown frame opens ${a.y - b.y}px off vertically (rustwarp y=${a.y}, reference y=${b.y}, tolerance 2)`
+                );
+            }
         }
         // Guard the measurement itself: the reference's painted frame must agree with the real
         // `.blocklyDropDownDiv` rect, otherwise the pixel comparison above proves nothing.

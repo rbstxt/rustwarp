@@ -156,10 +156,12 @@ source location written next to the assertion.
   6. **Menu frame** — the open menu's `.blocklyDropDownDiv` frame is measured in both builds from
      the painted fill (the div is filled with the owner block's primary colour,
      `scratch-blocks/core/field_dropdown.js:215-221`, `core/dropdowndiv.js:162-165`) grown by the
-     `1px` border, and must agree within 2px wide and tall. Rows are counted so the 16px
-     `.blocklyDropDownArrow` (`core/css.js:258-268`) and the drop shadow (`core/css.js:247`) cannot
-     extend the frame. On the reference the painted frame is additionally checked against the real
-     `.blocklyDropDownDiv` rect within 3px, so the pixel method cannot silently drift.
+     `1px` border, and must agree within 2px wide and tall and within 2px vertically, since the
+     menu opens `PADDING_Y` 20px below the 32px field row (`core/dropdowndiv.js:89`,
+     `core/field_dropdown.js:232-241`). Rows are counted so the 16px `.blocklyDropDownArrow`
+     (`core/css.js:258-268`) and the drop shadow (`core/css.js:247`) cannot extend the frame. On the
+     reference the painted frame is additionally checked against the real `.blocklyDropDownDiv`
+     rect within 3px, so the pixel method cannot silently drift.
   7. **Cross-build** — the tile label ink boxes agree within 6px wide / 4px tall before and after,
      so a stale label call cannot pass both the growth and the parity check.
 
