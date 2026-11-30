@@ -33,24 +33,24 @@
       "ceilingPct": 1.37
     },
     "alert-importing": {
-      "measuredPct": 0.797,
-      "ceilingPct": 0.85
+      "measuredPct": 0.593,
+      "ceilingPct": 0.65
     },
     "alert-saved": {
-      "measuredPct": 0.64,
-      "ceilingPct": 0.69
+      "measuredPct": 0.585,
+      "ceilingPct": 0.64
     },
     "alert-saving": {
-      "measuredPct": 0.664,
-      "ceilingPct": 0.72
+      "measuredPct": 0.611,
+      "ceilingPct": 0.67
     },
     "alert-success": {
-      "measuredPct": 0.717,
-      "ceilingPct": 0.77
+      "measuredPct": 0.662,
+      "ceilingPct": 0.72
     },
     "alert-warning": {
-      "measuredPct": 0.891,
-      "ceilingPct": 0.95
+      "measuredPct": 0.721,
+      "ceilingPct": 0.78
     },
     "code-control": {
       "measuredPct": 0.604,
