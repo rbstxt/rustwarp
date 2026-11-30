@@ -329,11 +329,14 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                 .map(|b| measure_button_width(ctx, &b.label))
                 .collect();
             let trailing_w = buttons_total_width(&btn_widths, alert.close_button);
-            (msg_w + icon_w + trailing_w + ALERT_MSG_PAD_RIGHT + ALERT_BOX_EXTRA_WIDTH)
-                .clamp(
-                    ALERTS_INNER_MIN_WIDTH + ALERT_BOX_EXTRA_WIDTH,
-                    ALERTS_INNER_MAX_WIDTH + ALERT_BOX_EXTRA_WIDTH,
-                )
+            let content_w = msg_w + icon_w + trailing_w + ALERT_MSG_PAD_RIGHT;
+            // `.alerts-inner-container` is a shrink-to-fit flex item, so its content width is the
+            // alert's max-content *border box* (content + 34), clamped to 200..548px
+            // (alerts.css:3-4). `.alert { width: 100% }` then fills that content box and adds its
+            // own 16px padding + 1px border again (alert.css:14-17), hence +34 twice.
+            let inner_w = (content_w + ALERT_BOX_EXTRA_WIDTH)
+                .clamp(ALERTS_INNER_MIN_WIDTH, ALERTS_INNER_MAX_WIDTH);
+            inner_w + ALERT_BOX_EXTRA_WIDTH
         })
         .fold(
             ALERTS_INNER_MIN_WIDTH + ALERT_BOX_EXTRA_WIDTH,
@@ -608,7 +611,11 @@ fn alert_card(
         msg_layout.size.x
     };
     let msg_x = if rtl { msg_right - message_w } else { msg_left };
-    paint_message(ui, msg_layout, pos2(msg_x, msg_top), msg_color, bg);
+    // `.alert { overflow: hidden; border-radius: $space }` (alert.css:6-11) puts the text inside a
+    // clipped rounded box, which is exactly the case where Blink disables LCD (subpixel) text: the
+    // reference's glyph coverage is a plain alpha blend (`#555` over `#FFF0DF` gives
+    // `rgb(210,199,187)` at 26% coverage), so keep the grayscale painter here.
+    msg_layout.paint(ui.painter(), pos2(msg_x, msg_top), msg_color);
 
     if let (Some(label), Some(url)) = (link_label, alert.link_url.as_deref()) {
         let link_w = text::measure(ui.ctx(), label, msg_layout.style).x;
@@ -682,27 +689,10 @@ fn alert_card(
         );
         // `justify-content: center; align-items: center` (alert.css:83-84) centre the label in the
         // stretched button box, whose real height is the unstretched 32.59375px, not the painted one.
+        // The label sits inside the same clipped, rounded `.alert` box, so Blink rasterizes it with
+        // grayscale coverage too (white over `#FF8C1A` gives a flat `rgb(255,181,108)` blend).
         let label_center = pos2(btn_rect.center().x, content_top + laid_out.height / 2.0);
         let label_min = label_center - laid_out.layout.size / 2.0;
-        let label_rect = Rect::from_min_size(label_min, laid_out.layout.size);
-        #[cfg(target_arch = "wasm32")]
-        if text::paint_opaque(
-            ui.ctx(),
-            ui.painter(),
-            label_rect,
-            &laid_out.layout,
-            Color32::WHITE,
-            ALERT_WARN_BORDER,
-        )
-        .is_some()
-        {
-            // painted by the LCD rasterizer
-        } else {
-            laid_out
-                .layout
-                .paint(ui.painter(), label_min, Color32::WHITE);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
         laid_out
             .layout
             .paint(ui.painter(), label_min, Color32::WHITE);
@@ -773,24 +763,6 @@ fn alert_card(
             *close_index = Some(index);
         }
     }
-}
-
-/// Paint an alert message through Chromium's LCD rasterizer when the card fill is opaque, matching
-/// the reference's subpixel glyph fringes; fall back to the grayscale painter otherwise.
-fn paint_message(
-    ui: &egui::Ui,
-    layout: &text::TextLayout,
-    pos: egui::Pos2,
-    foreground: Color32,
-    background: Color32,
-) {
-    let rect = Rect::from_min_size(pos, layout.size);
-    #[cfg(target_arch = "wasm32")]
-    if text::paint_opaque(ui.ctx(), ui.painter(), rect, layout, foreground, background).is_some() {
-        return;
-    }
-    let _ = background;
-    layout.paint(ui.painter(), rect.min, foreground);
 }
 
 fn extension_alert_icon(ext: &str) -> Option<egui::ImageSource<'static>> {
