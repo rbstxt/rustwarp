@@ -145,7 +145,7 @@ fn rotated_texture(
     size: [u32; 2],
     quarter_turns: i32,
 ) -> Option<TextureHandle> {
-    let turns = quarter_turns.rem_euclid(4);
+    let turns = quarter_turns.rem_euclid(4) as u32;
     let id = egui::Id::new(("rw_menu_bar_icon_rot", key, size, turns));
     if let Some(handle) = ctx
         .memory_mut(|mem| mem.caches.cache::<IconTiles>().get(&id).cloned())
