@@ -79,10 +79,8 @@ export function installSecurityManager(vm, emit, isEmbedded = false, canPrompt =
     let allowedNotify = false;
     let allowedGeolocation = false;
 
-    let generation = 0;
     let nextPromptId = 0;
-    let modalLocked = false;
-    const nextModalCallbacks = [];
+    let modalQueue = {locked: false, waiters: []};
     let activePrompt = null;
 
     const isTrustedExtension = url => (
@@ -117,40 +115,42 @@ export function installSecurityManager(vm, emit, isEmbedded = false, canPrompt =
     }
 
     function cancelPrompts() {
-        generation++;
+        const waiters = modalQueue.waiters.splice(0);
+        modalQueue = {locked: false, waiters: []};
         if (activePrompt) {
             const prompt = activePrompt;
             activePrompt = null;
             emit('securityManagerClose', {id: prompt.id});
             prompt.resolve({allowed: false, unsandboxed: false});
         }
+        for (const resume of waiters) resume();
     }
 
     vm.runtime.on('RUNTIME_DISPOSED', resetPermissions);
 
     async function acquireModalLock() {
-        const myGeneration = generation;
-        if (modalLocked) {
+        const queue = modalQueue;
+        if (queue.locked) {
             await new Promise(resolve => {
-                nextModalCallbacks.push(resolve);
+                queue.waiters.push(resolve);
             });
         } else {
-            modalLocked = true;
+            queue.locked = true;
         }
 
         let released = false;
         const releaseLock = () => {
             if (released) return;
             released = true;
-            if (nextModalCallbacks.length > 0) {
-                const next = nextModalCallbacks.shift();
+            if (queue.waiters.length > 0) {
+                const next = queue.waiters.shift();
                 next();
             } else {
-                modalLocked = false;
+                queue.locked = false;
             }
         };
 
-        const isCurrent = () => myGeneration === generation && canPrompt();
+        const isCurrent = () => queue === modalQueue && canPrompt();
         const showModal = async (kind, data = {}) => {
             if (!isCurrent()) {
                 releaseLock();

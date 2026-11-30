@@ -8,11 +8,16 @@ const scratchXProject = {
     scripts: ['Navigation', 'Queued'].map((name, index) => [0, index * 50, [[name + '\u001fcommand']]]),
     sounds: [],
     costumes: [],
+    currentCostumeIndex: 0,
+    penLayerMD5: null,
+    tempoBPM: 60,
     children: [],
     info: {
         savedExtensions: ['Navigation', 'Queued'].map(name => ({
             extensionName: name,
             javascriptURL: extensionUrl(name),
+            blockSpecs: [],
+            menus: {},
         })),
     },
 };
