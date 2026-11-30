@@ -1544,14 +1544,14 @@ fn paint_library_thumbnail(
     fallback_url: Option<&str>,
 ) -> bool {
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
-        thumbnails::load(ui.ctx(), source, rect)
+        thumbnails::load_boxed(ui.ctx(), source, rect)
     {
         paint_sized_texture(ui, rect, texture);
         return true;
     }
     if let Some(fallback) = fallback_url
         && let Ok(egui::load::TexturePoll::Ready { texture }) =
-            thumbnails::load(ui.ctx(), egui::ImageSource::Uri(fallback.into()), rect)
+            thumbnails::load_boxed(ui.ctx(), egui::ImageSource::Uri(fallback.into()), rect)
     {
         paint_sized_texture(ui, rect, texture);
     }
