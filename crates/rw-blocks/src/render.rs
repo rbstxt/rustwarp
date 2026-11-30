@@ -2177,11 +2177,6 @@ fn build_text_batch(
                         f64::from(p.w.saturating_sub(2)),
                         f64::from(p.h.saturating_sub(2)),
                     ],
-                    // The workspace SVG applies `scale(zoom)` to its `<text>`; a fractional
-                    // device scale rasterizes the glyphs unhinted (scratch-blocks
-                    // core/workspace_svg.js:878-880). Integer scales keep Blink's default
-                    // grid fitting, matching the reference there.
-                    subpixel: (build_scale * p.raster_scale).fract().abs() > 1e-3,
                 }
             })
             .collect();
