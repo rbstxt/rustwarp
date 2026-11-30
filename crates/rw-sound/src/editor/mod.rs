@@ -990,7 +990,15 @@ impl Editor {
             Color32::BLACK
         };
         let (anchor, align) = layout.text_anchor(layout.row1, true);
-        text::paint_aligned(&painter, anchor, align, &label, FONT_TINY.bold(), color);
+        paint_aligned_opaque(
+            &painter,
+            anchor,
+            align,
+            &label,
+            FONT_TINY.bold(),
+            color,
+            theme.assets_background,
+        );
         if let Some(action) = self.draw_name_input(ui, &layout, theme) {
             actions.push(action);
         }
@@ -1029,13 +1037,14 @@ impl Editor {
                 duration,
             );
             let (anchor, align) = layout.text_anchor(layout.info, true);
-            text::paint_aligned(
+            paint_aligned_opaque(
                 &painter,
                 anchor,
                 align,
                 &duration_text,
                 FONT_BODY.bold(),
                 color,
+                theme.assets_background,
             );
             let channels = if loaded.channels == 1 {
                 rw_i18n::t("tw.mono", "Mono")
@@ -1044,7 +1053,15 @@ impl Editor {
             };
             let advanced = format!("{} ({})", channels, format_sound_size(loaded.size));
             let (anchor, align) = layout.text_anchor(layout.info, false);
-            text::paint_aligned(&painter, anchor, align, &advanced, FONT_BODY, color);
+            paint_aligned_opaque(
+                &painter,
+                anchor,
+                align,
+                &advanced,
+                FONT_BODY,
+                color,
+                theme.assets_background,
+            );
 
             if loaded.size >= SOUND_BYTE_LIMIT
                 && let Some(rect) = alerts.first()
@@ -2146,6 +2163,68 @@ fn blend_over_floor(background: Color32, foreground: Color32, opacity: f32) -> C
     )
 }
 
+/// Paint a run at the top left of its CSS line box through the browser's LCD (subpixel)
+/// rasterizer when the run sits on an opaque panel.
+///
+/// Blink only enables subpixel coverage for text drawn onto an opaque surface; the plain
+/// grayscale painter used for canvas shapes loses the coloured fringes the reference has
+/// on every sound-editor label (`$assets-background` under
+/// `components/sound-editor/sound-editor.css:56-60,150-186,252-262`).
+fn paint_text_opaque(
+    painter: &egui::Painter,
+    position: Pos2,
+    value: &str,
+    style: TextStyle,
+    color: Color32,
+    background: Color32,
+) {
+    let layout = text::layout(painter.ctx(), value, style, text::Overflow::Visible);
+    paint_layout_opaque(painter, position, &layout, color, background);
+}
+
+/// Same as [`paint_text_opaque`] for an already laid out run.
+fn paint_layout_opaque(
+    painter: &egui::Painter,
+    position: Pos2,
+    layout: &text::TextLayout,
+    color: Color32,
+    background: Color32,
+) {
+    #[cfg(target_arch = "wasm32")]
+    if text::paint_opaque(
+        painter.ctx(),
+        painter,
+        Rect::from_min_size(position, layout.size),
+        layout,
+        color,
+        background,
+    )
+    .is_some()
+    {
+        return;
+    }
+    layout.paint(painter, position, color);
+}
+
+/// [`paint_text_opaque`] with the `rw_theme::text::paint_aligned` positioning rules.
+fn paint_aligned_opaque(
+    painter: &egui::Painter,
+    anchor: Pos2,
+    align: Align2,
+    value: &str,
+    style: TextStyle,
+    color: Color32,
+    background: Color32,
+) {
+    let layout = text::layout(painter.ctx(), value, style, text::Overflow::Visible);
+    let mut position = align.anchor_size(anchor, layout.size).min;
+    if align.y() == egui::Align::Center {
+        // Keep the flexbox centering rounding of `text::paint_aligned`.
+        position.y = position.y.round();
+    }
+    paint_layout_opaque(painter, position, &layout, color, background);
+}
+
 fn paint_divider(painter: &egui::Painter, x: f32, row: Rect, theme: &Theme) {
     let top = row.top().round();
     let bottom = row.bottom().round();
@@ -2188,7 +2267,8 @@ fn draw_icon_button(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     let painter = ui.painter();
-    if enabled && response.is_pointer_button_down_on() {
+    let pressed = enabled && response.is_pointer_button_down_on();
+    if pressed {
         painter.rect_filled(rect, ICON_BUTTON_RADIUS, theme.looks_light_transparent);
     }
     let opacity = if enabled { 1.0 } else { ICON_BUTTON_DISABLED_OPACITY };
@@ -2211,13 +2291,28 @@ fn draw_icon_button(
         let mut top = rect.top() + ICON_BUTTON_PAD_Y + icon_size + ICON_BUTTON_LABEL_GAP;
         for line in &label_layout.lines {
             let x = rect.center().x - line.width / 2.0;
-            text::paint_baseline(
-                painter,
-                Pos2::new(x, top + line.baseline),
-                &line.text,
-                FONT_TINY,
-                color,
-            );
+            if pressed {
+                // `$looks-light-transparent` sits under the active label, so Blink drops
+                // back to grayscale coverage (`components/icon-button/icon-button.css:28-30`).
+                text::paint_baseline(
+                    painter,
+                    Pos2::new(x, top + line.baseline),
+                    &line.text,
+                    FONT_TINY,
+                    color,
+                );
+            } else {
+                // The label sits on the opaque editor panel, so Blink rasterizes it with
+                // subpixel coverage (`components/sound-editor/sound-editor.css:150-186`).
+                paint_text_opaque(
+                    painter,
+                    Pos2::new(x, top),
+                    &line.text,
+                    FONT_TINY,
+                    color,
+                    theme.assets_background,
+                );
+            }
             top += line.height;
         }
     }
