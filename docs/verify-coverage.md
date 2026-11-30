@@ -153,7 +153,14 @@ source location written next to the assertion.
      selected. The shadow field must become the new name in both builds, the reference's
      `.blocklyDropDownDiv .goog-menuitem` list must contain it, and RustWarp must have rasterized
      the new option string after the menu opened.
-  6. **Cross-build** — the tile label ink boxes agree within 6px wide / 4px tall before and after,
+  6. **Menu frame** — the open menu's `.blocklyDropDownDiv` frame is measured in both builds from
+     the painted fill (the div is filled with the owner block's primary colour,
+     `scratch-blocks/core/field_dropdown.js:215-221`, `core/dropdowndiv.js:162-165`) grown by the
+     `1px` border, and must agree within 2px wide and tall. Rows are counted so the 16px
+     `.blocklyDropDownArrow` (`core/css.js:258-268`) and the drop shadow (`core/css.js:247`) cannot
+     extend the frame. On the reference the painted frame is additionally checked against the real
+     `.blocklyDropDownDiv` rect within 3px, so the pixel method cannot silently drift.
+  7. **Cross-build** — the tile label ink boxes agree within 6px wide / 4px tall before and after,
      so a stale label call cannot pass both the growth and the parity check.
 
 ## Screenshot timeout (integration `dde28c3`, run 46147554222)
@@ -231,9 +238,24 @@ head `b200d22` ([46520495838](https://github.com/rbstxt/rustwarp/actions/runs/46
 ([46526789253](https://github.com/rbstxt/rustwarp/actions/runs/46526789253), `only=extras -f
 extras=vreg`): **14/14 passed** on the first run. The check passed unweakened — the fields, tile
 label inks and dropdown option lists all matched the reference, so it found no RustWarp bug in this
-area. Not asserted by design: the drop-down *frame* is 187×53 px in RustWarp vs 221×57 px in the
-reference for `switch costume to` (a pre-existing menu-width difference outside this check's
-rename-propagation scope; it would be a separate menu-geometry check).
+area. It left one number unasserted: the drop-down *frame* was 187×53 px in RustWarp vs 221×57 px
+in the reference for `switch costume to`. That gap was a real menu-geometry bug (see
+`fix/blocks-dropdown-menu-frame` below) and is now asserted by step 6.
+
+### `fix/blocks-dropdown-menu-frame` — the drop-down frame was too narrow
+
+`.blocklyDropDownDiv .goog-menuitem` is `font: normal 13px bold` with `padding: 4px 7em 4px 28px`
+(`scratch-blocks/core/css.js:1106-1115`), so a menu row is `label + 28 + 91` px wide and the div
+grows by `padding: 4px` + `border: 1px` on each side (`core/css.js:239-251`). RustWarp's generic
+`field_dropdown` path used a 56px trailing pad instead of `7em` = 91px, so every menu built that way
+was 35px narrow: the reference's `switch costume to` row is 198.5×32 px (`getBoundingClientRect` of
+its only `.goog-menuitem`, i.e. a 208.5×42 div), and the recorded diff bbox for the same menu was
+221×57 in the reference vs 187×53 in RustWarp, which is the same 34–35px width gap plus the
+reference's wider drop shadow (`box-shadow: 0px 0px 8px 1px`, `core/css.js:247`, against RustWarp's
+three-pass shadow). The sound menu already used the `7em` formula (`sound_content_width`) and was
+within 1–2px. The fix derives `MENU_RIGHT_PAD` from `7em × 13px` and reuses it in
+`sound_content_width`; `vreg_17` now measures the painted frame of both menus on both builds and
+requires them within 2px.
 
 ### Branch vs integration (Verify)
 
