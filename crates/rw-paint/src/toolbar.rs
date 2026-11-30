@@ -1898,14 +1898,18 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
     ui.set_width(POPOVER_INNER_WIDTH);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let border_color = composite_over(theme.ui_black_transparent, theme.paint_popover_background);
-    // scratch-paint components/color-picker/color-picker.css:26-29 (Popover-tipShape, default react-popover tipSize = 7px)
+    // scratch-paint components/color-picker/color-picker.css:26-29 (Popover-tipShape, default
+    // react-popover tipSize = 7px). The reference capture puts the 14x7 triangle's base exactly
+    // on the body's top border (`Popover-tip` at 191.828,190.188 and `Popover-body` at
+    // 197.188 in tools/pixeldiff/reference/costumes-bitmap-fill-picker/layout.json), and
+    // react-popover paints the tip *behind* the body, so the body's 1px border stays unbroken
+    // across the tip: the capture keeps the $ui-pane-border row running under the triangle.
     let tip = pos2(left + SLIDER_WIDTH / 2.0, top - 13.0);
-    // Overlap the popover top border by 1px with popover fill so there is no seam at the base.
     ui.painter().add(egui::Shape::convex_polygon(
         vec![
-            tip - vec2(7.0, -1.0),
+            tip - vec2(7.0, 0.0),
             tip - vec2(0.0, 7.0),
-            tip + vec2(7.0, 1.0),
+            tip + vec2(7.0, 0.0),
         ],
         theme.paint_popover_background,
         Stroke::NONE,
@@ -1916,6 +1920,13 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
     );
     ui.painter().line_segment(
         [tip - vec2(0.0, 7.0), tip + vec2(7.0, 0.0)],
+        Stroke::new(1.0, border_color),
+    );
+    // Restore the body's top border across the tip's base (`tip.y` sits on the border row, so
+    // the half-pixel offset asks egui to paint exactly that device row).
+    ui.painter().hline(
+        tip.x - 7.0..=tip.x + 7.0,
+        tip.y + 0.5,
         Stroke::new(1.0, border_color),
     );
 
@@ -2489,15 +2500,20 @@ fn paint_slider_track(ui: &Ui, rect: Rect, hsv: Hsva, channel: usize) {
             lerp(a[3], b[3]),
         )
     };
-    let mut xs = Vec::with_capacity(40);
-    for i in 0..=11 {
-        xs.push(rect.left() + i as f32);
+    let mut xs = Vec::with_capacity(48);
+    // scratch-paint components/forms/slider.css:7 (border-radius: 11px) — Chromium paints the
+    // capsule with a real arc. Sample each cap by angle instead of by whole x steps: equal x
+    // lanes miss the arc where it turns (up to 0.5px of chord error at the cap corners), which
+    // the capture shows as a 30/255 edge difference there.
+    const CAP_SEGMENTS: usize = 12;
+    for k in 0..=CAP_SEGMENTS {
+        let angle = std::f32::consts::FRAC_PI_2 * k as f32 / CAP_SEGMENTS as f32;
+        let offset = SLIDER_RADIUS * (1.0 - angle.cos());
+        xs.push(rect.left() + offset);
+        xs.push(rect.right() - offset);
     }
     for k in 0..=10 {
         xs.push(rect.left() + SLIDER_HANDLE_RADIUS + k as f32 * (span / 10.0));
-    }
-    for i in 0..=11 {
-        xs.push(rect.right() - SLIDER_RADIUS + i as f32);
     }
     xs.sort_by(|a, b| a.total_cmp(b));
     xs.dedup_by(|a, b| (*a - *b).abs() < 0.01);
