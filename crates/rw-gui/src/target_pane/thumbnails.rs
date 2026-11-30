@@ -695,26 +695,16 @@ mod deferred {
         let decoded = JsFuture::from(web_sys::HtmlImageElement::decode(&html_image))
             .await
             .is_ok();
-        let measured = Vec2::new(
-            web_sys::HtmlImageElement::natural_width(&html_image) as f32,
-            web_sys::HtmlImageElement::natural_height(&html_image) as f32,
-        );
         let image = decoded.then(|| {
-            let (source_size, [width, height]) = match &prepared {
-                Some((_, display)) => (
-                    *display,
-                    [
-                        (display.x * ppp).round().max(1.0) as u32,
-                        (display.y * ppp).round().max(1.0) as u32,
-                    ],
-                ),
-                // No `viewBox`/absolute size to rewrite: fall back to the intrinsic raster, which
-                // still beats staying on resvg.
-                None if measured.x > 0.0 && measured.y > 0.0 => {
-                    (measured, fitted_size(measured * ppp, hint))
-                }
-                None => return None,
-            };
+            // Only the rewritten document is decoded: an intrinsic-size raster would have to be
+            // resampled down again, which is what this function exists to avoid. Callers fall back
+            // to the resvg loader when this returns `None`.
+            let (_, display) = prepared.as_ref()?;
+            let source_size = *display;
+            let [width, height] = [
+                (display.x * ppp).round().max(1.0) as u32,
+                (display.y * ppp).round().max(1.0) as u32,
+            ];
             let canvas: web_sys::HtmlCanvasElement =
                 document.create_element("canvas").ok()?.dyn_into().ok()?;
             canvas.set_width(width);
@@ -726,8 +716,7 @@ mod deferred {
                 .ok()??
                 .dyn_into()
                 .ok()?;
-            // A rewritten document is already at the tile's size, so this is a 1:1 blit; the
-            // fallback path still needs a high-quality shrink.
+            // A rewritten document is already at the tile's size, so this is a 1:1 blit.
             context.set_image_smoothing_enabled(true);
             let _ = js_sys::Reflect::set(
                 &context,
@@ -771,11 +760,12 @@ mod deferred {
 
     /// Rewrite the root `<svg>` viewport to `width`×`height`.
     ///
-    /// The `viewBox` is kept, so the content scales into the new viewport, and
-    /// `preserveAspectRatio="none"` keeps the scale uniform per axis — the rounded device size can
-    /// differ from the intrinsic aspect by less than a pixel, and the reference stretches the
-    /// vector into the tile's box the same way. Returns `None` for documents without a `viewBox`,
-    /// whose absolute coordinates would be cropped rather than scaled.
+    /// The `viewBox` (and any `preserveAspectRatio`) is kept, so the content scales into the new
+    /// viewport exactly as the reference's `<img>` scales it into the tile's box — including the
+    /// letterboxing of a viewBox whose aspect differs from the document's intrinsic size, as in
+    /// `components/play-button/icon--play.svg` (49×52 intrinsic, 49×48 viewBox). Returns `None`
+    /// for documents without a `viewBox`, whose absolute coordinates would be cropped rather than
+    /// scaled.
     fn resized_svg(svg: &str, width: u32, height: u32) -> Option<String> {
         let start = svg.find("<svg")?;
         let tag_end = start + svg[start..].find('>')?;
@@ -787,13 +777,10 @@ mod deferred {
         rewritten.push_str(&svg[..start]);
         let mut tag = remove_svg_attr(tag, "width");
         tag = remove_svg_attr(&tag, "height");
-        tag = remove_svg_attr(&tag, "preserveAspectRatio");
         while tag.ends_with(|c: char| c.is_whitespace()) {
             tag.pop();
         }
-        tag.push_str(&format!(
-            " width=\"{width}\" height=\"{height}\" preserveAspectRatio=\"none\">"
-        ));
+        tag.push_str(&format!(" width=\"{width}\" height=\"{height}\">"));
         rewritten.push_str(&tag);
         rewritten.push_str(&svg[tag_end + 1..]);
         Some(rewritten)
