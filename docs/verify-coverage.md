@@ -193,7 +193,9 @@ red delete badge overhangs the top-right corner (extending the accent bbox past 
 threshold, and the footer's 50%-accent row test stops below the glyphs once the label covers most
 of the row width. The measurement now takes the footer's own columns from its two top rows and the
 label is renamed to `Sprite Bot`, which fits the 69px tile (no ellipsis, so both builds measure the
-same ink; an ellipsized label is 48px in RustWarp vs 54px in the reference).
+same ink; an ellipsized label is 48px in RustWarp vs 54px in the reference). Re-run on the merged
+head `b200d22` ([46520495838](https://github.com/rbstxt/rustwarp/actions/runs/46520495838)):
+13/13 again.
 
 ### Branch vs integration (Verify)
 
