@@ -14,8 +14,11 @@ use super::selector_item::{self, ItemOptions};
 use super::widgets::{self, MenuResult, json_string, raw};
 use super::{ContextMenuItem, thumbnails};
 
-const MARGIN: f32 = 4.0; // `sprite-selector.css:45` `margin: calc($space / 2)`, $space = 0.5rem = 8px
-const TILE_HEIGHT: f32 = 64.0; // `sprite-selector.css:47` `min-height: 4rem` = 64px
+const MARGIN: f32 = 4.0; // `sprite-selector.css:37` `margin: calc($space / 2)`, $space = 0.5rem = 8px
+const TILE_HEIGHT: f32 = 64.0; // `sprite-selector.css:36` `min-height: 4rem` = 64px
+const SPRITES_PER_ROW: f32 = 5.0; // `css/units.css:6` `$sprites-per-row: 5`
+const MIN_TILE_W: f32 = 64.0; // `sprite-selector.css:35` `min-width: 4rem`
+const MAX_TILE_W: f32 = 96.0; // `sprite-selector.css:34` `max-width: 6rem`
 const ROW_HEIGHT: f32 = TILE_HEIGHT + MARGIN * 2.0;
 
 /// `.placeholder > .sprite { background: black; filter: opacity(15%) brightness(0%) }`
@@ -182,9 +185,14 @@ pub fn show(
     let drag_id = ui.make_persistent_id("sprite_list_drag");
     let menu_id = egui::Id::unique("rw_sprite_context_menu");
 
-    let content_w = list_rect.width() - MARGIN * 2.0;
-    let columns = ((content_w / (64.0 + MARGIN * 2.0)).floor() as usize).max(1);
-    let tile_w = (content_w / columns as f32 - MARGIN * 2.0).clamp(64.0, 96.0);
+    // `sprite-selector.css:33-35`: the tile is `width: calc((100% / $sprites-per-row) - $space)`
+    // clamped by `min-width: 4rem` and `max-width: 6rem`. `$sprites-per-row` is the constant 5
+    // (`css/units.css:6`), not the number of tiles that fit: a small-stage pane therefore renders
+    // 64px tiles (the `4rem` floor) and wraps fewer per row instead of shrinking them further.
+    let tile_w = (content_w / SPRITES_PER_ROW - MARGIN * 2.0).clamp(MIN_TILE_W, MAX_TILE_W);
+    // `.items-wrapper` is `display: flex; flex-wrap: wrap` (`sprite-selector.css:62-65`), so a
+    // tile occupies `tile_w` plus the 4px margins on both sides.
+    let columns = ((content_w / (tile_w + MARGIN * 2.0)).floor() as usize).max(1);
     let step_x = tile_w + MARGIN * 2.0;
     let rows = visible.len().div_ceil(columns);
     // `sprite-selector.css:67-70`: padding-top 4px, padding-bottom 8px.
