@@ -510,7 +510,14 @@ impl SettingsPage {
                 "https://github.com/rbstxt/rustwarp/issues",
             ));
         }
-        if closable {
+        // `Addons::open_settings` opens `addons.html` in a separate tab on the web
+        // (`crates/rw-addons/src/lib.rs:143-163`), so the wasm build only ever shows this view as
+        // that document: `closable` is false there (`crates/rw-addons/src/lib.rs:193`) and
+        // `addons/settings/settings.jsx:1087-1122` paints no close control at all — the page has
+        // only the search box, the feedback link and the dirty notice in its header. The native
+        // window keeps the button because it hosts the page in the editor and Escape is the only
+        // other way back.
+        if closable && cfg!(not(target_arch = "wasm32")) {
             let close_label = rw_i18n::t("gui.modal.close", "Close");
             let close_w = width_of(ui, &close_label, 14.0) + 26.0;
             let close_rect = Rect::from_min_size(
