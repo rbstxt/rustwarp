@@ -216,7 +216,7 @@ Final run: [46245563855](https://github.com/rbstxt/rustwarp/actions/runs/4624556
 | `vreg_10_block_count_label` | pass | all four combinations: label `0 blocks` / `0 ブロック` equal to the reference, ink gap 9px after the button (ref 9–10), ink box identical, ink-mass ratio 0.993–1.006, glyph-coverage L1 0.083–0.140 at a 0.40–0.45px phase — see *`vreg_10` — why it failed on `integration`* |
 | `vreg_12_undo_redo_block_edit` | pass | run [46508958843](https://github.com/rbstxt/rustwarp/actions/runs/46508958843) (12/12): both builds start at ink `(339,121)` 99×36, drop at `(489,271)`, undo back to `(339,121)`, redo to `(489,271)`; VM `(40,40)` → `(262,262)` → `(40,40)` → `(262,262)` (reference drops at `262.222`); the undo frame is 0px from the pre-drag frame in both and 6964 (RustWarp) / 6971 (reference) px from the redo frame |
 | `vreg_13_sprite_rename_propagates` | pass | run [46516577957](https://github.com/rbstxt/rustwarp/actions/runs/46516577957) (13/13): both builds rename `Sprite1` → `Sprite Bot`; the name field repaints (388 / 496 px), the sprite pane 304 / 303 px, and the tile label ink widens `30×8` → `43×8` (RustWarp) and `30×10` → `43×10` (reference) at the same `x=813`, with the reference's tile text reading `Sprite Bot` |
-| `vreg_17_costume_sound_rename` | pass | run [46526789253](https://github.com/rbstxt/rustwarp/actions/runs/46526789253) (14/14): both builds locate the paint-editor field at `(215,112)` 128×32 and the sound-editor field at `(207,116)` 160×32, rename `costume1` → `costume two` and `snd1` → `sound two` in the VM, repaint the fields (539 / 526 and 696 / 681 px) and the lists (338 / 344 and 257 / 261 px), and widen the tile label ink `42×8` → `55×7` (costume) and `20×8` → `44×8` (sound) identically in both builds; the `switch costume to` menu lists `costume two` and the `play sound` menu lists `sound two`, `record...`, and selecting the first row sets the shadow field in both (`optionPainted: true` in RustWarp) |
+| `vreg_17_costume_sound_rename` | pass | run [46534723687](https://github.com/rbstxt/rustwarp/actions/runs/46534723687) (14/14): both builds locate the paint-editor field at `(215,112)` 128×32 and the sound-editor field at `(207,116)` 160×32, rename `costume1` → `costume two` and `snd1` → `sound two` in the VM, repaint the fields (539 / 526 and 696 / 681 px) and the lists (338 / 344 and 257 / 261 px), and widen the tile label ink `42×8` → `55×7` (costume) and `20×8` → `44×8` (sound) identically in both builds; the `switch costume to` menu lists `costume two` and the `play sound` menu lists `sound two`, `record...`, and selecting the first row sets the shadow field in both (`optionPainted: true` in RustWarp); the menu frames are `switch costume to` 209×42 at y=172 in both builds (reference div 208.47×42) and `play sound` 194×74 at y=281 vs 280 — the diff bbox is 222×58 vs 221×57 |
 
 The new `vreg_12` check was dispatched on `test/verify-coverage-gap` with
 `only=extras -f extras="vreg"`; that run is 12/12 (the table above keeps the earlier 11-check run
@@ -244,20 +244,32 @@ area. It left one number unasserted: the drop-down *frame* was 187×53 px in Rus
 in the reference for `switch costume to`. That gap was a real menu-geometry bug (see
 `fix/blocks-dropdown-menu-frame` below) and is now asserted by step 6.
 
-### `fix/blocks-dropdown-menu-frame` — the drop-down frame was too narrow
+### `fix/blocks-dropdown-menu-frame` — the drop-down frame was too narrow and 5px high
 
 `.blocklyDropDownDiv .goog-menuitem` is `font: normal 13px bold` with `padding: 4px 7em 4px 28px`
 (`scratch-blocks/core/css.js:1106-1115`), so a menu row is `label + 28 + 91` px wide and the div
 grows by `padding: 4px` + `border: 1px` on each side (`core/css.js:239-251`). RustWarp's generic
 `field_dropdown` path used a 56px trailing pad instead of `7em` = 91px, so every menu built that way
 was 35px narrow: the reference's `switch costume to` row is 198.5×32 px (`getBoundingClientRect` of
-its only `.goog-menuitem`, i.e. a 208.5×42 div), and the recorded diff bbox for the same menu was
-221×57 in the reference vs 187×53 in RustWarp, which is the same 34–35px width gap plus the
-reference's wider drop shadow (`box-shadow: 0px 0px 8px 1px`, `core/css.js:247`, against RustWarp's
-three-pass shadow). The sound menu already used the `7em` formula (`sound_content_width`) and was
-within 1–2px. The fix derives `MENU_RIGHT_PAD` from `7em × 13px` and reuses it in
-`sound_content_width`; `vreg_17` now measures the painted frame of both menus on both builds and
-requires them within 2px.
+its only `.goog-menuitem`, i.e. a 208.5×42 div) against a 183px RustWarp frame. The recorded diff
+bbox for the same menu was 187×53 in the reference-vs-RustWarp comparison, i.e. the same 34px gap
+plus the reference's wider drop shadow (`box-shadow: 0px 0px 8px 1px`, `core/css.js:247`) and a 5px
+vertical offset. The sound menu already used the `7em` formula (`sound_content_width`) and matched.
+
+A second bug sat in the same path: scratch-blocks opens the menu at
+`primaryY = fieldGroup.top + size_.height` with `size_.height = Blockly.BlockSvg.FIELD_HEIGHT` (32px)
+and then adds `PADDING_Y` 20 (`core/field_dropdown.js:232-241`, `core/field.js:53`,
+`core/block_render_svg_vertical.js:330`, `core/dropdowndiv.js:89`). A shadow dropdown pill is painted
+22px tall inside that 32px row, and RustWarp anchored the menu to the painted rect, so
+`switch costume to` opened at y=167 instead of 172.
+
+The fix derives `MENU_RIGHT_PAD` from `7em × 13px`, reuses it in `sound_content_width`, and places
+drop-downs from the field row (`field centre ± FIELD_HEIGHT/2`), which is a no-op for the 32px
+body-block fields and matches the sound path that already went through `sound_field_anchor`.
+Measured by `vreg_17` on run
+[46534723687](https://github.com/rbstxt/rustwarp/actions/runs/46534723687): the `switch costume to`
+frame is 209×42 at y=172 in RustWarp and 209×42 at y=172 in the reference (div rect 208.47), the
+`play sound` frame 194×74 at y=281 vs 194×74 at y=280, and the diff bbox 222×58 vs 221×57.
 
 ### Branch vs integration (Verify)
 
