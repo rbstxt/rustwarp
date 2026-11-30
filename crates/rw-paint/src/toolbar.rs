@@ -982,7 +982,7 @@ fn options(
         cur.skip(8.0);
         let nx = cur.take(INPUT_SMALL_RANGE_WIDTH);
         let rect = Rect::from_min_size(
-            pos2(nx, field_y(row, wide_colors)),
+            pos2(nx, field_y(row, wide_colors, false)),
             vec2(INPUT_SMALL_RANGE_WIDTH, INPUT_HEIGHT),
         );
         if let Some(width) = number(
@@ -1572,15 +1572,19 @@ fn canvas_controls(
     }
 }
 
-fn field_y(row: Rect, wide: bool) -> f32 {
+fn field_y(row: Rect, wide: bool, bitmap: bool) -> f32 {
     if wide {
-        // scratch-paint components/mode-tools/mode-tools.css:7 (`min-height: 3rem`) centers the
-        // 2rem-tall `.color-button` / `.input-group` in the row, but the reference capture puts the
-        // Fill/Outline/outline-width border box on rows 166..197 with the row at 159..206: the 32px
-        // field sits 7px below the row top, not 8px (measured from
-        // `tools/pixeldiff/reference/costumes-vector/reference.png`; the arrow glyph and every
-        // caption move with it).
-        row.center().y - 17.0
+        // scratch-paint components/paint-editor/paint-editor.css:45-49 wraps the vector
+        // fill/stroke/stroke-width group in `.mod-labeled-icon-height` (2.85rem = 45.6px) inside
+        // the 48px row (components/mode-tools/mode-tools.css:7,25-29). The fractional 45.6px
+        // wrapper (the fixed row above is also 2.85rem) puts the 2rem fields on rows 166..197 in
+        // the reference capture, one row above a plain centre-in-48 placement; the bitmap row has
+        // no wrapper and stays centred (rows 154..185 in the bitmap capture).
+        if bitmap {
+            row.center().y - 16.0
+        } else {
+            row.center().y - 17.0
+        }
     } else {
         row.bottom() - 32.0
     }
@@ -1618,7 +1622,7 @@ fn color_indicator(
     } else {
         t("paint.paintEditor.fill", "Fill")
     };
-    let y = field_y(row, wide);
+    let y = field_y(row, wide, editor.document.is_bitmap());
     let label_style = if !outline || wide {
         TextStyle::gui(FONT_SIZE_LABEL).line_height(12.0).bold()
     } else {
@@ -1776,15 +1780,11 @@ fn color_indicator(
             .ctx()
             .data(|d| d.get_temp::<bool>(was_open_id).unwrap_or(false));
         let anchor = pos2(group_center_x, rect.bottom());
-        // scratch-paint components/color-indicator.jsx:17-42 anchors below the label and
-        // button (react-popover's 7px tip + 4px gap). The bitmap options row already places
-        // the popover on reference row 197. The vector options row renders 1px lower,
-        // so compensate there to reach row 209 (canonical picker captures).
-        let gap = if editor.document.is_bitmap() {
-            11.0
-        } else {
-            10.0
-        };
+        // scratch-paint components/color-indicator.jsx:17-42 anchors below the label and button
+        // (react-popover's 7px tip + 4px gap). Both option rows land the popover's top border on
+        // 11px below the button's bottom edge in the reference captures (row 209 for the vector
+        // button at 166..198, row 197 for the bitmap button at 154..186).
+        let gap = 11.0;
         let mut pop = popup(&response, theme, true)
             .id(popup_id)
             .anchor(egui::Rect::from_min_max(anchor, anchor))
