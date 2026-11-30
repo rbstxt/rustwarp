@@ -2,8 +2,8 @@
   "schema": "rustwarp-scenario-pixeldiff-ceilings/v1",
   "policy": "Per-scenario ceilings for the canonical set in tools/pixeldiff/scenarios.json. ceil(measured + 0.05 pt to 0.01), minimum 0.01. The table is a ratchet: `--init-ceilings` never raises a value. `unimplemented` lists scenarios RustWarp cannot capture yet; each entry must name why, and the run fails once such a scenario starts producing a capture. Entries marked `seededFromNoisyCapture` were measured before capture-reference.mjs waited for the flyout scroll to settle and carry a one-time noise band; the first settled measurement replaces them outright, after which they ratchet. Rebuild from a measured run with `node tools/pixeldiff/scenarios-ci.mjs --init-ceilings --from-report=<report.json>`.",
   "source": {
-    "generatedAt": "2026-11-30T05:39:20.795Z",
-    "runUrl": "https://github.com/rbstxt/rustwarp/actions/runs/46359689534",
+    "generatedAt": "2026-11-30T07:59:23.610Z",
+    "runUrl": "https://github.com/rbstxt/rustwarp/actions/runs/46375843194",
     "workflow": "pixeldiff-scenarios",
     "profile": "canonical"
   },
@@ -25,16 +25,16 @@
       "ceilingPct": 0.63
     },
     "addon-pause": {
-      "measuredPct": 0.633,
-      "ceilingPct": 0.69
+      "measuredPct": 0.578,
+      "ceilingPct": 0.63
     },
     "addon-settings": {
       "measuredPct": 1.311,
       "ceilingPct": 1.37
     },
     "alert-importing": {
-      "measuredPct": 0.593,
-      "ceilingPct": 0.65
+      "measuredPct": 0.586,
+      "ceilingPct": 0.64
     },
     "alert-saved": {
       "measuredPct": 0.585,
@@ -53,148 +53,148 @@
       "ceilingPct": 0.78
     },
     "code-control": {
+      "measuredPct": 0.549,
+      "ceilingPct": 0.6
+    },
+    "code-events": {
+      "measuredPct": 0.613,
+      "ceilingPct": 0.67
+    },
+    "code-looks": {
+      "measuredPct": 0.554,
+      "ceilingPct": 0.61
+    },
+    "code-motion": {
       "measuredPct": 0.604,
       "ceilingPct": 0.66
     },
-    "code-events": {
-      "measuredPct": 0.668,
-      "ceilingPct": 0.72
-    },
-    "code-looks": {
-      "measuredPct": 0.609,
-      "ceilingPct": 0.66
-    },
-    "code-motion": {
-      "measuredPct": 0.659,
-      "ceilingPct": 0.71
-    },
     "code-my-blocks": {
-      "measuredPct": 0.4,
-      "ceilingPct": 0.45
+      "measuredPct": 0.346,
+      "ceilingPct": 0.4
     },
     "code-operators": {
-      "measuredPct": 0.55,
-      "ceilingPct": 0.6
+      "measuredPct": 0.495,
+      "ceilingPct": 0.55
     },
     "code-sensing": {
-      "measuredPct": 0.742,
-      "ceilingPct": 0.8
+      "measuredPct": 0.536,
+      "ceilingPct": 0.59
     },
     "code-sound": {
-      "measuredPct": 0.616,
-      "ceilingPct": 0.67
+      "measuredPct": 0.561,
+      "ceilingPct": 0.62
     },
     "code-variables": {
-      "measuredPct": 1.505,
-      "ceilingPct": 1.56
+      "measuredPct": 1.45,
+      "ceilingPct": 1.5
     },
     "context-block": {
-      "measuredPct": 0.647,
-      "ceilingPct": 0.7
+      "measuredPct": 0.592,
+      "ceilingPct": 0.65
     },
     "context-costume": {
-      "measuredPct": 1.158,
-      "ceilingPct": 1.21
+      "measuredPct": 0.896,
+      "ceilingPct": 0.95
     },
     "context-sound": {
-      "measuredPct": 1.166,
-      "ceilingPct": 1.22
+      "measuredPct": 0.564,
+      "ceilingPct": 0.62
     },
     "context-sprite": {
-      "measuredPct": 0.636,
-      "ceilingPct": 0.69
+      "measuredPct": 0.576,
+      "ceilingPct": 0.63
     },
     "context-workspace": {
-      "measuredPct": 0.74,
-      "ceilingPct": 0.79
+      "measuredPct": 0.685,
+      "ceilingPct": 0.74
     },
     "costumes-bitmap": {
-      "measuredPct": 1.327,
-      "ceilingPct": 1.38
-    },
-    "costumes-bitmap-brush": {
-      "measuredPct": 1.128,
-      "ceilingPct": 1.18
-    },
-    "costumes-bitmap-circle": {
-      "measuredPct": 1.184,
-      "ceilingPct": 1.24
-    },
-    "costumes-bitmap-eraser": {
-      "measuredPct": 1.128,
-      "ceilingPct": 1.18
-    },
-    "costumes-bitmap-fill": {
-      "measuredPct": 1.113,
-      "ceilingPct": 1.17
-    },
-    "costumes-bitmap-fill-picker": {
-      "measuredPct": 1.501,
-      "ceilingPct": 1.56
-    },
-    "costumes-bitmap-line": {
-      "measuredPct": 1.127,
-      "ceilingPct": 1.18
-    },
-    "costumes-bitmap-rectangle": {
-      "measuredPct": 1.187,
-      "ceilingPct": 1.24
-    },
-    "costumes-bitmap-select": {
-      "measuredPct": 1.327,
-      "ceilingPct": 1.38
-    },
-    "costumes-bitmap-text": {
-      "measuredPct": 1.148,
-      "ceilingPct": 1.2
-    },
-    "costumes-vector": {
-      "measuredPct": 1.179,
-      "ceilingPct": 1.23
-    },
-    "costumes-vector-brush": {
-      "measuredPct": 1.066,
+      "measuredPct": 1.065,
       "ceilingPct": 1.12
     },
+    "costumes-bitmap-brush": {
+      "measuredPct": 0.866,
+      "ceilingPct": 0.92
+    },
+    "costumes-bitmap-circle": {
+      "measuredPct": 0.922,
+      "ceilingPct": 0.98
+    },
+    "costumes-bitmap-eraser": {
+      "measuredPct": 0.865,
+      "ceilingPct": 0.92
+    },
+    "costumes-bitmap-fill": {
+      "measuredPct": 0.85,
+      "ceilingPct": 0.9
+    },
+    "costumes-bitmap-fill-picker": {
+      "measuredPct": 1.238,
+      "ceilingPct": 1.29
+    },
+    "costumes-bitmap-line": {
+      "measuredPct": 0.865,
+      "ceilingPct": 0.92
+    },
+    "costumes-bitmap-rectangle": {
+      "measuredPct": 0.924,
+      "ceilingPct": 0.98
+    },
+    "costumes-bitmap-select": {
+      "measuredPct": 1.065,
+      "ceilingPct": 1.12
+    },
+    "costumes-bitmap-text": {
+      "measuredPct": 0.886,
+      "ceilingPct": 0.94
+    },
+    "costumes-vector": {
+      "measuredPct": 0.916,
+      "ceilingPct": 0.97
+    },
+    "costumes-vector-brush": {
+      "measuredPct": 0.803,
+      "ceilingPct": 0.86
+    },
     "costumes-vector-circle": {
-      "measuredPct": 1.058,
-      "ceilingPct": 1.11
+      "measuredPct": 0.795,
+      "ceilingPct": 0.85
     },
     "costumes-vector-eraser": {
-      "measuredPct": 1.11,
-      "ceilingPct": 1.16
+      "measuredPct": 0.848,
+      "ceilingPct": 0.9
     },
     "costumes-vector-fill": {
-      "measuredPct": 1.013,
-      "ceilingPct": 1.07
+      "measuredPct": 0.751,
+      "ceilingPct": 0.81
     },
     "costumes-vector-fill-picker": {
-      "measuredPct": 1.355,
-      "ceilingPct": 1.41
+      "measuredPct": 1.093,
+      "ceilingPct": 1.15
     },
     "costumes-vector-line": {
-      "measuredPct": 1.031,
-      "ceilingPct": 1.09
+      "measuredPct": 0.769,
+      "ceilingPct": 0.82
     },
     "costumes-vector-outline-picker": {
-      "measuredPct": 1.343,
-      "ceilingPct": 1.4
+      "measuredPct": 1.08,
+      "ceilingPct": 1.13
     },
     "costumes-vector-rectangle": {
-      "measuredPct": 1.057,
-      "ceilingPct": 1.11
+      "measuredPct": 0.794,
+      "ceilingPct": 0.85
     },
     "costumes-vector-reshape": {
-      "measuredPct": 1.09,
-      "ceilingPct": 1.14
+      "measuredPct": 0.828,
+      "ceilingPct": 0.88
     },
     "costumes-vector-select": {
-      "measuredPct": 1.179,
-      "ceilingPct": 1.23
+      "measuredPct": 0.916,
+      "ceilingPct": 0.97
     },
     "costumes-vector-text": {
-      "measuredPct": 1.121,
-      "ceilingPct": 1.18
+      "measuredPct": 0.859,
+      "ceilingPct": 0.91
     },
     "crash-message": {
       "measuredPct": 3.17,
@@ -237,32 +237,32 @@
       "ceilingPct": 0.46
     },
     "menu-compiler-errors": {
-      "measuredPct": 0.652,
-      "ceilingPct": 0.71
+      "measuredPct": 0.597,
+      "ceilingPct": 0.65
     },
     "menu-edit": {
-      "measuredPct": 0.69,
-      "ceilingPct": 0.74
-    },
-    "menu-file": {
-      "measuredPct": 0.681,
-      "ceilingPct": 0.74
-    },
-    "menu-settings": {
-      "measuredPct": 0.659,
-      "ceilingPct": 0.71
-    },
-    "menu-settings-accent": {
-      "measuredPct": 0.669,
-      "ceilingPct": 0.72
-    },
-    "menu-settings-block-colors": {
-      "measuredPct": 0.782,
-      "ceilingPct": 0.84
-    },
-    "menu-settings-language": {
       "measuredPct": 0.635,
       "ceilingPct": 0.69
+    },
+    "menu-file": {
+      "measuredPct": 0.626,
+      "ceilingPct": 0.68
+    },
+    "menu-settings": {
+      "measuredPct": 0.604,
+      "ceilingPct": 0.66
+    },
+    "menu-settings-accent": {
+      "measuredPct": 0.614,
+      "ceilingPct": 0.67
+    },
+    "menu-settings-block-colors": {
+      "measuredPct": 0.727,
+      "ceilingPct": 0.78
+    },
+    "menu-settings-language": {
+      "measuredPct": 0.58,
+      "ceilingPct": 0.63
     },
     "modal-advanced-settings": {
       "measuredPct": 0.272,
@@ -281,52 +281,52 @@
       "ceilingPct": 0.5
     },
     "sounds": {
-      "measuredPct": 1.171,
-      "ceilingPct": 1.23
+      "measuredPct": 0.57,
+      "ceilingPct": 0.62
     },
     "sounds-empty": {
-      "measuredPct": 0.586,
-      "ceilingPct": 0.63
+      "measuredPct": 0.323,
+      "ceilingPct": 0.38
     },
     "sounds-hover-echo": {
-      "measuredPct": 1.171,
-      "ceilingPct": 1.23
+      "measuredPct": 0.57,
+      "ceilingPct": 0.62
     },
     "sounds-hover-fade-in": {
-      "measuredPct": 1.171,
-      "ceilingPct": 1.23
+      "measuredPct": 0.57,
+      "ceilingPct": 0.62
     },
     "sounds-hover-fade-out": {
-      "measuredPct": 1.171,
-      "ceilingPct": 1.23
+      "measuredPct": 0.57,
+      "ceilingPct": 0.62
     },
     "sounds-hover-faster": {
-      "measuredPct": 1.171,
-      "ceilingPct": 1.23
+      "measuredPct": 0.57,
+      "ceilingPct": 0.62
     },
     "sounds-hover-louder": {
-      "measuredPct": 1.171,
-      "ceilingPct": 1.23
+      "measuredPct": 0.57,
+      "ceilingPct": 0.62
     },
     "sounds-hover-mute": {
-      "measuredPct": 1.171,
-      "ceilingPct": 1.23
+      "measuredPct": 0.57,
+      "ceilingPct": 0.62
     },
     "sounds-hover-reverse": {
-      "measuredPct": 1.171,
-      "ceilingPct": 1.23
+      "measuredPct": 0.57,
+      "ceilingPct": 0.62
     },
     "sounds-hover-robot": {
-      "measuredPct": 1.171,
-      "ceilingPct": 1.23
+      "measuredPct": 0.57,
+      "ceilingPct": 0.62
     },
     "sounds-hover-slower": {
-      "measuredPct": 1.171,
-      "ceilingPct": 1.23
+      "measuredPct": 0.57,
+      "ceilingPct": 0.62
     },
     "sounds-hover-softer": {
-      "measuredPct": 1.171,
-      "ceilingPct": 1.23
+      "measuredPct": 0.57,
+      "ceilingPct": 0.62
     },
     "sprite-info-focus-direction": {
       "measuredPct": 0.598,
@@ -337,48 +337,48 @@
       "ceilingPct": 0.63
     },
     "sprite-info-focus-name": {
-      "measuredPct": 0.654,
-      "ceilingPct": 0.71
+      "measuredPct": 0.599,
+      "ceilingPct": 0.65
     },
     "sprite-info-focus-show": {
-      "measuredPct": 0.584,
-      "ceilingPct": 0.64
+      "measuredPct": 0.58,
+      "ceilingPct": 0.63
     },
     "sprite-info-focus-size": {
-      "measuredPct": 0.645,
-      "ceilingPct": 0.7
+      "measuredPct": 0.59,
+      "ceilingPct": 0.64
     },
     "sprite-info-focus-x": {
-      "measuredPct": 0.638,
-      "ceilingPct": 0.69
+      "measuredPct": 0.583,
+      "ceilingPct": 0.64
     },
     "sprite-info-focus-y": {
-      "measuredPct": 0.638,
-      "ceilingPct": 0.69
+      "measuredPct": 0.583,
+      "ceilingPct": 0.64
     },
     "stage-full": {
-      "measuredPct": 0.648,
-      "ceilingPct": 0.7
+      "measuredPct": 0.593,
+      "ceilingPct": 0.65
     },
     "stage-fullscreen": {
       "measuredPct": 0.462,
       "ceilingPct": 0.52
     },
     "stage-large": {
-      "measuredPct": 0.649,
-      "ceilingPct": 0.7
+      "measuredPct": 0.594,
+      "ceilingPct": 0.65
     },
     "stage-player": {
       "measuredPct": 1.203,
       "ceilingPct": 1.26
     },
     "stage-running": {
-      "measuredPct": 0.922,
-      "ceilingPct": 0.98
+      "measuredPct": 0.854,
+      "ceilingPct": 0.91
     },
     "stage-small": {
-      "measuredPct": 0.853,
-      "ceilingPct": 0.91
+      "measuredPct": 0.798,
+      "ceilingPct": 0.85
     },
     "theme-dark": {
       "measuredPct": 0.559,
