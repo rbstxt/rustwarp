@@ -92,6 +92,12 @@ jobs:
         with:
           shared-key: wasm
           save-if: ${{ github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main' }}
+          # Keyed on the lockfiles only (which is what keeps the dependency cache reusable across
+          # branches), so `target/` must never carry a workspace crate artifact: that is the one
+          # way a restored cache could let cargo skip relinking the wasm. The default is already
+          # false; keep it explicit so nobody flips it with `cache-all-crates`. The SHA guard below
+          # fails the job if a stale wasm ever does slip through.
+          cache-workspace-crates: false
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
@@ -111,6 +117,13 @@ jobs:
         run: |
           npm ci
           npm run build
+
+      # Every number below belongs to the wasm in `web/dist`, so prove it is this commit's build
+      # before measuring. The wasm embeds `RUSTWARP_BUILD_SHA` (see crates/rw-app/src/lib.rs) and
+      # build-sha.txt mirrors it; a restored build cache from another commit fails here instead of
+      # producing a verdict for code that is not on this branch.
+      - name: Guard the wasm build SHA
+        run: sh tools/ci/check-build-sha.sh "${{ github.sha }}" web/dist
 
       # Same pinned TurboWarp scratch-gui build `verify.yml` restores, keyed on the commit.
       - name: Restore cached Reference TurboWarp build
