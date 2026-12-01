@@ -116,6 +116,85 @@ struct LayerGroup {
     draw_list_offset: usize,
 }
 
+/// Per-pixel texture coordinate of the sprite quad, interpolated the way WebGL does.
+///
+/// `sprite.vert:79-80` copies the per-vertex `a_texCoord` into `v_texCoord` and the
+/// rasterizer interpolates it linearly across each of the quad's two triangles, so the value
+/// at a pixel centre is the affine function of the framebuffer position pinned down by the
+/// quad corners (`RenderWebGL.js:2006-2024`). Recovering it from the inverse model matrix is
+/// mathematically the same for the affine matrices `Drawable._calculateTransform` produces,
+/// but it rounds differently, and `fract(u_mosaic * texcoord0)` (`sprite.frag:121-123`) has a
+/// tie on every mosaic block seam: the two routes then pick texels from opposite sides of the
+/// seam. Solving the corner basis in `f64` with divisions keeps the dyadic coordinates a
+/// stage-aligned quad produces exact, which is what the reference frame has.
+struct QuadTexCoord {
+    /// Framebuffer position of the `(-0.5, -0.5)` vertex, whose texcoord is `(1, 0)`.
+    corner: [f64; 2],
+    /// Corner offsets to the `(0.5, -0.5)` vertex `(0, 0)` and the `(-0.5, 0.5)` `(1, 1)`.
+    edge_x: [f64; 2],
+    edge_y: [f64; 2],
+    /// Corner area; texcoords solve `p = corner + a * edge_x + b * edge_y`.
+    det: f64,
+}
+
+impl QuadTexCoord {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        model: &Mat4,
+        x_left: f64,
+        stage_w: f64,
+        y_top: f64,
+        stage_h: f64,
+        width: f64,
+        height: f64,
+    ) -> Self {
+        let m = &model.0;
+        // Horizontal/vertical stage mapping, the same viewport transform the shader's
+        // `u_projectionMatrix` produces (`RenderWebGL.js:468-478`).
+        let to_fb = |local: [f64; 2]| {
+            let world_x = (local[0] * m[0] as f64)
+                + (local[1] * m[4] as f64)
+                + (m[12] as f64);
+            let world_y = (local[0] * m[1] as f64)
+                + (local[1] * m[5] as f64)
+                + (m[13] as f64);
+            [
+                (world_x - x_left) / stage_w * width,
+                (y_top - world_y) / stage_h * height,
+            ]
+        };
+        let corner = to_fb([-0.5, -0.5]);
+        let edge_x = {
+            let v = to_fb([0.5, -0.5]);
+            [v[0] - corner[0], v[1] - corner[1]]
+        };
+        let edge_y = {
+            let v = to_fb([-0.5, 0.5]);
+            [v[0] - corner[0], v[1] - corner[1]]
+        };
+        let det = (edge_x[0] * edge_y[1]) - (edge_y[0] * edge_x[1]);
+        Self {
+            corner,
+            edge_x,
+            edge_y,
+            det,
+        }
+    }
+
+    /// `v_texCoord` at the centre of the pixel `(px, py)`.
+    fn at(&self, px: f64, py: f64) -> [f64; 2] {
+        let dx = (px + 0.5) - self.corner[0];
+        let dy = (py + 0.5) - self.corner[1];
+        if self.det == 0.0 {
+            return [0.5, 0.5];
+        }
+        // Barycentric weights of the two quad edges (`a` runs from texcoord u=1 to u=0).
+        let a = ((dx * self.edge_y[1]) - (self.edge_y[0] * dy)) / self.det;
+        let b = ((self.edge_x[0] * dy) - (self.edge_x[1] * dx)) / self.det;
+        [1.0 - a, b]
+    }
+}
+
 /// Core stage renderer managing coordinates, layer groups, drawables, skins, pen layer,
 /// fencing, collision queries, batched per-frame updates, and headless software rendering.
 pub struct StageRenderer {
@@ -1284,7 +1363,16 @@ impl StageRenderer {
             let dscale = [drawable.scale()[0] * scale_x, drawable.scale()[1] * scale_y];
             skin.update_silhouette(dscale);
             skin.ensure_draw_scale(dscale);
-            let (_, inv) = drawable.update_matrix(Some(skin));
+            let model = drawable.calculate_transform(Some(skin));
+            let quad = QuadTexCoord::new(
+                &model,
+                self.x_left,
+                stage_w,
+                self.y_top,
+                stage_h,
+                width as f64,
+                height as f64,
+            );
             let aabb = drawable.get_aabb(Some(skin));
             let use_nearest =
                 skin.use_nearest(dscale, drawable.direction(), drawable.enabled_effects());
@@ -1302,20 +1390,9 @@ impl StageRenderer {
             let py_max = (((self.y_top - aabb.bottom) / stage_h * height as f64).ceil() as i32)
                 .clamp(0, h as i32 - 1);
 
-            let m = &inv.0;
             for py in py_min..=py_max {
-                let world_y = self.y_top - ((py as f64 + 0.5) / height as f64) * stage_h;
                 for px in px_min..=px_max {
-                    let world_x = self.x_left + ((px as f64 + 0.5) / width as f64) * stage_w;
-                    let d = (world_x * m[3] as f64) + (world_y * m[7] as f64) + (m[15] as f64);
-                    let mut u = 0.5
-                        - (((world_x * m[0] as f64) + (world_y * m[4] as f64) + (m[12] as f64))
-                            / d);
-                    let mut v = (((world_x * m[1] as f64)
-                        + (world_y * m[5] as f64)
-                        + (m[13] as f64))
-                        / d)
-                        + 0.5;
+                    let [mut u, mut v] = quad.at(px as f64, py as f64);
                     if !(0.0..1.0).contains(&u) || !(0.0..1.0).contains(&v) {
                         continue;
                     }
@@ -1383,6 +1460,10 @@ pub struct SpriteUniforms {
     pub u_effects_a: [f32; 4],
     pub u_effects_b: [f32; 4],
     pub u_flags: [u32; 4],
+    /// Quad corners in framebuffer pixels, matching [`QuadTexCoord`]`(corner = xy, edge_x = zw)`.
+    pub u_quad_a: [f32; 4],
+    /// `edge_y = xy`, `det = z`, so the fragment shader can solve `v_texCoord` itself.
+    pub u_quad_b: [f32; 4],
 }
 
 /// Quad vertex matching `RenderWebGL._createGeometry` (`RenderWebGL.js:2002-2028`).
@@ -1767,7 +1848,17 @@ impl GpuStageRenderer {
                 continue;
             };
             let dscale = [drawable.scale()[0] * scale_x, drawable.scale()[1] * scale_y];
-            let model = drawable.calculate_transform(Some(skin)).to_cols_array_2d();
+            let model_matrix = drawable.calculate_transform(Some(skin));
+            let model = model_matrix.to_cols_array_2d();
+            let quad = QuadTexCoord::new(
+                &model_matrix,
+                stage.x_left,
+                stage.x_right - stage.x_left,
+                stage.y_top,
+                stage.y_top - stage.y_bottom,
+                viewport_width as f64,
+                viewport_height as f64,
+            );
             let skin_size = skin.size();
             let use_nearest =
                 skin.use_nearest(dscale, drawable.direction(), drawable.enabled_effects());
@@ -1792,6 +1883,18 @@ impl GpuStageRenderer {
                 u_effects_a: [eff.u_color, eff.u_fisheye, eff.u_whirl, eff.u_pixelate],
                 u_effects_b: [eff.u_mosaic, eff.u_brightness, eff.u_ghost, 0.0],
                 u_flags: [DrawMode::Default as u32, enabled, 0, 0],
+                u_quad_a: [
+                    quad.corner[0] as f32,
+                    quad.corner[1] as f32,
+                    quad.edge_x[0] as f32,
+                    quad.edge_x[1] as f32,
+                ],
+                u_quad_b: [
+                    quad.edge_y[0] as f32,
+                    quad.edge_y[1] as f32,
+                    quad.det as f32,
+                    0.0,
+                ],
             };
             let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("rw-stage-render/sprite-uniform-buf"),
@@ -1851,5 +1954,34 @@ impl GpuStageRenderer {
             }
         }
         stage.dirty = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Mat4, QuadTexCoord};
+
+    /// A 96x96 quad centred on the stage: the rasterizer's texcoords are the affine function of
+    /// the framebuffer position, and a pixel centre that lands exactly on a texel boundary keeps
+    /// the dyadic value the reference frame has (`fract(u_mosaic * texcoord0)` ties there).
+    #[test]
+    fn quad_tex_coord_is_exact_on_texel_boundaries() {
+        let mut model = Mat4::identity();
+        model.0[0] = 96.0;
+        model.0[5] = 96.0;
+        let quad = QuadTexCoord::new(&model, -240.0, 480.0, 180.0, 360.0, 480.0, 360.0);
+
+        // The quad covers framebuffer x 192..288, y 132..228; the pixel centre at x = 193.5 is
+        // 1.5 px in, i.e. texcoord 63/64, and a 2x mosaic block seam sits exactly there.
+        let [u, v] = quad.at(193.0, 200.0);
+        assert_eq!(u, 63.0 / 64.0);
+        assert_eq!((2.0 * u).fract() * 32.0, 31.0);
+        assert_eq!(v, 2640.0 / 9216.0);
+
+        // The `(-0.5, -0.5)` vertex carries texcoord `(1, 0)` and sits at the quad's framebuffer
+        // bottom-left corner, so one pixel in from it is `u = 1 - 0.5/96`, `v = 0.5/96`.
+        let [u, v] = quad.at(192.0, 227.0);
+        assert_eq!(u, 1.0 - (0.5 / 96.0));
+        assert_eq!(v, 0.5 / 96.0);
     }
 }

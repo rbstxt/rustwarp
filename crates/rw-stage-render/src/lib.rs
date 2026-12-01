@@ -92,7 +92,7 @@ mod tests {
 
     #[test]
     fn sprite_uniforms_size_and_alignment_match_wgsl() {
-        assert_eq!(std::mem::size_of::<SpriteUniforms>(), 240);
+        assert_eq!(std::mem::size_of::<SpriteUniforms>(), 272);
         assert_eq!(std::mem::size_of::<SpriteUniforms>() % 16, 0);
         assert_eq!(std::mem::size_of::<QuadVertex>(), 16);
     }
