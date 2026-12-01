@@ -68,8 +68,8 @@ buttons with the reference.
 
 ## Measured result — **red: two real RustWarp bugs**
 
-Dispatch [46541140982](https://github.com/rbstxt/rustwarp/actions/runs/46541140982) on head `9b7da2c`
-(`only=extras -f extras=vreg`): **15/16 pass**, `vreg_19` fails with
+Dispatch [46543101186](https://github.com/rbstxt/rustwarp/actions/runs/46543101186) on head `ccac58ea`
+(`only=extras -f extras=vreg`): **16/17 pass**, `vreg_19` fails with
 
 ```
 rustwarp: dragging the dial from 45 to 135 degrees set direction=128.65981110552212
@@ -84,7 +84,9 @@ drag y / shown again / after drag: the sprite ink box (and the x/y fields) diffe
 14/15 and reported the same two bugs — plus its own detector gap: the y and direction fields share
 border columns, so keeping one run per column lost the direction pill. In the same run the eye
 buttons had to prove 0 stage pixels after hiding, so `!stageInkPx` was wrong there too. Both are
-fixed; the bugs below are not.)
+fixed, as is the run-following evidence: [46541140982](https://github.com/rbstxt/rustwarp/actions/runs/46541140982)
+(`9b7da2c`, 15/16) and `46543101186` (`ccac58ea`, 16/17) report the identical two failures, so they
+are not a one-off landing of the drag. The bugs below are not fixed.)
 
 Everything before the dial drag matches the reference exactly:
 
@@ -96,6 +98,7 @@ Everything before the dial drag matches the reference exactly:
 | field text ink (all four, and the rejected `abc`) | within 1px of the reference | — |
 | stage repaint per step | 6526 / 5802 / 4925 / 9226 px | 6526 / 5802 / 4925 / 9226 px |
 | Show / Hide | `visible` false→true, 0 → 3263+ stage px, ink box restored | identical |
+| stage drag (after the dial bug moved the sprite) | x 100 → 140, y −130 → −160 (both = the pointer delta) | x 100 → 140, y −50 → −80 |
 
 ### Bug 1 — the direction dial drags the sprite underneath it
 
