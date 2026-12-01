@@ -68,8 +68,12 @@ is green on integration.
 
 Dispatch on `test/verify-sb3-roundtrip` (`gh workflow run verify.yml --ref
 test/verify-sb3-roundtrip -f only=extras -f extras=vreg`, run
-[46536180928](https://github.com/rbstxt/rustwarp/actions/runs/46536180928)): **16/16 passed**,
-`vreg_14_sb3_save_load_roundtrip` in 184 s.
+[46543085960](https://github.com/rbstxt/rustwarp/actions/runs/46543085960)): **17/17 passed**,
+`vreg_14_sb3_save_load_roundtrip` in 157 s. The first green run was
+[46536180928](https://github.com/rbstxt/rustwarp/actions/runs/46536180928) (16/16, 184 s); in that
+one both builds' menus surfaced a Playwright `filechooser`, in the final one neither did and both
+loaded through the input element the menu row clicks (`loadAttempts` in the report), which is why
+the load path retries through that element.
 
 | | RustWarp | Reference TurboWarp |
 | --- | --- | --- |
@@ -77,7 +81,7 @@ test/verify-sb3-roundtrip -f only=extras -f extras=vreg`, run
 | File menu rows | `New`, `Load from your computer`, `Save to your computer`, `Package project`, `Restore points` | same five |
 | save row centre offset | 87px | 87px |
 | load row centre offset | 53px | 52.5px |
-| menu → file chooser | yes | yes |
+| menu row clicked, then loaded via | menu file chooser (first green run) / host `#project-file` | menu file chooser (first green run) / body-level `<input type=file>` |
 | motion block ink before/after | `(339,121)` 99×36, 2294px / identical | `(339,121)` 99×36, 2275px / identical |
 | tile label ink before/after | `(812,620)` 45×10 / identical | `(812,620)` 45×10 / identical |
 | saved-vs-reloaded frame | workspace 0px, sprite pane 0px | workspace 527px, sprite pane 0px |
