@@ -53,13 +53,16 @@ Then, in each build:
 
 ## Load path
 
-The reference loads through the menu's file chooser. RustWarp clicks the same menu row first
-(the row must exist and sit at the reference's offset) and uses the row's file chooser when it
-appears; when the programmatic input click produces no chooser, it loads through the page's own
-load hook (`#project-file`), which is the input the menu row clicks in `web/host.js`
-(`loadProjectFile: () => file.click()`). The menu → chooser wiring itself is covered by
-`b9/g2_file_load_sb2_no_mouse_move_and_title`, which passes on integration. The report records
-`menuFileChooser` / `usedLoadHook` per build so the path taken is visible in the artifact.
+The File menu row is always located and clicked first, in both builds, and the check asserts the
+row exists and sits at the reference's offset. The bytes then go in through the chooser Playwright
+catches for that click; when the programmatic click of the menu's own hidden `<input type=file>`
+does not surface a chooser in time, they go in through that same element — the reference's
+`sb-file-uploader-hoc.jsx:112-131` input appended to `<body>`, or RustWarp's host `#project-file`
+that the menu row clicks in `web/host.js` (`loadProjectFile: () => file.click()`). Up to three
+attempts re-open the menu, so a missed click cannot leave it closed, and the report records
+`menuFileChooser`, `usedLoadHook` and the per-attempt `loadAttempts` path in the artifact. The
+menu → chooser wiring by itself is covered by `b9/g2_file_load_sb2_no_mouse_move_and_title`, which
+is green on integration.
 
 ## Measured result
 

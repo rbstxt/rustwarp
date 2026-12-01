@@ -538,37 +538,59 @@ async function scenario({ browser, url, isRef, lib, shot }) {
         }
         await page.waitForTimeout(300);
 
-        const loadMenu = await openFileMenu(page, isRef, lib, prefix);
-        state.loadMenu = menuInfo(loadMenu, isRef, LOAD_ITEM);
-        // Assert the menus agree about where the row is even when the load below takes the
-        // page's own load hook (RustWarp) instead of the file chooser.
-        if (state.loadMenu.item) {
-            const chooserTimeout = isRef ? 30000 : 6000;
-            const chooserPromise = page.waitForEvent('filechooser', { timeout: chooserTimeout }).catch(() => null);
-            await clickRow(page, state.loadMenu.item);
+        // Load it back. The row always comes from the File menu; the file goes in through the
+        // chooser Playwright catches for that click, and, when the programmatic click of the
+        // menu's own hidden `<input type=file>` did not surface a chooser in time, through that
+        // same element (reference: the input `sb-file-uploader-hoc.jsx:112-131` appends to
+        // `<body>`; RustWarp: the host's `#project-file` the menu row clicks in `web/host.js`).
+        // Re-opening the menu per attempt keeps a missed click from leaving it closed.
+        state.loadAttempts = [];
+        let loaded = false;
+        for (let attempt = 0; attempt < 3 && !loaded; attempt++) {
+            const loadMenu = await openFileMenu(page, isRef, lib, prefix);
+            const info = menuInfo(loadMenu, isRef, LOAD_ITEM);
+            if (!state.loadMenu || !state.loadMenu.item) state.loadMenu = info;
+            if (!info.item) {
+                state.loadAttempts.push({ attempt, error: info.error || 'load menu item missing' });
+                break;
+            }
+            const chooserPromise = page
+                .waitForEvent('filechooser', { timeout: isRef ? 10000 : 6000 })
+                .catch(() => null);
+            await clickRow(page, info.item);
             const chooser = await chooserPromise;
-            state.menuFileChooser = Boolean(chooser);
             if (chooser) {
-                await chooser.setFiles({ name: state.downloadName, mimeType: 'application/octet-stream', buffer: sb3 });
-            } else if (isRef) {
-                state.loadError = `no file chooser after clicking ${JSON.stringify(LOAD_ITEM)}`;
-                return state;
-            } else {
-                // RustWarp's menu row calls the same host `loadProjectFile` the hidden input
-                // does (`crates/rw-gui/src/menu_bar/file_load.rs`, `web/host.js`); use the hook
-                // when the programmatic input click produced no chooser under the screenshot-heavy
-                // sequence. `b9/g2_file_load_sb2_no_mouse_move_and_title` covers the menu wiring.
-                await page.keyboard.press('Escape');
-                await lib.waitForFrames(page, 4);
-                state.usedLoadHook = true;
-                await page.locator('#project-file').setInputFiles({
+                await chooser.setFiles({
                     name: state.downloadName,
                     mimeType: 'application/octet-stream',
                     buffer: sb3,
                 });
+                state.menuFileChooser = true;
+                state.loadAttempts.push({ attempt, path: 'menu-filechooser' });
+                loaded = true;
+                break;
             }
-        } else {
-            state.loadError = state.loadMenu.error || 'load menu item missing';
+            await page.keyboard.press('Escape').catch(() => {});
+            await lib.waitForFrames(page, 4);
+            const element = isRef
+                ? await page.$('body > input[type=file]')
+                : await page.$('#project-file');
+            if (!element) {
+                state.loadAttempts.push({ attempt, error: 'no file chooser and no project input element' });
+                await page.waitForTimeout(400);
+                continue;
+            }
+            await element.setInputFiles({
+                name: state.downloadName,
+                mimeType: 'application/octet-stream',
+                buffer: sb3,
+            });
+            state.usedLoadHook = true;
+            state.loadAttempts.push({ attempt, path: isRef ? 'menu-input-element' : 'host-project-file' });
+            loaded = true;
+        }
+        if (!loaded) {
+            state.loadError = `could not load the saved .sb3 (${JSON.stringify(state.loadAttempts)})`;
             return state;
         }
         try {
