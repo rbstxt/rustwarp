@@ -2680,12 +2680,40 @@ fn startup_mark(name: &str) -> bool {
     true
 }
 
+/// この wasm をコンパイルした git コミット。`web/build.sh` が
+/// `RUSTWARP_BUILD_SHA`（既定は `git rev-parse HEAD`）から焼き込む。
+///
+/// 値は `build_sha()` の export と `window.__rustwarpBuildSha` に出るので、
+/// CI（`tools/ci/check-build-sha.sh`）は「計測しようとしている web/dist が
+/// 本当にそのコミットのものか」を確かめられる。復元されたビルドキャッシュで
+/// 別コミットの wasm を計測してしまう事故を防ぐためのもの。
+pub const BUILD_SHA: &str = match option_env!("RUSTWARP_BUILD_SHA") {
+    Some(sha) => sha,
+    None => "unknown",
+};
+
+/// `BUILD_SHA` を wasm の export として残す。文字列がデータセクションに
+/// 残り、CI が wasm のバイト列から SHA を検証できる。
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+pub fn build_sha() -> String {
+    BUILD_SHA.to_owned()
+}
+
 /// ブラウザ向けの入口。web/ のホストから `start("rustwarp-canvas")` で呼ぶ。
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
     use wasm_bindgen::JsCast;
     install_wasm_panic_hook();
+    // ページから「どのコミットのビルドか」を読めるようにする（バグ報告と CI の確認用）。
+    if let Some(window) = web_sys::window() {
+        let _ = js_sys::Reflect::set(
+            &window,
+            &wasm_bindgen::JsValue::from_str("__rustwarpBuildSha"),
+            &wasm_bindgen::JsValue::from_str(BUILD_SHA),
+        );
+    }
     let canvas = web_sys::window()
         .and_then(|w| w.document())
         .and_then(|d| d.get_element_by_id(&canvas_id))
