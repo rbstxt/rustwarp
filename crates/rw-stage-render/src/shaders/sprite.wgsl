@@ -47,6 +47,11 @@ struct SpriteUniforms {
     u_effects_b: vec4<f32>,
     // x = draw_mode, y = effect_bits, z = unused, w = unused
     u_flags: vec4<u32>,
+    // Quad corner `(-0.5, -0.5)` in framebuffer pixels (xy) and the offset to the
+    // `(0.5, -0.5)` corner (zw) -- `RenderWebGL.js:2006-2024`.
+    u_quad_a: vec4<f32>,
+    // Offset from that corner to `(-0.5, 0.5)` (xy) and the corner area (z).
+    u_quad_b: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> uniforms: SpriteUniforms;
@@ -119,6 +124,11 @@ struct SpriteVertexOutput {
     @location(0) v_tex_coord: vec2<f32>,
 };
 
+struct SpriteFragmentInput {
+    @builtin(position) position: vec4<f32>,
+    @location(0) v_tex_coord: vec2<f32>,
+};
+
 @vertex
 fn vs_sprite(in: SpriteVertexInput) -> SpriteVertexOutput {
     var out: SpriteVertexOutput;
@@ -129,7 +139,7 @@ fn vs_sprite(in: SpriteVertexInput) -> SpriteVertexOutput {
 }
 
 @fragment
-fn fs_sprite(in: SpriteVertexOutput) -> @location(0) vec4<f32> {
+fn fs_sprite(in: SpriteFragmentInput) -> @location(0) vec4<f32> {
     let draw_mode = uniforms.u_flags.x;
     var effect_bits = uniforms.u_flags.y;
 
@@ -139,7 +149,20 @@ fn fs_sprite(in: SpriteVertexOutput) -> @location(0) vec4<f32> {
     }
 
     // scratch-render src/shaders/sprite.frag:119
-    var texcoord0 = in.v_tex_coord;
+    //
+    // WebGL interpolates the vertex shader's `v_texCoord` across the quad. For the affine quad
+    // `RenderWebGL._createGeometry` builds that is the linear function of the framebuffer
+    // position pinned down by the corners, so solve it here from the corner uniforms instead of
+    // sampling the hardware interpolant: the interpolant is up to an ulp off, and the
+    // `fract(u_mosaic * texcoord0)` tie below sits exactly on every mosaic block seam, which
+    // would move that seam by a pixel.
+    let quad_rel = in.position.xy - uniforms.u_quad_a.xy;
+    let quad_edge_x = uniforms.u_quad_a.zw;
+    let quad_edge_y = uniforms.u_quad_b.xy;
+    let quad_det = select(uniforms.u_quad_b.z, 1.0, uniforms.u_quad_b.z == 0.0);
+    let quad_a = ((quad_rel.x * quad_edge_y.y) - (quad_edge_y.x * quad_rel.y)) / quad_det;
+    let quad_b = ((quad_edge_x.x * quad_rel.y) - (quad_edge_x.y * quad_rel.x)) / quad_det;
+    var texcoord0 = vec2<f32>(1.0 - quad_a, quad_b);
 
     // 1. Mosaic (scratch-render src/shaders/sprite.frag:121-123)
     if ((effect_bits & EFFECT_MOSAIC) != 0u) {
