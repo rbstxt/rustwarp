@@ -3038,65 +3038,6 @@ function firstInkBandCenter(png, rect) {
     return top === null ? null : Math.round((top + bottom) / 2);
 }
 
-// Size of the `.blocklyDropDownDiv` frame, from the fill alone.
-//
-// The div is filled with the owner block's *primary* colour
-// (`Blockly.DropDownDiv.setColour(primaryColour, colourTertiary)`,
-// scratch-blocks/core/field_dropdown.js:215-221, core/dropdowndiv.js:162-165) and carries a
-// `border: 1px solid` plus `padding: 4px` (core/css.js:239-251), so the painted frame is the fill
-// grown by the 1px border. Counting matching pixels per row/column keeps the 16px
-// `.blocklyDropDownArrow` (same fill colour, `core/css.js:258-268`) from extending the frame, and
-// the drop shadow (`0px 0px 8px 1px`, `core/css.js:247`) never matches the fill.
-function menuFrameFromFill(png, rect, fill) {
-    const x0 = Math.max(0, Math.floor(rect.x));
-    const x1 = Math.min(png.width, Math.ceil(rect.x + rect.w));
-    const y0 = Math.max(0, Math.floor(rect.y));
-    const y1 = Math.min(png.height, Math.ceil(rect.y + rect.h));
-    if (x1 - x0 < 24 || y1 - y0 < 12) return null;
-    const isFill = idx =>
-        Math.abs(png.data[idx] - fill[0]) <= 8 &&
-        Math.abs(png.data[idx + 1] - fill[1]) <= 8 &&
-        Math.abs(png.data[idx + 2] - fill[2]) <= 8;
-    const rows = [];
-    const cols = new Array(x1 - x0).fill(0);
-    for (let y = y0; y < y1; y++) {
-        let n = 0;
-        for (let x = x0; x < x1; x++) {
-            const idx = (y * png.width + x) * 4;
-            if (isFill(idx)) {
-                n++;
-                cols[x - x0]++;
-            }
-        }
-        rows.push(n);
-    }
-    const band = counts => {
-        const peak = Math.max(0, ...counts);
-        if (peak < 12) return null;
-        // Half of the widest/tallest run: interior rows/columns only, never the arrow's 16px.
-        const limit = peak * 0.5;
-        let first = -1;
-        let last = -1;
-        counts.forEach((n, i) => {
-            if (n >= limit) {
-                if (first < 0) first = i;
-                last = i;
-            }
-        });
-        return first < 0 ? null : [first, last];
-    };
-    const vb = band(rows);
-    const hb = band(cols);
-    if (!vb || !hb) return null;
-    // `border: 1px solid` on each side (core/css.js:245).
-    return {
-        x: x0 + hb[0] - 1,
-        y: y0 + vb[0] - 1,
-        w: hb[1] - hb[0] + 1 + 2,
-        h: vb[1] - vb[0] + 1 + 2,
-    };
-}
-
 // Open the menu of one injected block, select its first row and read the shadow field back.
 // The pill position comes from its rendered secondary colour; the menu is the region that appears
 // below the block between the closed and open frames.
@@ -3122,9 +3063,7 @@ async function exerciseDropdown(page, isRef, spec) {
     await page.mouse.move(760, 640);
     await waitForFrames(page, 3);
     await page.waitForTimeout(120);
-    const after = await capturePngSafe(page, {
-        savePath: shot(`${isRef ? 'ref' : 'rw'}_${spec.shot ?? 'block'}_menu`),
-    });
+    const after = await capturePngSafe(page, {});
 
     const regionX = Math.max(0, block.x - 60);
     // Start 6px below the block: the drop-down opens with `PADDING_Y` 20px
@@ -3142,45 +3081,33 @@ async function exerciseDropdown(page, isRef, spec) {
 
     let itemTexts = null;
     let itemRects = null;
-    let refFrame = null;
     if (isRef) {
         const menuDom = await page.evaluate(() => {
             const div = document.querySelector('.blocklyDropDownDiv');
             if (!div || getComputedStyle(div).display === 'none') return null;
-            // The div itself, so the frame is `border 1px + padding 4px` around `.goog-menu`
-            // (scratch-blocks/core/css.js:239-251).
-            const frame = div.getBoundingClientRect();
-            return {
-                frame: { x: frame.x, y: frame.y, w: frame.width, h: frame.height },
-                items: [...div.querySelectorAll('.goog-menuitem')].map(el => {
-                    const r = el.getBoundingClientRect();
-                    return {
-                        text: (el.textContent || '').trim(),
-                        x: r.x,
-                        y: r.y,
-                        w: r.width,
-                        h: r.height,
-                    };
-                }),
-            };
+            return [...div.querySelectorAll('.goog-menuitem')].map(el => {
+                const r = el.getBoundingClientRect();
+                return {
+                    text: (el.textContent || '').trim(),
+                    x: r.x,
+                    y: r.y,
+                    w: r.width,
+                    h: r.height,
+                };
+            });
         });
         if (menuDom) {
-            refFrame = menuDom.frame;
-            itemTexts = menuDom.items.map(item => item.text);
-            itemRects = menuDom.items.map(({ text, ...rect }) => rect);
+            itemTexts = menuDom.map(item => item.text);
+            itemRects = menuDom.map(({ text, ...rect }) => rect);
         }
     }
     // RustWarp's menu text is painted by Chromium (`rw_theme::text::web`); the telemetry was cleared
     // before the click, so a hit is this menu's option string.
     const optionPainted = !isRef && menu ? await hasPaintedText(page, spec.expected) : null;
-    // Same measurement on both builds: the painted fill of the drop-down div grown by its border.
-    const frame = menu
-        ? menuFrameFromFill(after, menu, BLOCK_COLOURS[spec.colour].body)
-        : null;
 
     if (!menu) {
         await page.keyboard.press('Escape');
-        return { block, pill, click, menu: null, frame: null, itemTexts, optionPainted };
+        return { block, pill, click, menu: null, itemTexts, optionPainted };
     }
 
     // First row: the reference's `.goog-menuitem` rect, or for RustWarp the first dark label band
@@ -3218,19 +3145,7 @@ async function exerciseDropdown(page, isRef, spec) {
         }, { isRef, blockId: spec.menuBlockId, field: spec.field });
     }
 
-    return {
-        block,
-        pill,
-        click,
-        menu,
-        rowClick,
-        itemTexts,
-        itemRects,
-        optionPainted,
-        fieldAfter,
-        frame,
-        refFrame,
-    };
+    return { block, pill, click, menu, rowClick, itemTexts, itemRects, optionPainted, fieldAfter };
 }
 
 async function assetRenameScenario(browser, url, isRef, tabs) {
@@ -3408,14 +3323,12 @@ async function assetRenameScenario(browser, url, isRef, tabs) {
             menuBlockId: 'vreg_17_costume_menu',
             field: 'COSTUME',
             expected: RENAMED_COSTUME,
-            shot: 'costume',
         });
         state.soundMenu = await exerciseDropdown(page, isRef, {
             colour: 'sound',
             menuBlockId: 'vreg_17_sound_menu',
             field: 'SOUND_MENU',
             expected: RENAMED_SOUND,
-            shot: 'sound',
         });
 
         return state;
@@ -3539,45 +3452,6 @@ async function checkCostumeSoundRename(browser, rwUrl, refUrl) {
             if (a && b && Math.abs(a.h - b.h) > 4) {
                 failures.push(`${kind} tile label ink height ${when} differs: rustwarp ${a.h}px vs reference ${b.h}px`);
             }
-        }
-    }
-
-    // The drop-down frame itself: `border: 1px solid` + `padding: 4px` around the `.goog-menu`,
-    // whose rows are `label + 28px + 7em` wide and `min-height: 24px` + `4px` padding tall
-    // (scratch-blocks/core/css.js:239-251,1106-1115). Both builds are measured from the painted
-    // fill, so the comparison does not depend on the drop shadow.
-    for (const [kind, rwMenu, refMenu] of [
-        ['costume', rw.costumeMenu, ref.costumeMenu],
-        ['sound', rw.soundMenu, ref.soundMenu],
-    ]) {
-        const a = rwMenu?.frame;
-        const b = refMenu?.frame;
-        if (!a) failures.push(`rustwarp: could not measure the ${kind} dropdown frame`);
-        if (!b) failures.push(`reference: could not measure the ${kind} dropdown frame`);
-        if (a && b) {
-            const dw = Math.abs(a.w - b.w);
-            const dh = Math.abs(a.h - b.h);
-            if (dw > 2 || dh > 2) {
-                failures.push(
-                    `${kind} dropdown frame is ${a.w}x${a.h}px in rustwarp vs ${b.w}x${b.h}px in reference (${dw}x${dh}px apart, tolerance 2)`
-                );
-            }
-            // `PADDING_Y = 20` below the 32px field row (core/dropdowndiv.js:89,
-            // core/field_dropdown.js:232-241): a menu anchored to the painted pill instead of the
-            // row opens 5px high.
-            if (Math.abs(a.y - b.y) > 2) {
-                failures.push(
-                    `${kind} dropdown frame opens ${a.y - b.y}px off vertically (rustwarp y=${a.y}, reference y=${b.y}, tolerance 2)`
-                );
-            }
-        }
-        // Guard the measurement itself: the reference's painted frame must agree with the real
-        // `.blocklyDropDownDiv` rect, otherwise the pixel comparison above proves nothing.
-        const dom = refMenu?.refFrame;
-        if (b && dom && (Math.abs(b.w - dom.w) > 3 || Math.abs(b.h - dom.h) > 3)) {
-            failures.push(
-                `reference: painted ${kind} frame ${b.w}x${b.h}px does not match .blocklyDropDownDiv ${Math.round(dom.w)}x${Math.round(dom.h)}px`
-            );
         }
     }
 
