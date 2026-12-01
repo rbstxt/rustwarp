@@ -7,6 +7,18 @@ wasm_opt=${WASM_OPT:-$(command -v wasm-opt 2>/dev/null || true)}
 no_pixeltest=${RUSTWARP_NO_PIXELTEST:-0}
 mode=--release
 
+# このビルドの元になったコミット。rw-app の `BUILD_SHA` として wasm に焼き込み、
+# `pkg/build-sha.txt`（webpack が web/dist へコピーする）にも書く。
+# CI の `tools/ci/check-build-sha.sh` はこの 2 つが `github.sha` と一致することを
+# 確かめるので、復元されたビルドキャッシュが別コミットの wasm を計測させることはない。
+build_sha=${RUSTWARP_BUILD_SHA:-}
+if [ -z "$build_sha" ]; then
+    build_sha=$(git rev-parse HEAD 2>/dev/null || true)
+fi
+[ -n "$build_sha" ] || build_sha=unknown
+RUSTWARP_BUILD_SHA=$build_sha
+export RUSTWARP_BUILD_SHA
+
 for arg in "$@"; do
     case "$arg" in
         --release|--debug|--watch) mode=$arg ;;
@@ -83,6 +95,7 @@ build() {
             gzip -1 -c "$wasm_file" > "$wasm_file.gz"
         fi
     done
+    printf '%s\n' "$RUSTWARP_BUILD_SHA" > pkg/build-sha.txt
     stage_external_assets
 }
 

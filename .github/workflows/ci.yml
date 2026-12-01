@@ -125,6 +125,10 @@ jobs:
         with:
           shared-key: wasm
           save-if: ${{ github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main' }}
+          # Dependency artifacts only: the cache key tracks the lockfiles, not the sources, so it
+          # must never hand back a workspace crate artifact that cargo would treat as fresh. The
+          # wasm SHA guard below proves the build that gets measured is this commit's.
+          cache-workspace-crates: false
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
@@ -144,6 +148,10 @@ jobs:
         run: |
           npm ci
           npm run build
+      # The wasm is what every later job and the size check measure; make sure the restored
+      # rust-cache did not hand back a `web/dist` from another commit (see tools/ci/check-build-sha.sh).
+      - name: Guard the wasm build SHA
+        run: sh tools/ci/check-build-sha.sh "${{ github.sha }}" web/dist
       # Pure-Node unit tests (no browser, no webpack). The guard file covers malicious-project
       # ceilings. The latch file covers workspaceRejected across a project load.
       - name: Web unit tests

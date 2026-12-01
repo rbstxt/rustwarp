@@ -823,6 +823,15 @@ mod deferred {
         ))
     }
 
+    /// Tolerance for the whole-device-pixel span of an SVG tile (see [`svg_target`]).
+    ///
+    /// The fitted size is `natural * (box / natural)`, which in `f32` is not always exactly `box`:
+    /// an asset whose intrinsic width is 482 gives `124.00002` for a 124px box, and the `ceil`
+    /// below then rounds a phantom device *pair* into the texture (126px with a 1px offset),
+    /// which painted the whole tile 1px in and 2px short on the right and bottom. The excess is
+    /// float noise, never a real fraction of a pixel, so it must not count.
+    const SPAN_EPSILON: f32 = 1e-3;
+
     /// The device-pixel span a library `<img>` occupies inside `box_rect`, and the transform that
     /// maps the SVG's user coordinates into it.
     ///
@@ -844,10 +853,12 @@ mod deferred {
         // `round_to_pixels`, so the caller's rect and this texture describe the same pixels.
         let left_px = (box_rect.center().x * ppp).round();
         let top_px = (box_rect.top() * ppp).round();
-        let half = (size.x / 2.0).ceil();
+        let half = (size.x / 2.0 - SPAN_EPSILON).ceil();
         SvgTarget {
             width: (2.0 * half).max(1.0) as u32,
-            height: (box_rect.top() * ppp - top_px + size.y).ceil().max(1.0) as u32,
+            height: (box_rect.top() * ppp - top_px + size.y - SPAN_EPSILON)
+                .ceil()
+                .max(1.0) as u32,
             scale: Vec2::new(size.x / natural.x, size.y / natural.y),
             offset: Vec2::new(
                 half - size.x / 2.0 + (box_rect.center().x * ppp - left_px),
