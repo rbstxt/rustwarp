@@ -10,7 +10,7 @@
 //   components/forms/buffered-input-hoc.jsx:23-48   submit on Enter / blur / Tab; a number input
 //                                                   rejects non-numeric characters
 //   components/direction-picker/direction-picker.jsx:96-110  focusing the input opens the dial
-//   components/direction-picker/dial.jsx:52-104     drag: pointer angle + the grab offset recorded
+//   components/direction-picker/dial.jsx:40-96      drag: pointer angle + the grab offset recorded
 //                                                   at mousedown (90 = right, 0 = up)
 //   containers/sprite-info.jsx:12-25                eye buttons -> onChangeVisibility
 //
@@ -448,7 +448,7 @@ async function spriteInfoScenario(browser, url, isRef, refLayout, lib) {
         };
         state.steps.dial = dial;
         if (dialRect && dial.popoverDiffPx >= 300 && dial.accentPx >= 150) {
-            // `dial.jsx:52-104`: mousedown records the offset between the sprite direction and the
+            // `dial.jsx:40-96`: mousedown records the offset between the sprite direction and the
             // pointer angle, so dragging from the handle (direction 45) to the 135 degree point on
             // the same radius lands on 135 in both builds. The press is held still first: egui only
             // turns a press into a drag after the click window (`InputOptions::max_click_duration`),
