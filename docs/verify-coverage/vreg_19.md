@@ -68,8 +68,11 @@ buttons with the reference.
 
 ## Measured result — **red: two real RustWarp bugs**
 
-Dispatch [46543101186](https://github.com/rbstxt/rustwarp/actions/runs/46543101186) on head `ccac58ea`
-(`only=extras -f extras=vreg`): **16/17 pass**, `vreg_19` fails with
+Dispatch [46544613708](https://github.com/rbstxt/rustwarp/actions/runs/46544613708) on head `4801894`
+(`only=extras -f extras=vreg`): **17/18 pass** (`vreg_18` merged into integration in the meantime),
+`vreg_19` fails with the same two failures reported on `ccac58ea`
+([46543101186](https://github.com/rbstxt/rustwarp/actions/runs/46543101186), 16/17) and `9b7da2c`
+([46541140982](https://github.com/rbstxt/rustwarp/actions/runs/46541140982), 15/16):
 
 ```
 rustwarp: dragging the dial from 45 to 135 degrees set direction=128.65981110552212
@@ -84,9 +87,8 @@ drag y / shown again / after drag: the sprite ink box (and the x/y fields) diffe
 14/15 and reported the same two bugs — plus its own detector gap: the y and direction fields share
 border columns, so keeping one run per column lost the direction pill. In the same run the eye
 buttons had to prove 0 stage pixels after hiding, so `!stageInkPx` was wrong there too. Both are
-fixed, as is the run-following evidence: [46541140982](https://github.com/rbstxt/rustwarp/actions/runs/46541140982)
-(`9b7da2c`, 15/16) and `46543101186` (`ccac58ea`, 16/17) report the identical two failures, so they
-are not a one-off landing of the drag. The bugs below are not fixed.)
+fixed. The two bugs below reproduce identically across four dispatches on four heads, so they are not
+a one-off landing of the drag; they are not fixed here.)
 
 Everything before the dial drag matches the reference exactly:
 
