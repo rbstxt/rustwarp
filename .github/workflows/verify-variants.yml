@@ -63,6 +63,9 @@ jobs:
         with:
           shared-key: wasm
           save-if: ${{ github.ref == 'refs/heads/integration' || github.ref == 'refs/heads/main' }}
+          # Dependency artifacts only (see pixeldiff-scenarios.yml); the SHA guard below catches a
+          # stale wasm if the cache ever serves one.
+          cache-workspace-crates: false
       - uses: taiki-e/install-action@v2
         with:
           tool: wasm-bindgen@${{ env.WASM_BINDGEN_VERSION }}
@@ -83,6 +86,11 @@ jobs:
         run: |
           npm ci
           npm run build
+
+      # The variant matrix measures this wasm; fail before capturing if the restored build cache
+      # produced a build from another commit (tools/ci/check-build-sha.sh).
+      - name: Guard the wasm build SHA
+        run: sh tools/ci/check-build-sha.sh "${{ github.sha }}" web/dist
 
       - name: Restore cached Reference TurboWarp build
         id: ref-cache
