@@ -40,12 +40,14 @@ the pixels to follow every step.
 
 ## Measured result (pass)
 
-Run [46534616338](https://github.com/rbstxt/rustwarp/actions/runs/46534616338) — the modular layout,
+Final dispatch (after merging `origin/integration` with #239's modular layout):
+[46540086176](https://github.com/rbstxt/rustwarp/actions/runs/46540086176) —
 `gh workflow run verify.yml --ref test/verify-sound-effects -f only=extras -f extras=vreg` —
-`Verify Extras (vreg)`, **15/15 passed**, `vreg_18` PASS in 20.3 s. (The first dispatch,
-[46532187977](https://github.com/rbstxt/rustwarp/actions/runs/46532187977), passed the same check at
-15/15 before the check moved from the runner into `vreg/18_sound_editor_effects.mjs`, with
-identical measurements.)
+`Verify Extras (vreg)`, **16/16 passed**, `vreg_18` PASS in 21.8 s. Earlier dispatches of the same
+check: [46532187977](https://github.com/rbstxt/rustwarp/actions/runs/46532187977) (check still in
+the runner, 15/15), [46534616338](https://github.com/rbstxt/rustwarp/actions/runs/46534616338) and
+[46535997297](https://github.com/rbstxt/rustwarp/actions/runs/46535997297) (modular layout, 15/15
+and 16/16) — all PASS, with identical measurements.
 
 Both builds locate the same waveform panel at `(168,190)` 597×161 and report the same
 `sounds[0]` numbers after every step:
