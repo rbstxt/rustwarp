@@ -277,7 +277,7 @@ pub fn show(
     ) {
         draw_text(
             &painter,
-            Pos2::new(rect.center().x, y + 4.8),
+            Pos2::new(rect.center().x, count_top),
             Align2::CENTER_TOP,
             &count_text,
             10.0,
