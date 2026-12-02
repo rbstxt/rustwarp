@@ -19,7 +19,7 @@
 //! [dir="ltr"] .tab img { margin-right: 0.125rem; }
 //! ```
 
-use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::{Align2, Color32, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use rw_core::{AppState, EditorTab};
 use rw_gui::stage_header::icons::{self, Filter, Icon};
 use rw_theme::{
@@ -188,17 +188,11 @@ fn draw_tab(
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     let hovered = response.hovered();
 
-    // `border-radius: 1rem 1rem 0 0` = 16px 16px 0 0 (gui.css:87)
-    let tab_radius = if compact.active {
-        compact.tab_radius as u8
+    // `border-radius: 1rem 1rem 0 0` (gui.css:82).
+    let radius = if compact.active {
+        compact.tab_radius
     } else {
-        TAB_RADIUS
-    };
-    let radius = CornerRadius {
-        nw: tab_radius,
-        ne: tab_radius,
-        sw: 0,
-        se: 0,
+        f32::from(TAB_RADIUS)
     };
     let background = if selected {
         // `.tab.is-selected { background-color: $ui-white }` (gui.css:132)
@@ -210,17 +204,25 @@ fn draw_tab(
         // `.tab { background-color: $ui-tertiary }` (gui.css:90)
         theme.ui_tertiary
     };
+    // `border: 1px solid $ui-black-transparent` (gui.css:83).
+    // Composite the border against the tab fill before antialiasing the outer
+    // curve so the fringe blends with the tab behind it in a single pass.
     let painter = ui.painter();
-    painter.rect_filled(rect, radius, background);
-    // `border: 1px solid $ui-black-transparent` (gui.css:86)
-    painter.rect_stroke(
+    let border_width = 1.0;
+    painter.add(tab_outline(
         rect,
         radius,
-        Stroke::new(1.0, theme.ui_black_transparent),
-        StrokeKind::Inside,
-    );
+        background.blend(theme.ui_black_transparent),
+        painter.pixels_per_point(),
+    ));
+    painter.add(tab_outline(
+        rect.shrink(border_width),
+        (radius - border_width).max(0.0),
+        background,
+        painter.pixels_per_point(),
+    ));
 
-    // `padding: 0.125rem 1.25rem 0` + 1px border (gui.css:86-88)
+    // `padding: 0.125rem 1.25rem 0` + 1px border (gui.css:83-85).
     let content = Rect::from_min_max(
         pos2(rect.min.x + 1.0 + 20.0, rect.min.y + 1.0 + 2.0),
         pos2(rect.max.x - 1.0 - 20.0, rect.max.y - 1.0),
@@ -339,4 +341,31 @@ fn paint_label(
     #[cfg(not(target_arch = "wasm32"))]
     let _ = background;
     text::paint_aligned(painter, anchor, Align2::LEFT_CENTER, label, font, color);
+}
+
+fn tab_outline(rect: Rect, radius: f32, color: Color32, pixels_per_point: f32) -> egui::Shape {
+    use std::f32::consts::{FRAC_PI_2, PI};
+
+    let radius = radius.min(rect.width() / 2.0).min(rect.height());
+    if radius <= 0.0 {
+        return egui::Shape::rect_filled(rect, 0.0, color);
+    }
+
+    // Keep chords about one physical pixel long so egui's path AA follows
+    // the curve at high DPI as well as at the canonical scale.
+    let segments = (radius * FRAC_PI_2 * pixels_per_point).ceil() as usize;
+    let mut points = Vec::with_capacity(2 * (segments + 1) + 2);
+    for (x, start_angle) in [
+        (rect.left() + radius, PI),
+        (rect.right() - radius, -FRAC_PI_2),
+    ] {
+        let center = pos2(x, rect.top() + radius);
+        for index in 0..=segments {
+            let angle = start_angle + FRAC_PI_2 * index as f32 / segments as f32;
+            let (sin, cos) = angle.sin_cos();
+            points.push(center + vec2(cos, sin) * radius);
+        }
+    }
+    points.extend([rect.right_bottom(), rect.left_bottom()]);
+    egui::Shape::convex_polygon(points, color, Stroke::NONE)
 }
