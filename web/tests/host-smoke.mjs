@@ -295,6 +295,10 @@ try {
     await command('setEditingTarget', {id});
     await raw('setCostume', 0, id);
     await raw('renameCostume', 0, 'Renamed costume', id);
+    await raw('setItemFolder', 'costume', id, 0, 'Poses');
+    assert.equal(await page.evaluate(() => window.vm.editingTarget.getCostumes()[0].name), 'Poses//Renamed costume');
+    await raw('setItemFolder', 'costume', id, 0, null);
+    assert.equal(await page.evaluate(() => window.vm.editingTarget.getCostumes()[0].name), 'Renamed costume');
     await raw('duplicateCostume', 0, id);
     await raw('reorderCostume', id, 1, 0);
     await raw('updateSvg', 0, svgText, 30, 58, id);
