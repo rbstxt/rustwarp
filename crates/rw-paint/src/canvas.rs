@@ -574,7 +574,8 @@ fn press(
                 }
             }
             if control_hit.is_none() {
-                let candidate_paths = reshape_paths(editor, vector);
+                let mut candidate_paths = reshape_paths(editor, vector);
+                candidate_paths.sort_unstable_by(|a, b| b.cmp(a));
                 // 2. Check unique anchors of active reshape target / selected paths.
                 'anchors: for path_id in &candidate_paths {
                     if let Some((path, transform)) = vector.anchors_at(path_id) {
@@ -597,12 +598,9 @@ fn press(
                         if let Some((path, transform)) = vector.anchors_at(path_id)
                             && transform.determinant().abs() > 1e-9
                         {
-                            let c = transform.as_coeffs();
-                            let scale = c[0].hypot(c[1]).max(c[2].hypot(c[3])).max(1e-6);
-                            let tol = f64::from(RESHAPE_TOLERANCE) / (editor.view.zoom * scale);
-                            let local = transform.inverse() * world;
+                            let tol = f64::from(RESHAPE_TOLERANCE) / editor.view.zoom;
                             if let Some((next_path, inserted)) =
-                                geometry::insert_point_on_curve(&path, local, tol)
+                                geometry::insert_point_on_curve(&path, transform, world, tol)
                             {
                                 insert_hit = Some((path_id.clone(), next_path, inserted));
                                 break;
@@ -1896,10 +1894,18 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
             && let Document::Vector(vector) = &editor.document
         {
             if editor.mode == Mode::Reshape {
-                if let Some(leaf) =
-                    vector.hit_leaf(world, f64::from(RESHAPE_TOLERANCE) / editor.view.zoom)
+                let tolerance = f64::from(RESHAPE_TOLERANCE) / editor.view.zoom;
+                let selected_curve_hit = reshape_paths(editor, vector).iter().any(|leaf| {
+                    vector.anchors_at(leaf).is_some_and(|(path, transform)| {
+                        geometry::hits_curve(&path, transform, world, tolerance, 0.0)
+                    })
+                });
+                if !selected_curve_hit
+                    && let Some(tree) = editor.scene.as_deref()
+                    && let Some(leaf) = vector.hit_leaf(tree, world, tolerance)
                     && editor.reshape_target.as_ref() != Some(&leaf)
                     && let Some((path, transform)) = vector.anchors_at(&leaf)
+                        .or_else(|| vector.leaf_bounds_outline(tree, &leaf))
                 {
                     // scratch-paint helper/guides.js:9,18 (setDefaultGuideStyle: strokeWidth 1)
                     paint_path_outline(painter, map, &path, transform, stroke);
