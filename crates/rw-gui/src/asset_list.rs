@@ -199,7 +199,17 @@ pub fn show_kind(
         AssetKind::Costumes => zones.costumes_list = Some(rect),
         AssetKind::Sounds => zones.sounds_list = Some(rect),
     });
-    ui.painter().rect_filled(rect, 0.0, theme.ui_tertiary);
+    let zone = match kind {
+        AssetKind::Costumes => crate::drop_zones::DropZone::CostumesList,
+        AssetKind::Sounds => crate::drop_zones::DropZone::SoundsList,
+    };
+    let background = crate::drop_zones::DropZones::background(
+        ui.ctx(),
+        zone,
+        !state.modals.any_modal_open() && crate::drop_zones::DropZones::file_drag_hovering(ui.ctx(), rect),
+        theme.ui_tertiary,
+    );
+    ui.painter().rect_filled(rect, 0.0, background);
 
     // 編集対象（ステージなら背景）と、そのアセット。
     let Some(target) = asset_target(state) else {
