@@ -859,7 +859,9 @@ impl Widget for TextInput<'_> {
         store_ime_state(ui.ctx(), id, ime_state);
 
         if let (Some(theme), Some(background)) = (theme, background) {
-            let border = if focused || response.hovered() {
+            // CSS :hover persists while a press or text selection is in progress.
+            // scratch-gui components/forms/input.css:35-41
+            let border = if focused || (response.enabled() && response.contains_pointer()) {
                 theme.looks_secondary
             } else {
                 theme.ui_black_transparent
