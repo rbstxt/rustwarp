@@ -1828,9 +1828,17 @@ impl Measure {
             y = m.stack_height;
         }
         if shape.reporter() {
-            // Reporters must be at least as wide as tall so rounded/hexagonal endcaps never overlap
-            // (scratch-blocks/core/block_render_svg_vertical.js:1232-1237).
-            width = width.max(y);
+            // computeRightEdge_ floors output blocks at MIN_BLOCK_X_OUTPUT (48) or, for a
+            // single-field shadow, MIN_BLOCK_X_SHADOW_OUTPUT (40).
+            // scratch-blocks/core/block_render_svg_vertical.js:1014-1027.
+            // Round and hex caps are bottomEdge/2 drawn inside that width
+            // (block_render_svg_vertical.js:1148-1152), not a floor of the row height.
+            let min_output = if shadow_field {
+                m.shadow_width
+            } else {
+                m.reporter_width
+            };
+            width = width.max(min_output);
         }
         for aligned in aligned_rows {
             let extra = (width - aligned.row_end).max(0.0);
@@ -2019,6 +2027,77 @@ mod tests {
         })
         .drop_without_applying_deltas();
         out.expect("layout built")
+    }
+
+    /// Output blocks use `MIN_BLOCK_X_OUTPUT` / `MIN_BLOCK_X_SHADOW_OUTPUT`, not the row height.
+    /// scratch-blocks `computeRightEdge_` (block_render_svg_vertical.js:1014-1027). Round and hex
+    /// caps are drawn inside that width (block_render_svg_vertical.js:1148-1152).
+    #[test]
+    fn reporter_width_uses_output_minimum_not_row_height() {
+        let mut xml = String::from(
+            r#"<xml>
+            <block id="arg_s" type="argument_reporter_string_number" x="0" y="0">
+                <field name="VALUE">x</field>
+            </block>
+            <block id="arg_b" type="argument_reporter_boolean" x="0" y="80">
+                <field name="VALUE">b</field>
+            </block>
+            <block id="holder" type="motion_movesteps" x="0" y="160">
+                <value name="STEPS"><shadow id="num" type="math_number"><field name="NUM">1</field></shadow></value>
+            </block>
+            <block id="round" type="operator_round" x="0" y="240">
+                <value name="NUM">"#,
+        );
+        xml.push_str("<block id=\"h0\" type=\"looks_hide\">");
+        for index in 1..8 {
+            xml.push_str(&format!("<next><block id=\"h{index}\" type=\"looks_hide\">"));
+        }
+        xml.push_str("</block>");
+        for _ in 1..8 {
+            xml.push_str("</next></block>");
+        }
+        xml.push_str("</value></block></xml>");
+
+        let layout = build_layout(&xml, Mode::Light, BlockTheme::Three);
+
+        for id in ["arg_s", "arg_b"] {
+            let block = layout.block(id).unwrap();
+            let size = block.measure.outline.size;
+            assert!(
+                size.x + 0.01 >= REPORTER_WIDTH,
+                "{id} width {} is below MIN_BLOCK_X_OUTPUT ({REPORTER_WIDTH})",
+                size.x
+            );
+            assert!(
+                size.y + 0.01 < REPORTER_WIDTH,
+                "{id} height {} should be the 40px reporter row, not the min width",
+                size.y
+            );
+            assert!(
+                size.x > size.y,
+                "{id} was widened to its row height ({}); MIN_BLOCK_X_OUTPUT is {REPORTER_WIDTH}",
+                size.y
+            );
+        }
+
+        let num = layout.block("num").unwrap();
+        assert_eq!(num.measure.outline.size.x, SHADOW_WIDTH);
+        assert_eq!(num.measure.outline.size.y, SHADOW_HEIGHT);
+
+        // A round reporter wrapped around a tall narrow stack used to be forced to `width = height`.
+        let round = layout.block("round").unwrap();
+        let size = round.measure.outline.size;
+        assert!(
+            size.x + 1.0 < size.y,
+            "operator_round width {} must stay under its height {} (caps are drawn inside the width)",
+            size.x,
+            size.y
+        );
+        assert!(
+            size.x + 0.01 >= REPORTER_WIDTH,
+            "operator_round width {} is below MIN_BLOCK_X_OUTPUT",
+            size.x
+        );
     }
 
     #[test]
