@@ -6,6 +6,7 @@
 //! 全画面時は `.stage-header-wrapper-overlay`（背景 `$fullscreen-accent`）になる。
 
 use egui::{CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::emath::GuiRounding;
 use rw_addons::{Addons, stage::ProjectMode};
 use rw_bridge::Runtime;
 use rw_core::{AppState, StageSizeMode};
