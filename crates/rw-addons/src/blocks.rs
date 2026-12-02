@@ -227,13 +227,17 @@ pub enum BlockAction {
 
 impl BlockAction {
     pub fn label(self) -> &'static str {
+        // Every label is the addon's own `msg()` string; scratch-gui addons-l10n keeps the ids
+        // under `editor-devtools/*`, `blocks2image/*`, `copy-reporter/*` and `rename-broadcasts/*`.
         match self {
-            Self::Paste => "Paste",
-            Self::CleanUpPlus => "Clean up Blocks +",
-            Self::MakeSpace => "Make Space",
-            Self::CopyAll => "Copy All",
-            Self::CopyBlock => "Copy Block",
-            Self::CutBlock => "Cut Block",
+            Self::Paste => rw_i18n::addon_msg_or("editor-devtools/paste", "Paste"),
+            Self::CleanUpPlus => {
+                rw_i18n::addon_msg_or("editor-devtools/clean-plus", "Clean up Blocks +")
+            }
+            Self::MakeSpace => rw_i18n::addon_msg_or("editor-devtools/make-space", "Make Space"),
+            Self::CopyAll => rw_i18n::addon_msg_or("editor-devtools/copy-all", "Copy All"),
+            Self::CopyBlock => rw_i18n::addon_msg_or("editor-devtools/copy-block", "Copy Block"),
+            Self::CutBlock => rw_i18n::addon_msg_or("editor-devtools/cut-block", "Cut Block"),
             Self::CopyReporter => rw_i18n::addon_msg_or("copy-reporter/copy-value", "Copy value"),
             Self::ExportAllSvg => {
                 rw_i18n::addon_msg_or("blocks2image/export_all_to_SVG", "Export all as SVG")
@@ -249,7 +253,9 @@ impl BlockAction {
                 "blocks2image/export_selected_to_PNG",
                 "Export block as PNG",
             ),
-            Self::RenameMessage => "Rename message",
+            Self::RenameMessage => {
+                rw_i18n::addon_msg_or("rename-broadcasts/RENAME_BROADCAST", "Rename message")
+            }
         }
     }
 }
@@ -266,6 +272,13 @@ pub fn copy_text_to_clipboard(ctx: &Context, text: &str) {
     if !platform.copy_text(text) {
         ctx.copy_text(text.to_owned());
     }
+}
+
+/// The browser's blocking `window.confirm()` that scratch-blocks uses for its destructive
+/// prompts (`scratch-blocks/core/blockly.js:383-385`). `None` on a host without one, where the
+/// caller draws its own dialog instead.
+pub fn confirm(message: &str) -> Option<bool> {
+    crate::platform::Platform::new().confirm(message)
 }
 
 pub fn download_blocks_image(svg: &str, png: bool) -> bool {
@@ -377,11 +390,13 @@ impl SettingsStore {
         let mut actions = Vec::new();
         match menu {
             Menu::Workspace { .. } => {
-                if devtools {
-                    actions.push(BlockAction::Paste);
-                }
+                // blocks2image splices its items before the editor-devtools item that carries
+                // `_isDevtoolsFirstItem` (userscript.js:44-50), so they come before Paste.
                 if self.enabled("blocks2image") {
                     actions.extend([BlockAction::ExportAllSvg, BlockAction::ExportAllPng]);
+                }
+                if devtools {
+                    actions.push(BlockAction::Paste);
                 }
             }
             Menu::Block {
@@ -389,9 +404,17 @@ impl SettingsStore {
                 is_reporter,
                 ..
             } => {
-                if devtools {
-                    actions.push(BlockAction::MakeSpace);
+                // Same insertion rule: blocks2image lands before "Make Space"
+                // (`blocks2image/userscript.js:80-86`, `block-switching/userscript.js:1002-1008`).
+                if self.enabled("blocks2image") {
                     actions.extend([
+                        BlockAction::ExportSelectedSvg,
+                        BlockAction::ExportSelectedPng,
+                    ]);
+                }
+                if devtools {
+                    actions.extend([
+                        BlockAction::MakeSpace,
                         BlockAction::CopyAll,
                         BlockAction::CopyBlock,
                         BlockAction::CutBlock,
@@ -399,12 +422,6 @@ impl SettingsStore {
                 }
                 if is_reporter && self.enabled("copy-reporter") {
                     actions.push(BlockAction::CopyReporter);
-                }
-                if self.enabled("blocks2image") {
-                    actions.extend([
-                        BlockAction::ExportSelectedSvg,
-                        BlockAction::ExportSelectedPng,
-                    ]);
                 }
             }
             Menu::Broadcast {
@@ -3038,5 +3055,59 @@ mod tests {
         let after_second = run_frame(&mut addons, true);
         assert!(!addons.show_find_results, "2nd Escape must close dropdown");
         assert!(after_second.is_none());
+    }
+
+    /// scratch-gui inserts addon menu items at fixed points
+    /// (`addons/api.js:170`, `blocks2image/userscript.js:80-86`,
+    /// `block-switching/userscript.js:1002-1008`): blocks2image before the editor-devtools
+    /// "Make Space" item, which comes before the devtools copy items.
+    #[test]
+    fn block_context_menu_orders_addons_like_scratch_gui() {
+        let mut store = SettingsStore::default();
+        store.set_enabled("blocks2image", Some(true)).unwrap();
+        store.set_enabled("editor-devtools", Some(true)).unwrap();
+        let actions = store.block_menu(Menu::Block {
+            is_shadow: false,
+            at_root: false,
+            is_reporter: false,
+        });
+        let pos = |action: BlockAction| actions.iter().position(|a| *a == action);
+        assert!(
+            pos(BlockAction::ExportSelectedSvg) < pos(BlockAction::MakeSpace),
+            "blocks2image items come before Make Space: {actions:?}"
+        );
+        assert!(
+            pos(BlockAction::MakeSpace) < pos(BlockAction::CopyAll),
+            "devtools' Make Space precedes Copy All: {actions:?}"
+        );
+        assert_eq!(
+            actions,
+            vec![
+                BlockAction::ExportSelectedSvg,
+                BlockAction::ExportSelectedPng,
+                BlockAction::MakeSpace,
+                BlockAction::CopyAll,
+                BlockAction::CopyBlock,
+                BlockAction::CutBlock,
+            ]
+        );
+    }
+
+    /// The labels come from scratch-gui's addon l10n (`editor-devtools/make-space`,
+    /// `block-switching/control_if`), so the Japanese editor shows the translated text rather
+    /// than RustWarp's old English defaults.
+    #[test]
+    fn addon_block_menu_labels_follow_the_locale() {
+        with_locale("ja", || {
+            assert_eq!(BlockAction::MakeSpace.label(), "スペースを確保");
+            assert_eq!(BlockAction::CopyAll.label(), "すべてコピー");
+            assert_eq!(BlockAction::CopyBlock.label(), "ブロックをコピー");
+            assert_eq!(BlockAction::CutBlock.label(), "ブロックを切り取り");
+            assert_eq!(BlockAction::Paste.label(), "貼り付け");
+        });
+        with_locale("en", || {
+            assert_eq!(BlockAction::MakeSpace.label(), "Make Space");
+            assert_eq!(BlockAction::CleanUpPlus.label(), "Clean up Blocks +");
+        });
     }
 }

@@ -1080,19 +1080,22 @@
     "options": [
       {
         "msg": "log",
+        "msgKey": "block-switching/debugger_log",
         "isNoop": true
       },
       {
         "mutate": {
           "proccode": "​​warn​​ %s"
         },
-        "msg": "warn"
+        "msg": "warn",
+        "msgKey": "block-switching/debugger_warn"
       },
       {
         "mutate": {
           "proccode": "​​error​​ %s"
         },
-        "msg": "error"
+        "msg": "error",
+        "msgKey": "block-switching/debugger_error"
       }
     ]
   },
@@ -1103,17 +1106,20 @@
         "mutate": {
           "proccode": "​​log​​ %s"
         },
-        "msg": "log"
+        "msg": "log",
+        "msgKey": "block-switching/debugger_log"
       },
       {
         "msg": "warn",
+        "msgKey": "block-switching/debugger_warn",
         "isNoop": true
       },
       {
         "mutate": {
           "proccode": "​​error​​ %s"
         },
-        "msg": "error"
+        "msg": "error",
+        "msgKey": "block-switching/debugger_error"
       }
     ]
   },
@@ -1124,16 +1130,19 @@
         "mutate": {
           "proccode": "​​log​​ %s"
         },
-        "msg": "log"
+        "msg": "log",
+        "msgKey": "block-switching/debugger_log"
       },
       {
         "mutate": {
           "proccode": "​​warn​​ %s"
         },
-        "msg": "warn"
+        "msg": "warn",
+        "msgKey": "block-switching/debugger_warn"
       },
       {
         "msg": "error",
+        "msgKey": "block-switching/debugger_error",
         "isNoop": true
       }
     ]
