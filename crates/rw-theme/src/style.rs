@@ -12,7 +12,7 @@ use crate::{
 /// CSS's default timing function, `ease` = `cubic-bezier(0.25, 0.1, 0.25, 1)`
 /// (<https://www.w3.org/TR/css-easing-1/#cubic-bezier-easing-functions>).
 ///
-/// Every `transition` RustWarp keeps (the ones that exist in `reference/scratch-gui`) uses the
+/// Several transitions in `reference/scratch-gui` use the
 /// default timing function: `components/library/library.css:43` (`transition: .2s`),
 /// `components/sprite-selector/sprite-selector.css:90` and
 /// `components/stage-selector/stage-selector.css:23` (`transition: all 0.25s ease`), and the
@@ -20,10 +20,15 @@ use crate::{
 /// (`addons/addons/drag-drop/userscript.js:22-31`). egui only ships polynomial easings
 /// (`emath::easing`), so solve the CSS curve directly. `x1 = 0.25, y1 = 0.1, x2 = 0.25, y2 = 1`.
 pub fn css_ease(t: f32) -> f32 {
-    const X1: f32 = 0.25;
-    const Y1: f32 = 0.1;
-    const X2: f32 = 0.25;
-    const Y2: f32 = 1.0;
+    css_cubic_bezier(t, 0.25, 0.1, 0.25, 1.0)
+}
+
+/// CSS `ease-out` = `cubic-bezier(0, 0, 0.58, 1)` (CSS Easing Level 1).
+pub fn css_ease_out(t: f32) -> f32 {
+    css_cubic_bezier(t, 0.0, 0.0, 0.58, 1.0)
+}
+
+fn css_cubic_bezier(t: f32, x1: f32, y1: f32, x2: f32, y2: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     // The curve is pinned at both ends (`ease` is `0 -> 0`, `1 -> 1`). Bisection in f32 cannot
     // reach the exact endpoints (it settles ~6e-7 away), and callers use `css_ease` on a 0..=1
@@ -44,13 +49,13 @@ pub fn css_ease(t: f32) -> f32 {
     let (mut low, mut high) = (0.0_f32, 1.0_f32);
     for _ in 0..24 {
         let mid = (low + high) / 2.0;
-        if bezier(X1, X2, mid) < t {
+        if bezier(x1, x2, mid) < t {
             low = mid;
         } else {
             high = mid;
         }
     }
-    bezier(Y1, Y2, (low + high) / 2.0).clamp(0.0, 1.0)
+    bezier(y1, y2, (low + high) / 2.0).clamp(0.0, 1.0)
 }
 
 impl Theme {
