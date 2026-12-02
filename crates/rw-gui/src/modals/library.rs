@@ -2518,7 +2518,7 @@ mod tests {
         let mut rt = PreviewRuntime::default();
         let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
 
-        let frame = |events: Vec<egui::Event>| {
+        let mut frame = |events: Vec<egui::Event>| {
             let mut input = egui::RawInput::default();
             input.screen_rect = Some(screen);
             input.events = events;
