@@ -33,6 +33,11 @@ pub(crate) const START_HAT_MIN_WIDTH: f32 = 100.0; // scratch-blocks/core/block_
 pub(crate) const NOTCH_START_PADDING: f32 = 3.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:189
 pub(crate) const NOTCH_PATH_SPAN: f32 = 9.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:161-169 (4+4+4+12+4+4+4 = 36)
 pub(crate) const CAT_HAT_HEIGHT: f32 = 31.0; // scratch-gui/src/addons/addons/cat-blocks/userscript.js:13
+// Minimum y of the ear cubics, rounded outward to 0.001 px.
+// scratch-gui/src/addons/addons/cat-blocks/userscript.js:15-19 (START_HAT_PATH)
+const CAT_HAT_TOP: f32 = -31.151;
+// scratch-gui/src/addons/addons/cat-blocks/userscript.js:21-24 (TOP_LEFT_CORNER_DEFINE_HAT)
+const CAT_DEFINE_HAT_TOP: f32 = -31.253;
 pub(crate) const INPUT_SHAPE_HEXAGONAL_WIDTH: f32 = 12.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:276
 pub(crate) const INPUT_SHAPE_SQUARE_WIDTH: f32 = 10.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:297
 pub(crate) const INPUT_SHAPE_ROUND_WIDTH: f32 = 12.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:318
@@ -150,12 +155,12 @@ impl Outline {
     pub fn bounds(&self) -> Rect {
         let top = if self.define_hat {
             if self.cat_ears {
-                -CAT_HAT_HEIGHT
+                CAT_DEFINE_HAT_TOP
             } else {
                 -DEFINE_HAT_CORNER_RADIUS
             }
         } else if self.shape == Shape::Hat {
-            if self.cat_ears { -CAT_HAT_HEIGHT } else { -HAT_PEAK }
+            if self.cat_ears { CAT_HAT_TOP } else { -HAT_PEAK }
         } else {
             0.0
         };
