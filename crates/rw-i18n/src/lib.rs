@@ -599,9 +599,20 @@ mod tests {
                 addon_msg_args("editor-devtools/orphaned", &[("count", "3")]),
                 "開発者ツール: 未使用の値ブロックを 3 個見つけました。削除しますか?"
             );
+            // Asset / block context menus used to hard-code these English labels; they must
+            // resolve through the addon tables (bug: Japanese showed the English menu entries).
+            assert_eq!(addon_msg("move-to-top-bottom/top"), "一番上に移動");
+            assert_eq!(addon_msg("move-to-top-bottom/bottom"), "一番下に移動");
+            assert_eq!(addon_msg("editor-devtools/paste"), "貼り付け");
+            assert_eq!(addon_msg("editor-devtools/clean-plus"), "きれいにする +");
+            assert_eq!(addon_msg("editor-devtools/make-space"), "スペースを確保");
         });
         with_locale("en", || {
             assert_eq!(addon_msg("find-bar/@name"), "Editor find bar");
+            assert_eq!(addon_msg("move-to-top-bottom/top"), "move to top");
+            assert_eq!(addon_msg("move-to-top-bottom/bottom"), "move to bottom");
+            assert_eq!(addon_msg("editor-devtools/paste"), "Paste");
+            assert_eq!(addon_msg("editor-devtools/clean-plus"), "Clean up Blocks +");
             assert_eq!(
                 addon_msg_args("editor-devtools/orphaned", &[("count", "1")]),
                 "Developer tools: Delete 1 orphaned reporter block?"
@@ -609,6 +620,13 @@ mod tests {
             assert_eq!(
                 addon_msg_args("editor-devtools/orphaned", &[("count", "4")]).trim_end(),
                 "Developer tools: Delete 4 orphaned reporter blocks?"
+            );
+        });
+        with_locale("ja", || {
+            // Clone counter: `clones/clones` carries the count and localizes the label and font.
+            assert_eq!(
+                addon_msg_args("clones/clones", &[("cloneCount", "6")]),
+                "クローン: 6"
             );
         });
     }

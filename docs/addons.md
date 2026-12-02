@@ -212,6 +212,15 @@ scripts under `web/addons/upstream` come from the same revision.
   `addons.copy_bitmap(png)` and `addons.pick_stage_color(stage, pointer)`.
 - The sound editor shares the asset-list delete and move hooks; it needs no waveform hook.
 
+### Localization
+
+- Addon-provided text goes through `rw_i18n::addon_msg_or` / `addon_msg_args`; never hard-code a label that
+  Scratch Addons translates (menu items, window titles, tooltips, settings chrome). The message ids match
+  `addons-l10n/<addon>.json` (`editor-devtools/clean-plus`, `move-to-top-bottom/top`, `clones/clones`, …).
+- `crates/rw-addons/assets/locales/<code>.json` holds the `@`-messages the settings UI needs; English comes from
+  each addon's manifest entry in `web/addons/manifests.json`. Regenerate them from TurboWarp's bundles with
+  `node crates/rw-addons/tools/gen-locales.mjs` (`--check` fails when a file is stale) instead of editing by hand.
+
 ## Port status
 
 | Status | Count |

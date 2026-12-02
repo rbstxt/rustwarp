@@ -2162,7 +2162,8 @@ impl Editor {
                     && s.bool_setting("editor-devtools", "enableCleanUpPlus")
             });
             let clean_label = if use_clean_plus {
-                "Clean up Blocks +".to_owned()
+                // addons/editor-devtools/DevTools.js:51 (blockly.Msg.CLEAN_UP = this.m("clean-plus"))
+                rw_i18n::addon_msg_or("editor-devtools/clean-plus", "Clean up Blocks +").to_owned()
             } else {
                 definitions::block_msg_or("CLEAN_UP", "Clean up Blocks").into_owned()
             };
@@ -2336,9 +2337,32 @@ impl Editor {
             );
         }
         let text_style = TextStyle::gui(13.0);
-        let width = entries
+        // scratch-blocks core/css.js:1097-1104: `.goog-menuitem` is
+        // `padding: 4px 7em 4px 28px` around a `.goog-menuitem-content` line box
+        // (core/css.js:1144-1148), so a row is 8px plus that line box. The box is the font's
+        // `line-height: normal`, and a CJK fallback (Japanese etc.) is taller than Helvetica's
+        // 15px at 13px, so TurboWarp's Japanese menu rows are spaced further apart than English.
+        let layouts: Vec<_> = entries
             .iter()
-            .map(|e| rw_theme::text::measure(ui.ctx(), &e.label, text_style).x)
+            .map(|e| {
+                rw_theme::text::layout(
+                    ui.ctx(),
+                    &e.label,
+                    text_style,
+                    rw_theme::text::Overflow::Visible,
+                )
+            })
+            .collect();
+        // The English row is exactly 23px (8px padding + Helvetica's 15px line box at 13px), the
+        // pitch the canonical capture shows; keep that as a floor so measurement noise cannot move
+        // it, while a taller CJK fallback line box grows the row the way the reference does.
+        let row_heights: Vec<f32> = layouts
+            .iter()
+            .map(|l| (8.0 + l.size.y).max(23.0))
+            .collect();
+        let width = layouts
+            .iter()
+            .map(|l| l.size.x)
             .fold(0.0_f32, f32::max)
             + 28.0
             + 91.0;
@@ -2348,9 +2372,10 @@ impl Editor {
         // border box sits 2px lower than egui's border-box flip.
         let menu_height = 8.0
             + 2.0
-            + entries
+            + row_heights
                 .iter()
-                .map(|e| 23.0 + if e.separator_before { 9.0 } else { 0.0 })
+                .zip(&entries)
+                .map(|(height, e)| height + if e.separator_before { 9.0 } else { 0.0 })
                 .sum::<f32>();
         if !self.context_from_flyout
             && self.capture_context.is_none()
@@ -2403,7 +2428,9 @@ impl Editor {
         let lcd_text = self.context_block.is_none();
         popup.frame(frame).width(width).show(|ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for item in entries {
+            for (row_height, (item, text_layout)) in
+                row_heights.into_iter().zip(entries.into_iter().zip(layouts))
+            {
                 if item.separator_before {
                     let (sep_rect, _) = ui.allocate_exact_size(vec2(width, 9.0), Sense::hover());
                     ui.painter().hline(
@@ -2413,7 +2440,7 @@ impl Editor {
                     );
                 }
                 let (rect, response) = ui.allocate_exact_size(
-                    vec2(width, 23.0),
+                    vec2(width, row_height),
                     if item.enabled {
                         Sense::click()
                     } else {
@@ -2440,12 +2467,6 @@ impl Editor {
                 // paints it with LCD coverage over the opaque `.goog-menu` background. Paint it on an
                 // opaque tile so the browser rasterizer matches; the grayscale painter is the
                 // fallback on native and on translucent addon themes.
-                let text_layout = rw_theme::text::layout(
-                    ui.ctx(),
-                    &item.label,
-                    text_style,
-                    rw_theme::text::Overflow::Visible,
-                );
                 let text_left = if rtl {
                     rect.right() - 28.0 - text_layout.size.x
                 } else {
