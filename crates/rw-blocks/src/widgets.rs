@@ -82,6 +82,22 @@ fn variable_dialog_title(kind: &str, exists: bool, swap: bool, var_name: &str) -
     }
 }
 
+/// editor-devtools' unused-local prompt (`DevTools.js:266-283`): the addon's plural `unused-var`
+/// string followed by the `", "`-joined variable names.
+pub(super) fn unused_locals_message(names: &[String]) -> String {
+    let mut message = rw_i18n::addon_msg_args(
+        "editor-devtools/unused-var",
+        &[("count", &names.len().to_string())],
+    );
+    for (i, name) in names.iter().enumerate() {
+        if i > 0 {
+            message.push_str(", ");
+        }
+        message.push_str(name);
+    }
+    message
+}
+
 pub(super) struct Procedure {
     parts: Vec<Part>,
     warp: bool,
@@ -2357,14 +2373,7 @@ impl Editor {
                     next_separator = true;
                 }
                 for rule in switches {
-                    let target_opcode = rule.opcode.as_deref().unwrap_or(block.opcode.as_str());
-                    let label = rule.msg.clone().unwrap_or_else(|| {
-                        let raw = definitions::definition(&self.definitions, target_opcode)
-                            .and_then(|definition| definition.rows.first())
-                            .map(|(row_msg, _, _)| definitions::message(row_msg).into_owned())
-                            .unwrap_or_else(|| target_opcode.replace('_', " "));
-                        Self::clean_switch_label(&raw)
-                    });
+                    let label = self.switch_label(&rule, &block.opcode);
                     push_entry(true, label, MenuAction::Switch(rule), &mut next_separator);
                 }
             }
@@ -2382,8 +2391,11 @@ impl Editor {
                 // Space / Paste and Copy All (`DevTools.js:88,95,103`).
                 if matches!(
                     action,
-                    BlockAction::ExportAllSvg | BlockAction::ExportSelectedSvg | BlockAction::MakeSpace
-                        | BlockAction::Paste | BlockAction::CopyAll
+                    BlockAction::ExportAllSvg
+                        | BlockAction::ExportSelectedSvg
+                        | BlockAction::MakeSpace
+                        | BlockAction::Paste
+                        | BlockAction::CopyAll
                 ) {
                     next_separator = true;
                 }
@@ -2735,10 +2747,22 @@ impl Editor {
             Some(MenuAction::Undo) => self.history(false, rt),
             Some(MenuAction::Redo) => self.history(true, rt),
             Some(MenuAction::DeleteAll) => {
+                // scratch-blocks `core/workspace_svg.js:1610-1626`: fewer than two blocks deletes
+                // immediately, two or more asks `Blockly.confirm` — which is the browser's own
+                // `window.confirm()` (`core/blockly.js:383-385`).
                 if self.block_count() < 2 {
                     self.submit_dialog(&Dialog::DeleteAll, state, rt);
                 } else {
-                    self.dialog = Some(Dialog::DeleteAll);
+                    let message =
+                        definitions::block_msg_or("DELETE_ALL_BLOCKS", "Delete all %1 blocks?")
+                            .replace("%1", &self.block_count().to_string());
+                    match rw_addons::blocks::confirm(&message) {
+                        Some(true) => {
+                            self.submit_dialog(&Dialog::DeleteAll, state, rt);
+                        }
+                        Some(false) => {}
+                        None => self.dialog = Some(Dialog::DeleteAll),
+                    }
                 }
             }
             Some(MenuAction::Rename(id)) => self.rename_dialog(id),
@@ -2765,12 +2789,7 @@ impl Editor {
                 }
             }
             Some(MenuAction::DeleteVariable(id)) => {
-                let uses = self.count_variable_uses(&id);
-                if uses <= 1 {
-                    self.submit_dialog(&Dialog::DeleteVariable(id), state, rt);
-                } else {
-                    self.dialog = Some(Dialog::DeleteVariable(id));
-                }
+                self.request_delete_variable(id, state, rt);
             }
             Some(MenuAction::SwitchVariable(block_id, var_id, var_name)) => {
                 let before = self.workspace.clone();
@@ -2948,6 +2967,57 @@ impl Editor {
         }
     }
 
+    /// `Blockly.VariableMap.deleteVariableById` (`scratch-blocks/core/variable_map.js:243-269`):
+    /// more than one use asks `Blockly.confirm`, i.e. the browser's native `window.confirm()`;
+    /// a single use deletes straight away.
+    fn request_delete_variable(&mut self, id: Id, state: &AppState, rt: &mut dyn Runtime) {
+        let uses = self.count_variable_uses(&id);
+        if uses <= 1 {
+            self.submit_dialog(&Dialog::DeleteVariable(id), state, rt);
+            return;
+        }
+        // Lists share the variable message: upstream has no `DELETE_LIST_CONFIRMATION`.
+        let name = self
+            .workspace
+            .variables
+            .get(&id)
+            .map_or_else(String::new, |v| v.name.clone());
+        let message = definitions::block_msg_or(
+            "DELETE_VARIABLE_CONFIRMATION",
+            "Delete %1 uses of the \"%2\" variable?",
+        )
+        .replace("%1", &uses.to_string())
+        .replace("%2", &name);
+        match rw_addons::blocks::confirm(&message) {
+            Some(true) => {
+                self.submit_dialog(&Dialog::DeleteVariable(id), state, rt);
+            }
+            Some(false) => {}
+            // Native has no `window.confirm()`: fall back to the in-page dialog.
+            None => self.dialog = Some(Dialog::DeleteVariable(id)),
+        }
+    }
+
+    /// Menu text for a block-switching option, matching `block-switching/userscript.js:1009`:
+    /// the addon string when the rule names one, otherwise the target opcode's addon string, and
+    /// only then the scratch-blocks definition text.
+    fn switch_label(&self, rule: &rw_addons::switches::BlockSwitch, opcode: &str) -> String {
+        if let Some(key) = rule.msg_key.as_deref() {
+            return rw_i18n::addon_msg_or(key, rule.msg.as_deref().unwrap_or("")).to_owned();
+        }
+        if let Some(msg) = rule.msg.clone() {
+            return msg;
+        }
+        let target_opcode = rule.opcode.as_deref().unwrap_or(opcode);
+        let raw = definitions::definition(&self.definitions, target_opcode)
+            .and_then(|definition| definition.rows.first())
+            .map(|(row_msg, _, _)| definitions::message(row_msg).into_owned())
+            .unwrap_or_else(|| target_opcode.replace('_', " "));
+        let fallback = Self::clean_switch_label(&raw);
+        let key = format!("block-switching/{target_opcode}");
+        rw_i18n::addon_msg_or(&key, &fallback).to_owned()
+    }
+
     /// Where an attached comment's connector line ends and which colour it strokes with.
     ///
     /// `ScratchBlockComment.updateColour` gives the bubble the parent block's
@@ -3102,6 +3172,7 @@ impl Editor {
         let mut hex_commit = false;
         let mut close = false;
         let mut action = None;
+        let mut pending_delete: Option<Id> = None;
         let menu = layout::is_menu(arg);
         let color = arg.kind == "field_colour_slider";
         let matrix = arg.kind == "field_matrix";
@@ -3949,7 +4020,8 @@ impl Editor {
                                     close = true;
                                 }
                                 VarAction::DeleteVariable(id) => {
-                                    action = Some(Dialog::DeleteVariable(id));
+                                    pending_delete = Some(id);
+                                    close = true;
                                 }
                             }
                         }
@@ -4105,6 +4177,10 @@ impl Editor {
         });
         if let Some(action) = action {
             self.dialog = Some(action);
+            return;
+        }
+        if let Some(id) = pending_delete {
+            self.request_delete_variable(id, state, rt);
             return;
         }
         if escape || close {
@@ -4369,15 +4445,26 @@ impl Editor {
                     .variables
                     .get(id)
                     .is_some_and(|v| v.kind == "list");
+                let name = self
+                    .workspace
+                    .variables
+                    .get(id)
+                    .map_or_else(String::new, |var| var.name.clone());
+                // Native-only fallback header; the web build asks `window.confirm()` before this
+                // ever opens. These are the real scratch-blocks menu strings
+                // (`core/field_variable.js:320-323`), not invented title ids.
                 if is_list {
-                    definitions::block_msg_or("DELETE_LIST_TITLE", "Delete List").into_owned()
+                    definitions::block_msg_or("DELETE_LIST", "Delete the \"%1\" list")
+                        .replace("%1", &name)
                 } else {
-                    definitions::block_msg_or("DELETE_VARIABLE_TITLE", "Delete Variable")
-                        .into_owned()
+                    definitions::block_msg_or("DELETE_VARIABLE", "Delete the \"%1\" variable")
+                        .replace("%1", &name)
                 }
             }
             Dialog::DeleteAll => {
-                definitions::block_msg_or("DELETE_ALL_BLOCKS_TITLE", "Delete Blocks").into_owned()
+                // Native-only fallback header (the web build asks `window.confirm()`); the
+                // scratch-blocks prompt has no title, so keep the short label the dialog used.
+                "Delete Blocks".to_owned()
             }
             Dialog::DeleteUnusedLocals { .. } => {
                 rw_i18n::addon_msg_or("editor-devtools/clean-plus", "Clean up Blocks +").to_owned()
@@ -4428,27 +4515,21 @@ impl Editor {
                     match &mut dialog {
                         Dialog::Variable { .. } | Dialog::Procedure(_) => {}
                         Dialog::DeleteVariable(id) => {
-                            let (name, is_list) = self
+                            let name = self
                                 .workspace
                                 .variables
                                 .get(id)
-                                .map_or(("", false), |var| (var.name.as_str(), var.kind == "list"));
+                                .map_or_else(String::new, |var| var.name.clone());
                             let uses = self.count_variable_uses(id);
-                            let msg = if is_list {
-                                definitions::block_msg_or(
-                                    "DELETE_LIST_CONFIRMATION",
-                                    "Delete %1 uses of the \"%2\" list?",
-                                )
-                                .replace("%1", &uses.to_string())
-                                .replace("%2", name)
-                            } else {
-                                definitions::block_msg_or(
-                                    "DELETE_VARIABLE_CONFIRMATION",
-                                    "Delete %1 uses of the \"%2\" variable?",
-                                )
-                                .replace("%1", &uses.to_string())
-                                .replace("%2", name)
-                            };
+                            // Lists share the variable message: upstream only has
+                            // `DELETE_VARIABLE_CONFIRMATION`
+                            // (`scratch-blocks/core/variable_map.js:261`).
+                            let msg = definitions::block_msg_or(
+                                "DELETE_VARIABLE_CONFIRMATION",
+                                "Delete %1 uses of the \"%2\" variable?",
+                            )
+                            .replace("%1", &uses.to_string())
+                            .replace("%2", &name);
                             ui.label(
                                 egui::RichText::new(msg)
                                     .size(13.0)
@@ -4468,12 +4549,7 @@ impl Editor {
                             );
                         }
                         Dialog::DeleteUnusedLocals { names, .. } => {
-                            let msg = rw_i18n::addon_msg_or(
-                                "editor-devtools/unused-var",
-                                "Found {count} unused local variables: {names}\nDelete them?",
-                            )
-                            .replace("{count}", &names.len().to_string())
-                            .replace("{names}", &names.join(", "));
+                            let msg = unused_locals_message(names);
                             ui.label(
                                 egui::RichText::new(msg)
                                     .size(13.0)
@@ -6765,5 +6841,66 @@ mod tests {
         );
         assert!(editor.field.is_none());
         assert_eq!(editor.workspace.blocks["sm"].fields["TEXT"].text, "こんにちは");
+    }
+
+    /// A "Switch to if / else" entry is labelled from scratch-gui's addon l10n
+    /// (`block-switching/control_if_else` → `もし... でなければ`), not from the scratch-blocks
+    /// row text (`もし なら`), matching `block-switching/userscript.js:1009`.
+    #[test]
+    fn block_switch_labels_use_the_addon_l10n_strings() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let prev_locale = rw_i18n::locale();
+        let _restore = {
+            struct Restore(rw_i18n::Locale);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    rw_i18n::set_locale(self.0);
+                }
+            }
+            Restore(prev_locale)
+        };
+        let editor = Editor::new(None);
+
+        // `control_if` -> `control_if_else` is the rule the report shows.
+        let rule = rw_addons::switches::BlockSwitch {
+            is_noop: false,
+            opcode: Some("control_if_else".into()),
+            msg: None,
+            msg_key: None,
+            field_value: None,
+            split_inputs: Vec::new(),
+            remap_input_name: Default::default(),
+            remap_shadow_type: Default::default(),
+            map_field_values: Default::default(),
+            mutate: Default::default(),
+            create_inputs: Default::default(),
+        };
+
+        assert!(rw_i18n::set_locale_code("ja"));
+        assert_eq!(
+            editor.switch_label(&rule, "control_if"),
+            "もし... でなければ"
+        );
+        assert!(rw_i18n::set_locale_code("en"));
+        assert_eq!(editor.switch_label(&rule, "control_if"), "if... else");
+
+        // The debugger's log/warn/error rules carry an explicit addon message key.
+        let debug = rw_addons::switches::BlockSwitch {
+            is_noop: false,
+            opcode: None,
+            msg: Some("warn".into()),
+            msg_key: Some("block-switching/debugger_warn".into()),
+            field_value: None,
+            split_inputs: Vec::new(),
+            remap_input_name: Default::default(),
+            remap_shadow_type: Default::default(),
+            map_field_values: Default::default(),
+            mutate: Default::default(),
+            create_inputs: Default::default(),
+        };
+        assert!(rw_i18n::set_locale_code("ja"));
+        assert_eq!(editor.switch_label(&debug, "log"), "警告");
     }
 }
