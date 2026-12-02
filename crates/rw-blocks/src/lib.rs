@@ -989,6 +989,15 @@ impl Editor {
             self.layout =
                 Layout::build(ctx, &self.workspace, &self.definitions, palette, None, choices);
             self.layout_dirty = false;
+            if let Some(drag) = &mut self.drag {
+                // The rebuilt layout omits the dragged stack. A temporary marker produced
+                // against the previous layout also needs new script indices.
+                drag.hidden_script = None;
+                if drag.preview.take().is_some() {
+                    drag.snap = None;
+                    ctx.request_repaint();
+                }
+            }
         }
         if self.flyout_dirty {
             if let Some(defaults) = self.defaults.as_ref() {
@@ -1478,7 +1487,11 @@ impl Editor {
     fn flyout_view(&self, flyout: Rect) -> View {
         // scratch-blocks/core/flyout_vertical.js:248,300-301 -> WorkspaceSvg.translate (Math.round)
         View {
-            origin: flyout.min + vec2(0.0, js_round(2.0 - self.flyout_scroll)),
+            origin: flyout.min
+                + vec2(
+                    0.0,
+                    js_round(toolbox::FLYOUT_SCROLLBAR_PADDING - self.flyout_scroll),
+                ),
             zoom: START_SCALE,
         }
     }

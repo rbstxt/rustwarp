@@ -227,13 +227,17 @@ pub enum BlockAction {
 
 impl BlockAction {
     pub fn label(self) -> &'static str {
+        // Scratch Addons addons/editor-devtools/DevTools.js:60,88,104,112 (text: this.m("…")),
+        // addons-l10n/en.json `editor-devtools/*`.
         match self {
-            Self::Paste => "Paste",
-            Self::CleanUpPlus => "Clean up Blocks +",
-            Self::MakeSpace => "Make Space",
-            Self::CopyAll => "Copy All",
-            Self::CopyBlock => "Copy Block",
-            Self::CutBlock => "Cut Block",
+            Self::Paste => rw_i18n::addon_msg_or("editor-devtools/paste", "Paste"),
+            Self::CleanUpPlus => {
+                rw_i18n::addon_msg_or("editor-devtools/clean-plus", "Clean up Blocks +")
+            }
+            Self::MakeSpace => rw_i18n::addon_msg_or("editor-devtools/make-space", "Make Space"),
+            Self::CopyAll => rw_i18n::addon_msg_or("editor-devtools/copy-all", "Copy All"),
+            Self::CopyBlock => rw_i18n::addon_msg_or("editor-devtools/copy-block", "Copy Block"),
+            Self::CutBlock => rw_i18n::addon_msg_or("editor-devtools/cut-block", "Cut Block"),
             Self::CopyReporter => rw_i18n::addon_msg_or("copy-reporter/copy-value", "Copy value"),
             Self::ExportAllSvg => {
                 rw_i18n::addon_msg_or("blocks2image/export_all_to_SVG", "Export all as SVG")
@@ -249,7 +253,9 @@ impl BlockAction {
                 "blocks2image/export_selected_to_PNG",
                 "Export block as PNG",
             ),
-            Self::RenameMessage => "Rename message",
+            Self::RenameMessage => {
+                rw_i18n::addon_msg_or("rename-broadcasts/RENAME_BROADCAST", "Rename message")
+            }
         }
     }
 }
@@ -372,16 +378,25 @@ impl SettingsStore {
         }
     }
 
+    /// The addon items appended to a block/workspace context menu, in the order
+    /// scratch-gui's `createBlockContextMenu` callbacks produce.
+    ///
+    /// `addons/api.js:170,553-555` runs the callbacks in `CONTEXT_MENU_ORDER`
+    /// (`editor-devtools`, `block-switching`, `blocks2image`, `swap-local-global`)
+    /// and the sort is descending, so `blocks2image` runs before `editor-devtools`.
+    /// Its items go *before* devtools' `_isDevtoolsFirstItem` entry
+    /// (`blocks2image/userscript.js:44,80`), i.e. export first, then paste/make
+    /// space/copy/cut.
     pub fn block_menu(&self, menu: Menu) -> Vec<BlockAction> {
         let devtools = self.enabled("editor-devtools");
         let mut actions = Vec::new();
         match menu {
             Menu::Workspace { .. } => {
-                if devtools {
-                    actions.push(BlockAction::Paste);
-                }
                 if self.enabled("blocks2image") {
                     actions.extend([BlockAction::ExportAllSvg, BlockAction::ExportAllPng]);
+                }
+                if devtools {
+                    actions.push(BlockAction::Paste);
                 }
             }
             Menu::Block {
@@ -389,6 +404,12 @@ impl SettingsStore {
                 is_reporter,
                 ..
             } => {
+                if self.enabled("blocks2image") {
+                    actions.extend([
+                        BlockAction::ExportSelectedSvg,
+                        BlockAction::ExportSelectedPng,
+                    ]);
+                }
                 if devtools {
                     actions.push(BlockAction::MakeSpace);
                     actions.extend([
@@ -399,12 +420,6 @@ impl SettingsStore {
                 }
                 if is_reporter && self.enabled("copy-reporter") {
                     actions.push(BlockAction::CopyReporter);
-                }
-                if self.enabled("blocks2image") {
-                    actions.extend([
-                        BlockAction::ExportSelectedSvg,
-                        BlockAction::ExportSelectedPng,
-                    ]);
                 }
             }
             Menu::Broadcast {
@@ -648,7 +663,16 @@ impl SettingsStore {
         {
             return;
         }
-        choices.insert(5.min(choices.len()), ("enter".into(), "enter".into()));
+        choices.insert(
+            5.min(choices.len()),
+            // scratch-gui `addons/editor-extra-keys/userscript.js:16` inserts
+            // `[msg("enter-key"), "enter"]`, so the label is the addon string ("Enter" in
+            // ja, "enter" in en) while the Scratch key value stays lowercase.
+            (
+                rw_i18n::addon_msg_or("editor-extra-keys/enter-key", "enter").to_owned(),
+                "enter".into(),
+            ),
+        );
         let mut append = |keys: &[&str]| {
             choices.extend(keys.iter().map(|key| (key.to_string(), key.to_string())))
         };
@@ -1609,6 +1633,11 @@ impl BlockAddons {
             return None;
         }
         let popup = self.insert.as_mut()?;
+        // scratch-gui addons/middle-click-popup/userstyle.css:118
+        // (`.sa-mcp-preview-block-bg-selection { fill: #7774 }` = `rgba(119, 119, 119, 0.267)`,
+        // stored premultiplied: 0x77 * 0x44/255 = 0x1E).
+        const MIDDLE_CLICK_SELECTION: Color32 =
+            Color32::from_rgba_premultiplied(0x1E, 0x1E, 0x1E, 0x44);
         let opening = popup.autofocus;
         let id = Id::unique("addon-block-insert");
         let viewport = ctx.content_rect();
@@ -1709,6 +1738,9 @@ impl BlockAddons {
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.set_min_width(width);
+                            // The keyboard-highlighted row is the addon's own `fill: #7774` wash
+                            // (userstyle.css:118), not a browser text selection.
+                            ui.visuals_mut().selection.bg_fill = MIDDLE_CLICK_SELECTION;
                             for (i, item) in ranked.iter().enumerate() {
                                 let mut label = RichText::new(&item.preview).size(font_size);
                                 if let Some(palette) = settings.block_colors(&item.choice.category, None) {

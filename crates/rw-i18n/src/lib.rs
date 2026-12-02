@@ -366,8 +366,16 @@ fn gui_message(id: &str) -> Option<&'static str> {
 /// Translates a scratch-gui message id (`gui.menuBar.file`) and falls back to
 /// `default` (the English string from the JSX) when the id is unknown or the
 /// current locale has no translation.
-pub fn t(id: &str, default: &'static str) -> String {
-    let message = gui_message(id).unwrap_or(default);
+///
+/// `default` is not required to be `'static` because the wasm host passes the
+/// literal from the JS call site (`web/monitors.js` and friends).
+pub fn t(id: &str, default: &str) -> String {
+    // `gui_message` is `&'static str`; the `match` (rather than `unwrap_or`) lets
+    // it coerce to the shorter lifetime of `default`.
+    let message = match gui_message(id) {
+        Some(message) => message,
+        None => default,
+    };
     if message.contains("{APP_NAME}") {
         message.replace("{APP_NAME}", APP_NAME)
     } else {
@@ -377,8 +385,13 @@ pub fn t(id: &str, default: &'static str) -> String {
 
 /// Like [`t`], but also expands ICU placeholders:
 /// `{name}`, `{name, number}`, `{name, plural, …}` and `{name, select, …}`.
-pub fn t_args(id: &str, default: &'static str, args: &[(&str, &str)]) -> String {
-    let message = gui_message(id).unwrap_or(default);
+///
+/// `default` is not required to be `'static` for the same reason as [`t`].
+pub fn t_args(id: &str, default: &str, args: &[(&str, &str)]) -> String {
+    let message = match gui_message(id) {
+        Some(message) => message,
+        None => default,
+    };
     if !args.iter().any(|(k, _)| *k == "APP_NAME") && message.contains("{APP_NAME}") {
         let mut with_app = Vec::with_capacity(args.len() + 1);
         with_app.extend_from_slice(args);
@@ -586,9 +599,20 @@ mod tests {
                 addon_msg_args("editor-devtools/orphaned", &[("count", "3")]),
                 "開発者ツール: 未使用の値ブロックを 3 個見つけました。削除しますか?"
             );
+            // Asset / block context menus used to hard-code these English labels; they must
+            // resolve through the addon tables (bug: Japanese showed the English menu entries).
+            assert_eq!(addon_msg("move-to-top-bottom/top"), "一番上に移動");
+            assert_eq!(addon_msg("move-to-top-bottom/bottom"), "一番下に移動");
+            assert_eq!(addon_msg("editor-devtools/paste"), "貼り付け");
+            assert_eq!(addon_msg("editor-devtools/clean-plus"), "きれいにする +");
+            assert_eq!(addon_msg("editor-devtools/make-space"), "スペースを確保");
         });
         with_locale("en", || {
             assert_eq!(addon_msg("find-bar/@name"), "Editor find bar");
+            assert_eq!(addon_msg("move-to-top-bottom/top"), "move to top");
+            assert_eq!(addon_msg("move-to-top-bottom/bottom"), "move to bottom");
+            assert_eq!(addon_msg("editor-devtools/paste"), "Paste");
+            assert_eq!(addon_msg("editor-devtools/clean-plus"), "Clean up Blocks +");
             assert_eq!(
                 addon_msg_args("editor-devtools/orphaned", &[("count", "1")]),
                 "Developer tools: Delete 1 orphaned reporter block?"
@@ -596,6 +620,13 @@ mod tests {
             assert_eq!(
                 addon_msg_args("editor-devtools/orphaned", &[("count", "4")]).trim_end(),
                 "Developer tools: Delete 4 orphaned reporter blocks?"
+            );
+        });
+        with_locale("ja", || {
+            // Clone counter: `clones/clones` carries the count and localizes the label and font.
+            assert_eq!(
+                addon_msg_args("clones/clones", &[("cloneCount", "6")]),
+                "クローン: 6"
             );
         });
     }

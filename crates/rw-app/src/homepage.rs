@@ -256,23 +256,29 @@ fn centered_paragraph(
 ) -> f32 {
     let ctx = ui.ctx().clone();
     let layout = text::layout(&ctx, value, style, Overflow::Wrap(width));
+    let link_range = link.and_then(|url| value.find(url).map(|start| start..start + url.len()));
+    let mut remaining = value;
     let mut top = y;
     for (line_index, line) in layout.lines.iter().enumerate() {
         let mut segments: Vec<(&str, bool)> = Vec::new();
         let mut height = line.height;
-        if let Some(url) = link
-            && let Some(offset) = line.text.find(url)
-        {
-            let before = &line.text[..offset];
-            let after = &line.text[offset + url.len()..];
-            if !before.is_empty() {
-                segments.push((before, false));
+        // render-interface.jsx:100-117 gives the whole URL one anchor. If it
+        // wraps, every fragment still belongs to that anchor.
+        if let Some(offset) = remaining.find(&line.text) {
+            let start = value.len() - remaining.len() + offset;
+            let end = start + line.text.len();
+            remaining = &value[end..];
+            if let Some(range) = &link_range {
+                let link_start = start.max(range.start);
+                let link_end = end.min(range.end);
+                if link_start < link_end {
+                    let before = &value[start..link_start];
+                    let label = &value[link_start..link_end];
+                    let after = &value[link_end..end];
+                    segments.extend([(before, false), (label, true), (after, false)]);
+                    height = height.max(text::measure(&ctx, label, style.bold()).y);
+                }
             }
-            segments.push((url, true));
-            if !after.is_empty() {
-                segments.push((after, false));
-            }
-            height = height.max(text::measure(&ctx, url, style.bold()).y);
         }
         if segments.is_empty() {
             segments.push((line.text.as_str(), false));

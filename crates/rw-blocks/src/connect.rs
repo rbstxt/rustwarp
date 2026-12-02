@@ -408,6 +408,9 @@ pub(crate) fn preview(
     };
     let width = drag.layout.block(id)?.measure.outline.size.x;
     let mut block = drag.workspace.blocks.get(id)?.clone();
+    // Scratch creates a fresh block and copies its mutation, leaving the fields at their
+    // defaults and retaining the dragged block's minimum width (core/insertion_marker_manager.js:262–273).
+    block.fields.clear();
     block.next = None;
     block.inputs.clear();
     let mut floating = Workspace::default();
@@ -416,12 +419,8 @@ pub(crate) fn preview(
     let mut placement = snap.clone();
     placement.at = at;
 
-    let hidden_script = layout.script_index_of(target_block);
-    let mut sub_workspace = if let Some(s_idx) = hidden_script {
-        workspace.single_script(&layout.scripts[s_idx].root)
-    } else {
-        workspace.clone()
-    };
+    let hidden_script = layout.script_index_of(target_block)?;
+    let mut sub_workspace = workspace.single_script(&layout.scripts[hidden_script].root);
     drop(
         &mut sub_workspace,
         floating,
@@ -441,7 +440,7 @@ pub(crate) fn preview(
         Some((id, width)),
     );
     Some(DragPreview {
-        hidden_script,
+        hidden_script: Some(hidden_script),
         overlay,
     })
 }

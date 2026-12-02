@@ -74,11 +74,6 @@ const FONT_SIZE_PICKER_HEADER: f32 = 10.4; // scratch-paint components/color-pic
 const FONT_SIZE_INPUT: f32 = 12.0; // scratch-paint components/forms/input.css:17, components/paint-editor/paint-editor.css:179 (0.75rem)
 const FONT_SIZE_DROPDOWN: f32 = 12.8; // scratch-paint components/font-dropdown/font-dropdown.css:33 (.8rem)
 const FONT_SIZE_MENU_ITEM: f32 = 16.0; // scratch-paint components/font-dropdown/font-dropdown.css:42 (1rem)
-// scratch-paint components/forms/label.css:10-25, components/labeled-icon-button/labeled-icon-button.css:19-33
-// set no `color`, so toolbar titles inherit the UA default black. Chromium's computed style for every
-// label/title span in the reference capture is `rgb(0, 0, 0)`; `$text-primary` is only used by the
-// inputs/dropdowns that opt into it.
-const CHROME_LABEL: Color32 = Color32::BLACK;
 const CARET: Icon = asset!("dropdown/dropdown-caret.svg");
 const UNDO: Icon = asset!("fixed-tools/icons/undo.svg");
 const REDO: Icon = asset!("fixed-tools/icons/redo.svg");
@@ -476,7 +471,7 @@ fn button(ui: &Ui, rect: Rect, spec: &ButtonSpec, theme: &Theme) -> Response {
             Sense::hover()
         },
     );
-    if spec.selected || (spec.enabled && response.is_pointer_button_down_on()) {
+    if highlighted(spec, &response) {
         ui.painter()
             .rect_filled(rect, BORDER_RADIUS, theme.looks_transparent);
     }
@@ -484,6 +479,28 @@ fn button(ui: &Ui, rect: Rect, spec: &ButtonSpec, theme: &Theme) -> Response {
         response.on_hover_cursor(CursorIcon::PointingHand)
     } else {
         response
+    }
+}
+
+/// scratch-paint components/button/button.css:8-13 (`.button:active` and `.highlighted.button`
+/// both set `background-color: $looks-transparent`) and components/button/button.css:18-20
+/// (`.mod-disabled:active` keeps `background: none`).
+fn highlighted(spec: &ButtonSpec, response: &Response) -> bool {
+    spec.selected || (spec.enabled && response.is_pointer_button_down_on())
+}
+
+/// The backdrop for an opaque caption tile (see `paint_opaque_aligned`).
+///
+/// The reference draws the caption straight onto the button's background, which is
+/// `$looks-transparent` over the panel while pressed/highlighted
+/// (scratch-paint components/button/button.css:8-13, components/labeled-icon-button/labeled-icon-button.css:6-7).
+/// Painting the tile with plain `$ui-white` instead left an opaque rectangle (white in Light,
+/// `#111111` in Dark) inside the pressed button.
+fn caption_background(theme: &Theme, highlight: bool) -> Color32 {
+    if highlight {
+        composite_over(theme.looks_transparent, theme.ui_white)
+    } else {
+        theme.ui_white
     }
 }
 
@@ -612,7 +629,8 @@ fn labeled_fitted(
     );
     let response = button(ui, rect, spec, theme).on_hover_text(&spec.label);
     let alpha = if spec.enabled { 255 } else { 128 };
-    let text_color = CHROME_LABEL.gamma_multiply(f32::from(alpha) / 255.0);
+    let text_color = chrome_label_color(theme).gamma_multiply(f32::from(alpha) / 255.0);
+    let caption_bg = caption_background(theme, highlighted(spec, &response));
     if show_label && max_width.is_some() && natural > width + 0.5 {
         // Fit multi-word non-English labels onto up to 2 compact centered lines without clipping.
         let inner_w = (width - 4.0).max(20.0);
@@ -675,7 +693,7 @@ fn labeled_fitted(
                 &spec.label,
                 single_style,
                 text_color,
-                theme.ui_white,
+                caption_bg,
             );
         }
     }
@@ -1496,8 +1514,13 @@ fn canvas_controls(
         zoom_x - (2.0 * GRID_UNIT + 1.0) - SMALL_BUTTON
     };
     if group(ui, pos2(theme_x, y), &[theme_button], theme, false).is_some() {
-        let dark = editor.dark.unwrap_or(theme.mode == rw_theme::Mode::Dark);
-        editor.dark = Some(!dark);
+        // scratch-paint containers/paint-editor.jsx:224-229 toggles between
+        // the opposite canvas theme and the GUI default.
+        editor.dark = if editor.dark.is_some() {
+            None
+        } else {
+            Some(theme.mode != rw_theme::Mode::Dark)
+        };
     }
     let icon = asset!("paint-editor/icons/bitmap.svg");
     let text = if editor.document.is_bitmap() {
@@ -1617,7 +1640,7 @@ fn color_indicator(
     } else {
         DISABLED_INPUT_GROUP_OPACITY
     };
-    let label_color = CHROME_LABEL.gamma_multiply(opacity);
+    let label_color = chrome_label_color(theme).gamma_multiply(opacity);
     let outline = field == ColorField::Stroke;
     let title = if outline {
         t("paint.paintEditor.stroke", "Outline")
@@ -2640,7 +2663,7 @@ fn input_frame(ui: &Ui, rect: Rect, id: Id, theme: &Theme, radius: CornerRadius)
     ui.painter().rect(
         rect,
         radius,
-        theme.input_background,
+        theme.paint_input_background,
         Stroke::new(
             1.0,
             if focused || ui.rect_contains_pointer(rect) {
@@ -2666,7 +2689,7 @@ fn input_text(
         value,
         rect.shrink2(vec2(13.0, 0.0)),
         TextStyle::gui(FONT_SIZE_INPUT).bold(),
-        theme.text_primary,
+        theme.paint_text_primary,
     )
     .id(id);
     let input = if let Some(background) = background {
@@ -2734,7 +2757,7 @@ fn number(
             display(),
             TextStyle::gui(FONT_SIZE_INPUT).bold(),
             theme
-                .text_primary
+                .paint_text_primary
                 .gamma_multiply(DISABLED_INPUT_GROUP_OPACITY),
         );
 
@@ -2787,13 +2810,14 @@ fn number(
             &mut text,
             text_rect,
             TextStyle::gui(FONT_SIZE_INPUT).bold(),
-            theme.text_primary,
+            theme.paint_text_primary,
         )
         .centered(true)
         .id(id),
     );
-    if outline && let Some(up) = outline_spinner(ui, rect, text_rect.right(), id, theme) {
-        text = step_outline_width(&text, up).to_string();
+    // scratch-paint forms/input.css: every toolbar number input keeps Chromium's spin button.
+    if let Some(up) = number_spinner(ui, rect, text_rect.right(), id, theme) {
+        text = step_number(&text, up, minimum).to_string();
         place_number_cursor(ui, id, &text);
         response.request_focus();
         stepped = true;
@@ -2822,14 +2846,18 @@ fn parse_number(text: &str, minimum: f64) -> Option<f64> {
 }
 
 fn step_outline_width(text: &str, up: bool) -> f64 {
-    let value = parse_number(text, 0.0).unwrap_or_default();
+    step_number(text, up, 0.0)
+}
+
+fn step_number(text: &str, up: bool, minimum: f64) -> f64 {
+    let value = parse_number(text, minimum).unwrap_or(minimum);
     // Native number inputs step to the next integer when the current value is off-step.
     let next = if up {
         value.floor() + 1.0
     } else {
         value.ceil() - 1.0
     };
-    next.clamp(0.0, MAX_STROKE_WIDTH)
+    next.clamp(minimum, MAX_STROKE_WIDTH)
 }
 
 fn place_number_cursor(ui: &Ui, id: Id, text: &str) {
@@ -2844,7 +2872,7 @@ fn place_number_cursor(ui: &Ui, id: Id, text: &str) {
     ui.ctx().request_repaint();
 }
 
-fn outline_spinner(ui: &Ui, rect: Rect, left: f32, id: Id, theme: &Theme) -> Option<bool> {
+fn number_spinner(ui: &Ui, rect: Rect, left: f32, id: Id, theme: &Theme) -> Option<bool> {
     // scratch-paint forms/input.css leaves Chromium's inner spin button enabled.
     // The text box already reserves space to its right for the control.
     let right = rect.right() - 13.0; // forms/input.css:14 (12px padding) + 1px border
@@ -2858,9 +2886,9 @@ fn outline_spinner(ui: &Ui, rect: Rect, left: f32, id: Id, theme: &Theme) -> Opt
         let button = ui.interact(half, id.with(up), Sense::click());
         if visible {
             let color = if button.hovered() {
-                theme.text_primary
+                theme.paint_text_primary
             } else {
-                theme.text_primary.gamma_multiply(0.65)
+                theme.paint_text_primary.gamma_multiply(0.65)
             };
             let tip = half.center() + vec2(0.0, if up { -1.0 } else { 1.0 });
             let base = vec2(0.0, if up { 1.0 } else { -1.0 });
@@ -2882,13 +2910,19 @@ fn label(ui: &Ui, center_left: Pos2, text: &str, theme: &Theme, size: f32) -> f3
 }
 
 /// Paint a fixed-tools / mode-tools title; the reference inherits the UA default black here.
+fn chrome_label_color(theme: &Theme) -> Color32 {
+    // These labels inherit CanvasText from the root color scheme.
+    // scratch-gui lib/themes/global-styles.css:6-8, gui/dark.js:2,35
+    theme.page_foreground
+}
+
 fn chrome_label(ui: &Ui, center_left: Pos2, text: &str, size: f32, theme: &Theme) -> f32 {
     paint_label_color(
         ui,
         center_left,
         text,
         TextStyle::gui(size).line_height(12.0),
-        CHROME_LABEL,
+        chrome_label_color(theme),
         theme.ui_white,
     )
 }
@@ -2899,7 +2933,7 @@ fn chrome_bold_label(ui: &Ui, center_left: Pos2, text: &str, size: f32, theme: &
         center_left,
         text,
         TextStyle::gui(size).line_height(12.0).bold(),
-        CHROME_LABEL,
+        chrome_label_color(theme),
         theme.ui_white,
     )
 }

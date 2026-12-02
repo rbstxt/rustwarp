@@ -140,16 +140,27 @@ pub fn selector_width(ctx: &egui::Context) -> f32 {
     }
 }
 
-/// Paint エディタの `min-width: 524px` + 1px border に合わせて 1024px 時に 70px へ縮小する列幅。
+/// The costume selector can shrink down to the width of its tiles.
 pub fn selector_width_for(ctx: &egui::Context, kind: AssetKind, inner_width: f32) -> f32 {
     let base = selector_width(ctx);
     if kind == AssetKind::Costumes {
-        const PAINT_MIN_WIDTH: f32 = 525.0; // 524px paint-editor + 1px detail border
-        if inner_width - base < PAINT_MIN_WIDTH {
-            return (inner_width - PAINT_MIN_WIDTH).clamp(64.0, base);
-        }
+        // scratch-paint components/paint-editor/paint-editor.css:29 plus the detail border
+        // (scratch-gui components/asset-panel/asset-panel.css:30-36).
+        const PAINT_MIN_WIDTH: f32 = 524.0 + 1.0;
+        return (inner_width - PAINT_MIN_WIDTH)
+            .clamp(selector_item_width(ctx), base)
+            .min(inner_width);
     }
     base.min(inner_width)
+}
+
+fn selector_item_width(ctx: &egui::Context) -> f32 {
+    // scratch-gui components/asset-panel/selector.css:64-77 ties tile width to the viewport.
+    if ctx.content_rect().width() <= metrics::FULL_SIZE_PAINT {
+        NARROW_ITEM_WIDTH
+    } else {
+        ITEM_HEIGHT
+    }
 }
 
 /// 互換用。コスチュームの一覧を state の選択位置で描く。
@@ -327,11 +338,7 @@ pub fn show_kind(
         .round();
     ui.data_mut(|d| d.insert_temp(scroll_id, scroll.clone()));
 
-    let item_w = if rect.width() <= NARROW_WIDTH {
-        NARROW_ITEM_WIDTH
-    } else {
-        ITEM_HEIGHT // selector.css:65 `.list-item { width: 5rem }`（高さと同じ 80px）
-    };
+    let item_w = selector_item_width(ui.ctx());
     let painter = ui.painter().with_clip_rect(rect);
     let mut drag = ui
         .data(|d| d.get_temp::<DragState>(drag_id))
@@ -1004,7 +1011,13 @@ fn open_item_menu(
                 AssetKind::Sounds => "sound",
             };
             let last_disp = display_items.len().saturating_sub(1);
-            for (dest_disp, label) in [(0, "Move to top"), (last_disp, "Move to bottom")] {
+            // Scratch Addons addons/move-to-top-bottom/userscript.js:22,44 (label: msg("top"/"bottom")),
+            // addons-l10n/en.json `move-to-top-bottom/top|bottom` = "move to top" / "move to bottom".
+            let labels = [
+                rw_i18n::addon_msg_or("move-to-top-bottom/top", "move to top"),
+                rw_i18n::addon_msg_or("move-to-top-bottom/bottom", "move to bottom"),
+            ];
+            for (dest_disp, label) in [(0, labels[0]), (last_disp, labels[1])] {
                 if display_index != dest_disp
                     && let Some(plan) =
                         folders::plan_reorder(display_items, count, display_index, dest_disp)
@@ -1034,7 +1047,11 @@ fn open_item_menu(
                 AssetKind::Costumes => "reorderCostume",
                 AssetKind::Sounds => "reorderSound",
             };
-            for (destination, label) in [(0, "Move to top"), (count.saturating_sub(1), "Move to bottom")] {
+            let labels = [
+                rw_i18n::addon_msg_or("move-to-top-bottom/top", "move to top"),
+                rw_i18n::addon_msg_or("move-to-top-bottom/bottom", "move to bottom"),
+            ];
+            for (destination, label) in [(0, labels[0]), (count.saturating_sub(1), labels[1])] {
                 if index != destination {
                     items.push(ContextMenuItem {
                         label: label.to_owned(),

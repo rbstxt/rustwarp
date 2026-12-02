@@ -1809,19 +1809,18 @@ fn show_player(
     scroll_style.floating = true;
     scroll_style.bar_width = 10.0;
     scroll_style.floating_allocated_width = 0.0;
+    // The player document follows normal browser scrolling (playground/interface.css:40-63).
+    scroll_style.kinetic.rubber_band = false;
     ui.spacing_mut().scroll = scroll_style;
     egui::ScrollArea::vertical()
         .id_salt("tw_player_document_scroll")
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-        .show_viewport(ui, |ui, view| {
+        .show(ui, |ui| {
             // この `ui` の座標系はスクロール後の画面座標で、`ui.max_rect().min` が
             // コンテンツ先頭（スクロールで上へ動く）。
             let origin = ui.max_rect().min;
             let visible = ui.clip_rect();
-            // `view` はコンテンツ座標での可視範囲。文書先頭（= `.container` の
-            // `top: 0`）は画面座標で `origin.y` になる。
-            let _ = view;
 
             // `.container { position: absolute; top: 0; left: 0; width: 100% }`
             // （interface.css:46-50）— ページ幅。上端はコンテンツの先頭、高さは
