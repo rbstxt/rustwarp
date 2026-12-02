@@ -1,21 +1,23 @@
 use std::{
+    collections::BTreeSet,
     ops::Range,
     sync::{Arc, Weak},
 };
 
 use bytemuck::{Pod, Zeroable};
-use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, pos2};
+use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, pos2, vec2};
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
 use rustc_hash::FxHashMap;
 use rw_theme::{
     blocks::BlockTheme,
-    text::{self, Font, Overflow, TextStyle},
+    text::{self, Font, Overflow, TextDirection, TextStyle},
 };
 use wgpu::util::DeviceExt;
 
 use crate::{
     geometry::SolidVertex,
     layout::{Layout, SolidBatch, TextScene},
+    model::Id,
 };
 
 /// Block label base font size in workspace units: `.blocklyText { font-size: 12pt; }` = 16px at 96dpi
@@ -454,8 +456,9 @@ pub(crate) fn draw(
     format: Option<wgpu::TextureFormat>,
     slot: egui::Id,
     grid: Option<GridSpec>,
-    skip_script: Option<usize>,
+    skip_scripts: &[usize],
     glow_solid: Option<Arc<SolidBatch>>,
+    glowing_scripts: Option<&BTreeSet<Id>>,
 ) {
     let clip = painter.clip_rect().intersect(rect);
     if !clip.is_positive() {
@@ -508,7 +511,7 @@ pub(crate) fn draw(
     let mut visible_scripts: Vec<(usize, Rect)> = Vec::new();
     let mut pack_script_ids: Vec<usize> = Vec::new();
     for (idx, script) in layout.scripts.iter().enumerate() {
-        if skip_script == Some(idx) {
+        if skip_scripts.contains(&idx) {
             continue;
         }
         if script.bounds.intersects(pack_world) {
@@ -608,7 +611,7 @@ pub(crate) fn draw(
         // On native (non-wasm32), fall back to culled egui text painting since Canvas2D is web-only.
         #[cfg(not(target_arch = "wasm32"))]
         if has_text {
-            draw_text_fallback(&painter, layout, world, view, skip_script);
+            draw_text_fallback(&painter, layout, world, view, skip_scripts);
         }
     } else {
         // Software / test fallback (no wgpu device).
@@ -667,15 +670,18 @@ pub(crate) fn draw(
                 let range = 0..glow.indices.len() as u32;
                 painter.add(Shape::mesh(emit_solid_mesh(glow, &[range])));
             }
-            draw_text_fallback(&painter, layout, world, view, skip_script);
+            draw_text_fallback(&painter, layout, world, view, skip_scripts);
         }
     }
 
     // Rare non-dropdown-arrow SVG icons (green-flag.svg, repeat.svg, rotate-*, extension icons).
     // Typically 0-30 items even in a 15,936-block sprite!
-    let skip_img = skip_script.and_then(|s| layout.scripts.get(s).map(|sc| sc.image_range.clone()));
+    let skip_images: Vec<_> = skip_scripts
+        .iter()
+        .filter_map(|&script| layout.scripts.get(script).map(|sc| &sc.image_range))
+        .collect();
     for (idx, img) in layout.fallback_images.iter().enumerate() {
-        if skip_img.as_ref().is_some_and(|r| r.contains(&idx)) || !img.rect.intersects(world) {
+        if skip_images.iter().any(|range| range.contains(&idx)) || !img.rect.intersects(world) {
             continue;
         }
         if img.opacity < 1.0 {
@@ -685,6 +691,106 @@ pub(crate) fn draw(
         } else {
             paint_media_flipped(&painter, &img.source, view.rect(img.rect), img.flip_x, true);
         }
+    }
+
+    if visible_scripts.iter().any(|&(index, _)| {
+        layout.scripts[index]
+            .blocks
+            .first()
+            .is_some_and(|block| block.measure.outline.cat_ears)
+    }) {
+        draw_cat_faces(
+            &painter,
+            layout,
+            &visible_scripts,
+            view,
+            slot,
+            glowing_scripts,
+        );
+    }
+}
+
+fn draw_cat_faces(
+    painter: &Painter,
+    layout: &Layout,
+    visible_scripts: &[(usize, Rect)],
+    view: View,
+    slot: egui::Id,
+    glowing_scripts: Option<&BTreeSet<Id>>,
+) {
+    const EARS: egui::ImageSource<'static> = egui::include_image!("../assets/cat-blocks/ears.svg");
+    const FACE: egui::ImageSource<'static> = egui::include_image!("../assets/cat-blocks/face.svg");
+    const BLINK: egui::ImageSource<'static> = egui::include_image!("../assets/cat-blocks/blink.svg");
+    // userscript.js:118-136 (hover blink), 183-185 (RTL face translation),
+    // 197-223 (elliptical cursor tracking), 253-255 (face center).
+    let ctx = painter.ctx();
+    let watch = rw_addons::Addons::settings_for(ctx)
+        .and_then(|settings| settings.cat_blocks())
+        .unwrap_or(false);
+    let pointer = ctx.pointer_hover_pos();
+    let now = ctx.input(|input| input.time);
+    for &(index, _) in visible_scripts {
+        let script = &layout.scripts[index];
+        let Some(block) = script.blocks.first() else {
+            continue;
+        };
+        let outline = &block.measure.outline;
+        if !outline.cat_ears {
+            continue;
+        }
+        let origin = block.at + vec2(if outline.rtl { outline.size.x } else { 0.0 }, 0.0);
+        let ears_left = if outline.rtl { -96.0 } else { 0.0 };
+        let face_left = if outline.rtl { -87.0 } else { 0.0 };
+        let ears = view.rect(Rect::from_min_size(
+            origin + vec2(ears_left, -crate::geometry::CAT_HAT_HEIGHT),
+            vec2(96.0, crate::geometry::CAT_HAT_HEIGHT),
+        ));
+        let face = view.rect(Rect::from_min_size(
+            origin + vec2(face_left, -9.0),
+            vec2(87.0, 10.0),
+        ));
+        if !ears.union(face).intersects(painter.clip_rect()) {
+            continue;
+        }
+
+        let mut look = egui::Vec2::ZERO;
+        if watch
+            && let Some(pointer) = pointer
+            && !glowing_scripts.is_some_and(|glows| glows.contains(&script.root))
+        {
+            let delta = view.world(pointer) - (origin + vec2(face_left + 43.5, -4.0));
+            let theta = delta.x.atan2(delta.y);
+            let (sin, cos) = theta.sin_cos();
+            let distance = delta.length();
+            let radius = 10.0 / ((5.0 * cos).powi(2) + (2.0 * sin).powi(2)).sqrt();
+            look = vec2(sin, cos) * (view.zoom * radius * distance / (distance + 1.0));
+        }
+        let face = face.translate(look);
+        let hovered = pointer.is_some_and(|p| {
+            painter.clip_rect().contains(p)
+                && (face.contains(p)
+                    || (ears.contains(p)
+                        && outline.hit(view.world(p) - block.at.to_vec2())))
+        });
+        let id = slot.with(("cat-blink", &script.root));
+        let (was_hovered, mut blink_until) = ctx
+            .data(|data| data.get_temp::<(bool, f64)>(id))
+            .unwrap_or_default();
+        if hovered && !was_hovered {
+            blink_until = now + 0.1;
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if hovered != was_hovered {
+            ctx.data_mut(|data| data.insert_temp(id, (hovered, blink_until)));
+        }
+        paint_svg(painter, EARS, ears, outline.rtl, true);
+        paint_svg(
+            painter,
+            if now < blink_until { BLINK } else { FACE },
+            face,
+            false,
+            true,
+        );
     }
 }
 
@@ -780,7 +886,7 @@ fn draw_text_fallback(
     layout: &Layout,
     world: Rect,
     view: View,
-    skip_script: Option<usize>,
+    skip_scripts: &[usize],
 ) {
     // Skip illegible sub-2.5px text when zoomed all the way out.
     if BLOCK_BASE_FONT_SIZE_WU * view.zoom * painter.pixels_per_point() < 2.5 {
@@ -788,7 +894,7 @@ fn draw_text_fallback(
     }
     let text_scene = &layout.text;
     for (idx, script) in layout.scripts.iter().enumerate() {
-        if skip_script == Some(idx) || !script.bounds.intersects(world) {
+        if skip_scripts.contains(&idx) || !script.bounds.intersects(world) {
             continue;
         }
         let range = text_scene.script_run_ranges[idx].clone();
@@ -798,7 +904,8 @@ fn draw_text_fallback(
             }
             let text = &text_scene.unique_strings[run.string_id as usize];
             let style = TextStyle::new(Font::Blocks, run.world_size * view.zoom)
-                .weight(text_scene.weight);
+                .weight(text_scene.weight)
+                .direction(run.direction);
             // Match SVG `dominant-baseline: middle` (`field.js:252`, `field_label.js:92`):
             // alphabetic baseline sits at `y + x_height / 2` (~0.26 * font_size for sans-serif).
             let anchor = view.point(run.world_pos);
@@ -840,11 +947,14 @@ fn draw_grid_fallback(painter: &Painter, rect: Rect, view: View, grid: GridSpec)
     let color = grid
         .cover
         .map_or(grid.color, |cover| cover.color_at_coverage(grid.color, 1.0));
-    let mut x = rect.left() + (view.origin.x - rect.left() + offset).rem_euclid(spacing);
-    let start_y = rect.top() + (view.origin.y - rect.top() + offset).rem_euclid(spacing);
-    while x < rect.right() {
+    // SVG clips the pattern at the background edge, including marks
+    // centered just outside it (scratch-blocks/core/grid.js:136-153).
+    let bounds = rect.expand(half_len);
+    let mut x = bounds.left() + (view.origin.x - bounds.left() + offset).rem_euclid(spacing);
+    let start_y = bounds.top() + (view.origin.y - bounds.top() + offset).rem_euclid(spacing);
+    while x < bounds.right() {
         let mut y = start_y;
-        while y < rect.bottom() {
+        while y < bounds.bottom() {
             painter.rect_filled(
                 Rect::from_min_max(pos2(x - half_len, y - half_w), pos2(x + half_len, y + half_w)),
                 0.0,
@@ -1079,6 +1189,8 @@ struct AtlasKey {
     /// Base world font size bits (usually 16.0).
     font_size_bits: u32,
     phase_x: u8,
+    /// CSS `direction` the run shapes with (scratch-blocks/core/field.js:641-648).
+    rtl: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1899,7 +2011,9 @@ fn build_text_batch(
         h: u32,
     }
 
-    let mut chunk_map: FxHashMap<(u32, u32), RasterRun> = FxHashMap::default();
+    // Same string can shape differently as a label vs a number field, so the direction is part
+    // of the raster cache key.
+    let mut chunk_map: FxHashMap<(u32, u32, bool), RasterRun> = FxHashMap::default();
     let mut to_pack: Vec<PackItem> = Vec::new();
     let mut seen_pack: FxHashMap<AtlasKey, ()> = FxHashMap::default();
 
@@ -1907,12 +2021,14 @@ fn build_text_batch(
                       x_offset_wu: f32,
                       world_size: f32,
                       size_bits: u32,
+                      direction: TextDirection,
                       chunks: &mut Vec<PackItem>| {
         if chunk_text.is_empty() {
             return;
         }
-        let base_style =
-            TextStyle::new(Font::Blocks, world_size * build_scale).weight(scene.weight);
+        let base_style = TextStyle::new(Font::Blocks, world_size * build_scale)
+            .weight(scene.weight)
+            .direction(direction);
         let Some(mut ink) = text::measure_ink(chunk_text, base_style) else {
             return;
         };
@@ -1944,7 +2060,8 @@ fn build_text_batch(
         if min_dim_scale < 1.0 {
             raster_scale = min_dim_scale.clamp(0.05, 1.0) as f32;
             style = TextStyle::new(Font::Blocks, world_size * build_scale * raster_scale)
-                .weight(scene.weight);
+                .weight(scene.weight)
+                .direction(direction);
             let Some(scaled_ink) = text::measure_ink(chunk_text, style) else {
                 return;
             };
@@ -1979,6 +2096,7 @@ fn build_text_batch(
                 scale_q: key_scale_q,
                 font_size_bits: size_bits,
                 phase_x: 0,
+                rtl: direction.is_rtl(),
             },
             x_offset_wu,
             style,
@@ -1999,7 +2117,10 @@ fn build_text_batch(
             return RasterRun::default();
         }
         let world_size = run.world_size;
-        let style = TextStyle::new(Font::Blocks, world_size * build_scale).weight(scene.weight);
+        let direction = run.direction;
+        let style = TextStyle::new(Font::Blocks, world_size * build_scale)
+            .weight(scene.weight)
+            .direction(direction);
         let mut chunks = Vec::new();
         let pad_f = f64::from(CELL_BORDER * 2) + 2.0;
         let ink = text::measure_ink(full_text, style);
@@ -2009,7 +2130,7 @@ fn build_text_batch(
                 && (ink.ink_left + ink.ink_right + pad_f) <= max_chunk_w
         });
         if fits_single {
-            push_chunk(full_text, 0.0, world_size, size_bits, &mut chunks);
+            push_chunk(full_text, 0.0, world_size, size_bits, direction, &mut chunks);
         } else {
             // Greedy binary split along char boundaries so each chunk fits in `max_chunk_w`.
             let char_starts: Vec<usize> = full_text
@@ -2043,7 +2164,7 @@ fn build_text_batch(
                     }
                 }
                 let slice = &full_text[start_byte..char_starts[best]];
-                push_chunk(slice, x_offset_wu, world_size, size_bits, &mut chunks);
+                push_chunk(slice, x_offset_wu, world_size, size_bits, direction, &mut chunks);
                 let advance_px = text::measure_ink(slice, style)
                     .map(|ink| ink.width)
                     .filter(|a| a.is_finite() && *a > 0.0)
@@ -2069,7 +2190,11 @@ fn build_text_batch(
         key
     };
     let mut collect_run = |run: &crate::layout::TextRun| {
-        let pair = (run.string_id, run.world_size.to_bits());
+        let pair = (
+            run.string_id,
+            run.world_size.to_bits(),
+            run.direction.is_rtl(),
+        );
         let raster = chunk_map
             .entry(pair)
             .or_insert_with(|| raster_run(run, pair.1));
@@ -2469,7 +2594,11 @@ fn build_text_batch(
             if !full_scene && !margin_query.contains(run.world_pos) {
                 continue;
             }
-            let pair = (run.string_id, run.world_size.to_bits());
+            let pair = (
+                run.string_id,
+                run.world_size.to_bits(),
+                run.direction.is_rtl(),
+            );
             let Some(raster) = chunk_map.get(&pair) else {
                 continue;
             };
@@ -2810,7 +2939,17 @@ fn paint_media_flipped(
     else {
         return;
     };
-    let phys = media_raster_size(rect, painter.pixels_per_point(), field_image);
+    paint_svg(painter, source, rect, flip_x, field_image);
+}
+
+fn paint_svg(
+    painter: &Painter,
+    source: egui::ImageSource<'_>,
+    rect: Rect,
+    flip_x: bool,
+    fractional_sampling: bool,
+) {
+    let phys = media_raster_size(rect, painter.pixels_per_point(), fractional_sampling);
     let size_hint = egui::load::SizeHint::Size {
         width: phys.x as u32,
         height: phys.y as u32,

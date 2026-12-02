@@ -8,8 +8,8 @@ pub use web::Platform;
 #[cfg(not(target_arch = "wasm32"))]
 pub struct Platform {
     search: String,
-    /// Native has no `window.confirm()`, so `None` and the page keeps its in-page dialog.
-    /// Tests script the answer here.
+    /// Native has no `window.confirm()`, so `None` keeps the caller's in-page dialog. Tests
+    /// script the answer here.
     confirm_answer: Option<bool>,
 }
 
@@ -78,9 +78,8 @@ impl Platform {
         false
     }
 
-    /// The native window has no browser `confirm()`, so this reports `None` and
-    /// `SettingsPage` shows its own dialog instead. Tests script an answer to exercise the
-    /// web branch.
+    /// The native window has no browser `confirm()`, so this reports `None` and the caller keeps
+    /// its in-page dialog. Tests script an answer to exercise the web branch.
     pub fn confirm(&self, _: &str) -> Option<bool> {
         self.confirm_answer
     }
@@ -545,9 +544,10 @@ mod web {
             false
         }
 
-        /// TurboWarp's addon settings page asks with the browser's blocking `window.confirm()`
-        /// (`scratch-gui addons/settings/settings.jsx:566-574`), so the danger warning is that
-        /// same native dialog; `None` only when the browser has no `window`.
+        /// scratch-blocks asks with the browser's blocking `window.confirm()`
+        /// (`scratch-blocks/core/blockly.js:383-385`), so the delete confirmation is that same
+        /// native dialog; addon settings use it too (scratch-gui
+        /// addons/settings/settings.jsx:566-574). `None` only when the browser has no `window`.
         pub fn confirm(&self, message: &str) -> Option<bool> {
             web_sys::window().and_then(|window| window.confirm_with_message(message).ok())
         }
@@ -639,5 +639,22 @@ mod addons_path_tests {
         assert!(!is_addons_settings_path("/"));
         assert!(!is_addons_settings_path("/editor"));
         assert!(!is_addons_settings_path("/myaddons"));
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod native_confirm_tests {
+    use super::Platform;
+
+    /// The native window has no browser `confirm()`, so callers must fall back to their own
+    /// dialog instead of silently answering yes/no.
+    #[test]
+    fn native_confirm_reports_no_browser_dialog() {
+        let mut platform = Platform::new();
+        assert_eq!(platform.confirm("Delete all 3 blocks?"), None);
+        platform.set_confirm_answer(Some(true));
+        assert_eq!(platform.confirm("Delete all 3 blocks?"), Some(true));
+        platform.set_confirm_answer(Some(false));
+        assert_eq!(platform.confirm("Delete all 3 blocks?"), Some(false));
     }
 }

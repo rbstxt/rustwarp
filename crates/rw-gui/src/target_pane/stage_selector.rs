@@ -40,8 +40,8 @@ pub fn show(
 
     let stage = stage_index.and_then(|idx| state.targets.get(idx));
     let stage_id = stage.map(|s| s.id.clone());
-    let is_raised = state.dragging_block && !selected;
-    let raised_hovered = is_raised
+    let raised_for_blocks = state.dragging_block && !selected;
+    let raised_hovered = raised_for_blocks
         && ui
             .ctx()
             .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
@@ -76,18 +76,31 @@ pub fn show(
         );
     }
 
-    let border = if selected || hovered || asset_drop_hover || raised_hovered {
-        theme.looks_secondary
-    } else {
-        theme.ui_black_transparent
-    };
-    let card_bg = if is_raised {
-        // `.raised, .raised .header { background-color: $drop-highlight }`
-        // (scratch-gui components/stage-selector/stage-selector.css:102-105).
-        theme.drop_highlight
-    } else {
-        theme.ui_white
-    };
+    // scratch-gui components/stage-selector/stage-selector.css:18-35.
+    let border_progress = ui.ctx().animate_bool_with_time_and_easing(
+        id.with("border"),
+        selected || hovered || asset_drop_hover || raised_hovered,
+        0.25,
+        rw_theme::css_ease,
+    );
+    let border = theme
+        .ui_black_transparent
+        .lerp_to_gamma(theme.looks_secondary, border_progress);
+    // scratch-gui components/stage-selector/stage-selector.jsx:65 raises on
+    // drag-over. stage-selector.css:102-105 transitions the card and header.
+    let raised_alpha = ui.ctx().animate_bool_with_time_and_easing(
+        id.with("raised"),
+        raised_for_blocks || asset_drop_hover,
+        0.25,
+        super::action_menu::css_ease,
+    );
+    let card_bg = theme.ui_white.lerp_to_gamma(theme.drop_highlight, raised_alpha);
+    let card_bg = crate::drop_zones::DropZones::background(
+        ui.ctx(),
+        crate::drop_zones::DropZone::StageSelector,
+        !state.modals.any_modal_open() && crate::drop_zones::DropZones::file_drag_hovering(ui.ctx(), rect),
+        card_bg,
+    );
     let painter = ui.painter().with_clip_rect(rect);
     // scratch-gui components/stage-selector/stage-selector.css:19-21 (border-width: 1px; border-bottom: 0)
     let border_rect = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() + 1.0));
@@ -108,10 +121,8 @@ pub fn show(
     );
     let header_bg = if selected {
         theme.looks_secondary
-    } else if is_raised {
-        theme.drop_highlight
     } else {
-        theme.ui_white
+        card_bg
     };
     let inner_radius = (radius - 1.0).max(0.0) as u8;
     painter.rect_filled(
@@ -238,9 +249,7 @@ pub fn show(
         &backdrops_label,
         rw_theme::text::TextStyle::gui(9.6),
     )
-    .y
-    .round()
-    .max(1.0);
+    .y;
     let backdrops_rect = Rect::from_min_size(
         Pos2::new(rect.left() + 2.0, y),
         Vec2::new((rect.width() - 4.0).max(1.0), label_h),
@@ -258,7 +267,7 @@ pub fn show(
         },
     );
     // scratch-gui components/stage-selector/stage-selector.css:70-74,78 (label margin-bottom: 4px; count padding-top: 0.3rem = 4.8px; font-size: 0.625rem = 10px)
-    y += label_h + 4.0;
+    let count_top = backdrops_rect.bottom() + 4.0 + 0.3 * 16.0;
     let count_text = count.to_string();
     let count_layout = rw_theme::text::layout(
         ui.ctx(),
@@ -267,10 +276,7 @@ pub fn show(
         rw_theme::text::Overflow::Visible,
     );
     let count_rect = Rect::from_min_size(
-        Pos2::new(
-            rect.center().x - count_layout.size.x / 2.0,
-            y + 4.8,
-        ),
+        Pos2::new(rect.center().x - count_layout.size.x / 2.0, count_top),
         count_layout.size,
     );
     if !paint_label_tile(
@@ -282,7 +288,7 @@ pub fn show(
     ) {
         draw_text(
             &painter,
-            Pos2::new(rect.center().x, y + 4.8),
+            Pos2::new(rect.center().x, count_top),
             Align2::CENTER_TOP,
             &count_text,
             10.0,
@@ -364,16 +370,6 @@ pub fn show(
     }
 
     if asset_drop_hover {
-        painter.rect_filled(
-            rect,
-            CornerRadius {
-                nw: radius as u8,
-                ne: radius as u8,
-                sw: 0,
-                se: 0,
-            },
-            theme.drop_highlight.gamma_multiply(0.35),
-        );
         ui.painter().rect_stroke(
             rect.expand(1.0),
             CornerRadius {
@@ -762,7 +758,7 @@ mod tests {
 
     #[test]
     fn stage_selector_places_header_thumbnail_and_backdrops_labels() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -854,7 +850,7 @@ mod tests {
 
     #[test]
     fn backdrop_thumbnail_preserves_aspect_ratio_inside_content_box() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         // 62x46 content box = the 64x48 `.costume-canvas` box minus its 1px border
         // (scratch-gui components/stage-selector/stage-selector.css:85-95).
         let content = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(62.0, 46.0));

@@ -2787,6 +2787,20 @@ fn node_bounds(node: &usvg::Node, include_stroke: bool) -> Option<Rect> {
         }
         usvg::Node::Path(path) if !path.is_visible() => return None,
         usvg::Node::Image(image) if !image.is_visible() => return None,
+        usvg::Node::Image(image) => {
+            // scratch-paint helper/item.js:10-15 treats a raster as a bounds item.
+            // usvg 0.45's cached image box applies the viewport origin and scale
+            // twice. Transform the intrinsic image rectangle just as resvg does.
+            let size = image.size();
+            let t = image.abs_transform();
+            let transform = Affine::new([t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f64::from));
+            return Some(transform.transform_rect_bbox(Rect::new(
+                0.0,
+                0.0,
+                f64::from(size.width()),
+                f64::from(size.height()),
+            )));
+        }
         _ if include_stroke => node.abs_stroke_bounding_box(),
         _ => {
             // A stroked line can have zero geometric width or height.
@@ -3042,7 +3056,17 @@ pub(crate) fn selection_style(tree: &usvg::Tree, indices: &[usize]) -> Option<Se
                     collect(child, update);
                 }
             }
-            usvg::Node::Image(_) => {}
+            // scratch-paint helper/style-path.js:437-483: a `paper.Raster` (an `<image>` here) has no
+            // `fillColor`/`strokeColor`, so `getColorsFromSelection` reports `null` for both and a
+            // stroke width of 0 (`itemStrokeColorString || itemStrokeColor2String` is falsy). Skipping
+            // images left `style` empty for a raster-only selection, and `Editor::refresh_styles` then
+            // kept the previous vector selection's colours in the Fill/Outline swatches instead of
+            // showing Scratch Paint's no-fill swatches with width 0.
+            usvg::Node::Image(_) => update(SelectionStyle {
+                fill: Some(Paint::solid(None)),
+                stroke: Some(Paint::solid(None)),
+                width: Some(0.0),
+            }),
         }
     }
     let mut style: Option<SelectionStyle> = None;
@@ -3596,6 +3620,16 @@ mod tests {
     }
 
     #[test]
+    fn scaled_raster_selection_and_visual_bounds_match_its_placement() {
+        let rect = Rect::new(10.0, 20.0, 30.0, 40.0);
+        let transform = Affine::translate(Vec2::new(11.0, 17.0)) * Affine::scale(2.0);
+        let (vector, tree) = image_vector(rect, transform);
+        let expected = Rect::new(31.0, 57.0, 71.0, 97.0);
+        assert_eq!(vector.item_bounds(&tree, 0), Some(expected));
+        assert_eq!(visual_bounds(&tree, 0), Some(expected));
+    }
+
+    #[test]
     fn marquee_selects_image_at_nonzero_origin_not_usvg_doubled_box() {
         // Placed at (10, 20) size 1×1. usvg reports (20, 40) size 1×1.
         let (vector, tree) = image_vector(Rect::new(10.0, 20.0, 11.0, 21.0), Affine::IDENTITY);
@@ -3609,6 +3643,17 @@ mod tests {
         assert!(!hits(Rect::new(0.0, 0.0, 5.0, 5.0)));
         // Strictly inside the quad: no corner inside and no boundary crossing.
         assert!(!hits(Rect::new(10.2, 20.2, 10.8, 20.8)));
+    }
+
+    /// scratch-paint helper/style-path.js:437-500: a `paper.Raster` has no `fillColor`/`strokeColor`,
+    /// so a raster-only selection reports `null` fill, `null` stroke and width 0 (no-fill swatches).
+    #[test]
+    fn raster_selection_reports_no_fill_and_no_outline() {
+        let (_, tree) = image_vector(Rect::new(10.0, 20.0, 30.0, 40.0), Affine::IDENTITY);
+        let style = selection_style(&tree, &[0]).expect("raster selection style");
+        assert_eq!(style.fill, Some(Paint::solid(None)));
+        assert_eq!(style.stroke, Some(Paint::solid(None)));
+        assert_eq!(style.width, Some(0.0));
     }
 
     #[test]

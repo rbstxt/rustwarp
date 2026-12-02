@@ -1287,14 +1287,29 @@ impl Editor {
                 .map(str::to_owned)
                 .collect();
             if !unused.is_empty() {
-                let names = unused
+                let names: Vec<String> = unused
                     .iter()
                     .filter_map(|id| self.workspace.variables.get(id).map(|v| v.name.clone()))
                     .collect();
-                self.dialog = Some(widgets::Dialog::DeleteUnusedLocals {
-                    ids: unused,
-                    names,
-                });
+                // editor-devtools `DevTools.js:266-283` asks with the browser's `confirm()`.
+                let message = widgets::unused_locals_message(&names);
+                match rw_addons::blocks::confirm(&message) {
+                    Some(true) => {
+                        let before = self.workspace.clone();
+                        for id in &unused {
+                            self.workspace.variables.remove(id);
+                        }
+                        self.finish(before, rt);
+                    }
+                    Some(false) => {}
+                    // Native has no `window.confirm()`: keep the in-page dialog.
+                    None => {
+                        self.dialog = Some(widgets::Dialog::DeleteUnusedLocals {
+                            ids: unused,
+                            names,
+                        });
+                    }
+                }
             }
         }
     }
@@ -1618,6 +1633,7 @@ mod tests {
 
     #[test]
     fn find_items_lists_events_stage_variables_and_skips_spurious_entries() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = rw_theme::Theme::default();
         theme.install(&ctx);

@@ -41,8 +41,6 @@ const TAG_PAD_X: f32 = 16.0;
 const TAG_FONT_SIZE: f32 = 14.0;
 // scratch-gui components/library/library.css:34 (.filter-bar-item margin-right: .75rem = 12px)
 const TAG_GAP_X: f32 = 12.0;
-// scratch-gui css/units.css:4 ($space: 0.5rem = 8px, multi-row wrap vertical gap)
-const TAG_GAP_Y: f32 = 8.0;
 // scratch-gui css/colors.css:42 ($sound-primary: hsla(300, 53%, 60%, 1) = #CF63CF)
 const SOUND_PRIMARY: Color32 = Color32::from_rgb(0xCF, 0x63, 0xCF);
 // scratch-gui components/library-item/library-item.css:18-20 (border-width: 2px)
@@ -588,10 +586,9 @@ fn filter_bar(
             })
             .collect();
     let tag_widths: Vec<f32> = measured_tags.iter().map(|(_, _, w)| *w).collect();
-    let (tag_positions, tag_rows) = layout_tag_rows(&tag_widths, tag_area_width);
-    let tags_total_h =
-        tag_rows as f32 * TAG_HEIGHT + tag_rows.saturating_sub(1) as f32 * TAG_GAP_Y;
-    let bar_height = FILTER_BAR_HEIGHT.max(tags_total_h + 32.0);
+    let (tag_positions, _) = layout_tag_rows(&tag_widths, tag_area_width);
+    // library.css:22-30,56-62 fixes the bar height and clips wrapped tag rows.
+    let bar_height = FILTER_BAR_HEIGHT;
 
     let bar = Rect::from_min_size(body.min, vec2(body.width(), bar_height));
     ui.painter().rect_filled(bar, 0, pal.looks_transparent);
@@ -644,7 +641,7 @@ fn filter_bar(
         TextInput::unframed(
             &mut lib.filter_query,
             input_rect,
-            TextStyle::gui(12.0),
+            TextStyle::gui(12.0).letter_spacing(0.15), // filter.css:112-113
             pal.text_primary,
         )
         .id(egui::Id::unique("library-search"))
@@ -653,8 +650,9 @@ fn filter_bar(
         // `opacity: .5`, `padding: 0 0 0 0.25rem` = 4px inset in LTR / `0 0.25rem 0 0` in RTL)
         .hint_text_styled(
             rw_i18n::t("gui.library.filterPlaceholder", "Search"),
-            TextStyle::gui(14.0),
+            TextStyle::gui(14.0).letter_spacing(0.15), // filter.css:128-129
         )
+        .hint_when_focused() // filter.jsx:29-35 uses a native input placeholder.
         .hint_inset(4.0)
         .hint_alpha(0.5)
         // `.filter-input` sits on the opaque `$ui-white` pill painted above; the placeholder
@@ -718,41 +716,34 @@ fn filter_bar(
     // dashed border (divider.css:3). Use butt-ended quads and keep fractional
     // endpoints after scaling so the last dash ends at the bottom edge.
     const DIVIDER_SCALE: f32 = 1.39;
-    // Blink styled_stroke_data.cc:36-67. Choose the dash count whose fitted
-    // gap is closest to 2px, counting only the gaps between dashes.
-    const DASH: f32 = 3.0 * DIVIDER_WIDTH;
-    const PREFERRED_GAP: f32 = 2.0 * DIVIDER_WIDTH;
-    let fewer_dashes = ((FILTER_HEIGHT + PREFERRED_GAP) / (DASH + PREFERRED_GAP)).floor();
-    let more_dashes = fewer_dashes + 1.0;
-    let wider_gap = (FILTER_HEIGHT - fewer_dashes * DASH) / (fewer_dashes - 1.0);
-    let narrower_gap = (FILTER_HEIGHT - more_dashes * DASH) / (more_dashes - 1.0);
-    let (count, gap) = if (wider_gap - PREFERRED_GAP).abs() < (narrower_gap - PREFERRED_GAP).abs() {
-        (fewer_dashes, wider_gap)
-    } else {
-        (more_dashes, narrower_gap)
-    };
+    use crate::border::{DASH_LENGTH, fit_dash_gap};
+
+    let (count, gap) = fit_dash_gap(FILTER_HEIGHT, false);
     let divider_height = FILTER_HEIGHT * DIVIDER_SCALE;
     let divider_top = bar.center().y - divider_height / 2.0;
     let mut dashes = egui::Mesh::default();
-    for index in 0..count as usize {
-        let y = divider_top + index as f32 * (DASH + gap) * DIVIDER_SCALE;
+    for index in 0..count {
+        let y = divider_top + index as f32 * (DASH_LENGTH + gap) * DIVIDER_SCALE;
         dashes.add_colored_rect(
-            Rect::from_min_size(pos2(divider_x, y), vec2(DIVIDER_WIDTH, DASH * DIVIDER_SCALE)),
+            Rect::from_min_size(pos2(divider_x, y), vec2(DIVIDER_WIDTH, DASH_LENGTH * DIVIDER_SCALE)),
             pal.ui_black_transparent,
         );
     }
     ui.painter().add(dashes);
 
     let tags_top = bar.top() + 16.0;
-    for ((tag, galley, btn_w), (row, offset_x)) in measured_tags.into_iter().zip(tag_positions) {
-        let btn_y = tags_top + row as f32 * (TAG_HEIGHT + TAG_GAP_Y);
+    for ((tag, galley, btn_w), (_, offset_x)) in measured_tags
+        .into_iter()
+        .zip(tag_positions)
+        .take_while(|(_, (row, _))| *row == 0)
+    {
         let button = if rtl {
             Rect::from_min_size(
-                pos2(tag_start_x - offset_x - btn_w, btn_y),
+                pos2(tag_start_x - offset_x - btn_w, tags_top),
                 vec2(btn_w, TAG_HEIGHT),
             )
         } else {
-            Rect::from_min_size(pos2(tag_start_x + offset_x, btn_y), vec2(btn_w, TAG_HEIGHT))
+            Rect::from_min_size(pos2(tag_start_x + offset_x, tags_top), vec2(btn_w, TAG_HEIGHT))
         };
         let active = lib.selected_tag.eq_ignore_ascii_case(tag.tag);
         let resp = ui
@@ -1202,12 +1193,16 @@ fn ordinary_item(
     action: &mut Option<Action>,
 ) -> bool {
     let inner = cell.shrink(SPACE);
+    let rtl = rw_i18n::is_rtl();
     let id = ui
         .scope_id()
         .with(("library-item", kind as u8, favorite_copy, data_index));
     let resp = ui
         .interact(inner, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    // `.library-item:hover` (library-item.css:24-27) lights the border for the whole card,
+    // including the absolutely positioned `PlayButton` child (`play-button.css:22-27`), so the
+    // pointer test must not depend on which widget won egui's hit test.
     let hovered = resp.hovered() || ui.rect_contains_pointer(inner);
     let border = if hovered {
         pal.looks_secondary
@@ -1248,7 +1243,6 @@ fn ordinary_item(
         lib.last_sprite_tex_url = None;
     }
 
-    let rtl = rw_i18n::is_rtl();
     if let Some(icon) = item.raw_icon {
         let asset = if kind == LibraryKind::Sound && rtl {
             data::sound_icon_rtl()
@@ -1392,13 +1386,19 @@ fn ordinary_item(
             ),
             icon,
         );
-        if image_resp.hovered() {
+        // Both halves of the card start the preview on hover, like upstream: the art through
+        // `.library-item-image-container`'s `onMouseEnter` (library-item.jsx:225-230) and the circle
+        // through `PlayButton.handleMouseEnter` (containers/play-button.jsx:71-77), which calls the
+        // same `onPlay`. `play-button.css:22-27` floats the circle over the art, so egui hit-tests
+        // the circle first and the art stops being hovered there; the old `else if` guard only kept
+        // an *already playing* sound alive on the circle, so pointing at the visible play button
+        // never started anything (the reporter's video: idle circle, no sound until the art is
+        // entered). Neither the art nor the circle replays a sound that is already playing.
+        if image_resp.hovered() || play_resp.hovered() {
             *hovered_sound_now = Some(data_index);
             if !filter_changed && action.is_none() && lib.last_hovered_sound != Some(data_index) {
                 *action = Some(Action::Play(data_index));
             }
-        } else if play_resp.hovered() && lib.last_hovered_sound == Some(data_index) {
-            *hovered_sound_now = Some(data_index);
         }
         if play_resp.clicked() {
             *action = Some(if playing {
@@ -2359,6 +2359,7 @@ pub fn variable_prompt_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rw_core::Event;
     use rw_theme::{Accent, Mode, blocks::BlockTheme};
 
     #[test]
@@ -2461,6 +2462,169 @@ mod tests {
     }
 
     #[test]
+    fn sound_play_circle_overlaps_the_art_so_the_art_stops_being_hovered() {
+        // `play-button.css:22-27` floats the circle with `position: absolute`, so it covers the
+        // art's top-right corner rather than sitting in its own band: the first sound card spans
+        // x=16..176, y=138..298 and its 100px art starts at (34,156). The circle (126..166 x,
+        // 148..188 y) overlaps it, and the circle is registered *after* the art
+        // (`library-item.jsx:239-245` renders the button last), so egui hit-tests the circle first
+        // and the art is no longer hovered there. That is why the old `else if` branch left the
+        // visible play button inert.
+        let card = Rect::from_min_size(pos2(16.0, 138.0), vec2(ITEM_SIZE, ITEM_SIZE));
+        let button = sound_play_button_rect(card, false);
+        let art = Rect::from_min_size(pos2(34.0, 156.0), vec2(124.0, 100.0));
+        assert!(card.contains_rect(button));
+        assert!(art.intersects(button));
+        assert!(art.contains(button.center()));
+        // The name band below the art is plain card: hovering it neither previews nor selects.
+        let name = pos2(card.center().x, card.bottom() - 30.0);
+        assert!(!art.contains(name));
+        assert!(!button.contains(name));
+    }
+
+    #[derive(Default)]
+    struct PreviewRuntime {
+        commands: Vec<Command>,
+    }
+
+    impl Runtime for PreviewRuntime {
+        fn send(&mut self, cmd: Command) {
+            self.commands.push(cmd);
+        }
+        fn poll(&mut self) -> Vec<Event> {
+            Vec::new()
+        }
+        fn set_stage_rect(&mut self, _rect: Option<[f32; 4]>) {}
+    }
+
+    /// Run one library session, driving the pointer (and optionally a click) at `pos`, then return
+    /// the `Raw` methods sent and the interactive rects of the last frame.
+    fn run_sound_library(pos: egui::Pos2, click: bool) -> (Vec<String>, Vec<Rect>) {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState::default();
+        state.modals.open_library(LibraryKind::Sound);
+        let mut rt = PreviewRuntime::default();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(screen);
+            input.events = events;
+            ctx.run_pass(input, |ctx| {
+                show(ctx, &mut state, &mut rt, &theme, LibraryKind::Sound);
+            })
+            .drop_without_applying_deltas();
+        };
+
+        // The modal `Area` needs one frame to learn its rect and the grid a frame after that, so the
+        // first few passes have no hoverable widget under the pointer yet. Run several: the preview
+        // fires once and the `last_hovered_sound` guard keeps it from repeating.
+        for _ in 0..8 {
+            frame(vec![egui::Event::PointerMoved(pos)]);
+        }
+        if click {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+            frame(vec![egui::Event::PointerMoved(pos), button(false)]);
+        }
+        let methods = rt
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                Command::Raw { method, .. } => Some(method.clone()),
+                _ => None,
+            })
+            .collect();
+        (methods, ctx.interactive_rects_last_pass())
+    }
+
+    #[test]
+    fn hovering_the_play_circle_starts_the_sound_preview() {
+        // The reference starts the preview from `PlayButton.handleMouseEnter`
+        // (containers/play-button.jsx:71-77), so the circle in the card's top-right corner must
+        // preview the same way the art does. Learn where the grid actually put the cards from the
+        // frames themselves, then point at the top-right circle of the first card.
+        let (_, rects) = run_sound_library(pos2(0.0, 0.0), false);
+        let card = first_sound_card(&rects).expect("the sound grid must register its first card");
+        let button = sound_play_button_rect(card, false);
+        let (methods, _) = run_sound_library(button.center(), false);
+        assert!(
+            methods.iter().any(|m| m == "playSoundPreview"),
+            "hovering the play circle must preview the sound, got {methods:?}"
+        );
+    }
+
+    #[test]
+    fn hovering_the_card_name_does_not_preview_the_sound() {
+        // Only the art and the circle preview. The name band at the card's bottom is plain card:
+        // hovering it must neither start a preview nor stop one.
+        let (_, rects) = run_sound_library(pos2(0.0, 0.0), false);
+        let card = first_sound_card(&rects).expect("the sound grid must register its first card");
+        let name = pos2(card.center().x, card.bottom() - 30.0);
+        assert!(!sound_play_button_rect(card, false).contains(name));
+        let (methods, _) = run_sound_library(name, false);
+        assert!(
+            !methods.iter().any(|m| m == "playSoundPreview"),
+            "hovering the name band must not preview, got {methods:?}"
+        );
+    }
+
+    #[test]
+    fn clicking_the_play_circle_previews_and_does_not_add_the_sound() {
+        // `PlayButton.handleClick` stops the click from bubbling to the card (`containers/
+        // play-button.jsx:39-42`), and `handleMouseDown` calls `onPlay` rather than `onSelect`
+        // (:43-58). Clicking the circle must preview and must never add the sound.
+        let (_, rects) = run_sound_library(pos2(0.0, 0.0), false);
+        let card = first_sound_card(&rects).expect("the sound grid must register its first card");
+        let button = sound_play_button_rect(card, false);
+        let (methods, _) = run_sound_library(button.center(), true);
+        assert!(
+            methods.iter().any(|m| m == "playSoundPreview"),
+            "clicking the play circle must preview the sound, got {methods:?}"
+        );
+        assert!(
+            !methods.iter().any(|m| m == "addSound"),
+            "clicking the play circle must not add the sound, got {methods:?}"
+        );
+    }
+
+    #[test]
+    fn clicking_the_card_name_still_selects_the_sound() {
+        // Clicking anywhere off the circle keeps selecting the item (`LibraryItem.handleClick`,
+        // `containers/library-item.jsx:76-84`), so the fix must not swallow the card's click.
+        let (_, rects) = run_sound_library(pos2(0.0, 0.0), false);
+        let card = first_sound_card(&rects).expect("the sound grid must register its first card");
+        let name = pos2(card.center().x, card.bottom() - 30.0);
+        let (methods, _) = run_sound_library(name, true);
+        assert!(
+            methods.iter().any(|m| m == "addSound"),
+            "clicking the card must still add the sound, got {methods:?}"
+        );
+    }
+
+    /// The first 160px sound card, recovered from the interactive rects the library registered.
+    /// Every card is registered as a `Sense::click()` widget the size of `.library-item`.
+    fn first_sound_card(rects: &[Rect]) -> Option<Rect> {
+        rects
+            .iter()
+            .copied()
+            .filter(|r| (r.width() - ITEM_SIZE).abs() < 0.5 && (r.height() - ITEM_SIZE).abs() < 0.5)
+            .min_by(|a, b| {
+                a.top()
+                    .total_cmp(&b.top())
+                    .then(a.left().total_cmp(&b.left()))
+            })
+    }
+
+    #[test]
     fn credits_wrap_across_multiple_lines() {
         let ctx = egui::Context::default();
         Theme::default().install(&ctx);
@@ -2507,7 +2671,7 @@ mod tests {
     }
 
     #[test]
-    fn tag_bar_wraps_instead_of_dropping_trailing_tags() {
+    fn tag_layout_identifies_rows_beyond_the_visible_first_row() {
         // Simulates 1024px viewport with 10 verbose German sprite tags (~900px total > ~760px available).
         let widths = [62.0, 68.0, 96.0, 88.0, 98.0, 80.0, 76.0, 84.0, 92.0, 114.0];
         let (positions, rows) = layout_tag_rows(&widths, 760.0);

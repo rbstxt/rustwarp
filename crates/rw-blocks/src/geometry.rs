@@ -32,7 +32,12 @@ pub(crate) const HAT_PEAK: f32 = 16.5;
 pub(crate) const START_HAT_MIN_WIDTH: f32 = 100.0; // scratch-blocks/core/block_render_svg_vertical.js:1141
 pub(crate) const NOTCH_START_PADDING: f32 = 3.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:189
 pub(crate) const NOTCH_PATH_SPAN: f32 = 9.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:161-169 (4+4+4+12+4+4+4 = 36)
-pub(crate) const CAT_HAT_HEIGHT: f32 = 32.0; // scratch-gui/src/addons/addons/cat-blocks/userscript.js
+pub(crate) const CAT_HAT_HEIGHT: f32 = 31.0; // scratch-gui/src/addons/addons/cat-blocks/userscript.js:13
+// Minimum y of the ear cubics, rounded outward to 0.001 px.
+// scratch-gui/src/addons/addons/cat-blocks/userscript.js:15-19 (START_HAT_PATH)
+const CAT_HAT_TOP: f32 = -31.151;
+// scratch-gui/src/addons/addons/cat-blocks/userscript.js:21-24 (TOP_LEFT_CORNER_DEFINE_HAT)
+const CAT_DEFINE_HAT_TOP: f32 = -31.253;
 pub(crate) const INPUT_SHAPE_HEXAGONAL_WIDTH: f32 = 12.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:276
 pub(crate) const INPUT_SHAPE_SQUARE_WIDTH: f32 = 10.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:297
 pub(crate) const INPUT_SHAPE_ROUND_WIDTH: f32 = 12.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:318
@@ -150,12 +155,12 @@ impl Outline {
     pub fn bounds(&self) -> Rect {
         let top = if self.define_hat {
             if self.cat_ears {
-                -CAT_HAT_HEIGHT
+                CAT_DEFINE_HAT_TOP
             } else {
                 -DEFINE_HAT_CORNER_RADIUS
             }
         } else if self.shape == Shape::Hat {
-            if self.cat_ears { -CAT_HAT_HEIGHT } else { -HAT_PEAK }
+            if self.cat_ears { CAT_HAT_TOP } else { -HAT_PEAK }
         } else {
             0.0
         };
@@ -172,6 +177,9 @@ impl Outline {
     pub fn hit(&self, point: Pos2) -> bool {
         if !self.bounds().contains(point) {
             return false;
+        }
+        if self.cat_ears && point.y < 0.0 {
+            return hit(&self.points(), point);
         }
         let point = if self.rtl {
             pos2(self.size.x - point.x, point.y)
@@ -218,12 +226,7 @@ impl Outline {
                 }
                 if point.y < 0.0 {
                     if self.define_hat {
-                        let top = if self.cat_ears {
-                            -CAT_HAT_HEIGHT
-                        } else {
-                            -DEFINE_HAT_CORNER_RADIUS
-                        };
-                        return point.y >= top;
+                        return point.y >= -DEFINE_HAT_CORNER_RADIUS;
                     }
                     if self.shape == Shape::Hat {
                         return point.x <= START_HAT_WIDTH;
@@ -282,12 +285,20 @@ impl Outline {
         let corner = (CORNER * self.scale.corner).min(w * 0.5).min(h * 0.5);
         if self.define_hat {
             if self.cat_ears {
-                cat_hat_path(path);
-                let top_r = DEFINE_HAT_CORNER_RADIUS.min((w - START_HAT_WIDTH).max(0.0));
-                if top_r > 0.5 {
-                    arc(path, pos2(w - top_r, 0.0), top_r, -FRAC_PI_2, 0.0);
+                define_cat_hat_path(path);
+                // scratch-blocks/core/block_render_svg_vertical.js:1632-1633
+                let end_x = path[path.len() - 1].x;
+                let radius = DEFINE_HAT_CORNER_RADIUS.min((w - end_x).max(0.0));
+                if radius > 0.0 {
+                    arc(
+                        path,
+                        pos2(w - radius, radius - DEFINE_HAT_CORNER_RADIUS),
+                        radius,
+                        -FRAC_PI_2,
+                        0.0,
+                    );
                 } else {
-                    path.push(pos2(w, 0.0));
+                    path.push(pos2(w, -DEFINE_HAT_CORNER_RADIUS));
                 }
             } else {
                 arc(
@@ -1430,30 +1441,57 @@ fn cubic(path: &mut Vec<Pos2>, p1: Pos2, p2: Pos2, p3: Pos2, steps: usize) {
     }
 }
 
-/// Cat-ear start hat curve from TurboWarp's `cat-blocks` addon (`c` segments spanning x=0..94.8, y down to -31.1).
+// scratch-gui/src/addons/addons/cat-blocks/userscript.js:15-19 (START_HAT_PATH)
 fn cat_hat_path(path: &mut Vec<Pos2>) {
     path.push(Pos2::ZERO);
-    let rel = |p: Pos2, dx: f32, dy: f32| pos2(p.x + dx, p.y + dy);
-    let mut cur = Pos2::ZERO;
-    for (c1, c2, end, steps) in [
-        ((0.0, -7.1), (3.7, -13.3), (9.3, -16.9), 6),
-        ((1.7, -7.5), (5.4, -13.2), (7.6, -14.2), 6),
-        ((2.6, -0.9), (9.1, 1.8), (14.1, 8.7), 6),
-        ((10.0, -2.6), (22.8, -2.6), (32.8, 0.0), 8),
-        ((5.0, -6.9), (11.5, -9.6), (14.1, -8.7), 6),
-        ((2.2, 1.0), (5.9, 6.7), (7.6, 14.2), 6),
-        ((5.6, 3.6), (9.3, 9.8), (9.3, 16.9), 6),
-    ] {
+    cat_hat_curves(
+        path,
+        &[
+            [(2.6, -2.3), (5.5, -4.3), (8.5, -6.2)],
+            [(-1.0, -12.5), (5.3, -23.3), (8.4, -24.8)],
+            [(3.7, -1.8), (16.5, 13.1), (18.4, 15.4)],
+            [(8.4, -1.3), (17.0, -1.3), (25.4, 0.0)],
+            [(1.9, -2.3), (14.7, -17.2), (18.4, -15.4)],
+            [(3.1, 1.5), (9.4, 12.3), (8.4, 24.8)],
+            [(3.0, 1.8), (5.9, 3.9), (8.5, 6.1)],
+        ],
+    );
+}
+
+// scratch-gui/src/addons/addons/cat-blocks/userscript.js:21-24 (TOP_LEFT_CORNER_DEFINE_HAT)
+fn define_cat_hat_path(path: &mut Vec<Pos2>) {
+    path.push(Pos2::ZERO);
+    cat_hat_curves(
+        path,
+        &[
+            [(0.0, -7.1), (3.7, -13.3), (9.3, -16.9)],
+            [(1.7, -7.5), (5.4, -13.2), (7.6, -14.2)],
+            [(2.6, -1.3), (10.0, 6.0), (14.6, 11.1)],
+        ],
+    );
+    let top = path[path.len() - 1];
+    path.push(top + vec2(33.0, 0.0));
+    cat_hat_curves(
+        path,
+        &[
+            [(4.6, -5.1), (11.9, -12.4), (14.6, -11.1)],
+            [(1.9, 0.9), (4.9, 5.2), (6.8, 11.1)],
+            [(2.6, 0.0), (5.2, 0.0), (7.8, 0.0)],
+        ],
+    );
+}
+
+fn cat_hat_curves(path: &mut Vec<Pos2>, curves: &[[(f32, f32); 3]]) {
+    for &[(x1, y1), (x2, y2), (x, y)] in curves {
+        let from = path[path.len() - 1];
         cubic(
             path,
-            rel(cur, c1.0, c1.1),
-            rel(cur, c2.0, c2.1),
-            rel(cur, end.0, end.1),
-            steps,
+            from + vec2(x1, y1),
+            from + vec2(x2, y2),
+            from + vec2(x, y),
+            12,
         );
-        cur = rel(cur, end.0, end.1);
     }
-    path.push(pos2(96.0, 0.0));
 }
 
 fn notch(path: &mut Vec<Pos2>, at: Pos2, direction: f32) {
@@ -1490,7 +1528,6 @@ fn notch_scaled(path: &mut Vec<Pos2>, at: Pos2, direction: f32, p: f32, n: f32) 
     );
 }
 
-#[cfg(test)]
 pub(crate) fn hit(path: &[Pos2], point: Pos2) -> bool {
     let mut inside = false;
     for (&a, &b) in path.iter().zip(path.iter().cycle().skip(1)) {

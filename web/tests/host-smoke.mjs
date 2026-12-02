@@ -235,6 +235,12 @@ try {
     await raw('procedures.enableReturn');
     assert.ok(await event('procedureReturnsEnabled'));
 
+    await raw('loadExtensionURL', 'pen');
+    await raw('tw.setLocale', 'pt', {});
+    await raw('tw.setLocale', 'pt', {'pen.categoryName': 'Caneta'});
+    assert.match((await event('toolboxUpdate')).xml, /<category\b[^>]*name="Caneta"[^>]*id="pen"/);
+    await raw('tw.setLocale', 'en');
+
     await raw('loadExtensionURL', 'music');
     await page.evaluate(() => {
         window.vm.runtime.once('PLAY_NOTE', (note, category) => { window.testNote = [note, category]; });
@@ -295,6 +301,10 @@ try {
     await command('setEditingTarget', {id});
     await raw('setCostume', 0, id);
     await raw('renameCostume', 0, 'Renamed costume', id);
+    await raw('setItemFolder', 'costume', id, 0, 'Poses');
+    assert.equal(await page.evaluate(() => window.vm.editingTarget.getCostumes()[0].name), 'Poses//Renamed costume');
+    await raw('setItemFolder', 'costume', id, 0, null);
+    assert.equal(await page.evaluate(() => window.vm.editingTarget.getCostumes()[0].name), 'Renamed costume');
     await raw('duplicateCostume', 0, id);
     await raw('reorderCostume', id, 1, 0);
     await raw('updateSvg', 0, svgText, 30, 58, id);

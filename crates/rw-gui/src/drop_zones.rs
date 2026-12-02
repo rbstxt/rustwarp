@@ -1,9 +1,8 @@
 //! Per-frame OS file drop zone registry and animated 250ms highlight overlay for the `drag-drop` addon.
 
-use egui::{Color32, Context, Id, LayerId, Order, Pos2, Rect, Stroke, StrokeKind};
-use rw_theme::Theme;
+use egui::{Color32, Context, Id, Pos2, Rect};
 
-/// `addons/addons/drag-drop/userscript.js:25-29` (`duration: 250`).
+/// `addons/addons/drag-drop/userscript.js:22-35` (`duration: 250`).
 const DROP_HIGHLIGHT_ANIM_SECS: f32 = 0.25;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,11 +91,11 @@ impl DropZones {
     ///
     /// The `drag-drop` addon animates the element it is hovering with
     /// `element.animate([{}, {backgroundColor: "hsla(0, 100%, 77%, 1)"}], {duration: 250,
-    /// fill: "forwards", easing: "ease"})` (`addons/addons/drag-drop/userscript.js:16-33`), so this
+    /// fill: "forwards", easing: "ease"})` (`addons/addons/drag-drop/userscript.js:16-41`), so this
     /// is one of the few transitions TurboWarp really has. The duration and `ease` come from that
     /// call; reversing the animation (dragleave) plays the same curve backwards
-    /// (`animation.playbackRate = -1` at line 35).
-    pub fn zone_highlight_factor(ctx: &Context, zone: DropZone, hovered: bool) -> f32 {
+    /// (`animation.playbackRate = direction` at line 41).
+    fn zone_highlight_factor(ctx: &Context, zone: DropZone, hovered: bool) -> f32 {
         let key = match zone {
             DropZone::SpriteList => "sprite",
             DropZone::StageSelector => "stage",
@@ -112,44 +111,10 @@ impl DropZones {
         rw_theme::css_ease(linear)
     }
 
-    /// Paint animated 250ms drop highlight over any hovered specific drop zone.
-    /// (`DropZone::SpriteList` paints `theme.drop_highlight` directly as its container background
-    /// behind `sprite-info` and sprite cards in `target_pane.rs` to match TurboWarp pixel-for-pixel.)
-    pub fn paint_highlights(&self, ctx: &Context, active: bool, pointer: Option<Pos2>, theme: &Theme) {
-        let hovered_zone = if active {
-            pointer.and_then(|pos| self.hit(pos)).map(|(z, _)| z)
-        } else {
-            None
-        };
-        let painter = ctx.layer_painter(LayerId::new(Order::Foreground, Id::unique("rw_drop_overlay")));
-        let base_highlight = theme.drop_highlight;
-        let zones = [
-            (DropZone::StageSelector, self.stage_selector),
-            (DropZone::CostumesList, self.costumes_list),
-            (DropZone::SoundsList, self.sounds_list),
-        ];
-        for (zone, rect) in zones {
-            let t = Self::zone_highlight_factor(ctx, zone, hovered_zone == Some(zone));
-            if t > 0.005
-                && let Some(rect) = rect
-            {
-                let alpha = (0.45 * t * 255.0).round().clamp(0.0, 255.0) as u8;
-                let fill = Color32::from_rgba_unmultiplied(
-                    base_highlight.r(),
-                    base_highlight.g(),
-                    base_highlight.b(),
-                    alpha,
-                );
-                let stroke_alpha = (t * 255.0).round().clamp(0.0, 255.0) as u8;
-                let stroke_color = Color32::from_rgba_unmultiplied(
-                    theme.looks_secondary.r(),
-                    theme.looks_secondary.g(),
-                    theme.looks_secondary.b(),
-                    stroke_alpha,
-                );
-                painter.rect_filled(rect, 8.0, fill);
-                painter.rect_stroke(rect, 8.0, Stroke::new(2.0, stroke_color), StrokeKind::Inside);
-            }
-        }
+    /// Blend the drop target's background before painting its children.
+    pub fn background(ctx: &Context, zone: DropZone, hovered: bool, base: Color32) -> Color32 {
+        let progress = Self::zone_highlight_factor(ctx, zone, hovered);
+        // drag-drop/userscript.js:22-35 sets hsla(0, 100%, 77%, 1) in every theme.
+        base.lerp_to_gamma(Color32::from_rgb(255, 138, 138), progress)
     }
 }

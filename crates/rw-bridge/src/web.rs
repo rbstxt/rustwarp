@@ -244,6 +244,17 @@ impl super::Runtime for WebRuntime {
         }
     }
 
+    fn stage_recording_status(&self) -> Option<String> {
+        self.call("stageRecordingStatus", &JsValue::UNDEFINED)
+            .and_then(|value| value.as_string())
+    }
+
+    fn take_stage_question_focus(&self) -> bool {
+        self.call("takeStageQuestionFocus", &JsValue::UNDEFINED)
+            .and_then(|value| value.as_bool())
+            .unwrap_or(false)
+    }
+
     fn poll(&mut self) -> Vec<Event> {
         let mut events = Vec::new();
 

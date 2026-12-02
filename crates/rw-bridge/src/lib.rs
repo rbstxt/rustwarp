@@ -9,6 +9,14 @@ pub trait Runtime {
     fn send(&mut self, cmd: Command);
     /// 前回から届いた通知をすべて取り出す。毎フレーム呼ぶ。
     fn poll(&mut self) -> Vec<Event>;
+    /// The stage recorder's idle file extension or current recording status.
+    fn stage_recording_status(&self) -> Option<String> {
+        None
+    }
+    /// Whether a new stage question has requested focus.
+    fn take_stage_question_focus(&self) -> bool {
+        false
+    }
     /// ステージの canvas を置く矩形（論理ピクセル）。None なら隠す。
     fn set_stage_rect(&mut self, rect: Option<[f32; 4]>);
     /// 動的関数メニューの選択肢を同期取得する（wasm32 のみ）。

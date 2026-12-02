@@ -140,16 +140,27 @@ pub fn selector_width(ctx: &egui::Context) -> f32 {
     }
 }
 
-/// Paint エディタの `min-width: 524px` + 1px border に合わせて 1024px 時に 70px へ縮小する列幅。
+/// The costume selector can shrink down to the width of its tiles.
 pub fn selector_width_for(ctx: &egui::Context, kind: AssetKind, inner_width: f32) -> f32 {
     let base = selector_width(ctx);
     if kind == AssetKind::Costumes {
-        const PAINT_MIN_WIDTH: f32 = 525.0; // 524px paint-editor + 1px detail border
-        if inner_width - base < PAINT_MIN_WIDTH {
-            return (inner_width - PAINT_MIN_WIDTH).clamp(64.0, base);
-        }
+        // scratch-paint components/paint-editor/paint-editor.css:29 plus the detail border
+        // (scratch-gui components/asset-panel/asset-panel.css:30-36).
+        const PAINT_MIN_WIDTH: f32 = 524.0 + 1.0;
+        return (inner_width - PAINT_MIN_WIDTH)
+            .clamp(selector_item_width(ctx), base)
+            .min(inner_width);
     }
     base.min(inner_width)
+}
+
+fn selector_item_width(ctx: &egui::Context) -> f32 {
+    // scratch-gui components/asset-panel/selector.css:64-77 ties tile width to the viewport.
+    if ctx.content_rect().width() <= metrics::FULL_SIZE_PAINT {
+        NARROW_ITEM_WIDTH
+    } else {
+        ITEM_HEIGHT
+    }
 }
 
 /// 互換用。コスチュームの一覧を state の選択位置で描く。
@@ -188,7 +199,17 @@ pub fn show_kind(
         AssetKind::Costumes => zones.costumes_list = Some(rect),
         AssetKind::Sounds => zones.sounds_list = Some(rect),
     });
-    ui.painter().rect_filled(rect, 0.0, theme.ui_tertiary);
+    let zone = match kind {
+        AssetKind::Costumes => crate::drop_zones::DropZone::CostumesList,
+        AssetKind::Sounds => crate::drop_zones::DropZone::SoundsList,
+    };
+    let background = crate::drop_zones::DropZones::background(
+        ui.ctx(),
+        zone,
+        !state.modals.any_modal_open() && crate::drop_zones::DropZones::file_drag_hovering(ui.ctx(), rect),
+        theme.ui_tertiary,
+    );
+    ui.painter().rect_filled(rect, 0.0, background);
 
     // 編集対象（ステージなら背景）と、そのアセット。
     let Some(target) = asset_target(state) else {
@@ -263,7 +284,7 @@ pub fn show_kind(
         &target.id,
         state.thumbnail_project_gen,
     ));
-    let drag_id = ui.make_persistent_id(("asset_list_drag", kind == AssetKind::Sounds));
+    let drag_id = scroll_id.with("drag");
     let menu_id = ui.make_persistent_id((
         "asset_list_menu",
         (kind == AssetKind::Sounds).then_some(&target.id),
@@ -317,17 +338,20 @@ pub fn show_kind(
         .round();
     ui.data_mut(|d| d.insert_temp(scroll_id, scroll.clone()));
 
-    let item_w = if rect.width() <= NARROW_WIDTH {
-        NARROW_ITEM_WIDTH
-    } else {
-        ITEM_HEIGHT // selector.css:65 `.list-item { width: 5rem }`（高さと同じ 80px）
-    };
+    let item_w = selector_item_width(ui.ctx());
     let painter = ui.painter().with_clip_rect(rect);
     let mut drag = ui
         .data(|d| d.get_temp::<DragState>(drag_id))
         .unwrap_or_default();
     let mut clicked_index = None;
     let mut delete_index = None;
+    let reorder_costumes = kind == AssetKind::Costumes && !folders_enabled;
+    let pointer = ui.ctx().pointer_interact_pos();
+    let costume_drop = (reorder_costumes && drag.active && drag.from < display_count)
+        .then_some(pointer)
+        .flatten()
+        .filter(|&p| rect.contains(p) && !crate::backpack::is_drop_area(ui.ctx(), p))
+        .map(|p| index_at(p, rect, scroll.offset, display_count));
 
     let first_visible = (((scroll.offset - ITEM_MARGIN) / stride).floor().max(0.0) as usize).min(display_count);
     let last_visible =
@@ -366,13 +390,17 @@ pub fn show_kind(
         rw_theme::gui_asset!("components/asset-panel/icon--sound.svg")
     };
 
-    for (disp_idx, display_item) in display_items
-        .iter()
-        .enumerate()
-        .take(last_visible)
-        .skip(first_visible)
-    {
-        let top = rect.top() + ITEM_MARGIN + disp_idx as f32 * stride - scroll.offset;
+    for slot in first_visible..last_visible {
+        // scratch-gui lib/sortable-hoc.jsx:53-68 moves the source to the drop
+        // slot and shifts the intervening rows by one.
+        let disp_idx = match costume_drop {
+            Some(to) if slot == to => drag.from,
+            Some(to) if drag.from <= slot && slot < to => slot + 1,
+            Some(to) if to < slot && slot <= drag.from => slot - 1,
+            _ => slot,
+        };
+        let display_item = &display_items[disp_idx];
+        let top = rect.top() + ITEM_MARGIN + slot as f32 * stride - scroll.offset;
         let item_rect = Rect::from_min_size(
             Pos2::new(rect.center().x - item_w / 2.0, top),
             Vec2::new(item_w, ITEM_HEIGHT),
@@ -540,7 +568,13 @@ pub fn show_kind(
                     hover_fill: None,
                     pane_background: None,
                 };
-                let item = selector_item::draw(ui, &painter, item_rect, item_id, &options, theme);
+                let mut item_painter = painter.clone();
+                if reorder_costumes && drag.active && drag.from == disp_idx {
+                    // scratch-gui components/asset-panel/selector.css:81-84.
+                    item_painter.set_opacity(0.0);
+                    painter.rect_filled(item_rect, 8.0, Color32::from_black_alpha(38));
+                }
+                let item = selector_item::draw(ui, &item_painter, item_rect, item_id, &options, theme);
                 let delete_this = item.delete_clicked;
 
                 if delete_this {
@@ -606,7 +640,7 @@ pub fn show_kind(
                     }
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
-                if item.response.drag_stopped()
+                if !reorder_costumes && item.response.drag_stopped()
                     && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
                 {
                     if rect.contains(p) && !crate::backpack::is_drop_area(ui.ctx(), p) {
@@ -661,7 +695,7 @@ pub fn show_kind(
                     clicked_index = Some(index);
                 }
 
-                if drag.active {
+                if !reorder_costumes && drag.active {
                     if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
                         && rect.contains(p)
                         && index_at(p, rect, scroll.offset, display_count) == disp_idx
@@ -686,6 +720,20 @@ pub fn show_kind(
     }
 
     drop(paint_perf);
+
+    if reorder_costumes && drag.active && !ui.input(|i| i.pointer.primary_down()) {
+        if let Some(to) = costume_drop
+            && to != drag.from
+            && ui.input(|i| i.pointer.primary_released())
+        {
+            rt.send(raw(
+                "reorderCostume",
+                serde_json::json!([target.id, drag.from, to]).to_string(),
+            ));
+        }
+        drag.active = false;
+        widgets::clear_drag_preview(ui.ctx());
+    }
 
     // トップレベル DragLayer へドラッグ中プレビューを共有（一覧クリップ外でも表示）
     if drag.active {
@@ -994,7 +1042,13 @@ fn open_item_menu(
                 AssetKind::Sounds => "sound",
             };
             let last_disp = display_items.len().saturating_sub(1);
-            for (dest_disp, label) in [(0, "Move to top"), (last_disp, "Move to bottom")] {
+            // Scratch Addons addons/move-to-top-bottom/userscript.js:22,44 (label: msg("top"/"bottom")),
+            // addons-l10n/en.json `move-to-top-bottom/top|bottom` = "move to top" / "move to bottom".
+            let labels = [
+                rw_i18n::addon_msg_or("move-to-top-bottom/top", "move to top"),
+                rw_i18n::addon_msg_or("move-to-top-bottom/bottom", "move to bottom"),
+            ];
+            for (dest_disp, label) in [(0, labels[0]), (last_disp, labels[1])] {
                 if display_index != dest_disp
                     && let Some(plan) =
                         folders::plan_reorder(display_items, count, display_index, dest_disp)
@@ -1024,7 +1078,11 @@ fn open_item_menu(
                 AssetKind::Costumes => "reorderCostume",
                 AssetKind::Sounds => "reorderSound",
             };
-            for (destination, label) in [(0, "Move to top"), (count.saturating_sub(1), "Move to bottom")] {
+            let labels = [
+                rw_i18n::addon_msg_or("move-to-top-bottom/top", "move to top"),
+                rw_i18n::addon_msg_or("move-to-top-bottom/bottom", "move to bottom"),
+            ];
+            for (destination, label) in [(0, labels[0]), (count.saturating_sub(1), labels[1])] {
                 if index != destination {
                     items.push(ContextMenuItem {
                         label: label.to_owned(),

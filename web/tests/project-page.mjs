@@ -514,12 +514,26 @@ try {
     // The document scrolls as one: the menu bar is not sticky (`.menu` has no
     // `position`, components/menu-bar/menu-bar.css:1-36), so it leaves the viewport
     // together with the stage. One scroll area reaches both the menu bar and the footer.
+    // egui smooths each wheel notch over several frames, so one large delta can land
+    // well short of the requested distance. Wheel in steps and wait for the stage to
+    // stop moving rather than assuming the whole delta arrived in 400 ms.
+    // down: scroll until the stage is off the top (the probe stops reporting it).
+    // up: scroll until the stage is back on screen below the menu bar.
+    const wheelUntil = async (direction, done) => {
+        for (let attempt = 0; attempt < 40; attempt++) {
+            const p = await probeNow();
+            if (done(p)) return p;
+            await page.mouse.move(100, 600);
+            await page.mouse.wheel(0, direction * 400);
+            await page.waitForTimeout(120);
+        }
+        return probeNow();
+    };
+    const atTop = p => p.stageFrame !== null && p.stageFrame[1] > 0;
+    const gone = p => p.stageFrame === null;
     const menuPhotos = [];
     for (const target of [0, 1200]) {
-        await page.mouse.move(100, 600);
-        await page.mouse.wheel(0, target === 0 ? -2000 : 2000);
-        await page.waitForTimeout(400);
-        const p = await probeNow();
+        const p = await wheelUntil(target === 0 ? -1 : 1, target === 0 ? atTop : gone);
         menuPhotos.push({scroll: target, stageFrame: p.stageFrame});
     }
     check(
@@ -532,6 +546,33 @@ try {
             menuPhotos[1].stageFrame === null,
         {menuPhotos},
         'playground/interface.css:46-63 (no position: fixed/sticky on .menu or .center)',
+    );
+
+    // The document is as tall as its content, not as tall as the window: TurboWarp's
+    // `html, body` are content-sized (`playground/interface.css:46-63`), so growing the
+    // viewport must not add scrollable space below the footer. RustWarp used to
+    // allocate the document height through the vertical egui layout, which wrapped the
+    // oversize child into a new column and grew `min_size` with the viewport (measured:
+    // document height ~ 1448 + windowHeight / 2, so the page scrolled far past the text).
+    await page.mouse.move(100, 600);
+    await page.mouse.wheel(0, -100000);
+    await page.waitForTimeout(600);
+    const shortDocument = (await probeNow()).documentBottom;
+    const originalViewport = page.viewportSize();
+    const documentBottoms = [];
+    for (const height of [720, 900, 1400]) {
+        await page.setViewportSize({width: originalViewport.width, height});
+        await page.waitForTimeout(500);
+        documentBottoms.push({height, bottom: (await probeNow()).documentBottom});
+    }
+    await page.setViewportSize(originalViewport);
+    await page.waitForTimeout(500);
+    check(
+        'player document height follows the content, not the window height',
+        typeof shortDocument === 'number' &&
+            documentBottoms.every(entry => Math.abs(entry.bottom - shortDocument) < 1.5),
+        {shortDocument, documentBottoms},
+        'playground/interface.css:46-63 (html, body are content-sized)',
     );
     const inputFonts = await page.evaluate(() => window.__rwVerify.measureTexts
         .filter(entry => entry.text.startsWith('https://scratch.mit.edu/projects/'))

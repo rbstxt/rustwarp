@@ -126,7 +126,12 @@ impl Theme {
             open: widget(self.looks_light_transparent),
         };
         visuals.selection = Selection {
-            bg_fill: self.looks_transparent,
+            // Browser `::selection`, not the accent: egui paints both the text-edit highlight
+            // and `selectable_label` fills from here. The accent reds stay on focus rings.
+            bg_fill: self.text_selection_background,
+            // macOS Chromium keeps selected glyphs at their originating `color`
+            // (`layout_theme_mac.h` `SupportsSelectionForegroundColors()` returns false), so the
+            // default matches the field text. `TextInput` overrides this with the caller's colour.
             stroke: Stroke::new(1.0, self.text_primary),
         };
         visuals.hyperlink_color = self.link_color;
@@ -219,6 +224,23 @@ mod tests {
             assert_eq!(style.interaction.tooltip_delay, 0.4);
             assert_eq!(style.animation_time, 0.0);
             assert_eq!(style.scroll_animation, egui::style::ScrollAnimation::none());
+        }
+    }
+
+    #[test]
+    fn selection_uses_the_browser_highlight_not_the_accent() {
+        // egui paints text-edit highlights and `selectable_label` fills from `visuals.selection`.
+        // TurboWarp's inputs show Chromium's UA `::selection`, never the accent (the reds stay on
+        // focus rings, `components/forms/input.css:41`).
+        for mode in [Mode::Light, Mode::Dark] {
+            for accent in [Accent::Red, Accent::Blue, Accent::Purple, Accent::Rainbow] {
+                let theme = Theme::new(mode, accent, BlockTheme::Three);
+                let ctx = Context::default();
+                theme.apply(&ctx);
+                let style = ctx.global_style();
+                assert_eq!(style.visuals.selection.bg_fill, theme.text_selection_background);
+                assert_ne!(style.visuals.selection.bg_fill, theme.looks_transparent);
+            }
         }
     }
 

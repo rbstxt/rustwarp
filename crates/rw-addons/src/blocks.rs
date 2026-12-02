@@ -227,13 +227,18 @@ pub enum BlockAction {
 
 impl BlockAction {
     pub fn label(self) -> &'static str {
+        // Scratch Addons addons/editor-devtools/DevTools.js:60,88,104,112 (text: this.m("…")),
+        // addons-l10n/en.json `editor-devtools/*`; blocks2image and rename-broadcasts use the
+        // same `msg()` lookup.
         match self {
-            Self::Paste => "Paste",
-            Self::CleanUpPlus => "Clean up Blocks +",
-            Self::MakeSpace => "Make Space",
-            Self::CopyAll => "Copy All",
-            Self::CopyBlock => "Copy Block",
-            Self::CutBlock => "Cut Block",
+            Self::Paste => rw_i18n::addon_msg_or("editor-devtools/paste", "Paste"),
+            Self::CleanUpPlus => {
+                rw_i18n::addon_msg_or("editor-devtools/clean-plus", "Clean up Blocks +")
+            }
+            Self::MakeSpace => rw_i18n::addon_msg_or("editor-devtools/make-space", "Make Space"),
+            Self::CopyAll => rw_i18n::addon_msg_or("editor-devtools/copy-all", "Copy All"),
+            Self::CopyBlock => rw_i18n::addon_msg_or("editor-devtools/copy-block", "Copy Block"),
+            Self::CutBlock => rw_i18n::addon_msg_or("editor-devtools/cut-block", "Cut Block"),
             Self::CopyReporter => rw_i18n::addon_msg_or("copy-reporter/copy-value", "Copy value"),
             Self::ExportAllSvg => {
                 rw_i18n::addon_msg_or("blocks2image/export_all_to_SVG", "Export all as SVG")
@@ -249,7 +254,9 @@ impl BlockAction {
                 "blocks2image/export_selected_to_PNG",
                 "Export block as PNG",
             ),
-            Self::RenameMessage => "Rename message",
+            Self::RenameMessage => {
+                rw_i18n::addon_msg_or("rename-broadcasts/RENAME_BROADCAST", "Rename message")
+            }
         }
     }
 }
@@ -266,6 +273,13 @@ pub fn copy_text_to_clipboard(ctx: &Context, text: &str) {
     if !platform.copy_text(text) {
         ctx.copy_text(text.to_owned());
     }
+}
+
+/// The browser's blocking `window.confirm()` that scratch-blocks uses for its destructive
+/// prompts (`scratch-blocks/core/blockly.js:383-385`). `None` on a host without one, where the
+/// caller draws its own dialog instead.
+pub fn confirm(message: &str) -> Option<bool> {
+    crate::platform::Platform::new().confirm(message)
 }
 
 pub fn download_blocks_image(svg: &str, png: bool) -> bool {
@@ -372,16 +386,27 @@ impl SettingsStore {
         }
     }
 
+    /// The addon items appended to a block/workspace context menu, in the order
+    /// scratch-gui's `createBlockContextMenu` callbacks produce.
+    ///
+    /// `addons/api.js:170,553-555` runs the callbacks in `CONTEXT_MENU_ORDER`
+    /// (`editor-devtools`, `block-switching`, `blocks2image`, `swap-local-global`)
+    /// and the sort is descending, so `blocks2image` runs before `editor-devtools`.
+    /// Its items go *before* devtools' `_isDevtoolsFirstItem` entry
+    /// (`blocks2image/userscript.js:44,80`), i.e. export first, then paste/make
+    /// space/copy/cut.
     pub fn block_menu(&self, menu: Menu) -> Vec<BlockAction> {
         let devtools = self.enabled("editor-devtools");
         let mut actions = Vec::new();
         match menu {
             Menu::Workspace { .. } => {
-                if devtools {
-                    actions.push(BlockAction::Paste);
-                }
+                // blocks2image splices its items before the editor-devtools item that carries
+                // `_isDevtoolsFirstItem` (userscript.js:44-50), so they come before Paste.
                 if self.enabled("blocks2image") {
                     actions.extend([BlockAction::ExportAllSvg, BlockAction::ExportAllPng]);
+                }
+                if devtools {
+                    actions.push(BlockAction::Paste);
                 }
             }
             Menu::Block {
@@ -389,9 +414,17 @@ impl SettingsStore {
                 is_reporter,
                 ..
             } => {
-                if devtools {
-                    actions.push(BlockAction::MakeSpace);
+                // Same insertion rule: blocks2image lands before "Make Space"
+                // (`blocks2image/userscript.js:80-86`, `block-switching/userscript.js:1002-1008`).
+                if self.enabled("blocks2image") {
                     actions.extend([
+                        BlockAction::ExportSelectedSvg,
+                        BlockAction::ExportSelectedPng,
+                    ]);
+                }
+                if devtools {
+                    actions.extend([
+                        BlockAction::MakeSpace,
                         BlockAction::CopyAll,
                         BlockAction::CopyBlock,
                         BlockAction::CutBlock,
@@ -399,12 +432,6 @@ impl SettingsStore {
                 }
                 if is_reporter && self.enabled("copy-reporter") {
                     actions.push(BlockAction::CopyReporter);
-                }
-                if self.enabled("blocks2image") {
-                    actions.extend([
-                        BlockAction::ExportSelectedSvg,
-                        BlockAction::ExportSelectedPng,
-                    ]);
                 }
             }
             Menu::Broadcast {
@@ -648,7 +675,16 @@ impl SettingsStore {
         {
             return;
         }
-        choices.insert(5.min(choices.len()), ("enter".into(), "enter".into()));
+        choices.insert(
+            5.min(choices.len()),
+            // scratch-gui `addons/editor-extra-keys/userscript.js:16` inserts
+            // `[msg("enter-key"), "enter"]`, so the label is the addon string ("Enter" in
+            // ja, "enter" in en) while the Scratch key value stays lowercase.
+            (
+                rw_i18n::addon_msg_or("editor-extra-keys/enter-key", "enter").to_owned(),
+                "enter".into(),
+            ),
+        );
         let mut append = |keys: &[&str]| {
             choices.extend(keys.iter().map(|key| (key.to_string(), key.to_string())))
         };
@@ -783,7 +819,8 @@ impl BlockAddons {
         const INPUT_RADIUS: u8 = 4; // scratch-gui addons/find-bar/userstyle.css:62 (`border-radius: 0.25rem`)
         const INPUT_FONT_SIZE: f32 = 12.0; // scratch-gui addons/find-bar/userstyle.css:63 (`font-size: 0.75rem`)
         const INPUT_PAD_START: f32 = 4.8; // scratch-gui addons/find-bar/userstyle.css:64 (`padding-left: 0.4em` at 12px)
-        const INPUT_PAD_END: f32 = 4.8; // scratch-gui addons/find-bar/userstyle.css:64 (symmetric end inset)
+        const INPUT_PAD_END: f32 = 12.0; // scratch-gui components/forms/input.css:6, the right padding is inherited
+        const INPUT_BORDER: f32 = 1.0; // scratch-gui components/forms/input.css:14
         const DROPDOWN_MARGIN_TOP: f32 = 6.0; // scratch-gui addons/find-bar/userstyle.css:83 (`margin-top: 6px`)
         const DROPDOWN_PAD_Y: f32 = 2.4; // scratch-gui addons/find-bar/userstyle.css:75-76 (`padding: 0.2em 0` at 0.75rem)
         const DROPDOWN_MAX_VH: f32 = 0.65; // scratch-gui addons/find-bar/userstyle.css:80 (`max-height: 65vh`)
@@ -794,8 +831,6 @@ impl BlockAddons {
         const DROPDOWN_MIN_HEIGHT: f32 = 128.0;
         const ROW_HEIGHT: f32 = 24.0; // scratch-gui addons/find-bar/userstyle.css:76-77,93 (`line-height: 1` + `0.5em` * 2 at 12px)
         const ROW_PAD_X: f32 = 3.6; // scratch-gui addons/find-bar/userstyle.css:93 (`padding: 0.5em 0.3em` at 12px)
-        const BULLET_RADIUS: f32 = 3.2; // scratch-gui addons/find-bar/userstyle.css:114 (`\25CF ` bullet at 12px)
-        const BULLET_ADVANCE: f32 = 10.5; // scratch-gui addons/find-bar/userstyle.css:114 (`● ` glyph advance at 12px)
         const CAROUSEL_CONTROL_PAD_X: f32 = 6.0; // scratch-gui addons/find-bar/userstyle.css:146 (`padding: 0 6px`)
         const HIGHLIGHT_BG: Color32 = Color32::from_rgb(0xAA, 0xFF, 0xAA); // scratch-gui addons/find-bar/userstyle.css:102 (`#aaffaa`)
         const CAROUSEL_HOVER_COLOR: Color32 = Color32::from_rgb(0xFF, 0xFF, 0x80); // scratch-gui addons/find-bar/userstyle.css:150 (`#ffff80`)
@@ -940,9 +975,17 @@ impl BlockAddons {
 
         let placeholder = rw_i18n::addon_msg_or("find-bar/find-placeholder", "Find (Ctrl+F)");
         let input_style = TextStyle::gui(INPUT_FONT_SIZE).bold(); // scratch-gui addons/find-bar/userstyle.css:63
-        let placeholder_style = TextStyle::gui(INPUT_FONT_SIZE);
+        // The search input inherits .input-form typography. The placeholder uses
+        // Chromium html.css input::placeholder and the GUI theme's color-scheme.
+        let placeholder_color = Color32::from_gray(match theme.color_scheme {
+            Mode::Dark => 0xB3,
+            _ => 0x75,
+        });
         let row_style = TextStyle::gui(INPUT_FONT_SIZE).bold(); // scratch-gui addons/find-bar/userstyle.css:76,96
         let carousel_style = TextStyle::gui(INPUT_FONT_SIZE).weight(Weight::Regular); // scratch-gui addons/find-bar/userstyle.css:136
+        // scratch-gui addons/find-bar/userstyle.css:113-115
+        let bullet = text::layout(ui.ctx(), "● ", row_style, Overflow::Visible);
+        let bullet_advance = bullet.size.x;
 
         let paint_find_input = |ui: &mut Ui,
                                 input_rect: Rect,
@@ -956,23 +999,22 @@ impl BlockAddons {
                 }
             }
             let bg_slot = ui.painter().add(egui::Shape::Noop);
-            let text_rect = if rtl {
-                Rect::from_min_max(
-                    pos2(input_rect.left() + INPUT_PAD_END, input_rect.top() + 1.0),
-                    pos2(input_rect.right() - INPUT_PAD_START, input_rect.bottom() - 1.0),
-                )
-            } else {
-                Rect::from_min_max(
-                    pos2(input_rect.left() + INPUT_PAD_START, input_rect.top() + 1.0),
-                    pos2(input_rect.right() - INPUT_PAD_END, input_rect.bottom() - 1.0),
-                )
-            };
+            // .sa-find-input overrides physical padding-left only.
+            let text_rect = Rect::from_min_max(
+                input_rect.min + vec2(INPUT_BORDER + INPUT_PAD_START, INPUT_BORDER),
+                pos2(
+                    (input_rect.right() - INPUT_PAD_END - INPUT_BORDER)
+                        .max(input_rect.left() + INPUT_BORDER + INPUT_PAD_START),
+                    input_rect.bottom() - INPUT_BORDER,
+                ),
+            );
             let search = ui
                 .add(
                     TextInput::unframed(query, text_rect, input_style, theme.text_primary)
                         .id(id)
                         .width(text_rect.width().max(1.0))
-                        .right_aligned(rtl),
+                        .right_aligned(rtl)
+                        .background(theme.input_background),
                 )
                 .on_hover_cursor(egui::CursorIcon::Text);
 
@@ -993,7 +1035,7 @@ impl BlockAddons {
                     input_rect,
                     CornerRadius::same(INPUT_RADIUS),
                     theme.input_background,
-                    Stroke::new(1.0, border_color),
+                    Stroke::new(INPUT_BORDER, border_color),
                     StrokeKind::Inside,
                 )),
             );
@@ -1003,7 +1045,7 @@ impl BlockAddons {
                 let layout = text::layout(
                     ui.ctx(),
                     placeholder,
-                    placeholder_style,
+                    input_style,
                     Overflow::Ellipsis(text_rect.width().max(0.0)),
                 );
                 let x = if rtl {
@@ -1012,7 +1054,21 @@ impl BlockAddons {
                     text_rect.left()
                 };
                 let y = input_rect.center().y - layout.size.y * 0.5;
-                layout.paint(&clip, pos2(x, y), theme.text_primary.gamma_multiply(0.55));
+                let pos = pos2(x, y);
+                #[cfg(target_arch = "wasm32")]
+                if text::paint_opaque(
+                    ui.ctx(),
+                    &clip,
+                    Rect::from_min_size(pos, layout.size),
+                    &layout,
+                    placeholder_color,
+                    theme.input_background,
+                )
+                .is_some()
+                {
+                    return search;
+                }
+                layout.paint(&clip, pos, placeholder_color);
             }
             search
         };
@@ -1046,17 +1102,15 @@ impl BlockAddons {
         // Unified `.sa-find-dropdown-out.visible` floating card in Foreground order so the
         // input + dropdown list render as a single cohesive TurboWarp card over the workspace.
         let viewport = ui.ctx().content_rect();
-        let card_w = CARD_MAX_WIDTH.min((viewport.width() - 8.0).max(160.0));
-        let raw_card_x = if rtl {
+        // The absolute label starts at the wrapper's inline start. The -6px top
+        // and 6px top margin cancel (find-bar/userstyle.css:25-43).
+        let card_w = CARD_MAX_WIDTH;
+        let card_x = if rtl {
             wrapper_rect.right() - card_w
         } else {
             wrapper_rect.left()
         };
-        let card_x = raw_card_x.clamp(
-            viewport.left() + 4.0,
-            (viewport.right() - card_w - 4.0).max(viewport.left() + 4.0),
-        );
-        let card_y = wrapper_rect.center().y - INPUT_HEIGHT * 0.5 - CARD_PAD;
+        let card_y = wrapper_rect.top();
         let card_pos = pos2(card_x, card_y);
 
         // Size the dropdown like `.sa-find-dropdown` (scratch-gui addons/find-bar/userstyle.css:72-99):
@@ -1199,13 +1253,13 @@ impl BlockAddons {
 
                                 // Leading `● ` bullet + formatted label + `#aaffaa` query highlight
                                 let bullet_x = if rtl {
-                                    rect.right() - ROW_PAD_X - BULLET_RADIUS
+                                    rect.right() - ROW_PAD_X - bullet_advance
                                 } else {
-                                    rect.left() + ROW_PAD_X + BULLET_RADIUS
+                                    rect.left() + ROW_PAD_X
                                 };
-                                ui.painter().circle_filled(
-                                    pos2(bullet_x, rect.center().y),
-                                    BULLET_RADIUS,
+                                bullet.paint(
+                                    ui.painter(),
+                                    pos2(bullet_x, rect.center().y - bullet.size.y * 0.5),
                                     fg,
                                 );
 
@@ -1235,11 +1289,11 @@ impl BlockAddons {
                                 let (text_clip_min, text_clip_max) = if rtl {
                                     (
                                         rect.left() + ROW_PAD_X + carousel_w,
-                                        rect.right() - ROW_PAD_X - BULLET_ADVANCE,
+                                        rect.right() - ROW_PAD_X - bullet_advance,
                                     )
                                 } else {
                                     (
-                                        rect.left() + ROW_PAD_X + BULLET_ADVANCE,
+                                        rect.left() + ROW_PAD_X + bullet_advance,
                                         rect.right() - ROW_PAD_X - carousel_w,
                                     )
                                 };
@@ -1609,6 +1663,11 @@ impl BlockAddons {
             return None;
         }
         let popup = self.insert.as_mut()?;
+        // scratch-gui addons/middle-click-popup/userstyle.css:118
+        // (`.sa-mcp-preview-block-bg-selection { fill: #7774 }` = `rgba(119, 119, 119, 0.267)`,
+        // stored premultiplied: 0x77 * 0x44/255 = 0x1E).
+        const MIDDLE_CLICK_SELECTION: Color32 =
+            Color32::from_rgba_premultiplied(0x1E, 0x1E, 0x1E, 0x44);
         let opening = popup.autofocus;
         let id = Id::unique("addon-block-insert");
         let viewport = ctx.content_rect();
@@ -1709,6 +1768,9 @@ impl BlockAddons {
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.set_min_width(width);
+                            // The keyboard-highlighted row is the addon's own `fill: #7774` wash
+                            // (userstyle.css:118), not a browser text selection.
+                            ui.visuals_mut().selection.bg_fill = MIDDLE_CLICK_SELECTION;
                             for (i, item) in ranked.iter().enumerate() {
                                 let mut label = RichText::new(&item.preview).size(font_size);
                                 if let Some(palette) = settings.block_colors(&item.choice.category, None) {
@@ -2418,58 +2480,130 @@ pub fn clean_up<'a>(
 
 /// Draw below the Scratch hue, saturation and brightness controls. The caller
 /// applies the returned input with the same change event as a slider edit.
-pub fn hex_color_input(ui: &mut Ui, settings: &SettingsStore, color: Color32) -> Option<Color32> {
+pub fn hex_color_input(
+    ui: &mut Ui,
+    settings: &SettingsStore,
+    id: Id,
+    color: Color32,
+    theme: &Theme,
+) -> Option<Color32> {
     if !settings.enabled("color-picker") {
         return None;
     }
-    // scratch-gui addons/color-picker/style.css:16-17,24-25,30
-    const SWATCH_W: f32 = 48.0; // `width: 3rem` (style.css:24)
-    const SWATCH_H: f32 = 32.0; // `height: 2rem` (style.css:25)
-    const SWATCH_RADIUS: u8 = 16; // `border-top/bottom-left-radius: 1rem` (style.css:16-17)
-    const INPUT_W: f32 = 102.0; // `width: calc(150px - 3rem)` (style.css:30)
-    let id = ui.make_persistent_id("hex-color");
-    let [r, g, b, _] = color.to_srgba_unmultiplied();
-    let mut draft = ui
-        .data_mut(|data| data.get_temp::<String>(id))
-        .unwrap_or_else(|| format!("#{r:02x}{g:02x}{b:02x}"));
-    let response = ui
-        .horizontal(|ui| {
-            let (swatch, _) =
-                ui.allocate_exact_size(vec2(SWATCH_W, SWATCH_H), egui::Sense::hover());
-            ui.painter().rect(
-                swatch,
-                CornerRadius {
-                    nw: SWATCH_RADIUS,
-                    sw: SWATCH_RADIUS,
-                    ne: 0,
-                    se: 0,
-                },
-                color,
-                egui::Stroke::new(1.0, Color32::from_black_alpha(38)), // `--ui-black-transparent` (rgba(0,0,0,0.15))
-                egui::StrokeKind::Inside,
-            );
-            ui.add(
-                TextEdit::singleline(&mut draft)
-                    .id(id)
-                    .desired_width(INPUT_W)
-                    .font(egui::TextStyle::Monospace),
-            )
-            .on_hover_text("Hex color")
-        })
-        .inner;
-    if response.has_focus() {
-        ui.data_mut(|data| data.insert_temp(id, draft.clone()));
+    // scratch-gui addons/color-picker/style.css:5-7,14-32,35-49.
+    const SIDE_MARGIN: f32 = 8.0;
+    const SWATCH_WIDTH: f32 = 48.0;
+    const HEIGHT: f32 = 32.0;
+    const ROW_WIDTH: f32 = 150.0;
+    const RADIUS: u8 = 16;
+    let rtl = rw_i18n::is_rtl();
+    let (row, _) = ui.allocate_exact_size(
+        vec2(ROW_WIDTH + 2.0 * SIDE_MARGIN, HEIGHT + 2.0 * SIDE_MARGIN),
+        egui::Sense::hover(),
+    );
+    let content = row.shrink(SIDE_MARGIN);
+    let split = if rtl {
+        content.right() - SWATCH_WIDTH
     } else {
-        ui.data_mut(|data| data.remove::<String>(id));
+        content.left() + SWATCH_WIDTH
+    };
+    let left = Rect::from_min_max(content.min, pos2(split, content.bottom()));
+    let right = Rect::from_min_max(pos2(split, content.top()), content.max);
+    let (swatch, input) = if rtl { (right, left) } else { (left, right) };
+    let radius = if rtl {
+        CornerRadius {
+            nw: RADIUS,
+            sw: RADIUS,
+            ne: 0,
+            se: 0,
+        }
+    } else {
+        CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: RADIUS,
+            se: RADIUS,
+        }
+    };
+
+    // Chromium's color input swatch has a 1px #777 border. Its 4px
+    // vertical inset and the horizontal padding come from style.css:18-20
+    // and Chromium's color input swatch wrapper.
+    let inset = if rtl { 6.4 } else { 9.6 };
+    let swatch = Rect::from_min_size(
+        swatch.min + vec2(inset, 4.0),
+        vec2(SWATCH_WIDTH - 16.0, HEIGHT - 8.0),
+    );
+    ui.painter().rect(
+        swatch,
+        CornerRadius::ZERO,
+        color,
+        Stroke::new(1.0, Color32::from_gray(119)),
+        StrokeKind::Inside,
+    );
+
+    // scratch-gui components/forms/input.css:4-22,35-42.
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    if focused {
+        ui.painter().rect_stroke(
+            input,
+            radius,
+            Stroke::new(4.0, theme.looks_transparent),
+            StrokeKind::Outside,
+        );
     }
-    response
-        .lost_focus()
-        .then(|| parse_hex_color(&draft))
-        .flatten()
+    ui.painter().rect(
+        input,
+        radius,
+        theme.input_background,
+        Stroke::new(
+            1.0,
+            if focused || ui.rect_contains_pointer(input) {
+                theme.looks_secondary
+            } else {
+                theme.ui_black_transparent
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let [r, g, b, _] = color.to_srgba_unmultiplied();
+    let previous_draft = ui.data_mut(|data| data.remove_temp::<String>(id));
+    let was_edited = previous_draft.is_some();
+    let mut draft = previous_draft.unwrap_or_else(|| format!("#{r:02x}{g:02x}{b:02x}"));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(input));
+    let response = child.add(
+        TextInput::unframed(
+            &mut draft,
+            input.shrink2(vec2(13.0, 0.0)),
+            TextStyle::gui(10.0).bold(),
+            theme.text_primary,
+        )
+        .id(id)
+        .hint_text(rw_i18n::addon_msg_or("color-picker/hex", "Hex color")),
+    );
+
+    // color-picker/code-editor.js:60-64 applies text on change. TextEdit
+    // loses focus on both Enter and blur.
+    if was_edited || response.changed() {
+        let clicked_away = ui.input(|state| {
+            state.pointer.any_pressed()
+                && state.pointer.interact_pos().is_some_and(|pos| !input.contains(pos))
+        });
+        if response.lost_focus() || (response.has_focus() && clicked_away) {
+            return parse_hex_color(&draft);
+        }
+        if response.has_focus() {
+            ui.data_mut(|data| data.insert_temp(id, draft));
+        }
+    }
+    None
 }
 
 fn parse_hex_color(value: &str) -> Option<Color32> {
-    let value = value.trim().trim_start_matches('#');
+    let value = value.strip_prefix('#').unwrap_or(value);
+    if !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
     let rgb = u32::from_str_radix(value, 16).ok()?;
     match value.len() {
         3 => Some(Color32::from_rgb(
@@ -2489,19 +2623,7 @@ fn parse_hex_color(value: &str) -> Option<Color32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static LOCALE_LOCK: Mutex<()> = Mutex::new(());
-
-    fn with_locale(code: &str, f: impl FnOnce()) {
-        let _guard = LOCALE_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let prev = rw_i18n::locale();
-        assert!(rw_i18n::set_locale_code(code));
-        f();
-        rw_i18n::set_locale(prev);
-    }
+    use rw_i18n::test_util::with_locale;
 
     fn dummy_item(label: &str, detail: &str, kind: FindKind) -> FindItem {
         let loc = Location::Block {
@@ -3043,5 +3165,59 @@ mod tests {
         let after_second = run_frame(&mut addons, true);
         assert!(!addons.show_find_results, "2nd Escape must close dropdown");
         assert!(after_second.is_none());
+    }
+
+    /// scratch-gui inserts addon menu items at fixed points
+    /// (`addons/api.js:170`, `blocks2image/userscript.js:80-86`,
+    /// `block-switching/userscript.js:1002-1008`): blocks2image before the editor-devtools
+    /// "Make Space" item, which comes before the devtools copy items.
+    #[test]
+    fn block_context_menu_orders_addons_like_scratch_gui() {
+        let mut store = SettingsStore::default();
+        store.set_enabled("blocks2image", Some(true)).unwrap();
+        store.set_enabled("editor-devtools", Some(true)).unwrap();
+        let actions = store.block_menu(Menu::Block {
+            is_shadow: false,
+            at_root: false,
+            is_reporter: false,
+        });
+        let pos = |action: BlockAction| actions.iter().position(|a| *a == action);
+        assert!(
+            pos(BlockAction::ExportSelectedSvg) < pos(BlockAction::MakeSpace),
+            "blocks2image items come before Make Space: {actions:?}"
+        );
+        assert!(
+            pos(BlockAction::MakeSpace) < pos(BlockAction::CopyAll),
+            "devtools' Make Space precedes Copy All: {actions:?}"
+        );
+        assert_eq!(
+            actions,
+            vec![
+                BlockAction::ExportSelectedSvg,
+                BlockAction::ExportSelectedPng,
+                BlockAction::MakeSpace,
+                BlockAction::CopyAll,
+                BlockAction::CopyBlock,
+                BlockAction::CutBlock,
+            ]
+        );
+    }
+
+    /// The labels come from scratch-gui's addon l10n (`editor-devtools/make-space`,
+    /// `block-switching/control_if`), so the Japanese editor shows the translated text rather
+    /// than RustWarp's old English defaults.
+    #[test]
+    fn addon_block_menu_labels_follow_the_locale() {
+        with_locale("ja", || {
+            assert_eq!(BlockAction::MakeSpace.label(), "スペースを確保");
+            assert_eq!(BlockAction::CopyAll.label(), "すべてコピー");
+            assert_eq!(BlockAction::CopyBlock.label(), "ブロックをコピー");
+            assert_eq!(BlockAction::CutBlock.label(), "ブロックを切り取り");
+            assert_eq!(BlockAction::Paste.label(), "貼り付け");
+        });
+        with_locale("en", || {
+            assert_eq!(BlockAction::MakeSpace.label(), "Make Space");
+            assert_eq!(BlockAction::CleanUpPlus.label(), "Clean up Blocks +");
+        });
     }
 }
