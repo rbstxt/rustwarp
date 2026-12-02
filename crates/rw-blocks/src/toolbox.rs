@@ -22,6 +22,7 @@ pub(crate) const CATEGORY_BUBBLE_MARGIN_BOTTOM: f32 = 2.0; // scratch-blocks/cor
 pub(crate) const CATEGORY_LABEL_FONT_SIZE: f32 = 10.4; // scratch-gui/src/components/blocks/blocks.css:93 (.scratchCategoryMenuItemLabel font-size: 0.65rem)
 pub(crate) const CATEGORY_LABEL_TOP_OFFSET: f32 =
     CATEGORY_ITEM_PADDING_Y + CATEGORY_BUBBLE_SIZE + CATEGORY_BUBBLE_MARGIN_BOTTOM; // 6 + 20 + 2 = 28px
+pub(crate) const FLYOUT_SCROLLBAR_PADDING: f32 = 2.0; // scratch-blocks/core/flyout_base.js:206
 pub(crate) const FLYOUT_WIDTH: f32 = 250.0; // scratch-blocks/core/flyout_vertical.js:82 (DEFAULT_WIDTH)
 pub(crate) const START_SCALE: f32 = 0.675; // scratch-gui/src/lib/layout-constants.js:39 (BLOCKS_DEFAULT_SCALE)
 pub(crate) const MARGIN: f32 = 12.0; // scratch-blocks/core/flyout_base.js:183 (MARGIN)
@@ -89,7 +90,7 @@ pub(crate) struct Flyout {
     pub categories: Vec<Category>,
     pub labels: Vec<Label>,
     pub checkboxes: Vec<Checkbox>,
-    pub scroll_height: f32,
+    content_height: f32,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -147,6 +148,21 @@ impl Defaults {
         }
         xml
     }
+}
+
+pub(super) fn flyout_view_height(height: f32) -> f32 {
+    (height - 2.0 * FLYOUT_SCROLLBAR_PADDING).max(0.0)
+}
+
+pub(super) fn flyout_clip(rect: Rect) -> Rect {
+    // scratch-blocks/core/flyout_vertical.js:162-174,248-252,303-304.
+    Rect::from_min_size(
+        rect.min,
+        vec2(
+            (rect.width() - FLYOUT_SCROLLBAR_PADDING).max(0.0),
+            flyout_view_height(rect.height()),
+        ),
+    )
 }
 
 impl Flyout {
@@ -346,7 +362,23 @@ impl Flyout {
             }
         }
         layout.rebuild_spatial_index();
-        result.scroll_height = y;
+        // scratch-blocks/core/flyout_vertical.js:185-220 measures blocks and buttons,
+        // excluding the trailing layout gap.
+        let mut top = f32::INFINITY;
+        let mut bottom = f32::NEG_INFINITY;
+        for script in &layout.scripts {
+            top = top.min(script.bounds.top());
+            bottom = bottom.max(script.bounds.bottom());
+        }
+        if layout.scripts.is_empty() {
+            top = 0.0;
+            bottom = 0.0;
+        }
+        for label in &result.labels {
+            top = top.min(label.rect.top());
+            bottom = bottom.max(label.rect.bottom());
+        }
+        result.content_height = (bottom - top) * START_SCALE;
         result.layout = layout;
         result
     }
@@ -1337,6 +1369,20 @@ fn prepare_extension_category_chunks(safe_ext: &str) -> Vec<String> {
 }
 
 impl Flyout {
+    pub(crate) fn scroll_content_height(&self, view_height: f32) -> f32 {
+        // scratch-blocks/core/flyout_vertical.js:255-268 extends the scroll range
+        // so the final heading can always reach the top.
+        let padding = self.categories.last().map_or(MARGIN, |category| {
+            let final_category_height = self.content_height - category.y * START_SCALE;
+            if final_category_height < view_height {
+                view_height - final_category_height
+            } else {
+                MARGIN
+            }
+        });
+        self.content_height + padding
+    }
+
     /// Compute `(flyout_scroll, category_scroll)` to jump directly to `category_id` (`WP-7`).
     pub(crate) fn category_scroll_target(
         &self,
@@ -1352,14 +1398,9 @@ impl Flyout {
             .iter()
             .enumerate()
             .find(|(_, c)| c.id == category_id)?;
-        let last = self
-            .categories
-            .last()
-            .map_or(0.0, |c| c.y * START_SCALE);
-        let max_flyout = (self.scroll_height * START_SCALE - flyout_height)
-            .max(last)
-            .max(0.0);
-        let flyout_scroll = (cat.y * START_SCALE).clamp(0.0, max_flyout);
+        let view_height = flyout_view_height(flyout_height);
+        let limit = (self.scroll_content_height(view_height) - view_height).max(0.0);
+        let flyout_scroll = (cat.y * START_SCALE).min(limit);
         let category_scroll = ensure_category_visible_heights(
             idx,
             row_heights,
