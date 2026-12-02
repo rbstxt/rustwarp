@@ -2319,7 +2319,7 @@ fn find_bar_rect(tabs_end: f32, tab_list: Rect, tab_panel: Rect, rtl: bool) -> O
     const MAX_WIDTH: f32 = 16.0 * TAB_LIST_EM; // `max-width: 16em` = 204.8px
     const WRAPPER_HEIGHT: f32 = 32.0; // `height: 2rem`
 
-    let top = tab_list.top() + ((tab_list.height() - WRAPPER_HEIGHT) * 0.5).floor();
+    let top = tab_list.top() + (tab_list.height() - WRAPPER_HEIGHT) * 0.5;
     if rtl {
         let right = tabs_end - MARGIN;
         let left_limit = tab_panel.left() + EDGE_PAD;

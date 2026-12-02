@@ -807,7 +807,8 @@ impl BlockAddons {
         const INPUT_RADIUS: u8 = 4; // scratch-gui addons/find-bar/userstyle.css:62 (`border-radius: 0.25rem`)
         const INPUT_FONT_SIZE: f32 = 12.0; // scratch-gui addons/find-bar/userstyle.css:63 (`font-size: 0.75rem`)
         const INPUT_PAD_START: f32 = 4.8; // scratch-gui addons/find-bar/userstyle.css:64 (`padding-left: 0.4em` at 12px)
-        const INPUT_PAD_END: f32 = 4.8; // scratch-gui addons/find-bar/userstyle.css:64 (symmetric end inset)
+        const INPUT_PAD_END: f32 = 12.0; // scratch-gui components/forms/input.css:6, the right padding is inherited
+        const INPUT_BORDER: f32 = 1.0; // scratch-gui components/forms/input.css:14
         const DROPDOWN_MARGIN_TOP: f32 = 6.0; // scratch-gui addons/find-bar/userstyle.css:83 (`margin-top: 6px`)
         const DROPDOWN_PAD_Y: f32 = 2.4; // scratch-gui addons/find-bar/userstyle.css:75-76 (`padding: 0.2em 0` at 0.75rem)
         const DROPDOWN_MAX_VH: f32 = 0.65; // scratch-gui addons/find-bar/userstyle.css:80 (`max-height: 65vh`)
@@ -818,8 +819,6 @@ impl BlockAddons {
         const DROPDOWN_MIN_HEIGHT: f32 = 128.0;
         const ROW_HEIGHT: f32 = 24.0; // scratch-gui addons/find-bar/userstyle.css:76-77,93 (`line-height: 1` + `0.5em` * 2 at 12px)
         const ROW_PAD_X: f32 = 3.6; // scratch-gui addons/find-bar/userstyle.css:93 (`padding: 0.5em 0.3em` at 12px)
-        const BULLET_RADIUS: f32 = 3.2; // scratch-gui addons/find-bar/userstyle.css:114 (`\25CF ` bullet at 12px)
-        const BULLET_ADVANCE: f32 = 10.5; // scratch-gui addons/find-bar/userstyle.css:114 (`● ` glyph advance at 12px)
         const CAROUSEL_CONTROL_PAD_X: f32 = 6.0; // scratch-gui addons/find-bar/userstyle.css:146 (`padding: 0 6px`)
         const HIGHLIGHT_BG: Color32 = Color32::from_rgb(0xAA, 0xFF, 0xAA); // scratch-gui addons/find-bar/userstyle.css:102 (`#aaffaa`)
         const CAROUSEL_HOVER_COLOR: Color32 = Color32::from_rgb(0xFF, 0xFF, 0x80); // scratch-gui addons/find-bar/userstyle.css:150 (`#ffff80`)
@@ -964,9 +963,17 @@ impl BlockAddons {
 
         let placeholder = rw_i18n::addon_msg_or("find-bar/find-placeholder", "Find (Ctrl+F)");
         let input_style = TextStyle::gui(INPUT_FONT_SIZE).bold(); // scratch-gui addons/find-bar/userstyle.css:63
-        let placeholder_style = TextStyle::gui(INPUT_FONT_SIZE);
+        // The search input inherits .input-form typography. The placeholder uses
+        // Chromium html.css input::placeholder and the GUI theme's color-scheme.
+        let placeholder_color = Color32::from_gray(match theme.color_scheme {
+            Mode::Dark => 0xB3,
+            _ => 0x75,
+        });
         let row_style = TextStyle::gui(INPUT_FONT_SIZE).bold(); // scratch-gui addons/find-bar/userstyle.css:76,96
         let carousel_style = TextStyle::gui(INPUT_FONT_SIZE).weight(Weight::Regular); // scratch-gui addons/find-bar/userstyle.css:136
+        // scratch-gui addons/find-bar/userstyle.css:113-115
+        let bullet = text::layout(ui.ctx(), "● ", row_style, Overflow::Visible);
+        let bullet_advance = bullet.size.x;
 
         let paint_find_input = |ui: &mut Ui,
                                 input_rect: Rect,
@@ -980,23 +987,22 @@ impl BlockAddons {
                 }
             }
             let bg_slot = ui.painter().add(egui::Shape::Noop);
-            let text_rect = if rtl {
-                Rect::from_min_max(
-                    pos2(input_rect.left() + INPUT_PAD_END, input_rect.top() + 1.0),
-                    pos2(input_rect.right() - INPUT_PAD_START, input_rect.bottom() - 1.0),
-                )
-            } else {
-                Rect::from_min_max(
-                    pos2(input_rect.left() + INPUT_PAD_START, input_rect.top() + 1.0),
-                    pos2(input_rect.right() - INPUT_PAD_END, input_rect.bottom() - 1.0),
-                )
-            };
+            // .sa-find-input overrides physical padding-left only.
+            let text_rect = Rect::from_min_max(
+                input_rect.min + vec2(INPUT_BORDER + INPUT_PAD_START, INPUT_BORDER),
+                pos2(
+                    (input_rect.right() - INPUT_PAD_END - INPUT_BORDER)
+                        .max(input_rect.left() + INPUT_BORDER + INPUT_PAD_START),
+                    input_rect.bottom() - INPUT_BORDER,
+                ),
+            );
             let search = ui
                 .add(
                     TextInput::unframed(query, text_rect, input_style, theme.text_primary)
                         .id(id)
                         .width(text_rect.width().max(1.0))
-                        .right_aligned(rtl),
+                        .right_aligned(rtl)
+                        .background(theme.input_background),
                 )
                 .on_hover_cursor(egui::CursorIcon::Text);
 
@@ -1017,7 +1023,7 @@ impl BlockAddons {
                     input_rect,
                     CornerRadius::same(INPUT_RADIUS),
                     theme.input_background,
-                    Stroke::new(1.0, border_color),
+                    Stroke::new(INPUT_BORDER, border_color),
                     StrokeKind::Inside,
                 )),
             );
@@ -1027,7 +1033,7 @@ impl BlockAddons {
                 let layout = text::layout(
                     ui.ctx(),
                     placeholder,
-                    placeholder_style,
+                    input_style,
                     Overflow::Ellipsis(text_rect.width().max(0.0)),
                 );
                 let x = if rtl {
@@ -1036,7 +1042,21 @@ impl BlockAddons {
                     text_rect.left()
                 };
                 let y = input_rect.center().y - layout.size.y * 0.5;
-                layout.paint(&clip, pos2(x, y), theme.text_primary.gamma_multiply(0.55));
+                let pos = pos2(x, y);
+                #[cfg(target_arch = "wasm32")]
+                if text::paint_opaque(
+                    ui.ctx(),
+                    &clip,
+                    Rect::from_min_size(pos, layout.size),
+                    &layout,
+                    placeholder_color,
+                    theme.input_background,
+                )
+                .is_some()
+                {
+                    return search;
+                }
+                layout.paint(&clip, pos, placeholder_color);
             }
             search
         };
@@ -1070,17 +1090,15 @@ impl BlockAddons {
         // Unified `.sa-find-dropdown-out.visible` floating card in Foreground order so the
         // input + dropdown list render as a single cohesive TurboWarp card over the workspace.
         let viewport = ui.ctx().content_rect();
-        let card_w = CARD_MAX_WIDTH.min((viewport.width() - 8.0).max(160.0));
-        let raw_card_x = if rtl {
+        // The absolute label starts at the wrapper's inline start. The -6px top
+        // and 6px top margin cancel (find-bar/userstyle.css:25-43).
+        let card_w = CARD_MAX_WIDTH;
+        let card_x = if rtl {
             wrapper_rect.right() - card_w
         } else {
             wrapper_rect.left()
         };
-        let card_x = raw_card_x.clamp(
-            viewport.left() + 4.0,
-            (viewport.right() - card_w - 4.0).max(viewport.left() + 4.0),
-        );
-        let card_y = wrapper_rect.center().y - INPUT_HEIGHT * 0.5 - CARD_PAD;
+        let card_y = wrapper_rect.top();
         let card_pos = pos2(card_x, card_y);
 
         // Size the dropdown like `.sa-find-dropdown` (scratch-gui addons/find-bar/userstyle.css:72-99):
@@ -1223,13 +1241,13 @@ impl BlockAddons {
 
                                 // Leading `● ` bullet + formatted label + `#aaffaa` query highlight
                                 let bullet_x = if rtl {
-                                    rect.right() - ROW_PAD_X - BULLET_RADIUS
+                                    rect.right() - ROW_PAD_X - bullet_advance
                                 } else {
-                                    rect.left() + ROW_PAD_X + BULLET_RADIUS
+                                    rect.left() + ROW_PAD_X
                                 };
-                                ui.painter().circle_filled(
-                                    pos2(bullet_x, rect.center().y),
-                                    BULLET_RADIUS,
+                                bullet.paint(
+                                    ui.painter(),
+                                    pos2(bullet_x, rect.center().y - bullet.size.y * 0.5),
                                     fg,
                                 );
 
@@ -1259,11 +1277,11 @@ impl BlockAddons {
                                 let (text_clip_min, text_clip_max) = if rtl {
                                     (
                                         rect.left() + ROW_PAD_X + carousel_w,
-                                        rect.right() - ROW_PAD_X - BULLET_ADVANCE,
+                                        rect.right() - ROW_PAD_X - bullet_advance,
                                     )
                                 } else {
                                     (
-                                        rect.left() + ROW_PAD_X + BULLET_ADVANCE,
+                                        rect.left() + ROW_PAD_X + bullet_advance,
                                         rect.right() - ROW_PAD_X - carousel_w,
                                     )
                                 };
