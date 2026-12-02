@@ -167,16 +167,12 @@ pub fn show(
     );
     let drop_hovered = !state.modals.any_modal_open()
         && crate::drop_zones::DropZones::file_drag_hovering(ui.ctx(), selector_rect);
-    let drop_t = crate::drop_zones::DropZones::zone_highlight_factor(
+    let selector_bg = crate::drop_zones::DropZones::background(
         ui.ctx(),
         crate::drop_zones::DropZone::SpriteList,
         drop_hovered,
+        theme.ui_secondary,
     );
-    let selector_bg = if drop_t > 0.005 {
-        theme.ui_secondary.lerp_to_gamma(theme.drop_highlight, drop_t)
-    } else {
-        theme.ui_secondary
-    };
     painter.rect_filled(
         inner,
         CornerRadius {

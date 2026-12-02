@@ -88,6 +88,12 @@ pub fn show(
     } else {
         theme.ui_white
     };
+    let card_bg = crate::drop_zones::DropZones::background(
+        ui.ctx(),
+        crate::drop_zones::DropZone::StageSelector,
+        !state.modals.any_modal_open() && crate::drop_zones::DropZones::file_drag_hovering(ui.ctx(), rect),
+        card_bg,
+    );
     let painter = ui.painter().with_clip_rect(rect);
     // scratch-gui components/stage-selector/stage-selector.css:19-21 (border-width: 1px; border-bottom: 0)
     let border_rect = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() + 1.0));
