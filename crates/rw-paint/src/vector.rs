@@ -2973,7 +2973,17 @@ pub(crate) fn selection_style(tree: &usvg::Tree, indices: &[usize]) -> Option<Se
                     collect(child, update);
                 }
             }
-            usvg::Node::Image(_) => {}
+            // scratch-paint helper/style-path.js:437-483: a `paper.Raster` (an `<image>` here) has no
+            // `fillColor`/`strokeColor`, so `getColorsFromSelection` reports `null` for both and a
+            // stroke width of 0 (`itemStrokeColorString || itemStrokeColor2String` is falsy). Skipping
+            // images left `style` empty for a raster-only selection, and `Editor::refresh_styles` then
+            // kept the previous vector selection's colours in the Fill/Outline swatches instead of
+            // showing Scratch Paint's no-fill swatches with width 0.
+            usvg::Node::Image(_) => update(SelectionStyle {
+                fill: Some(Paint::solid(None)),
+                stroke: Some(Paint::solid(None)),
+                width: Some(0.0),
+            }),
         }
     }
     let mut style: Option<SelectionStyle> = None;
@@ -3484,6 +3494,17 @@ mod tests {
         assert!(!hits(Rect::new(0.0, 0.0, 5.0, 5.0)));
         // Strictly inside the quad: no corner inside and no boundary crossing.
         assert!(!hits(Rect::new(10.2, 20.2, 10.8, 20.8)));
+    }
+
+    /// scratch-paint helper/style-path.js:437-500: a `paper.Raster` has no `fillColor`/`strokeColor`,
+    /// so a raster-only selection reports `null` fill, `null` stroke and width 0 (no-fill swatches).
+    #[test]
+    fn raster_selection_reports_no_fill_and_no_outline() {
+        let (_, tree) = image_vector(Rect::new(10.0, 20.0, 30.0, 40.0), Affine::IDENTITY);
+        let style = selection_style(&tree, &[0]).expect("raster selection style");
+        assert_eq!(style.fill, Some(Paint::solid(None)));
+        assert_eq!(style.stroke, Some(Paint::solid(None)));
+        assert_eq!(style.width, Some(0.0));
     }
 
     #[test]
