@@ -1449,7 +1449,7 @@ impl Editor {
                         .and_then(|settings| settings.palette_icon(&category.id))
                     {
                         // block-palette-icons/userstyle.css:5-14 covers the bubble inside its 1px border.
-                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)));
+                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)), false);
                     }
                 }
                 let label_offset =
@@ -1505,7 +1505,7 @@ impl Editor {
                         .and_then(|settings| settings.palette_icon(&category.id))
                     {
                         // block-palette-icons/userstyle.css:5-14 covers the bubble inside its 1px border.
-                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)));
+                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)), false);
                     }
                 }
                 let label_style = if compact.active {
