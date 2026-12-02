@@ -2471,10 +2471,6 @@ mod tests {
             </xml>"#
                 .into(),
         });
-        assert_eq!(
-            editor.workspace.comments["note_mv"].block.as_deref(),
-            Some("mv")
-        );
 
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
         let mut origin = Pos2::ZERO;
@@ -2492,6 +2488,15 @@ mod tests {
             origin
         };
         let _origin = frame(&mut editor, &mut runtime, vec![]);
+        // The buffered `WorkspaceUpdate` is applied by the first frame.
+        assert_eq!(
+            editor.workspace.comments["note_mv"].block.as_deref(),
+            Some("mv")
+        );
+        assert_eq!(
+            editor.workspace.comments["note_other"].block.as_deref(),
+            Some("other")
+        );
         let workspace = editor.workspace_rect;
         let block_at = editor.layout.block("mv").unwrap().at;
         let from = editor.view(workspace).point(block_at + vec2(24.0, 10.0));
