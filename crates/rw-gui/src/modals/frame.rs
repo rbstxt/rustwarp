@@ -269,9 +269,13 @@ pub fn modal<R>(
             );
             let title_pos = pos2(
                 center.x - title_layout.size.x / 2.0,
-                // Blink rounds the centred flex line box to a whole CSS pixel
-                // (`text::paint_aligned`'s `aligned_position` did the same before).
-                (center.y - title_layout.size.y / 2.0).round(),
+                // modal.css:78-82 centers the line box in the header. Keep its
+                // fractional position for fullscreen library titles.
+                if fullscreen {
+                    header.center().y - title_layout.size.y / 2.0
+                } else {
+                    (center.y - title_layout.size.y / 2.0).round()
+                },
             );
             // `.header` has the opaque `$ui-modal-header-background` fill, so Blink paints the
             // title with LCD (subpixel) coverage; `paint_opaque` reproduces its fringes.
@@ -597,20 +601,6 @@ pub fn checkbox(ui: &mut Ui, rect: Rect, checked: bool, pal: &Palette, id: &str)
         ));
     }
     resp.clicked()
-}
-
-pub fn text_left(ui: &Ui, rect: Rect, value: &str, size: f32, color: Color32) {
-    let layout = text::layout(
-        ui.ctx(),
-        value,
-        TextStyle::gui(size),
-        Overflow::Ellipsis(rect.width()),
-    );
-    layout.paint(
-        ui.painter(),
-        pos2(rect.left(), rect.center().y - layout.size.y / 2.0),
-        color,
-    );
 }
 
 pub fn text_center(ui: &Ui, rect: Rect, value: &str, size: f32, color: Color32) {
