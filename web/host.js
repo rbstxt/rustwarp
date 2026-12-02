@@ -1065,7 +1065,7 @@ export function createHost(editorCanvas) {
             const raw = String(id ?? '').trim();
             const numeric = /^#?(\d+)$/.exec(raw)?.[1];
             if (!numeric) throw new Error(`Invalid Scratch project ID: ${raw}`);
-            window.location.href = `/${numeric}`;
+            window.location.href = numeric === '0' ? '/' : `/${numeric}`;
         },
         'tw.setInEditor': next => {
             const ed = Boolean(next);
