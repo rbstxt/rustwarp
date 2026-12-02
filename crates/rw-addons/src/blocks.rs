@@ -372,16 +372,25 @@ impl SettingsStore {
         }
     }
 
+    /// The addon items appended to a block/workspace context menu, in the order
+    /// scratch-gui's `createBlockContextMenu` callbacks produce.
+    ///
+    /// `addons/api.js:170,553-555` runs the callbacks in `CONTEXT_MENU_ORDER`
+    /// (`editor-devtools`, `block-switching`, `blocks2image`, `swap-local-global`)
+    /// and the sort is descending, so `blocks2image` runs before `editor-devtools`.
+    /// Its items go *before* devtools' `_isDevtoolsFirstItem` entry
+    /// (`blocks2image/userscript.js:44,80`), i.e. export first, then paste/make
+    /// space/copy/cut.
     pub fn block_menu(&self, menu: Menu) -> Vec<BlockAction> {
         let devtools = self.enabled("editor-devtools");
         let mut actions = Vec::new();
         match menu {
             Menu::Workspace { .. } => {
-                if devtools {
-                    actions.push(BlockAction::Paste);
-                }
                 if self.enabled("blocks2image") {
                     actions.extend([BlockAction::ExportAllSvg, BlockAction::ExportAllPng]);
+                }
+                if devtools {
+                    actions.push(BlockAction::Paste);
                 }
             }
             Menu::Block {
@@ -389,6 +398,12 @@ impl SettingsStore {
                 is_reporter,
                 ..
             } => {
+                if self.enabled("blocks2image") {
+                    actions.extend([
+                        BlockAction::ExportSelectedSvg,
+                        BlockAction::ExportSelectedPng,
+                    ]);
+                }
                 if devtools {
                     actions.push(BlockAction::MakeSpace);
                     actions.extend([
@@ -399,12 +414,6 @@ impl SettingsStore {
                 }
                 if is_reporter && self.enabled("copy-reporter") {
                     actions.push(BlockAction::CopyReporter);
-                }
-                if self.enabled("blocks2image") {
-                    actions.extend([
-                        BlockAction::ExportSelectedSvg,
-                        BlockAction::ExportSelectedPng,
-                    ]);
                 }
             }
             Menu::Broadcast {
@@ -648,7 +657,16 @@ impl SettingsStore {
         {
             return;
         }
-        choices.insert(5.min(choices.len()), ("enter".into(), "enter".into()));
+        choices.insert(
+            5.min(choices.len()),
+            // scratch-gui `addons/editor-extra-keys/userscript.js:16` inserts
+            // `[msg("enter-key"), "enter"]`, so the label is the addon string ("Enter" in
+            // ja, "enter" in en) while the Scratch key value stays lowercase.
+            (
+                rw_i18n::addon_msg_or("editor-extra-keys/enter-key", "enter").to_owned(),
+                "enter".into(),
+            ),
+        );
         let mut append = |keys: &[&str]| {
             choices.extend(keys.iter().map(|key| (key.to_string(), key.to_string())))
         };
