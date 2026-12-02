@@ -2637,7 +2637,7 @@ mod tests {
             let matches = matching_find("shutte", &items);
             assert_eq!(matches.len(), 2);
             assert_eq!(matches[0].item.kind, FindKind::Define);
-            assert_eq!(matches[0].display, "define !!! Shutter <>");
+            assert_eq!(matches[0].display, "define !!! Shutter %b");
             assert_eq!(matches[1].item.kind, FindKind::Block);
             assert_eq!(matches[1].display, "!!! Shutter");
         });
