@@ -2421,58 +2421,130 @@ pub fn clean_up<'a>(
 
 /// Draw below the Scratch hue, saturation and brightness controls. The caller
 /// applies the returned input with the same change event as a slider edit.
-pub fn hex_color_input(ui: &mut Ui, settings: &SettingsStore, color: Color32) -> Option<Color32> {
+pub fn hex_color_input(
+    ui: &mut Ui,
+    settings: &SettingsStore,
+    id: Id,
+    color: Color32,
+    theme: &Theme,
+) -> Option<Color32> {
     if !settings.enabled("color-picker") {
         return None;
     }
-    // scratch-gui addons/color-picker/style.css:16-17,24-25,30
-    const SWATCH_W: f32 = 48.0; // `width: 3rem` (style.css:24)
-    const SWATCH_H: f32 = 32.0; // `height: 2rem` (style.css:25)
-    const SWATCH_RADIUS: u8 = 16; // `border-top/bottom-left-radius: 1rem` (style.css:16-17)
-    const INPUT_W: f32 = 102.0; // `width: calc(150px - 3rem)` (style.css:30)
-    let id = ui.make_persistent_id("hex-color");
-    let [r, g, b, _] = color.to_srgba_unmultiplied();
-    let mut draft = ui
-        .data_mut(|data| data.get_temp::<String>(id))
-        .unwrap_or_else(|| format!("#{r:02x}{g:02x}{b:02x}"));
-    let response = ui
-        .horizontal(|ui| {
-            let (swatch, _) =
-                ui.allocate_exact_size(vec2(SWATCH_W, SWATCH_H), egui::Sense::hover());
-            ui.painter().rect(
-                swatch,
-                CornerRadius {
-                    nw: SWATCH_RADIUS,
-                    sw: SWATCH_RADIUS,
-                    ne: 0,
-                    se: 0,
-                },
-                color,
-                egui::Stroke::new(1.0, Color32::from_black_alpha(38)), // `--ui-black-transparent` (rgba(0,0,0,0.15))
-                egui::StrokeKind::Inside,
-            );
-            ui.add(
-                TextEdit::singleline(&mut draft)
-                    .id(id)
-                    .desired_width(INPUT_W)
-                    .font(egui::TextStyle::Monospace),
-            )
-            .on_hover_text("Hex color")
-        })
-        .inner;
-    if response.has_focus() {
-        ui.data_mut(|data| data.insert_temp(id, draft.clone()));
+    // scratch-gui addons/color-picker/style.css:5-7,14-32,35-49.
+    const SIDE_MARGIN: f32 = 8.0;
+    const SWATCH_WIDTH: f32 = 48.0;
+    const HEIGHT: f32 = 32.0;
+    const ROW_WIDTH: f32 = 150.0;
+    const RADIUS: u8 = 16;
+    let rtl = rw_i18n::is_rtl();
+    let (row, _) = ui.allocate_exact_size(
+        vec2(ROW_WIDTH + 2.0 * SIDE_MARGIN, HEIGHT + 2.0 * SIDE_MARGIN),
+        egui::Sense::hover(),
+    );
+    let content = row.shrink(SIDE_MARGIN);
+    let split = if rtl {
+        content.right() - SWATCH_WIDTH
     } else {
-        ui.data_mut(|data| data.remove::<String>(id));
+        content.left() + SWATCH_WIDTH
+    };
+    let left = Rect::from_min_max(content.min, pos2(split, content.bottom()));
+    let right = Rect::from_min_max(pos2(split, content.top()), content.max);
+    let (swatch, input) = if rtl { (right, left) } else { (left, right) };
+    let radius = if rtl {
+        CornerRadius {
+            nw: RADIUS,
+            sw: RADIUS,
+            ne: 0,
+            se: 0,
+        }
+    } else {
+        CornerRadius {
+            nw: 0,
+            sw: 0,
+            ne: RADIUS,
+            se: RADIUS,
+        }
+    };
+
+    // Chromium's color input swatch has a 1px #777 border. Its 4px
+    // vertical inset and the horizontal padding come from style.css:18-20
+    // and Chromium's color input swatch wrapper.
+    let inset = if rtl { 6.4 } else { 9.6 };
+    let swatch = Rect::from_min_size(
+        swatch.min + vec2(inset, 4.0),
+        vec2(SWATCH_WIDTH - 16.0, HEIGHT - 8.0),
+    );
+    ui.painter().rect(
+        swatch,
+        CornerRadius::ZERO,
+        color,
+        Stroke::new(1.0, Color32::from_gray(119)),
+        StrokeKind::Inside,
+    );
+
+    // scratch-gui components/forms/input.css:4-22,35-42.
+    let focused = ui.memory(|memory| memory.has_focus(id));
+    if focused {
+        ui.painter().rect_stroke(
+            input,
+            radius,
+            Stroke::new(4.0, theme.looks_transparent),
+            StrokeKind::Outside,
+        );
     }
-    response
-        .lost_focus()
-        .then(|| parse_hex_color(&draft))
-        .flatten()
+    ui.painter().rect(
+        input,
+        radius,
+        theme.input_background,
+        Stroke::new(
+            1.0,
+            if focused || ui.rect_contains_pointer(input) {
+                theme.looks_secondary
+            } else {
+                theme.ui_black_transparent
+            },
+        ),
+        StrokeKind::Inside,
+    );
+    let [r, g, b, _] = color.to_srgba_unmultiplied();
+    let previous_draft = ui.data_mut(|data| data.remove_temp::<String>(id));
+    let was_edited = previous_draft.is_some();
+    let mut draft = previous_draft.unwrap_or_else(|| format!("#{r:02x}{g:02x}{b:02x}"));
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(input));
+    let response = child.add(
+        TextInput::unframed(
+            &mut draft,
+            input.shrink2(vec2(13.0, 0.0)),
+            TextStyle::gui(10.0).bold(),
+            theme.text_primary,
+        )
+        .id(id)
+        .hint_text(rw_i18n::addon_msg_or("color-picker/hex", "Hex color")),
+    );
+
+    // color-picker/code-editor.js:60-64 applies text on change. TextEdit
+    // loses focus on both Enter and blur.
+    if was_edited || response.changed() {
+        let clicked_away = ui.input(|state| {
+            state.pointer.any_pressed()
+                && state.pointer.interact_pos().is_some_and(|pos| !input.contains(pos))
+        });
+        if response.lost_focus() || (response.has_focus() && clicked_away) {
+            return parse_hex_color(&draft);
+        }
+        if response.has_focus() {
+            ui.data_mut(|data| data.insert_temp(id, draft));
+        }
+    }
+    None
 }
 
 fn parse_hex_color(value: &str) -> Option<Color32> {
-    let value = value.trim().trim_start_matches('#');
+    let value = value.strip_prefix('#').unwrap_or(value);
+    if !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
     let rgb = u32::from_str_radix(value, 16).ok()?;
     match value.len() {
         3 => Some(Color32::from_rgb(
