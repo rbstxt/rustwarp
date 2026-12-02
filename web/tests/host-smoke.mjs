@@ -235,6 +235,12 @@ try {
     await raw('procedures.enableReturn');
     assert.ok(await event('procedureReturnsEnabled'));
 
+    await raw('loadExtensionURL', 'pen');
+    await raw('tw.setLocale', 'pt', {});
+    await raw('tw.setLocale', 'pt', {'pen.categoryName': 'Caneta'});
+    assert.match((await event('toolboxUpdate')).xml, /<category\b[^>]*name="Caneta"[^>]*id="pen"/);
+    await raw('tw.setLocale', 'en');
+
     await raw('loadExtensionURL', 'music');
     await page.evaluate(() => {
         window.vm.runtime.once('PLAY_NOTE', (note, category) => { window.testNote = [note, category]; });
