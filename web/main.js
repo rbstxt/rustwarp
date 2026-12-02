@@ -1,4 +1,7 @@
 import init, {
+    addon_message,
+    gui_message,
+    gui_message_args,
     has_locale_pack,
     install_locale_pack,
     install_paint_font,
@@ -609,6 +612,16 @@ async function main() {
         has_locale_pack,
         install_paint_font,
         vm_locale_messages_json,
+    };
+    // The DOM parts of the host (stage monitors, list import prompts, the
+    // sprite-deletion confirmation addon, painted costume names) read their
+    // strings from rw-i18n through `web/i18n.js`. The bindings only work after
+    // the wasm module is initialized; the helpers fall back to English before
+    // that and the UI never paints those strings that early.
+    window.rustwarpTranslate = {
+        gui: gui_message,
+        guiArgs: gui_message_args,
+        addon: addon_message,
     };
     if (isAddonsPage) {
         document.title = 'Addon Settings - RustWarp';

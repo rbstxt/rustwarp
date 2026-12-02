@@ -3,6 +3,7 @@
 import {exportList, importList, parseListText} from './monitor-list.js';
 import {createMonitorLayout} from './monitor-layout.js';
 import {animateDrop} from './dom-drop.js';
+import {guiText, guiTextArgs} from './i18n.js';
 
 const COLOR_VARS = {
     motion: 'var(--stage-block-motion, #4c97ff)',
@@ -64,6 +65,12 @@ const OPCODE_MAP = {
 
 const ROW_HEIGHT = 24;
 const ROW_OVERSCAN = 4;
+
+// `components/monitor/list-monitor.jsx:36-40` renders `gui.monitor.listMonitor.listLength`
+// (`length {length}`); `(empty)` is `gui.monitor.listMonitor.empty` (`list-monitor.jsx:52`).
+function listLengthLabel(length) {
+    return guiTextArgs('gui.monitor.listMonitor.listLength', 'length {length}', {length});
+}
 
 function safeStringify(input) {
     if (typeof input === 'object' && input !== null) {
@@ -204,20 +211,29 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
         dismissPopups();
         const dialog = document.createElement('dialog');
         dialog.className = 'monitor-range';
+        const title = guiText('gui.sliderModal.title', 'Change slider range');
+        const minLabel = guiText('gui.sliderModal.min', 'Minimum value');
+        const maxLabel = guiText('gui.sliderModal.max', 'Maximum value');
+        const cancel = guiText('gui.sliderPrompt.cancel', 'Cancel');
+        // `components/slider-prompt/slider-prompt.jsx:72-85`: the OK button is untranslated.
         dialog.innerHTML = `<form method="dialog">
             <header>
-                <span class="monitor-range-title">Change slider range</span>
+                <span class="monitor-range-title"></span>
                 <button type="button" class="monitor-range-close" aria-label="Close">×</button>
             </header>
             <div class="monitor-range-body">
-                <label>Minimum value <input name="min" inputmode="decimal" required></label>
-                <label>Maximum value <input name="max" inputmode="decimal" required></label>
+                <label><span class="monitor-range-min-label"></span> <input name="min" inputmode="decimal" required></label>
+                <label><span class="monitor-range-max-label"></span> <input name="max" inputmode="decimal" required></label>
                 <footer>
-                    <button type="button" class="monitor-range-cancel">Cancel</button>
+                    <button type="button" class="monitor-range-cancel"></button>
                     <button type="submit" value="ok">OK</button>
                 </footer>
             </div>
         </form>`;
+        dialog.querySelector('.monitor-range-title').textContent = title;
+        dialog.querySelector('.monitor-range-min-label').textContent = minLabel;
+        dialog.querySelector('.monitor-range-max-label').textContent = maxLabel;
+        dialog.querySelector('.monitor-range-cancel').textContent = cancel;
         const form = dialog.querySelector('form');
         const {min, max} = form.elements;
         const digits = monitor.isDiscrete ? 0 : 2;
@@ -283,20 +299,32 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             };
             menu.append(button);
         };
+        // `components/monitor/monitor.jsx:83-135`: mode items, then (slider only, bordered)
+        // the range item, then import/export for lists, then the bordered hide item.
         if (monitor.mode === 'list') {
-            add('import', () => importList(values => {
+            add(guiText('gui.monitor.contextMenu.import', 'import'), () => importList(values => {
                 commitListValues(monitor, values);
             }, reportError));
-            add('export', () => {
+            add(guiText('gui.monitor.contextMenu.export', 'export'), () => {
                 const variable = target(monitor)?.lookupVariableById(monitor.id);
                 if (variable) exportList(variable);
             });
         } else {
-            const labels = {default: 'normal readout', large: 'large readout', slider: 'slider'};
+            const labels = {
+                default: guiText('gui.monitor.contextMenu.default', 'normal readout'),
+                large: guiText('gui.monitor.contextMenu.large', 'large readout'),
+                slider: guiText('gui.monitor.contextMenu.slider', 'slider'),
+            };
             for (const mode of modes(monitor)) add(labels[mode], () => change(monitor, {mode}));
-            if (monitor.mode === 'slider') add('change slider range', () => sliderRange(monitor), true);
+            if (monitor.mode === 'slider') {
+                add(guiText('gui.monitor.contextMenu.sliderRange', 'change slider range'),
+                    () => sliderRange(monitor), true);
+            }
         }
-        if (draggable) add('hide', () => change(monitor, {visible: false}), true);
+        if (draggable) {
+            add(guiText('gui.monitor.contextMenu.hide', 'hide'),
+                () => change(monitor, {visible: false}), true);
+        }
         menu.hidden = false;
         menu.style.left = `${Math.max(0, Math.min(event.clientX, innerWidth - menu.offsetWidth))}px`;
         menu.style.top = `${Math.max(0, Math.min(event.clientY, innerHeight - menu.offsetHeight - 2))}px`;
@@ -438,7 +466,7 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
                         copy.splice(insertAt, 0, '');
                         view.listValues = copy;
                         commitListValues(view.monitor, copy);
-                        view.listLength.textContent = `length ${copy.length}`;
+                        view.listLength.textContent = listLengthLabel(copy.length);
                         activateListRow(view, insertAt);
                     } else if (event.key === 'Escape') {
                         event.preventDefault();
@@ -462,7 +490,7 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
                     copy.splice(i, 1);
                     view.listValues = copy;
                     commitListValues(view.monitor, copy);
-                    view.listLength.textContent = `length ${copy.length}`;
+                    view.listLength.textContent = listLengthLabel(copy.length);
                     const nextIdx = copy.length > 0 ? Math.min(copy.length - 1, i) : null;
                     activateListRow(view, nextIdx);
                 };
@@ -606,7 +634,7 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
 
             const empty = document.createElement('div');
             empty.className = 'monitor-list-empty';
-            empty.textContent = '(empty)';
+            empty.textContent = guiText('gui.monitor.listMonitor.empty', '(empty)');
 
             const spacer = document.createElement('div');
             spacer.className = 'monitor-list-spacer';
@@ -629,13 +657,13 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
                 copy.push('');
                 view.listValues = copy;
                 commitListValues(view.monitor, copy);
-                view.listLength.textContent = `length ${copy.length}`;
+                view.listLength.textContent = listLengthLabel(copy.length);
                 activateListRow(view, copy.length - 1);
             });
 
             const lengthSpan = document.createElement('span');
             lengthSpan.className = 'monitor-list-length';
-            lengthSpan.textContent = 'length 0';
+            lengthSpan.textContent = listLengthLabel(0);
 
             const resizeHandle = document.createElement('div');
             resizeHandle.className = 'monitor-list-resize no-drag';
@@ -766,7 +794,7 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
                     }
                     if (view.listAdd) view.listAdd.hidden = !draggable;
                     if (view.listResize) view.listResize.hidden = !draggable;
-                    view.listLength.textContent = `length ${values.length}`;
+                    view.listLength.textContent = listLengthLabel(values.length);
                     renderVisibleRows(view);
                 } else {
                     view.value.textContent = formatMonitorValue(monitor.value ?? '');
