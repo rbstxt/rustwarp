@@ -19,6 +19,7 @@
 use egui::{
     Align, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
+use egui::emath::GuiRounding;
 use rw_bridge::Runtime;
 use rw_addons::blocks::Location;
 use rw_core::{AppState, EditorTab, StageSize, StageSizeMode};
