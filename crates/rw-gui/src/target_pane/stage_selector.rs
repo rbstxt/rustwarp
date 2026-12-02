@@ -238,9 +238,7 @@ pub fn show(
         &backdrops_label,
         rw_theme::text::TextStyle::gui(9.6),
     )
-    .y
-    .round()
-    .max(1.0);
+    .y;
     let backdrops_rect = Rect::from_min_size(
         Pos2::new(rect.left() + 2.0, y),
         Vec2::new((rect.width() - 4.0).max(1.0), label_h),
@@ -258,7 +256,7 @@ pub fn show(
         },
     );
     // scratch-gui components/stage-selector/stage-selector.css:70-74,78 (label margin-bottom: 4px; count padding-top: 0.3rem = 4.8px; font-size: 0.625rem = 10px)
-    y += label_h + 4.0;
+    let count_top = backdrops_rect.bottom() + 4.0 + 0.3 * 16.0;
     let count_text = count.to_string();
     let count_layout = rw_theme::text::layout(
         ui.ctx(),
@@ -267,10 +265,7 @@ pub fn show(
         rw_theme::text::Overflow::Visible,
     );
     let count_rect = Rect::from_min_size(
-        Pos2::new(
-            rect.center().x - count_layout.size.x / 2.0,
-            y + 4.8,
-        ),
+        Pos2::new(rect.center().x - count_layout.size.x / 2.0, count_top),
         count_layout.size,
     );
     if !paint_label_tile(
@@ -282,7 +277,7 @@ pub fn show(
     ) {
         draw_text(
             &painter,
-            Pos2::new(rect.center().x, y + 4.8),
+            Pos2::new(rect.center().x, count_top),
             Align2::CENTER_TOP,
             &count_text,
             10.0,
