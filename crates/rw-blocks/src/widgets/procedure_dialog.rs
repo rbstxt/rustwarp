@@ -190,6 +190,7 @@ impl Editor {
                             card.center_top() + vec2(0.0, 42.0),
                             vec2(48.0 * 50.0 / 43.0, 48.0),
                         ),
+                        false,
                     );
                     #[cfg(target_arch = "wasm32")]
                     if i == 2 {

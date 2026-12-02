@@ -1449,7 +1449,7 @@ impl Editor {
                         .and_then(|settings| settings.palette_icon(&category.id))
                     {
                         // block-palette-icons/userstyle.css:5-14 covers the bubble inside its 1px border.
-                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)));
+                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)), false);
                     }
                 }
                 let label_offset =
@@ -1505,7 +1505,7 @@ impl Editor {
                         .and_then(|settings| settings.palette_icon(&category.id))
                     {
                         // block-palette-icons/userstyle.css:5-14 covers the bubble inside its 1px border.
-                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)));
+                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)), false);
                     }
                 }
                 let label_style = if compact.active {
@@ -1643,6 +1643,8 @@ impl Editor {
                 &chrome,
                 rw_theme::gui_asset!("components/gui/icon--extensions.svg"),
                 Rect::from_center_size(icon_center, Vec2::splat(ext_icon)),
+                // scratch-gui/src/components/gui/gui.css:278-280 (scaleX(-1)).
+                rtl,
             );
             button
         };
@@ -5629,16 +5631,16 @@ pub(crate) fn tab_fields(
     out
 }
 
-fn image(painter: &Painter, asset: egui::ImageSource<'static>, rect: Rect) {
+fn image(painter: &Painter, asset: egui::ImageSource<'static>, rect: Rect, flip_x: bool) {
+    let uv = if flip_x {
+        Rect::from_min_max(pos2(1.0, 0.0), pos2(0.0, 1.0))
+    } else {
+        Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))
+    };
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
         egui::Image::new(asset).load_for_size(painter.ctx(), rect.size())
     {
-        painter.image(
-            texture.id,
-            rect,
-            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        painter.image(texture.id, rect, uv, Color32::WHITE);
     }
 }
 

@@ -1052,6 +1052,9 @@ export function createHost(editorCanvas) {
                 document.documentElement.lang = locale;
                 syncDocumentDir(locale);
                 const msgMap = messages && typeof messages === 'object' ? messages : {};
+                // scratch-vm virtual-machine.js:1511-1516 only installs messages
+                // when the locale changes. Wait for the lazy pack before setting it.
+                if (locale !== 'en' && Object.keys(msgMap).length === 0) return;
                 await vm.setLocale(locale, msgMap);
                 invalidateBlocksJson();
                 updateToolbox();

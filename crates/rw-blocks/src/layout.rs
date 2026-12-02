@@ -1628,10 +1628,9 @@ impl Measure {
                         } else {
                             0.0
                         };
-                        let flip_x = rtl
-                            && (arg.src.ends_with("repeat.svg")
-                                || arg.src.ends_with("rotate-left.svg")
-                                || arg.src.ends_with("rotate-right.svg"));
+                        // scratch-blocks/core/field_image.js:73-74 and
+                        // core/block_render_svg_vertical.js:758-765 require an explicit opt-in.
+                        let flip_x = rtl && arg.flip_rtl;
                         decorations.push(Visual::Image {
                             source: arg.src.clone(),
                             rect: Rect::from_min_size(
