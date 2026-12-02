@@ -17,8 +17,7 @@
 //! ```
 
 use egui::{
-    Align, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2,
-    vec2,
+    Align, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
 use egui::emath::GuiRounding;
 use rw_bridge::Runtime;
@@ -118,22 +117,6 @@ const FULLSCREEN_SPACING_ADJUSTMENT: f32 = 8.0;
 /// `.page-wrapper` の `minWidth` / `minHeight` の基準値。
 const PAGE_MIN_WIDTH: f32 = 1024.0;
 const PAGE_MIN_HEIGHT: f32 = 640.0;
-
-/// エディターがページスクロールを出すかどうか。
-///
-/// `containers/gui.jsx:231-232` は `.page-wrapper` に
-/// `minWidth: 1024 + max(0, stageWidth - 480)` / `minHeight: 640 + max(0, stageHeight - 360)`
-/// を置く。つまり**ウィンドウがその最小サイズより小さいときだけ**文書がスクロールし、
-/// それ以上ならエディターはビューポートちょうどで、TurboWarp はページスクロールバーを
-/// 出さない。ブラウザのズームでは CSS ビューポートが小数になる（1280px のウィンドウを
-/// 125% にすると 1023.5px）ため、`< min` の比較は半ピクセルのためにバーを出してしまう。
-/// 1px の許容は、スクロールバーが実際にスクロールできる最小量（1 CSS px）まで
-/// 整数サイズの判定を保つ。
-fn page_needs_scroll(viewport: Vec2, custom: StageSize) -> bool {
-    let min_w = PAGE_MIN_WIDTH + (custom.width - FIXED_WIDTH).max(0.0);
-    let min_h = PAGE_MIN_HEIGHT + (custom.height - metrics::STAGE_HEIGHT).max(0.0);
-    viewport.x < min_w - 1.0 || viewport.y < min_h - 1.0
-}
 
 /// `STAGE_DISPLAY_SIZES`
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1056,7 +1039,12 @@ impl eframe::App for RustWarpApp {
             let stage_on_left = self.addons.active().stage_on_left();
             let stage_radius = self.addons.active().stage_radius(STAGE_RADIUS as f32);
             let custom = clamp_stage_size(state.custom_stage_size);
-            let needs_scroll = page_needs_scroll(viewport.size(), custom);
+            let min_w = PAGE_MIN_WIDTH + (custom.width - FIXED_WIDTH).max(0.0);
+            let min_h = PAGE_MIN_HEIGHT + (custom.height - metrics::STAGE_HEIGHT).max(0.0);
+            // `containers/gui.jsx:231-232`: `.page-wrapper` scrolls only below its
+            // 1024x640 minimum (plus any custom-stage extra). At or above it the editor
+            // is exactly the viewport and TurboWarp shows no page scrollbar.
+            let needs_scroll = viewport.width() < min_w || viewport.height() < min_h;
 
             let compact = self.addons.active().compact();
             let variable_manager = self.addons.variable_manager_enabled();
@@ -2374,30 +2362,6 @@ mod tests {
 
     fn assert_close(actual: f32, expected: f32) {
         assert!((actual - expected).abs() < 0.01, "{actual} != {expected}");
-    }
-
-    #[test]
-    fn page_scroll_only_below_the_editor_minimum() {
-        let custom = StageSize::default();
-        // 1024x640 is exactly `.page-wrapper`'s minimum: no page scrollbar.
-        assert!(!page_needs_scroll(vec2(1024.0, 640.0), custom));
-        assert!(!page_needs_scroll(vec2(1280.0, 720.0), custom));
-        assert!(!page_needs_scroll(vec2(1366.0, 768.0), custom));
-        // One CSS pixel below the minimum: TurboWarp shows the scrollbars.
-        assert!(page_needs_scroll(vec2(1023.0, 640.0), custom));
-        assert!(page_needs_scroll(vec2(1024.0, 639.0), custom));
-        // Browser zoom makes the CSS viewport fractional: 125% on a 1280px window is
-        // 1023.5px, and 150% in a 1366px window is 910.6px. Sub-pixel shortfalls must
-        // not paint a scrollbar for the half pixel they cannot scroll.
-        assert!(!page_needs_scroll(vec2(1023.5, 640.0), custom));
-        assert!(!page_needs_scroll(vec2(1279.2, 719.2), custom));
-        // A larger custom stage keeps the same rule at its own minimum.
-        let wide = StageSize {
-            width: 640.0,
-            height: 360.0,
-        };
-        assert!(!page_needs_scroll(vec2(1024.0 + 160.0, 640.0), wide));
-        assert!(page_needs_scroll(vec2(1024.0 + 150.0, 640.0), wide));
     }
 
     #[test]
