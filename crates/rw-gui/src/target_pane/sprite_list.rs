@@ -278,16 +278,15 @@ pub fn show(
     if backpack_drop_tint {
         painter.rect_filled(list_rect, 0.0, theme.drop_highlight);
     }
-    // A sprite is `raised` while blocks or a costume / sound / Backpack item is dragged
-    // (`sprite-list.jsx:68-77`): every sprite except the editing target gets the
-    // `$drop-highlight` tile background (`.raised`, `sprite-selector.css:88-95`).
+    // scratch-gui components/sprite-selector/sprite-list.jsx:57-69 also raises
+    // the editing sprite for asset drags because self-sharing duplicates the asset.
     let asset_drag = dragging_asset.as_ref().is_some_and(|asset| {
         matches!(
             asset.kind,
             crate::backpack::Kind::Costume | crate::backpack::Kind::Sound
         )
     });
-    let raise_sprites = state.dragging_block || asset_drag || dragging_backpack;
+    let raise_for_asset = asset_drag || dragging_backpack;
     // The tiles are transparent cards over the pane's `$ui-secondary`
     // (`sprite-selector.css:10`), which is what an idle tile label is painted on. A drop tint
     // repaints the pane, so the label falls back to the grayscale painter while it is shown.
@@ -546,7 +545,7 @@ pub fn show(
                     continue;
                 }
                 let is_selected = selected.as_deref() == Some(sprite.id.as_str());
-                let is_raised = raise_sprites && !is_selected;
+                let is_raised = raise_for_asset || (state.dragging_block && !is_selected);
                 let visible_tile_pre = rect.intersect(list_rect);
                 let raised_hovered =
                     is_raised && drag_pointer.is_some_and(|p| visible_tile_pre.contains(p));

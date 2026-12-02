@@ -3330,8 +3330,16 @@ fn font_menu_row(
     let (rect, mut response) =
         ui.allocate_exact_size(vec2(FONT_DROPDOWN_WIDTH, 36.0), Sense::click());
     let hovered = response.hovered();
-    if hovered {
-        ui.painter().rect_filled(rect, 0.0, theme.looks_secondary);
+    // scratch-paint components/font-dropdown/font-dropdown.css:13-20.
+    let hover = ui.ctx().animate_bool_with_time_and_easing(
+        response.id,
+        hovered,
+        0.1,
+        egui::emath::ease_in_ease_out,
+    );
+    if hover > 0.0 {
+        ui.painter()
+            .rect_filled(rect, 0.0, theme.looks_secondary.gamma_multiply(hover));
     }
     let max_w = (rect.width() - 24.0).max(8.0);
     let layout = text::layout(ui.ctx(), title, style, Overflow::Ellipsis(max_w));
@@ -3353,11 +3361,7 @@ fn font_menu_row(
     layout.paint(
         &ui.painter().with_clip_rect(clip),
         pos,
-        if hovered {
-            Color32::WHITE
-        } else {
-            theme.text_primary
-        },
+        theme.text_primary.lerp_to_gamma(Color32::WHITE, hover),
     );
     (
         response.on_hover_cursor(CursorIcon::PointingHand).clicked(),

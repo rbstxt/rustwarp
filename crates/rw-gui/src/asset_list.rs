@@ -284,7 +284,7 @@ pub fn show_kind(
         &target.id,
         state.thumbnail_project_gen,
     ));
-    let drag_id = ui.make_persistent_id(("asset_list_drag", kind == AssetKind::Sounds));
+    let drag_id = scroll_id.with("drag");
     let menu_id = ui.make_persistent_id((
         "asset_list_menu",
         (kind == AssetKind::Sounds).then_some(&target.id),
@@ -345,6 +345,13 @@ pub fn show_kind(
         .unwrap_or_default();
     let mut clicked_index = None;
     let mut delete_index = None;
+    let reorder_costumes = kind == AssetKind::Costumes && !folders_enabled;
+    let pointer = ui.ctx().pointer_interact_pos();
+    let costume_drop = (reorder_costumes && drag.active && drag.from < display_count)
+        .then_some(pointer)
+        .flatten()
+        .filter(|&p| rect.contains(p) && !crate::backpack::is_drop_area(ui.ctx(), p))
+        .map(|p| index_at(p, rect, scroll.offset, display_count));
 
     let first_visible = (((scroll.offset - ITEM_MARGIN) / stride).floor().max(0.0) as usize).min(display_count);
     let last_visible =
@@ -383,13 +390,17 @@ pub fn show_kind(
         rw_theme::gui_asset!("components/asset-panel/icon--sound.svg")
     };
 
-    for (disp_idx, display_item) in display_items
-        .iter()
-        .enumerate()
-        .take(last_visible)
-        .skip(first_visible)
-    {
-        let top = rect.top() + ITEM_MARGIN + disp_idx as f32 * stride - scroll.offset;
+    for slot in first_visible..last_visible {
+        // scratch-gui lib/sortable-hoc.jsx:53-68 moves the source to the drop
+        // slot and shifts the intervening rows by one.
+        let disp_idx = match costume_drop {
+            Some(to) if slot == to => drag.from,
+            Some(to) if drag.from <= slot && slot < to => slot + 1,
+            Some(to) if to < slot && slot <= drag.from => slot - 1,
+            _ => slot,
+        };
+        let display_item = &display_items[disp_idx];
+        let top = rect.top() + ITEM_MARGIN + slot as f32 * stride - scroll.offset;
         let item_rect = Rect::from_min_size(
             Pos2::new(rect.center().x - item_w / 2.0, top),
             Vec2::new(item_w, ITEM_HEIGHT),
@@ -557,7 +568,13 @@ pub fn show_kind(
                     hover_fill: None,
                     pane_background: None,
                 };
-                let item = selector_item::draw(ui, &painter, item_rect, item_id, &options, theme);
+                let mut item_painter = painter.clone();
+                if reorder_costumes && drag.active && drag.from == disp_idx {
+                    // scratch-gui components/asset-panel/selector.css:81-84.
+                    item_painter.set_opacity(0.0);
+                    painter.rect_filled(item_rect, 8.0, Color32::from_black_alpha(38));
+                }
+                let item = selector_item::draw(ui, &item_painter, item_rect, item_id, &options, theme);
                 let delete_this = item.delete_clicked;
 
                 if delete_this {
@@ -623,7 +640,7 @@ pub fn show_kind(
                     }
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
-                if item.response.drag_stopped()
+                if !reorder_costumes && item.response.drag_stopped()
                     && let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
                 {
                     if rect.contains(p) && !crate::backpack::is_drop_area(ui.ctx(), p) {
@@ -678,7 +695,7 @@ pub fn show_kind(
                     clicked_index = Some(index);
                 }
 
-                if drag.active {
+                if !reorder_costumes && drag.active {
                     if let Some(p) = ui.ctx().input(|i| i.pointer.interact_pos())
                         && rect.contains(p)
                         && index_at(p, rect, scroll.offset, display_count) == disp_idx
@@ -703,6 +720,20 @@ pub fn show_kind(
     }
 
     drop(paint_perf);
+
+    if reorder_costumes && drag.active && !ui.input(|i| i.pointer.primary_down()) {
+        if let Some(to) = costume_drop
+            && to != drag.from
+            && ui.input(|i| i.pointer.primary_released())
+        {
+            rt.send(raw(
+                "reorderCostume",
+                serde_json::json!([target.id, drag.from, to]).to_string(),
+            ));
+        }
+        drag.active = false;
+        widgets::clear_drag_preview(ui.ctx());
+    }
 
     // トップレベル DragLayer へドラッグ中プレビューを共有（一覧クリップ外でも表示）
     if drag.active {
