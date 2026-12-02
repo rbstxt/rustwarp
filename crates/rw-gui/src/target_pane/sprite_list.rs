@@ -891,29 +891,43 @@ pub fn show(
 }
 
 fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, String) {
+    // search-sprites/search-bar.css:7-15 leaves font and color to the browser.
+    // Chromium html.css:415-423 uses -webkit-small-control (13.3333px Arial,
+    // 15px normal line box) and FieldText.
+    let font = rw_theme::text::TextStyle::custom_family("Arial", 40.0 / 3.0).line_height(15.0);
+    // lib/themes/global-styles.css:6-8 sets the color scheme used by native form controls.
+    let value_color = if theme.mode == rw_theme::Mode::Dark {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    // search-sprites/search-bar.css:12-14 adds 5px padding on each side of the
+    // line box and a 1px bottom border.
+    const PAD_Y: f32 = 5.0;
+    const BORDER: f32 = 1.0;
+    const HEIGHT: f32 = 15.0 + 2.0 * PAD_Y + BORDER;
     let mut query = ui
         .data(|data| data.get_temp::<String>(id))
         .unwrap_or_default();
     let field = Rect::from_min_size(
         list.min,
-        egui::vec2(list.width(), 27.0_f32.min(list.height())),
+        egui::vec2(list.width(), HEIGHT.min(list.height())),
     );
     let input = Rect::from_min_max(
-        field.min + egui::vec2(10.0, 3.0),
-        field.right_bottom() - egui::vec2(20.0, 3.0),
+        field.min + egui::vec2(10.0, PAD_Y),
+        field.right_bottom() - egui::vec2(20.0, PAD_Y + BORDER),
     );
     ui.add(
-        rw_theme::TextInput::unframed(
-            &mut query,
-            input,
-            rw_theme::text::TextStyle::gui(13.333),
-            theme.text_primary,
-        )
-        .id(id.with("input"))
-        .hint_text(rw_i18n::addon_msg_or(
-            "search-sprites/placeholder",
-            "Search sprites...",
-        )),
+        rw_theme::TextInput::unframed(&mut query, input, font, value_color)
+            .id(id.with("input"))
+            .hint_text(rw_i18n::addon_msg_or(
+                "search-sprites/placeholder",
+                "Search sprites...",
+            ))
+            .hint_when_focused() // search-sprites/userscript.js:11-18 uses a native input.
+            // Chromium html.css:573-575 (input placeholder color).
+            .hint_color(Color32::from_gray(117))
+            .hint_alpha(1.0),
     );
     if !query.is_empty() {
         let clear =
@@ -931,14 +945,14 @@ fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, S
             egui::Align2::CENTER_CENTER,
             "×",
             25.0,
-            theme.text_primary,
+            value_color,
             false,
         );
     }
-    ui.painter().hline(
-        field.x_range(),
-        field.bottom() - 0.5,
-        Stroke::new(1.0, theme.ui_black_transparent),
+    ui.painter().rect_filled(
+        Rect::from_min_max(field.left_bottom() - egui::vec2(0.0, BORDER), field.max),
+        0.0,
+        theme.ui_black_transparent,
     );
     let matching = query.to_lowercase();
     ui.data_mut(|data| data.insert_temp(id, query));

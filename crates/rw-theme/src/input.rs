@@ -174,6 +174,8 @@ pub struct TextInput<'a> {
     hint: String,
     /// Style for the placeholder run. `None` reuses the value's style at regular weight.
     hint_style: Option<TextStyle>,
+    hint_color: Option<Color32>,
+    hint_when_focused: bool,
     /// Extra horizontal inset applied to the placeholder only (`::placeholder` padding).
     hint_inset: f32,
     /// Alpha multiplier for the placeholder run. Defaults to `0.65`; CSS
@@ -226,6 +228,8 @@ impl<'a> TextInput<'a> {
             color,
             hint: String::new(),
             hint_style: None,
+            hint_color: None,
+            hint_when_focused: false,
             hint_inset: 0.0,
             hint_alpha: 0.65,
             hint_translucent: false,
@@ -288,6 +292,18 @@ impl<'a> TextInput<'a> {
 
     pub fn hint_text(mut self, hint: impl Into<String>) -> Self {
         self.hint = hint.into();
+        self
+    }
+
+    /// Set the placeholder color independently of the input value.
+    pub fn hint_color(mut self, color: Color32) -> Self {
+        self.hint_color = Some(color);
+        self
+    }
+
+    /// Keep the placeholder visible while the empty input has focus.
+    pub fn hint_when_focused(mut self) -> Self {
+        self.hint_when_focused = true;
         self
     }
 
@@ -906,7 +922,10 @@ impl Widget for TextInput<'_> {
             self.rect.unwrap_or(output.text_clip_rect)
         };
         let ink = ui.painter_at(clip_rect);
-        if output.galley.text().is_empty() && !self.hint.is_empty() && !focused {
+        if output.galley.text().is_empty()
+            && !self.hint.is_empty()
+            && (!focused || self.hint_when_focused)
+        {
             let hint_style = self.hint_style.unwrap_or(style).weight(text::Weight::Regular);
             let layout = text::layout(ui.ctx(), &self.hint, hint_style, Overflow::Visible);
             // The placeholder's line box is built from the *field's* font, not the hint's:
@@ -927,7 +946,10 @@ impl Widget for TextInput<'_> {
                 },
                 response.rect.center().y - strut_height / 2.0 + strut_baseline - layout.baseline,
             );
-            let color = self.color.gamma_multiply(self.hint_alpha);
+            let color = self
+                .hint_color
+                .unwrap_or(self.color)
+                .gamma_multiply(self.hint_alpha);
             // A placeholder without `opacity` is DOM text on the opaque field fill, so Chromium
             // uses LCD coverage; `opacity < 1` (`filter.css:125-131`) composites it on a
             // translucent layer and stays grayscale.

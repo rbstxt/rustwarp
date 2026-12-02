@@ -471,7 +471,7 @@ fn button(ui: &Ui, rect: Rect, spec: &ButtonSpec, theme: &Theme) -> Response {
             Sense::hover()
         },
     );
-    if spec.selected || (spec.enabled && response.is_pointer_button_down_on()) {
+    if highlighted(spec, &response) {
         ui.painter()
             .rect_filled(rect, BORDER_RADIUS, theme.looks_transparent);
     }
@@ -479,6 +479,28 @@ fn button(ui: &Ui, rect: Rect, spec: &ButtonSpec, theme: &Theme) -> Response {
         response.on_hover_cursor(CursorIcon::PointingHand)
     } else {
         response
+    }
+}
+
+/// scratch-paint components/button/button.css:8-13 (`.button:active` and `.highlighted.button`
+/// both set `background-color: $looks-transparent`) and components/button/button.css:18-20
+/// (`.mod-disabled:active` keeps `background: none`).
+fn highlighted(spec: &ButtonSpec, response: &Response) -> bool {
+    spec.selected || (spec.enabled && response.is_pointer_button_down_on())
+}
+
+/// The backdrop for an opaque caption tile (see `paint_opaque_aligned`).
+///
+/// The reference draws the caption straight onto the button's background, which is
+/// `$looks-transparent` over the panel while pressed/highlighted
+/// (scratch-paint components/button/button.css:8-13, components/labeled-icon-button/labeled-icon-button.css:6-7).
+/// Painting the tile with plain `$ui-white` instead left an opaque rectangle (white in Light,
+/// `#111111` in Dark) inside the pressed button.
+fn caption_background(theme: &Theme, highlight: bool) -> Color32 {
+    if highlight {
+        composite_over(theme.looks_transparent, theme.ui_white)
+    } else {
+        theme.ui_white
     }
 }
 
@@ -608,6 +630,7 @@ fn labeled_fitted(
     let response = button(ui, rect, spec, theme).on_hover_text(&spec.label);
     let alpha = if spec.enabled { 255 } else { 128 };
     let text_color = chrome_label_color(theme).gamma_multiply(f32::from(alpha) / 255.0);
+    let caption_bg = caption_background(theme, highlighted(spec, &response));
     if show_label && max_width.is_some() && natural > width + 0.5 {
         // Fit multi-word non-English labels onto up to 2 compact centered lines without clipping.
         let inner_w = (width - 4.0).max(20.0);
@@ -670,7 +693,7 @@ fn labeled_fitted(
                 &spec.label,
                 single_style,
                 text_color,
-                theme.ui_white,
+                caption_bg,
             );
         }
     }
