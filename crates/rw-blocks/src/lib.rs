@@ -2459,19 +2459,19 @@ mod tests {
         let mut state = AppState::default();
         editor.on_event(&Event::ProjectLoaded);
         let rect = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
-        let mut origin = Pos2::ZERO;
         // Leftover page-scroll delta the enclosing document `ScrollArea` would eat.
         let page_delta = vec2(0.0, -120.0);
-        // `run` seeds the page delta, draws one frame, and returns what is left of it.
-        let run = |editor: &mut Editor,
-                   runtime: &mut RecordingRuntime,
-                   events: Vec<egui::Event>|
-         -> egui::Vec2 {
+        // `run` seeds the page delta, draws one frame, and returns(origin, leftovers).
+        let mut run = |editor: &mut Editor,
+                       runtime: &mut RecordingRuntime,
+                       events: Vec<egui::Event>|
+         -> (Pos2, egui::Vec2) {
             let input = egui::RawInput {
                 screen_rect: Some(rect),
                 events,
                 ..Default::default()
             };
+            let mut origin = Pos2::ZERO;
             let mut remaining = egui::Vec2::ZERO;
             ctx.run_ui(input, |ui| {
                 origin = ui.cursor().min;
@@ -2480,9 +2480,9 @@ mod tests {
                 remaining = ui.input(|input| input.smooth_scroll_delta);
             })
             .drop_without_applying_deltas();
-            remaining
+            (origin, remaining)
         };
-        run(&mut editor, &mut runtime, vec![]);
+        let (origin, _) = run(&mut editor, &mut runtime, vec![]);
         let template = editor.flyout.layout.scripts.first().unwrap();
         let flyout_pos = origin
             + vec2(CATEGORY_WIDTH + 1.0, 3.0)
@@ -2493,7 +2493,8 @@ mod tests {
                 &mut editor,
                 &mut runtime,
                 vec![egui::Event::PointerMoved(flyout_pos), wheel_event()],
-            ),
+            )
+            .1,
             egui::Vec2::ZERO,
             "wheel over the flyout must not leave a page-scroll delta"
         );
@@ -2506,7 +2507,8 @@ mod tests {
                     egui::Event::PointerMoved(origin + vec2(500.0, 300.0)),
                     wheel_event(),
                 ],
-            ),
+            )
+            .1,
             egui::Vec2::ZERO,
             "wheel over the workspace must not leave a page-scroll delta"
         );
@@ -2519,7 +2521,8 @@ mod tests {
                     egui::Event::PointerMoved(origin + vec2(5.0, 300.0)),
                     wheel_event(),
                 ],
-            ),
+            )
+            .1,
             page_delta,
             "wheel over the category rail still reaches the page"
         );
