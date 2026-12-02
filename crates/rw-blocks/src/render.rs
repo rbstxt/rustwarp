@@ -9,7 +9,7 @@ use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
 use rustc_hash::FxHashMap;
 use rw_theme::{
     blocks::BlockTheme,
-    text::{self, Font, Overflow, TextStyle},
+    text::{self, Font, Overflow, TextDirection, TextStyle},
 };
 use wgpu::util::DeviceExt;
 
@@ -801,7 +801,8 @@ fn draw_text_fallback(
             }
             let text = &text_scene.unique_strings[run.string_id as usize];
             let style = TextStyle::new(Font::Blocks, run.world_size * view.zoom)
-                .weight(text_scene.weight);
+                .weight(text_scene.weight)
+                .direction(run.direction);
             // Match SVG `dominant-baseline: middle` (`field.js:252`, `field_label.js:92`):
             // alphabetic baseline sits at `y + x_height / 2` (~0.26 * font_size for sans-serif).
             let anchor = view.point(run.world_pos);
@@ -1085,6 +1086,8 @@ struct AtlasKey {
     /// Base world font size bits (usually 16.0).
     font_size_bits: u32,
     phase_x: u8,
+    /// CSS `direction` the run shapes with (scratch-blocks/core/field.js:641-648).
+    rtl: bool,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1905,7 +1908,9 @@ fn build_text_batch(
         h: u32,
     }
 
-    let mut chunk_map: FxHashMap<(u32, u32), RasterRun> = FxHashMap::default();
+    // Same string can shape differently as a label vs a number field, so the direction is part
+    // of the raster cache key.
+    let mut chunk_map: FxHashMap<(u32, u32, bool), RasterRun> = FxHashMap::default();
     let mut to_pack: Vec<PackItem> = Vec::new();
     let mut seen_pack: FxHashMap<AtlasKey, ()> = FxHashMap::default();
 
@@ -1913,12 +1918,14 @@ fn build_text_batch(
                       x_offset_wu: f32,
                       world_size: f32,
                       size_bits: u32,
+                      direction: TextDirection,
                       chunks: &mut Vec<PackItem>| {
         if chunk_text.is_empty() {
             return;
         }
-        let base_style =
-            TextStyle::new(Font::Blocks, world_size * build_scale).weight(scene.weight);
+        let base_style = TextStyle::new(Font::Blocks, world_size * build_scale)
+            .weight(scene.weight)
+            .direction(direction);
         let Some(mut ink) = text::measure_ink(chunk_text, base_style) else {
             return;
         };
@@ -1950,7 +1957,8 @@ fn build_text_batch(
         if min_dim_scale < 1.0 {
             raster_scale = min_dim_scale.clamp(0.05, 1.0) as f32;
             style = TextStyle::new(Font::Blocks, world_size * build_scale * raster_scale)
-                .weight(scene.weight);
+                .weight(scene.weight)
+                .direction(direction);
             let Some(scaled_ink) = text::measure_ink(chunk_text, style) else {
                 return;
             };
@@ -1985,6 +1993,7 @@ fn build_text_batch(
                 scale_q: key_scale_q,
                 font_size_bits: size_bits,
                 phase_x: 0,
+                rtl: direction.is_rtl(),
             },
             x_offset_wu,
             style,
@@ -2005,7 +2014,10 @@ fn build_text_batch(
             return RasterRun::default();
         }
         let world_size = run.world_size;
-        let style = TextStyle::new(Font::Blocks, world_size * build_scale).weight(scene.weight);
+        let direction = run.direction;
+        let style = TextStyle::new(Font::Blocks, world_size * build_scale)
+            .weight(scene.weight)
+            .direction(direction);
         let mut chunks = Vec::new();
         let pad_f = f64::from(CELL_BORDER * 2) + 2.0;
         let ink = text::measure_ink(full_text, style);
@@ -2015,7 +2027,7 @@ fn build_text_batch(
                 && (ink.ink_left + ink.ink_right + pad_f) <= max_chunk_w
         });
         if fits_single {
-            push_chunk(full_text, 0.0, world_size, size_bits, &mut chunks);
+            push_chunk(full_text, 0.0, world_size, size_bits, direction, &mut chunks);
         } else {
             // Greedy binary split along char boundaries so each chunk fits in `max_chunk_w`.
             let char_starts: Vec<usize> = full_text
@@ -2049,7 +2061,7 @@ fn build_text_batch(
                     }
                 }
                 let slice = &full_text[start_byte..char_starts[best]];
-                push_chunk(slice, x_offset_wu, world_size, size_bits, &mut chunks);
+                push_chunk(slice, x_offset_wu, world_size, size_bits, direction, &mut chunks);
                 let advance_px = text::measure_ink(slice, style)
                     .map(|ink| ink.width)
                     .filter(|a| a.is_finite() && *a > 0.0)
@@ -2075,7 +2087,11 @@ fn build_text_batch(
         key
     };
     let mut collect_run = |run: &crate::layout::TextRun| {
-        let pair = (run.string_id, run.world_size.to_bits());
+        let pair = (
+            run.string_id,
+            run.world_size.to_bits(),
+            run.direction.is_rtl(),
+        );
         let raster = chunk_map
             .entry(pair)
             .or_insert_with(|| raster_run(run, pair.1));
@@ -2475,7 +2491,11 @@ fn build_text_batch(
             if !full_scene && !margin_query.contains(run.world_pos) {
                 continue;
             }
-            let pair = (run.string_id, run.world_size.to_bits());
+            let pair = (
+                run.string_id,
+                run.world_size.to_bits(),
+                run.direction.is_rtl(),
+            );
             let Some(raster) = chunk_map.get(&pair) else {
                 continue;
             };

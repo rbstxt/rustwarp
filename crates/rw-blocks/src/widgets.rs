@@ -3097,6 +3097,7 @@ impl Editor {
         let Some(block) = model.blocks.get(&edit.block) else {
             return;
         };
+        let block_opcode = block.opcode.clone();
         let arg = &edit.field.arg;
         let mut selected = None;
         let mut hex_commit = false;
@@ -3315,12 +3316,14 @@ impl Editor {
                         at,
                         size,
                         color,
+                        direction,
                     } => {
                         let world_pos = *at + placed.at.to_vec2();
                         if !text.is_empty() && trigger_world.expand(2.0).contains(world_pos) {
                             let screen_pos = active_view.point(world_pos);
                             let style = TextStyle {
                                 size: (*size * active_zoom).max(1.0),
+                                direction: Some(*direction),
                                 ..world_text_style
                             };
                             render::paint_text(
@@ -3405,6 +3408,7 @@ impl Editor {
                 &mut edit.selection,
                 edit.fresh,
                 arg,
+                &block_opcode,
                 base_inline_rect,
                 active_zoom,
                 is_shadow,
@@ -4071,6 +4075,7 @@ impl Editor {
                 &mut edit.selection,
                 edit.fresh,
                 arg,
+                &block_opcode,
                 base_inline_rect,
                 active_zoom,
                 is_shadow,
@@ -5603,6 +5608,7 @@ fn show_inline_field_editor(
     selection: &mut Option<(usize, usize)>,
     fresh: bool,
     arg: &definitions::Arg,
+    opcode: &str,
     base_rect: Rect,
     zoom: f32,
     is_shadow: bool,
@@ -5636,7 +5642,10 @@ fn show_inline_field_editor(
 
     let (field_bg, field_fg, field_shadow) = inline_field_colors(palette, settings);
     let (selection_bg, selection_fg) = inline_selection_colors(field_bg, field_fg);
-    let world_text_style = layout::block_text_style(settings, geometry::FIELD_TEXT_FONT_SIZE);
+    // The editor replaces the field's own text, so it shapes with that field's direction: a
+    // `math_number` value stays LTR even in an RTL locale (scratch-blocks/core/field.js:641-648).
+    let world_text_style = layout::block_text_style(settings, geometry::FIELD_TEXT_FONT_SIZE)
+        .direction(layout::block_field_direction(opcode, rw_i18n::is_rtl()));
     let screen_text_style = TextStyle {
         size: (world_text_style.size * zoom).max(1.0),
         ..world_text_style
