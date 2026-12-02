@@ -98,7 +98,7 @@ fn tile(
     // sub-pixel phase of `rect` inside the integer-aligned tile.
     let offset = rect.min.to_vec2() * ppp - tile.min.to_vec2();
     let font = layout.style.canvas_font();
-    let rtl = super::is_rtl();
+    let rtl = layout.style.resolved_direction().is_rtl();
     let mut id = egui::Id::new((
         &font,
         rtl,

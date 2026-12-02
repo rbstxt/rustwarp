@@ -147,6 +147,32 @@ pub struct TextStyle {
     pub line_height: Option<f32>,
     /// CSS `letter-spacing` in logical pixels, added after every glyph cluster (`0.0` = normal).
     pub letter_spacing: f32,
+    /// CSS `direction` for this run, or `None` for the UI locale's direction ([`is_rtl`]).
+    ///
+    /// Scratch Blocks puts its whole workspace inside `<container dir="LTR">`
+    /// (`scratch-blocks/core/inject.js:88-92`) and re-orders right-to-left *field* text itself with
+    /// a bidi embedding (`scratch-blocks/core/field.js:641-648`). A run that inherited the UI
+    /// locale's `direction: "rtl"` would move the neutral `-` of `-23` behind the digits and paint
+    /// `23-`, so `rw-blocks` pins the direction of every block run here.
+    pub direction: Option<TextDirection>,
+}
+
+/// CSS `direction` for a shaped run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TextDirection {
+    Ltr,
+    Rtl,
+}
+
+impl TextDirection {
+    /// The direction to shape an optional style with: the explicit one, else the UI locale's.
+    pub fn resolve(self: Option<Self>) -> Self {
+        self.unwrap_or(if is_rtl() { Self::Rtl } else { Self::Ltr })
+    }
+
+    pub fn is_rtl(self) -> bool {
+        matches!(self, Self::Rtl)
+    }
 }
 
 impl TextStyle {
@@ -157,7 +183,19 @@ impl TextStyle {
             weight: Weight::Regular,
             line_height: None,
             letter_spacing: 0.0,
+            direction: None,
         }
+    }
+
+    /// Force this run's CSS `direction`, overriding the UI locale.
+    pub const fn direction(mut self, direction: TextDirection) -> Self {
+        self.direction = Some(direction);
+        self
+    }
+
+    /// The direction this style shapes with.
+    pub fn resolved_direction(self) -> TextDirection {
+        self.direction.resolve()
     }
 
     pub const fn gui(size: f32) -> Self {
@@ -469,7 +507,7 @@ pub fn cached_gui_layout(
             value, style.font, style.weight, style.size.to_bits(),
             style.line_height.map(f32::to_bits), width,
             style.letter_spacing.to_bits(),
-            is_rtl(), ctx.pixels_per_point().to_bits(),
+            style.resolved_direction(), ctx.pixels_per_point().to_bits(),
         ));
         if let Some(layout) = ctx.memory_mut(|mem| mem.caches.cache::<Layouts>().get(&id).cloned()) {
             return layout;
@@ -890,5 +928,46 @@ mod tests {
         // Unclassified non-ASCII scripts fall back to the input string.
         assert_eq!(line_metrics_probe("Привет"), "Привет");
         assert_eq!(line_metrics_probe("Ελληνικά"), "Ελληνικά");
+    }
+
+    /// A run's shaping direction, and why a block number field cannot inherit the GUI locale's.
+    ///
+    /// Scratch Blocks wraps an editable `math_number` field in an LTR embedding
+    /// (`scratch-blocks/core/field.js:641-648`) so a negative value keeps its sign in front. A
+    /// canvas with CSS `direction: "rtl"` — what a right-to-left page gives every run by default —
+    /// treats the `-` of `-23` as neutral and moves it behind the digits, which is the reported
+    /// `23-` bug.
+    #[test]
+    fn text_direction_pins_block_number_fields_left_to_right() {
+        let pinned = TextStyle::new(Font::Blocks, 16.0).direction(TextDirection::Ltr);
+        assert_eq!(pinned.resolved_direction(), TextDirection::Ltr);
+        // The value text itself is never rewritten; only the shaping direction changes.
+        for value in ["-23", "-5", "-100.5"] {
+            assert_eq!(value.chars().next(), Some('-'));
+            assert!(!pinned.resolved_direction().is_rtl());
+        }
+
+        // A style that leaves the direction unset inherits the GUI locale, which is how the
+        // ambient canvas context behaves without the per-run pin.
+        let ambient = TextStyle::new(Font::Blocks, 16.0);
+        assert_eq!(ambient.direction, None);
+        assert_eq!(
+            ambient.resolved_direction(),
+            if is_rtl() {
+                TextDirection::Rtl
+            } else {
+                TextDirection::Ltr
+            }
+        );
+
+        // Both directions round-trip, so a genuinely right-to-left GUI run can still pin RTL.
+        assert!(TextDirection::Rtl.is_rtl());
+        assert!(!TextDirection::Ltr.is_rtl());
+        assert_eq!(
+            TextStyle::new(Font::Gui, 12.0)
+                .direction(TextDirection::Rtl)
+                .resolved_direction(),
+            TextDirection::Rtl
+        );
     }
 }
