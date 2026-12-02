@@ -2080,15 +2080,36 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         if two_dimensional && matches!(i, 1 | 2) {
             if i == 1 {
                 let title = rw_i18n::addon_msg_or("2d-color-picker/shade", "Shade");
-                let width = label(ui, pos2(left, y), title, theme, 10.4);
-                label(
-                    ui,
-                    pos2(left + width + 10.0, y),
-                    &format!("{:.0}, {:.0}", hsv.s * 100.0, hsv.v * 100.0),
-                    theme,
-                    10.4,
+                // 2d-color-picker/style.css:1-5,17-19 and scratch-paint
+                // color-picker.css:41-49 (header typography and 8px top margin).
+                let readout_style = TextStyle::custom_family(
+                    "\"Helvetica Neue\", Helvetica, sans-serif",
+                    FONT_SIZE_PICKER_HEADER,
                 );
-                let rect = Rect::from_min_size(pos2(left, y + 14.0), Vec2::splat(150.0));
+                let label_size = text::measure(ui.ctx(), title, header_style);
+                let center = pos2(left, y + label_size.y / 2.0);
+                text::paint_aligned(
+                    ui.painter(),
+                    center,
+                    Align2::LEFT_CENTER,
+                    title,
+                    header_style,
+                    theme.paint_text_primary,
+                );
+                text::paint_aligned(
+                    ui.painter(),
+                    center + vec2(label_size.x + 10.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    format!("{:.0}, {:.0}", hsv.s * 100.0, hsv.v * 100.0),
+                    readout_style,
+                    theme.paint_text_primary,
+                );
+                const SHADE_SIZE: f32 = 150.0; // 2d-color-picker/style.css:2-3
+                const SHADE_MARGIN: f32 = 8.0; // 2d-color-picker/style.css:5
+                let rect = Rect::from_min_size(
+                    pos2(left, y + label_size.y + SHADE_MARGIN),
+                    Vec2::splat(SHADE_SIZE),
+                );
                 let (changed, dragging, stopped) = shade_picker(ui, rect, id.with("shade"), &mut hsv);
                 if changed {
                     if hsv.a == 0.0 {
@@ -2102,7 +2123,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 if stopped {
                     discrete_commit = true;
                 }
-                y += 172.0;
+                y = rect.bottom() + SHADE_MARGIN;
             }
             continue;
         }
@@ -2269,16 +2290,11 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             }
         }
     }
-    let hex_id = id.with(("hex", stop));
+    let hex_id = id.with("hex");
     let hex_default = paint.colors[stop].map_or_else(|| "#00000000".to_owned(), color_css);
-    let mut hex = if ui.memory(|memory| memory.focused()) == Some(hex_id) {
-        ui.ctx().data(|data| {
-            data.get_temp::<String>(hex_id)
-                .unwrap_or_else(|| hex_default.clone())
-        })
-    } else {
-        hex_default
-    };
+    let previous_draft = ui.data_mut(|data| data.remove_temp::<(usize, String)>(hex_id));
+    let was_edited = previous_draft.is_some();
+    let (draft_stop, mut hex) = previous_draft.unwrap_or((stop, hex_default));
     let chip_color = paint.colors[stop].map_or(Color32::BLACK, |color| {
         let [r, g, b, _] = color.to_srgba_unmultiplied();
         Color32::from_rgb(r, g, b)
@@ -2328,20 +2344,28 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         },
     );
     let response = input_text(ui, rect, hex_id, &mut hex, theme, None);
-    if response.changed() {
-        ui.ctx()
-            .data_mut(|data| data.insert_temp(hex_id, hex.clone()));
-        if let Ok(color) = hex.parse::<svgtypes::Color>() {
+    // scratch-paint forms/buffered-input-hoc.jsx:27-50 flushes the draft on
+    // Enter or blur. The color-picker addon's paint-editor.js:102-106 uses change.
+    let clicked_away = ui.input(|input| {
+        input.pointer.any_pressed()
+            && input.pointer.interact_pos().is_some_and(|pos| !rect.contains(pos))
+    });
+    if response.lost_focus() || (response.has_focus() && clicked_away) || draft_stop != stop {
+        if (was_edited || response.changed()) && let Ok(color) = hex.parse::<svgtypes::Color>() {
             let parsed = Color32::from_rgba_unmultiplied(
                 color.red,
                 color.green,
                 color.blue,
                 color.alpha,
             );
-            paint.colors[stop] = (parsed.a() > 0).then_some(parsed);
-            hsv = initial_picker_hsv(paint.colors[stop]);
+            paint.colors[draft_stop] = (parsed.a() > 0).then_some(parsed);
+            if draft_stop == stop {
+                hsv = initial_picker_hsv(paint.colors[stop]);
+            }
             discrete_commit = true;
         }
+    } else if response.has_focus() && (was_edited || response.changed()) {
+        ui.data_mut(|data| data.insert_temp(hex_id, (draft_stop, hex)));
     }
     ui.ctx()
         .data_mut(|data| data.insert_temp(state_id, (paint.colors[stop], hsv)));
@@ -2370,9 +2394,11 @@ fn shade_picker(ui: &Ui, rect: Rect, id: egui::Id, hsv: &mut Hsva) -> (bool, boo
     let response = ui
         .interact(rect, id, Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::PointingHand);
+    // Both layers are rounded in 2d-color-picker/style.css:1-14.
+    const SHADE_RADIUS: u8 = 8;
     ui.painter().rect_filled(
         rect,
-        8,
+        SHADE_RADIUS,
         picker_color(Hsva {
             h: hsv.h,
             s: 1.0,
@@ -2380,7 +2406,9 @@ fn shade_picker(ui: &Ui, rect: Rect, id: egui::Id, hsv: &mut Hsva) -> (bool, boo
             a: 1.0,
         }),
     );
-    rw_addons::paint::shade_gradient().paint_at(ui, rect);
+    rw_addons::paint::shade_gradient()
+        .corner_radius(SHADE_RADIUS)
+        .paint_at(ui, rect);
     let mut changed = false;
     if (response.is_pointer_button_down_on() || response.clicked() || response.drag_stopped())
         && let Some(pointer) = response.interact_pointer_pos()
@@ -2410,9 +2438,16 @@ fn shade_picker(ui: &Ui, rect: Rect, id: egui::Id, hsv: &mut Hsva) -> (bool, boo
         rect.left() + hsv.s * rect.width(),
         rect.bottom() - hsv.v * rect.height(),
     );
+    // 2d-color-picker/paint-editor.js:115-118,173-175 uses the 26px
+    // slider handle with an 8px left/top offset and CSS margin-top of -2px.
+    let handle = handle + vec2(SLIDER_HANDLE_RADIUS - 8.0, SLIDER_HANDLE_RADIUS - 8.0 - 2.0);
+    ui.painter().circle_filled(
+        handle,
+        SLIDER_HANDLE_RADIUS + SLIDER_HANDLE_SHADOW_SPREAD,
+        Color32::from_black_alpha(SLIDER_HANDLE_SHADOW_ALPHA),
+    );
     ui.painter()
-        .circle_filled(handle, 11.0, Color32::from_black_alpha(38));
-    ui.painter().circle_filled(handle, 8.0, Color32::WHITE);
+        .circle_filled(handle, SLIDER_HANDLE_RADIUS, Color32::WHITE);
     let dragging = response.dragged() || (response.is_pointer_button_down_on() && !response.clicked());
     let stopped = response.drag_stopped() || response.clicked();
     (changed, dragging, stopped)
@@ -2631,10 +2666,11 @@ fn input_frame(ui: &Ui, rect: Rect, id: Id, theme: &Theme, radius: CornerRadius)
     let focused = ui.memory(|memory| memory.focused()) == Some(id);
     if focused {
         // scratch-paint components/forms/input.css:49 (box-shadow: 0 0 0 $grid-unit $looks-transparent)
-        ui.painter().rect_filled(
-            rect.expand(GRID_UNIT),
-            f32::from(INPUT_RADIUS) + GRID_UNIT,
-            theme.looks_transparent,
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(GRID_UNIT, theme.looks_transparent),
+            StrokeKind::Outside,
         );
     }
     ui.painter().rect(
@@ -2882,10 +2918,6 @@ fn number_spinner(ui: &Ui, rect: Rect, left: f32, id: Id, theme: &Theme) -> Opti
     direction
 }
 
-fn label(ui: &Ui, center_left: Pos2, text: &str, theme: &Theme, size: f32) -> f32 {
-    paint_label(ui, center_left, text, theme, TextStyle::gui(size))
-}
-
 /// Paint a fixed-tools / mode-tools title; the reference inherits the UA default black here.
 fn chrome_label_color(theme: &Theme) -> Color32 {
     // These labels inherit CanvasText from the root color scheme.
@@ -2912,19 +2944,6 @@ fn chrome_bold_label(ui: &Ui, center_left: Pos2, text: &str, size: f32, theme: &
         TextStyle::gui(size).line_height(12.0).bold(),
         chrome_label_color(theme),
         theme.ui_white,
-    )
-}
-
-fn paint_label(ui: &Ui, center_left: Pos2, value: &str, theme: &Theme, style: TextStyle) -> f32 {
-    // Only used by the color picker, whose `.Popover-body` is `$popover-background`
-    // (scratch-paint components/color-picker/color-picker.css:16-24).
-    paint_label_color(
-        ui,
-        center_left,
-        value,
-        style,
-        theme.text_primary,
-        theme.paint_popover_background,
     )
 }
 
