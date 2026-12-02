@@ -123,7 +123,9 @@ function encodeMutation(w, intern, mutation) {
         if (!Object.prototype.hasOwnProperty.call(mutation, prop)) continue;
         if (prop === 'children' || prop === 'tagName') continue;
         let val = mutation[prop];
-        if (prop === 'blockInfo') {
+        if (prop === 'blockInfo' || (
+            (prop === 'argumentids' || prop === 'argumentnames') && Array.isArray(val)
+        )) {
             val = JSON.stringify(val);
         } else if (val == null) {
             val = String(val);

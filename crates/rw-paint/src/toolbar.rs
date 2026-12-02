@@ -1,6 +1,6 @@
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Response, Sense, Stroke, StrokeKind,
-    Ui, Vec2,
+    Align2, Color32, CornerRadius, CursorIcon, Id, Key, Modifiers, Pos2, Rect, Response, Sense,
+    Stroke, StrokeKind, Ui, Vec2,
     ecolor::{Hsva, hsv_from_rgb, rgb_from_hsv},
     pos2, vec2,
 };
@@ -12,7 +12,7 @@ use rw_theme::{
 
 use crate::{
     canvas,
-    editor::{Action, ColorField, Editor, Mode},
+    editor::{Action, ColorField, Editor, MAX_STROKE_WIDTH, Mode},
     vector::{Gradient, Paint, color_css, color_hex},
 };
 
@@ -69,17 +69,11 @@ const COLOR_READOUT_HEIGHT: f32 = 18.0; // scratch-paint components/tw-color-rea
 const COLOR_READOUT_MARGIN: f32 = 10.0; // scratch-paint components/tw-color-readout/tw-color-readout.css:10 (margin-left: 10px)
 const DISABLED_BUTTON_ALPHA: u8 = 128; // scratch-paint components/button/button.css:16 (.mod-disabled opacity: .5)
 const DISABLED_INPUT_GROUP_OPACITY: f32 = 0.3; // scratch-paint components/input-group/input-group.css:18 (.disabled opacity: 0.3)
-const MAX_STROKE_WIDTH: f64 = 100.0; // scratch-paint reducers/stroke-width.js:6 (MAX_STROKE_WIDTH = 100)
 const FONT_SIZE_LABEL: f32 = 10.0; // scratch-paint components/forms/label.css:10, components/labeled-icon-button/labeled-icon-button.css:32 (0.625rem)
 const FONT_SIZE_PICKER_HEADER: f32 = 10.4; // scratch-paint components/color-picker/color-picker.css:43 (0.65rem)
 const FONT_SIZE_INPUT: f32 = 12.0; // scratch-paint components/forms/input.css:17, components/paint-editor/paint-editor.css:179 (0.75rem)
 const FONT_SIZE_DROPDOWN: f32 = 12.8; // scratch-paint components/font-dropdown/font-dropdown.css:33 (.8rem)
 const FONT_SIZE_MENU_ITEM: f32 = 16.0; // scratch-paint components/font-dropdown/font-dropdown.css:42 (1rem)
-// scratch-paint components/forms/label.css:10-25, components/labeled-icon-button/labeled-icon-button.css:19-33
-// set no `color`, so toolbar titles inherit the UA default black. Chromium's computed style for every
-// label/title span in the reference capture is `rgb(0, 0, 0)`; `$text-primary` is only used by the
-// inputs/dropdowns that opt into it.
-const CHROME_LABEL: Color32 = Color32::BLACK;
 const CARET: Icon = asset!("dropdown/dropdown-caret.svg");
 const UNDO: Icon = asset!("fixed-tools/icons/undo.svg");
 const REDO: Icon = asset!("fixed-tools/icons/redo.svg");
@@ -613,7 +607,7 @@ fn labeled_fitted(
     );
     let response = button(ui, rect, spec, theme).on_hover_text(&spec.label);
     let alpha = if spec.enabled { 255 } else { 128 };
-    let text_color = CHROME_LABEL.gamma_multiply(f32::from(alpha) / 255.0);
+    let text_color = chrome_label_color(theme).gamma_multiply(f32::from(alpha) / 255.0);
     if show_label && max_width.is_some() && natural > width + 0.5 {
         // Fit multi-word non-English labels onto up to 2 compact centered lines without clipping.
         let inner_w = (width - 4.0).max(20.0);
@@ -998,9 +992,8 @@ fn options(
         if let Some(width) = number(
             ui,
             rect,
-            "paint-outline-width",
+            NumberField::Outline,
             editor.stroke_width,
-            0.0,
             color_enabled(editor, ColorField::Stroke),
             theme,
         ) {
@@ -1179,9 +1172,8 @@ fn options(
             if let Some(next) = number(
                 ui,
                 Rect::from_min_size(pos2(num_x, center), vec2(INPUT_SMALL_RANGE_WIDTH, INPUT_HEIGHT)),
-                "paint-brush-width",
+                NumberField::Brush,
                 *value,
-                1.0,
                 true,
                 theme,
             ) {
@@ -1221,9 +1213,8 @@ fn options(
                 if let Some(next) = number(
                     ui,
                     Rect::from_min_size(pos2(nx, center), vec2(64.0, 32.0)),
-                    "paint-bitmap-outline",
+                    NumberField::BitmapOutline,
                     editor.bitmap_brush,
-                    1.0,
                     true,
                     theme,
                 ) {
@@ -1500,8 +1491,13 @@ fn canvas_controls(
         zoom_x - (2.0 * GRID_UNIT + 1.0) - SMALL_BUTTON
     };
     if group(ui, pos2(theme_x, y), &[theme_button], theme, false).is_some() {
-        let dark = editor.dark.unwrap_or(theme.mode == rw_theme::Mode::Dark);
-        editor.dark = Some(!dark);
+        // scratch-paint containers/paint-editor.jsx:224-229 toggles between
+        // the opposite canvas theme and the GUI default.
+        editor.dark = if editor.dark.is_some() {
+            None
+        } else {
+            Some(theme.mode != rw_theme::Mode::Dark)
+        };
     }
     let icon = asset!("paint-editor/icons/bitmap.svg");
     let text = if editor.document.is_bitmap() {
@@ -1621,7 +1617,7 @@ fn color_indicator(
     } else {
         DISABLED_INPUT_GROUP_OPACITY
     };
-    let label_color = CHROME_LABEL.gamma_multiply(opacity);
+    let label_color = chrome_label_color(theme).gamma_multiply(opacity);
     let outline = field == ColorField::Stroke;
     let title = if outline {
         t("paint.paintEditor.stroke", "Outline")
@@ -2644,7 +2640,7 @@ fn input_frame(ui: &Ui, rect: Rect, id: Id, theme: &Theme, radius: CornerRadius)
     ui.painter().rect(
         rect,
         radius,
-        theme.input_background,
+        theme.paint_input_background,
         Stroke::new(
             1.0,
             if focused || ui.rect_contains_pointer(rect) {
@@ -2670,7 +2666,7 @@ fn input_text(
         value,
         rect.shrink2(vec2(13.0, 0.0)),
         TextStyle::gui(FONT_SIZE_INPUT).bold(),
-        theme.text_primary,
+        theme.paint_text_primary,
     )
     .id(id);
     let input = if let Some(background) = background {
@@ -2682,15 +2678,34 @@ fn input_text(
     child.add(input)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumberField {
+    Outline,
+    Brush,
+    BitmapOutline,
+}
+
 fn number(
     ui: &mut Ui,
     rect: Rect,
-    key: &str,
+    field: NumberField,
     value: f64,
-    minimum: f64,
     enabled: bool,
     theme: &Theme,
 ) -> Option<f64> {
+    let (key, minimum) = match field {
+        NumberField::Outline => ("paint-outline-width", 0.0),
+        NumberField::Brush => ("paint-brush-width", 1.0),
+        NumberField::BitmapOutline => ("paint-bitmap-outline", 1.0),
+    };
+    let outline = field == NumberField::Outline;
+    let display = || {
+        if outline {
+            value.to_string()
+        } else {
+            format!("{value:.0}")
+        }
+    };
     let id = ui.scope_id().with(key);
     // scratch-paint components/forms/input.css:13-22 (padding 0 12px) + Chrome's number spinner: at a 64px
     // wide input the reference's "4" ink centers 25.77px from the left edge (render at x=347.734, ink
@@ -2716,50 +2731,54 @@ fn number(
             ui.painter(),
             text_rect.center(),
             Align2::CENTER_CENTER,
-            format!("{value:.0}"),
+            display(),
             TextStyle::gui(FONT_SIZE_INPUT).bold(),
             theme
-                .text_primary
+                .paint_text_primary
                 .gamma_multiply(DISABLED_INPUT_GROUP_OPACITY),
         );
 
+        ui.memory_mut(|memory| memory.surrender_focus(id));
+        ui.ctx().data_mut(|data| data.remove::<String>(id));
         return None;
     }
     let had_focus = ui.memory(|memory| memory.focused()) == Some(id);
     let mut text = if had_focus {
-        ui.ctx().data(|data| {
-            data.get_temp::<String>(id)
-                .unwrap_or_else(|| format!("{value:.0}"))
-        })
+        ui.ctx()
+            .data(|data| data.get_temp::<String>(id).unwrap_or_else(display))
     } else {
-        format!("{value:.0}")
+        display()
     };
     let mut stepped = false;
-    if had_focus
-        && let Some(settings) = rw_addons::Addons::settings_for(ui.ctx())
-        && settings.step_number(ui, &mut text)
-    {
-        stepped = true;
-        if let Ok(parsed) = text.trim().parse::<f64>()
-            && parsed.is_finite()
+    if had_focus {
+        if outline {
+            ui.input_mut(|input| {
+                input.events.retain(|event| {
+                    let egui::Event::Key {
+                        key: key @ (Key::ArrowUp | Key::ArrowDown),
+                        pressed: true,
+                        modifiers: Modifiers::NONE,
+                        ..
+                    } = event
+                    else {
+                        return true;
+                    };
+                    text = step_outline_width(&text, *key == Key::ArrowUp).to_string();
+                    stepped = true;
+                    false
+                });
+            });
+        } else if let Some(settings) = rw_addons::Addons::settings_for(ui.ctx())
+            && settings.step_number(ui, &mut text)
         {
-            let clamped = parsed.clamp(minimum, MAX_STROKE_WIDTH);
-            if (clamped - clamped.round()).abs() < 1e-6 {
-                text = format!("{clamped:.0}");
-            } else {
-                text = format!("{clamped}");
+            stepped = true;
+            if let Some(clamped) = parse_number(&text, minimum) {
+                text = clamped.to_string();
             }
         }
-        if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), id) {
-            let len = text.chars().count();
-            edit_state
-                .cursor
-                .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
-                    len,
-                ))));
-            egui::TextEdit::store_state(ui.ctx(), id, edit_state);
-        }
-        ui.ctx().request_repaint();
+    }
+    if stepped {
+        place_number_cursor(ui, id, &text);
     }
     input_frame(ui, rect, id, theme, CornerRadius::same(INPUT_RADIUS));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
@@ -2768,21 +2787,99 @@ fn number(
             &mut text,
             text_rect,
             TextStyle::gui(FONT_SIZE_INPUT).bold(),
-            theme.text_primary,
+            theme.paint_text_primary,
         )
         .centered(true)
         .id(id),
     );
-    if response.changed() || stepped {
+    // scratch-paint forms/input.css: every toolbar number input keeps Chromium's spin button.
+    if let Some(up) = number_spinner(ui, rect, text_rect.right(), id, theme) {
+        text = step_number(&text, up, minimum).to_string();
+        place_number_cursor(ui, id, &text);
+        response.request_focus();
+        stepped = true;
+    }
+    if response.has_focus() {
         ui.ctx().data_mut(|data| data.insert_temp(id, text.clone()));
-        return text
-            .trim()
-            .parse::<f64>()
-            .ok()
-            .filter(|value| value.is_finite())
-            .map(|value| value.clamp(minimum, MAX_STROKE_WIDTH));
+    } else {
+        ui.ctx().data_mut(|data| data.remove::<String>(id));
+    }
+    if response.changed() || stepped {
+        // LiveInputHOC uses Number(input.value), which maps an empty field to zero.
+        if outline && text.is_empty() {
+            return Some(0.0);
+        }
+        return parse_number(&text, minimum);
     }
     None
+}
+
+fn parse_number(text: &str, minimum: f64) -> Option<f64> {
+    text.trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|value| value.is_finite())
+        .map(|value| value.clamp(minimum, MAX_STROKE_WIDTH))
+}
+
+fn step_outline_width(text: &str, up: bool) -> f64 {
+    step_number(text, up, 0.0)
+}
+
+fn step_number(text: &str, up: bool, minimum: f64) -> f64 {
+    let value = parse_number(text, minimum).unwrap_or(minimum);
+    // Native number inputs step to the next integer when the current value is off-step.
+    let next = if up {
+        value.floor() + 1.0
+    } else {
+        value.ceil() - 1.0
+    };
+    next.clamp(minimum, MAX_STROKE_WIDTH)
+}
+
+fn place_number_cursor(ui: &Ui, id: Id, text: &str) {
+    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), id) {
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
+                text.chars().count(),
+            ))));
+        egui::TextEdit::store_state(ui.ctx(), id, state);
+    }
+    ui.ctx().request_repaint();
+}
+
+fn number_spinner(ui: &Ui, rect: Rect, left: f32, id: Id, theme: &Theme) -> Option<bool> {
+    // scratch-paint forms/input.css leaves Chromium's inner spin button enabled.
+    // The text box already reserves space to its right for the control.
+    let right = rect.right() - 13.0; // forms/input.css:14 (12px padding) + 1px border
+    let center = pos2((left + right) / 2.0, rect.center().y);
+    let spinner = Rect::from_center_size(center, vec2(right - left, FONT_SIZE_INPUT));
+    let up = Rect::from_min_max(spinner.min, pos2(spinner.right(), center.y));
+    let down = Rect::from_min_max(pos2(spinner.left(), center.y), spinner.max);
+    let visible = ui.rect_contains_pointer(rect) || ui.memory(|memory| memory.has_focus(id));
+    let mut direction = None;
+    for (half, up) in [(up, true), (down, false)] {
+        let button = ui.interact(half, id.with(up), Sense::click());
+        if visible {
+            let color = if button.hovered() {
+                theme.paint_text_primary
+            } else {
+                theme.paint_text_primary.gamma_multiply(0.65)
+            };
+            let tip = half.center() + vec2(0.0, if up { -1.0 } else { 1.0 });
+            let base = vec2(0.0, if up { 1.0 } else { -1.0 });
+            ui.painter().add(egui::Shape::convex_polygon(
+                vec![tip, tip + base + vec2(2.0, 0.0), tip + base - vec2(2.0, 0.0)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        if button.clicked() {
+            direction = Some(up);
+        }
+    }
+    direction
 }
 
 fn label(ui: &Ui, center_left: Pos2, text: &str, theme: &Theme, size: f32) -> f32 {
@@ -2790,13 +2887,19 @@ fn label(ui: &Ui, center_left: Pos2, text: &str, theme: &Theme, size: f32) -> f3
 }
 
 /// Paint a fixed-tools / mode-tools title; the reference inherits the UA default black here.
+fn chrome_label_color(theme: &Theme) -> Color32 {
+    // These labels inherit CanvasText from the root color scheme.
+    // scratch-gui lib/themes/global-styles.css:6-8, gui/dark.js:2,35
+    theme.page_foreground
+}
+
 fn chrome_label(ui: &Ui, center_left: Pos2, text: &str, size: f32, theme: &Theme) -> f32 {
     paint_label_color(
         ui,
         center_left,
         text,
         TextStyle::gui(size).line_height(12.0),
-        CHROME_LABEL,
+        chrome_label_color(theme),
         theme.ui_white,
     )
 }
@@ -2807,7 +2910,7 @@ fn chrome_bold_label(ui: &Ui, center_left: Pos2, text: &str, size: f32, theme: &
         center_left,
         text,
         TextStyle::gui(size).line_height(12.0).bold(),
-        CHROME_LABEL,
+        chrome_label_color(theme),
         theme.ui_white,
     )
 }
@@ -3324,7 +3427,20 @@ fn menu_row_sized(
 
 #[cfg(test)]
 mod tests {
-    use super::dashed_intervals;
+    use super::{dashed_intervals, parse_number, step_outline_width};
+
+    #[test]
+    fn outline_width_steps_from_four_and_stays_within_bounds() {
+        assert_eq!(step_outline_width("4", false), 3.0);
+        assert_eq!(step_outline_width("4", true), 5.0);
+        assert_eq!(step_outline_width("4.5", false), 4.0);
+        assert_eq!(step_outline_width("4.5", true), 5.0);
+        assert_eq!(step_outline_width("0", false), 0.0);
+        assert_eq!(step_outline_width("100", true), 100.0);
+        assert_eq!(parse_number("-1", 0.0), Some(0.0));
+        assert_eq!(parse_number("101", 0.0), Some(100.0));
+        assert_eq!(parse_number("NaN", 0.0), None);
+    }
 
     /// `SelectBestDashGap` (styled_stroke_data.cc:40-58) must reproduce the two intervals the
     /// reference captures actually show, otherwise every dashed rule drifts a fraction of a

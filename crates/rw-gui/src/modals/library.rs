@@ -714,25 +714,34 @@ fn filter_bar(
         }
     }
 
-    // 区切り線: `divider.css:3` (`border-right: 1px dashed`) を
-    // `library.css:51-54` (`.divider { transform: scaleY(1.39); height: $library-filter-bar-height }`)
-    // で 1.39 倍に伸ばしたもの。Blink は 1px の dashed 境界線を 3px のダッシュ + 1.5px の隙間で
-    // 描くので、拡大後はダッシュ 4.17px・周期 6.26px・全体 55.6px になる（ピクセル比較の
-    // 参照画像で dash 4.17 / period 6.26 を確認）。
+    // library.css:51-54 scales the 40px divider after Blink paints its 1px
+    // dashed border (divider.css:3). Use butt-ended quads and keep fractional
+    // endpoints after scaling so the last dash ends at the bottom edge.
     const DIVIDER_SCALE: f32 = 1.39;
-    const DIVIDER_DASH: f32 = 3.0 * DIVIDER_SCALE;
-    const DIVIDER_PERIOD: f32 = 4.5 * DIVIDER_SCALE;
+    // Blink styled_stroke_data.cc:36-67. Choose the dash count whose fitted
+    // gap is closest to 2px, counting only the gaps between dashes.
+    const DASH: f32 = 3.0 * DIVIDER_WIDTH;
+    const PREFERRED_GAP: f32 = 2.0 * DIVIDER_WIDTH;
+    let fewer_dashes = ((FILTER_HEIGHT + PREFERRED_GAP) / (DASH + PREFERRED_GAP)).floor();
+    let more_dashes = fewer_dashes + 1.0;
+    let wider_gap = (FILTER_HEIGHT - fewer_dashes * DASH) / (fewer_dashes - 1.0);
+    let narrower_gap = (FILTER_HEIGHT - more_dashes * DASH) / (more_dashes - 1.0);
+    let (count, gap) = if (wider_gap - PREFERRED_GAP).abs() < (narrower_gap - PREFERRED_GAP).abs() {
+        (fewer_dashes, wider_gap)
+    } else {
+        (more_dashes, narrower_gap)
+    };
     let divider_height = FILTER_HEIGHT * DIVIDER_SCALE;
     let divider_top = bar.center().y - divider_height / 2.0;
-    let mut dy = divider_top;
-    while dy < divider_top + divider_height {
-        let dash_end = (dy + DIVIDER_DASH).min(divider_top + divider_height);
-        ui.painter().line_segment(
-            [pos2(divider_x, dy), pos2(divider_x, dash_end)],
-            Stroke::new(1.0, pal.ui_black_transparent),
+    let mut dashes = egui::Mesh::default();
+    for index in 0..count as usize {
+        let y = divider_top + index as f32 * (DASH + gap) * DIVIDER_SCALE;
+        dashes.add_colored_rect(
+            Rect::from_min_size(pos2(divider_x, y), vec2(DIVIDER_WIDTH, DASH * DIVIDER_SCALE)),
+            pal.ui_black_transparent,
         );
-        dy += DIVIDER_PERIOD;
     }
+    ui.painter().add(dashes);
 
     let tags_top = bar.top() + 16.0;
     for ((tag, galley, btn_w), (row, offset_x)) in measured_tags.into_iter().zip(tag_positions) {
@@ -1618,16 +1627,34 @@ fn paint_library_thumbnail(
     false
 }
 
+// scratch-gui components/library-item/library-item.css:18-21 (2px border, radius $space).
+const FEATURED_BORDER: f32 = 2.0;
+// scratch-gui components/library-item/library-item.css:119-122, library-item.jsx:62-78.
+// The inline image sits on the baseline of a normal 16px line box.
+const FEATURED_IMAGE_HEIGHT: f32 = (FEATURED_WIDTH - 2.0 * FEATURED_BORDER) / 2.0;
+// scratch-gui components/library-item/library-item.css:65,68-71.
+const INSET_RISE: f32 = 2.5 * rw_theme::REM;
+const INSET_SIZE: f32 = 3.5 * rw_theme::REM;
 // scratch-gui components/library-item/library-item.css:126,133 (.featured-text padding: 10px; padding-left: 1.25rem = 20px)
 const FEATURED_TEXT_WIDTH: f32 = FEATURED_WIDTH - 30.0;
+const FEATURED_TEXT_PADDING_Y: f32 = 10.0;
 // scratch-gui components/library-item/library-item.css:194 (.extension-links padding: 0 1.25rem 1rem 1.25rem = 20px each side)
 const FEATURED_LINKS_WIDTH: f32 = FEATURED_WIDTH - 40.0;
 // scratch-gui components/library-item/library-item.css:144 (.featured-description line-height: 1.375rem = 22px)
 const FEATURED_DESCRIPTION_STYLE: TextStyle = TextStyle::gui(16.0).line_height(22.0);
+// scratch-gui components/library-item/library-item.css:145-146.
+const DESCRIPTION_PADDING_TOP: f32 = 5.0;
+const DESCRIPTION_PADDING_BOTTOM: f32 = 4.0;
 // scratch-gui components/library-item/library-item.css:151,155,182,189 (12px label + 0.4rem = 6.4px pad + 20px icon + 1rem = 16px bottom pad)
 const FEATURED_METADATA_HEIGHT: f32 = 14.0 + 6.4 + 23.0 + 16.0;
-// scratch-gui components/library-item/library-item.css:192-200 (.extension-links 16px line)
-const CREDIT_LINE_HEIGHT: f32 = 20.0;
+// scratch-gui components/library-item/library-item.css:124-129,192-203.
+const FEATURED_NAME_STYLE: TextStyle = TextStyle::gui(16.0).bold();
+const FEATURED_LINK_STYLE: TextStyle = TextStyle::gui(16.0);
+const FEATURED_LINK_PADDING: f32 = rw_theme::REM;
+
+fn featured_inline_metrics(ui: &Ui) -> Arc<text::TextLayout> {
+    text::cached_gui_layout(ui.ctx(), "Mg", FEATURED_LINK_STYLE, Overflow::Visible)
+}
 
 struct PlacedCreditToken {
     line: usize,
@@ -1708,22 +1735,27 @@ fn layout_credits(ctx: &egui::Context, credits: &[Credit], max_width: f32) -> Cr
 }
 
 fn featured_height(ui: &Ui, item: &Item) -> f32 {
+    let inline = featured_inline_metrics(ui);
+    let name = text::cached_gui_layout(ui.ctx(), &item.name, FEATURED_NAME_STYLE, Overflow::Visible);
     let description = text::cached_gui_layout(
         ui.ctx(),
         &item.description,
         FEATURED_DESCRIPTION_STYLE,
         Overflow::Wrap(FEATURED_TEXT_WIDTH),
     );
-    let mut height = 4.0; // border
-    height += (FEATURED_WIDTH - 4.0) / 2.0 + 3.0; // aspect ratio and inline-image baseline
-    height += if item.inset_icon.is_some() { 16.0 } else { 0.0 };
-    height += 10.0 + 19.0 + 5.0 + description.size.y + 4.0 + 10.0;
+    let mut height = 2.0 * FEATURED_BORDER + FEATURED_IMAGE_HEIGHT;
+    height += inline.size.y - inline.baseline;
+    if item.inset_icon.is_some() {
+        height += INSET_SIZE - INSET_RISE;
+    }
+    height += 2.0 * FEATURED_TEXT_PADDING_Y + name.size.y + description.size.y
+        + DESCRIPTION_PADDING_TOP + DESCRIPTION_PADDING_BOTTOM;
     if item.docs_uri.is_some() || !item.samples.is_empty() {
-        height += 36.0;
+        height += inline.size.y + FEATURED_LINK_PADDING;
     }
     if !item.credits.is_empty() {
         let credits = layout_credits(ui.ctx(), &item.credits, FEATURED_LINKS_WIDTH);
-        height += credits.lines as f32 * CREDIT_LINE_HEIGHT + 16.0;
+        height += credits.lines as f32 * inline.size.y + FEATURED_LINK_PADDING;
     }
     if item.bluetooth_required || item.internet_required || item.collaborator.is_some() {
         height += FEATURED_METADATA_HEIGHT;
@@ -1759,12 +1791,25 @@ fn featured_item(
     } else {
         pal.ui_black_transparent
     };
-    ui.painter().rect_filled(inner, SPACE, pal.ui_white);
-    ui.painter()
-        .rect_stroke(inner, SPACE, Stroke::new(2.0, border), StrokeKind::Inside);
+    // library-item.css:18-21,30-33,106-111. Paint the two CSS border edges
+    // explicitly. egui's stroked rectangles expand their corner radii.
+    let content = inner.shrink(FEATURED_BORDER);
+    let padding_radius = (SPACE - FEATURED_BORDER) as u8;
+    if hovered && !item.disabled {
+        ui.painter().rect_filled(inner, SPACE, border);
+    } else {
+        ui.painter().rect_filled(inner, SPACE, pal.ui_white);
+        ui.painter().rect_filled(inner, SPACE, border);
+    }
+    ui.painter().rect_filled(content, padding_radius, pal.ui_white);
 
-    let content = inner.shrink(2.0);
-    let image_rect = Rect::from_min_size(content.min, vec2(content.width(), content.width() / 2.0));
+    let image_rect = Rect::from_min_size(content.min, vec2(content.width(), FEATURED_IMAGE_HEIGHT));
+    let image_radius = CornerRadius {
+        nw: padding_radius,
+        ne: padding_radius,
+        sw: 0,
+        se: 0,
+    };
     let md5_url = item.icon_url.is_none().then(|| item.thumbnail_url()).flatten();
     let source = item.raw_icon.map(|icon| icon.source())
         .or_else(|| item.icon_url.as_deref().or(md5_url.as_deref())
@@ -1776,11 +1821,9 @@ fn featured_item(
         }
         match thumbnails::load(ui.ctx(), source, image_rect) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
-                ui.painter().image(
-                    texture.id,
-                    image_rect,
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
+                ui.painter().add(
+                    egui::epaint::RectShape::filled(image_rect, image_radius, Color32::WHITE)
+                        .with_texture(texture.id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
                 );
                 painted_image = true;
             }
@@ -1793,28 +1836,23 @@ fn featured_item(
         }
     }
     if !painted_image {
-        ui.painter().rect_filled(image_rect, 0, pal.ui_tertiary);
+        ui.painter().rect_filled(image_rect, image_radius, pal.ui_tertiary);
     }
 
     let rtl = rw_i18n::is_rtl();
-    let mut y = image_rect.bottom() + 3.0;
+    let inline = featured_inline_metrics(ui);
+    let mut y = image_rect.bottom() + inline.size.y - inline.baseline;
     if let Some(inset) = item.inset_icon {
         track_library_uri(inset.uri);
-        // library-item.css:64 `margin-top: -2.5rem` (40px) against the featured image
-        // container, whose bottom edge sits 4px below the image (`<img>` inline baseline
-        // gap, library-item.jsx:62-76). In the reference capture the badge border box is
-        // y 252..308 for an image bottom of 288, i.e. one pixel lower than the -40px pull
-        // from the image bottom alone. The text block that follows still starts at the
-        // unshifted offset (title ink rows 320..331 in both captures), so only the badge
-        // takes the extra pixel.
-        let inset_top = y - 39.0;
+        // library-item.css:65-71 places the badge before the text in flex flow.
+        let inset_top = y - INSET_RISE;
         let inset_outer = if rtl {
             Rect::from_min_size(
-                pos2(content.right() - 16.0 - 56.0, inset_top),
-                vec2(56.0, 56.0),
+                pos2(content.right() - 16.0 - INSET_SIZE, inset_top),
+                vec2(INSET_SIZE, INSET_SIZE),
             )
         } else {
-            Rect::from_min_size(pos2(content.left() + 16.0, inset_top), vec2(56.0, 56.0))
+            Rect::from_min_size(pos2(content.left() + 16.0, inset_top), vec2(INSET_SIZE, INSET_SIZE))
         };
         ui.painter()
             .rect_filled(inset_outer, CornerRadius::same(8), pal.ui_white);
@@ -1824,7 +1862,7 @@ fn featured_item(
             Color32::from_rgb(0x0F, 0xBD, 0x8C),
         );
         egui::Image::new(inset.source()).paint_at(ui, inset_outer.shrink(8.0));
-        y = inset_outer.bottom() - 1.0;
+        y = inset_outer.bottom();
     }
 
     let text_x = if rtl {
@@ -1832,29 +1870,21 @@ fn featured_item(
     } else {
         inner.left() + 20.0
     };
-    let name_rect = Rect::from_min_size(pos2(text_x, y + 10.0), vec2(FEATURED_TEXT_WIDTH, 19.0));
     let name_layout = text::cached_gui_layout(
         ui.ctx(),
         &item.name,
-        TextStyle::gui(16.0).bold(),
+        FEATURED_NAME_STYLE,
         Overflow::Visible,
     );
-    let name_pos = if rtl {
-        pos2(
-            name_rect.right() - name_layout.size.x,
-            (name_rect.center().y - name_layout.size.y / 2.0).round(),
-        )
-    } else {
-        pos2(
-            name_rect.left(),
-            (name_rect.center().y - name_layout.size.y / 2.0).round(),
-        )
-    };
+    let name_rect = Rect::from_min_size(
+        pos2(text_x, y + FEATURED_TEXT_PADDING_Y),
+        vec2(FEATURED_TEXT_WIDTH, name_layout.size.y),
+    );
     paint_card_text(
         ui.painter(),
         &name_layout,
-        Rect::from_min_size(name_pos, name_layout.size),
-        TextStyle::gui(16.0).bold(),
+        name_rect,
+        FEATURED_NAME_STYLE,
         pal.text_primary,
         pal.ui_white,
         rtl,
@@ -1865,7 +1895,7 @@ fn featured_item(
         FEATURED_DESCRIPTION_STYLE,
         Overflow::Wrap(FEATURED_TEXT_WIDTH),
     );
-    let description_top = name_rect.bottom() + 5.0;
+    let description_top = name_rect.bottom() + DESCRIPTION_PADDING_TOP;
     paint_card_text(
         ui.painter(),
         &description,
@@ -1878,7 +1908,8 @@ fn featured_item(
         pal.ui_white,
         rtl,
     );
-    let mut bottom = description_top + description.size.y + 4.0 + 10.0;
+    let mut bottom =
+        description_top + description.size.y + DESCRIPTION_PADDING_BOTTOM + FEATURED_TEXT_PADDING_Y;
     let muted = muted_text_color(pal);
     let mut link_clicked = false;
     let links_left = inner.left() + 20.0;
@@ -1892,7 +1923,7 @@ fn featured_item(
             .map(|_| rw_i18n::t("tw.documentation", "Documentation"));
         let docs_w = docs_label
             .as_deref()
-            .map(|l| text::measure(ui.ctx(), l, TextStyle::gui(16.0)).x)
+            .map(|l| text::measure(ui.ctx(), l, FEATURED_LINK_STYLE).x)
             .unwrap_or(0.0);
         let sample_label = item
             .samples
@@ -1900,7 +1931,7 @@ fn featured_item(
             .map(|_| rw_i18n::t("tw.sample", "Sample project"));
         let sample_w = sample_label
             .as_deref()
-            .map(|l| text::measure(ui.ctx(), l, TextStyle::gui(16.0)).x)
+            .map(|l| text::measure(ui.ctx(), l, FEATURED_LINK_STYLE).x)
             .unwrap_or(0.0);
 
         if let (Some(url), Some(label)) = (item.docs_uri.as_deref(), docs_label.as_deref()) {
@@ -1909,7 +1940,7 @@ fn featured_item(
             } else {
                 links_left
             };
-            let rect = Rect::from_min_size(pos2(x, bottom), vec2(docs_w, 20.0));
+            let rect = Rect::from_min_size(pos2(x, bottom), vec2(docs_w, inline.size.y));
             let resp = ui
                 .interact(
                     rect,
@@ -1917,8 +1948,7 @@ fn featured_item(
                     Sense::click(),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
-            frame::text_left(ui, rect, label, 16.0, muted);
-            underline(ui, rect, muted);
+            paint_featured_link(ui, rect, inline.baseline, label, muted, true);
             if resp.clicked() {
                 link_clicked = true;
                 *action = Some(Action::OpenUrl(url.to_string()));
@@ -1937,7 +1967,7 @@ fn featured_item(
             } else {
                 links_left
             };
-            let rect = Rect::from_min_size(pos2(x, bottom), vec2(sample_w, 20.0));
+            let rect = Rect::from_min_size(pos2(x, bottom), vec2(sample_w, inline.size.y));
             let resp = ui
                 .interact(
                     rect,
@@ -1946,46 +1976,35 @@ fn featured_item(
                     Sense::click(),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
-            frame::text_left(ui, rect, label, 16.0, muted);
-            underline(ui, rect, muted);
+            paint_featured_link(ui, rect, inline.baseline, label, muted, true);
             if resp.clicked() {
                 link_clicked = true;
                 *action = Some(Action::OpenUrl(href.clone()));
             }
         }
-        bottom += 36.0;
+        bottom += inline.size.y + FEATURED_LINK_PADDING;
     }
 
     // Section 3 (upstream library-item.jsx:132-151): Created by: ... (16px, 75% alpha, wrapped)
     if !item.credits.is_empty() {
         let credits = layout_credits(ui.ctx(), &item.credits, FEATURED_LINKS_WIDTH);
-        let style = TextStyle::gui(16.0);
         for token in &credits.tokens {
-            let y = bottom + token.line as f32 * CREDIT_LINE_HEIGHT;
+            let y = bottom + token.line as f32 * inline.size.y;
             let x = if rtl {
                 links_right - token.offset_x - token.width
             } else {
                 links_left + token.offset_x
             };
-            let rect = Rect::from_min_size(pos2(x, y), vec2(token.width, CREDIT_LINE_HEIGHT));
-            text::paint_aligned(
-                ui.painter(),
-                if rtl {
-                    rect.right_center()
-                } else {
-                    rect.left_center()
-                },
-                if rtl {
-                    Align2::RIGHT_CENTER
-                } else {
-                    Align2::LEFT_CENTER
-                },
+            let rect = Rect::from_min_size(pos2(x, y), vec2(token.width, inline.size.y));
+            paint_featured_link(
+                ui,
+                rect,
+                inline.baseline,
                 &token.text,
-                style,
                 muted,
+                token.link.is_some(),
             );
             if let (Some(idx), Some(link)) = (token.credit_index, token.link.as_deref()) {
-                underline(ui, rect, muted);
                 let resp = ui
                     .interact(
                         rect,
@@ -2000,7 +2019,7 @@ fn featured_item(
                 }
             }
         }
-        bottom += credits.lines as f32 * CREDIT_LINE_HEIGHT + 16.0;
+        bottom += credits.lines as f32 * inline.size.y + FEATURED_LINK_PADDING;
     }
 
     // Section 4 (upstream library-item.jsx:153-203): Requires / Collaboration with
@@ -2110,14 +2129,25 @@ fn featured_item(
     hovered
 }
 
-fn underline(ui: &Ui, rect: Rect, color: Color32) {
-    ui.painter().line_segment(
-        [
-            pos2(rect.left(), rect.bottom() - 2.0),
-            pos2(rect.right(), rect.bottom() - 2.0),
-        ],
-        Stroke::new(1.0, color),
-    );
+fn paint_featured_link(
+    ui: &Ui,
+    rect: Rect,
+    baseline_offset: f32,
+    label: &str,
+    color: Color32,
+    underline: bool,
+) {
+    let baseline = rect.top() + baseline_offset;
+    text::paint_baseline(ui.painter(), pos2(rect.left(), baseline), label, FEATURED_LINK_STYLE, color);
+    if underline {
+        // library-item.css:201-204 uses the font underline. At 16px the GUI
+        // font places it 2px below the baseline (see project_load_error.rs).
+        let y = baseline + 2.0;
+        ui.painter().line_segment(
+            [pos2(rect.left(), y), pos2(rect.right(), y)],
+            Stroke::new(1.0, color),
+        );
+    }
 }
 
 /// Circular `ProgressRing` (`components/progress-ring/progress-ring.jsx:27-39`) sweeping clockwise

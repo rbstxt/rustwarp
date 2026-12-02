@@ -1609,6 +1609,11 @@ impl BlockAddons {
             return None;
         }
         let popup = self.insert.as_mut()?;
+        // scratch-gui addons/middle-click-popup/userstyle.css:118
+        // (`.sa-mcp-preview-block-bg-selection { fill: #7774 }` = `rgba(119, 119, 119, 0.267)`,
+        // stored premultiplied: 0x77 * 0x44/255 = 0x1E).
+        const MIDDLE_CLICK_SELECTION: Color32 =
+            Color32::from_rgba_premultiplied(0x1E, 0x1E, 0x1E, 0x44);
         let opening = popup.autofocus;
         let id = Id::unique("addon-block-insert");
         let viewport = ctx.content_rect();
@@ -1709,6 +1714,9 @@ impl BlockAddons {
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.set_min_width(width);
+                            // The keyboard-highlighted row is the addon's own `fill: #7774` wash
+                            // (userstyle.css:118), not a browser text selection.
+                            ui.visuals_mut().selection.bg_fill = MIDDLE_CLICK_SELECTION;
                             for (i, item) in ranked.iter().enumerate() {
                                 let mut label = RichText::new(&item.preview).size(font_size);
                                 if let Some(palette) = settings.block_colors(&item.choice.category, None) {

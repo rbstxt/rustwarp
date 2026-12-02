@@ -59,6 +59,8 @@ impl Document {
     }
 }
 
+pub(crate) const MAX_STROKE_WIDTH: f64 = 100.0; // scratch-paint reducers/stroke-width.js:6
+
 #[derive(Clone, Default, Debug, PartialEq)]
 pub(crate) enum Selection {
     #[default]
@@ -426,10 +428,11 @@ pub struct Editor {
     pub(crate) vector_eraser: f64,
     pub(crate) bitmap_brush: f64,
     pub(crate) bitmap_eraser: f64,
+    pub(crate) dark: Option<bool>,
+    gui_mode: Option<rw_theme::Mode>,
     pub(crate) filled: bool,
     pub(crate) font: String,
     pub(crate) project_fonts: fonts::ProjectFonts,
-    pub(crate) dark: Option<bool>,
     pub(crate) eyedropper: Option<(ColorField, usize)>,
     pub(crate) stage_rect: Option<egui::Rect>,
     pub(crate) pick_stage_enabled: bool,
@@ -490,10 +493,11 @@ impl Default for Editor {
             vector_eraser: 40.0, // scratch-paint reducers/eraser-mode.js:4 (brushSize: 40)
             bitmap_brush: 10.0, // scratch-paint reducers/bit-brush-size.js:8 (initialState = 10)
             bitmap_eraser: 40.0, // scratch-paint reducers/bit-eraser-size.js:4 (initialState = 40)
+            dark: None,
+            gui_mode: None,
             filled: true,
             font: fonts::FAMILIES[0].into(),
             project_fonts: fonts::ProjectFonts::default(),
-            dark: None,
             eyedropper: None,
             stage_rect: None,
             pick_stage_enabled: false,
@@ -749,6 +753,12 @@ impl Editor {
             _ => Vec::new(),
         };
         self.onions.update(state.editing(), layers, runtime);
+        // scratch-paint containers/paint-editor.jsx:122-124 resets the local
+        // canvas override when the theme from the GUI changes.
+        if self.gui_mode != Some(theme.mode) {
+            self.dark = None;
+            self.gui_mode = Some(theme.mode);
+        }
         toolbar::show(self, ui, theme, paint_addons);
         let folders_enabled = self
             .addon_settings
@@ -1069,7 +1079,10 @@ impl Editor {
         }
     }
 
-    fn refresh_styles(&mut self) {
+    fn refresh_styles(&mut self, previous: &Selection) {
+        if &self.selection == previous {
+            return;
+        }
         if self.selection.is_empty() {
             self.fill_mixed = false;
             self.stroke_mixed = false;
@@ -1298,6 +1311,11 @@ impl Editor {
     }
 
     pub(crate) fn outline_width(&mut self, width: f64) {
+        if !width.is_finite() {
+            return;
+        }
+        // scratch-paint reducers/stroke-width.js (CHANGE_STROKE_WIDTH).
+        let width = width.clamp(0.0, MAX_STROKE_WIDTH);
         let before = self.document.clone();
         self.stroke_width = width;
         if let Document::Vector(vector) = &mut self.document {
@@ -1624,6 +1642,7 @@ impl Editor {
             return;
         }
         let before = self.document.clone();
+        let previous = self.selection.clone();
         match action {
             Action::Undo | Action::Redo => {
                 let (source, dest) = if matches!(action, Action::Undo) {
@@ -1919,9 +1938,7 @@ impl Editor {
             self.invalidate();
             self.record(before);
         }
-        if !self.selection.is_empty() {
-            self.refresh_styles();
-        }
+        self.refresh_styles(&previous);
     }
 
     pub(crate) fn selection_bounds(&self) -> Option<Rect> {
@@ -1954,6 +1971,7 @@ impl Editor {
     fn select_all(&mut self) {
         self.cancel_font_preview();
         self.commit_floating();
+        let previous = self.selection.clone();
         if self.mode == Mode::Reshape
             && let Document::Vector(vector) = &self.document
         {
@@ -1975,14 +1993,14 @@ impl Editor {
             }
             self.anchors = all_anchors;
             self.selection = Selection::Vector((0..vector.items.len()).collect());
-            self.refresh_styles();
+            self.refresh_styles(&previous);
             return;
         }
         self.selection = match &self.document {
             Document::Vector(vector) => Selection::Vector((0..vector.items.len()).collect()),
             Document::Bitmap(bitmap) => bitmap.bounds().map_or(Selection::None, Selection::Bitmap),
         };
-        self.refresh_styles();
+        self.refresh_styles(&previous);
     }
 
     fn transform(&mut self, transform: Affine) {
@@ -2084,27 +2102,29 @@ impl Editor {
         let Document::Vector(vector) = &self.document else {
             return None;
         };
-        vector.hit_leaf(point, 6.25 / self.view.zoom)
+        vector.hit_leaf(self.scene.as_deref()?, point, 6.25 / self.view.zoom)
     }
 
     pub(crate) fn select_hit(&mut self, index: usize, extend: bool) -> bool {
         let mut items = self.selection.items().to_vec();
-        if let Ok(at) = items.binary_search(&index) {
-            if extend {
+        let selected = match items.binary_search(&index) {
+            Ok(_) if !extend => return true,
+            Ok(at) => {
                 items.remove(at);
-                self.selection = Selection::Vector(items);
-                self.refresh_styles();
-                return false;
+                false
             }
-        } else if extend {
-            items.push(index);
-            items.sort_unstable();
-            self.selection = Selection::Vector(items);
-        } else {
-            self.selection = Selection::Vector(vec![index]);
-        }
-        self.refresh_styles();
-        true
+            Err(at) if extend => {
+                items.insert(at, index);
+                true
+            }
+            Err(_) => {
+                items = vec![index];
+                true
+            }
+        };
+        let previous = std::mem::replace(&mut self.selection, Selection::Vector(items));
+        self.refresh_styles(&previous);
+        selected
     }
 
     pub(crate) fn begin(&mut self, point: Point, kind: GestureKind) {
@@ -2483,6 +2503,11 @@ impl Editor {
             return;
         };
         let was_line = self.mode == Mode::Line;
+        let previous = gesture
+            .restore_selection
+            .as_ref()
+            .unwrap_or(&gesture.selection)
+            .clone();
         match gesture.kind {
             GestureKind::Paint {
                 points,
@@ -2606,8 +2631,8 @@ impl Editor {
             _ => {}
         }
         self.record(gesture.original);
-        if !was_line && !self.selection.is_empty() {
-            self.refresh_styles();
+        if !was_line {
+            self.refresh_styles(&previous);
         }
     }
 
@@ -2927,8 +2952,8 @@ impl Editor {
         let Some((point, text, family, size)) = existing else {
             return false;
         };
-        self.selection = Selection::Vector(vec![index]);
-        self.refresh_styles();
+        let previous = std::mem::replace(&mut self.selection, Selection::Vector(vec![index]));
+        self.refresh_styles(&previous);
         self.font.clone_from(&family);
         self.text = Some(TextEntry {
             point,
@@ -3418,6 +3443,41 @@ mod tests {
             Vec::new()
         }
         fn set_stage_rect(&mut self, _: Option<[f32; 4]>) {}
+    }
+
+    #[test]
+    fn outline_width_refreshes_only_for_a_changed_selection() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360">
+            <rect x="10" y="10" width="20" height="20" stroke="#000" stroke-width="2"/>
+            <rect x="50" y="50" width="20" height="20" stroke="#000" stroke-width="4"/>
+        </svg>"##;
+        let vector = Vector::import(svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let mut editor = Editor {
+            document: Document::Vector(vector),
+            ..Default::default()
+        };
+        editor.invalidate();
+
+        assert!(editor.select_hit(0, false));
+        assert_eq!(editor.stroke_width, 4.0);
+        editor.outline_width(3.0);
+        let style = vector::selection_style(editor.scene.as_deref().unwrap(), &[0]).unwrap();
+        assert_eq!(style.width, Some(3.0));
+
+        editor.outline_width(-1.0);
+        assert_eq!(editor.stroke_width, 0.0);
+        editor.outline_width(101.0);
+        assert_eq!(editor.stroke_width, 100.0);
+        editor.outline_width(3.0);
+
+        // Re-clicking the same selection must keep the live width,
+        // even when the scene reports a different width (e.g. after scaling the object).
+        editor.transform(Affine::scale(2.0));
+        editor.invalidate();
+        assert!(editor.select_hit(0, false));
+        assert_eq!(editor.stroke_width, 3.0);
+        assert!(editor.select_hit(1, false));
+        assert_eq!(editor.stroke_width, 8.0);
     }
 
     #[test]
