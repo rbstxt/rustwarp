@@ -2513,7 +2513,13 @@ impl Vector {
 
     /// Partial-intersection marquee test matching Paper.js `_handleRectangularSelectionItems`:
     /// selects an item if ANY descendant path has a segment point inside `rect` OR intersects
-    /// `rect`'s boundary, OR if a `<text>`/`<image>` descendant's bounds intersect `rect`.
+    /// `rect`'s boundary, OR if a `<text>` descendant's bounds intersect `rect`.
+    ///
+    /// An `<image>` is a bounds item (scratch-paint `src/helper/item.js`). Its quad comes from
+    /// `x`/`y`/`width`/`height` through the item transform, then the corner-inside-or-boundary
+    /// test in scratch-paint `src/helper/selection.js` `_checkBoundsItem`. usvg 0.45's image
+    /// `abs_bounding_box` is `rect.transform(parent.pre_concat(image_ts))` where `image_ts`
+    /// already maps pixels onto that rectangle, so a non-zero origin is applied twice.
     pub fn item_intersects_marquee(&self, tree: &usvg::Tree, index: usize, rect: Rect) -> bool {
         let Some(item) = self.items.get(index) else {
             return false;
@@ -2538,7 +2544,10 @@ impl Vector {
                 bez.apply_affine(world);
                 return geometry::path_intersects_rect(&bez, rect);
             }
-            if matches!(node.tag.as_str(), "text" | "image") {
+            if node.tag == "image" {
+                return image_quad_hits_marquee(node, world, rect);
+            }
+            if node.tag == "text" {
                 let bounds = node
                     .is_point_text()
                     .then(|| point_text_bounds(node, tree, top_index))
@@ -2764,6 +2773,27 @@ fn prefixed_references(value: &str, ids: &[String], prefix: &str) -> String {
 
 fn svg_node(tree: &usvg::Tree, index: usize) -> Option<&usvg::Node> {
     tree.node_by_id(&format!("rw_Paint_Item_{index}"))
+}
+
+/// `x`/`y`/`width`/`height` mapped by `world`, tested like `_checkBoundsItem`: any corner inside
+/// the marquee, or a marquee edge crossing the quad. A marquee strictly inside the quad misses.
+fn image_quad_hits_marquee(node: &Element, world: Affine, rect: Rect) -> bool {
+    let length = |key: &str| {
+        node.get(key)
+            .and_then(|value| parse_css_length(value, 0.0))
+            .unwrap_or(0.0)
+    };
+    let (x, y, w, h) = (length("x"), length("y"), length("width"), length("height"));
+    if !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return false;
+    }
+    let mut quad = BezPath::new();
+    quad.move_to(world * Point::new(x, y));
+    quad.line_to(world * Point::new(x + w, y));
+    quad.line_to(world * Point::new(x + w, y + h));
+    quad.line_to(world * Point::new(x, y + h));
+    quad.close_path();
+    geometry::path_intersects_rect(&quad, rect)
 }
 
 fn point_text_bounds(element: &Element, tree: &usvg::Tree, index: usize) -> Option<Rect> {
@@ -3426,5 +3456,50 @@ mod tests {
         let before_px = render(&tree, 480, 360, 0.5, 0.0, 0.0).unwrap();
         let after_px = render(&rerender, 480, 360, 0.5, 0.0, 0.0).unwrap();
         assert_eq!(before_px.data(), after_px.data(), "group viewBox export must round-trip with zero drift");
+    }
+
+    /// 1×1 PNG. Display size equals the pixel size so usvg 0.45's doubled origin is (2x, 2y).
+    const PIXEL_PNG: &str = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+    fn image_vector(rect: Rect, transform: Affine) -> (Vector, usvg::Tree) {
+        let mut vector = Vector::default();
+        let mut item = Vector::raster_item(PIXEL_PNG, rect);
+        item.transform = transform;
+        vector.items.push(item);
+        let tree = vector.tree().expect("image document");
+        (vector, tree)
+    }
+
+    #[test]
+    fn marquee_selects_image_at_nonzero_origin_not_usvg_doubled_box() {
+        // Placed at (10, 20) size 1×1. usvg reports (20, 40) size 1×1.
+        let (vector, tree) = image_vector(Rect::new(10.0, 20.0, 11.0, 21.0), Affine::IDENTITY);
+        let hits = |rect: Rect| vector.item_intersects_marquee(&tree, 0, rect);
+        // Corner (11, 20) only: partial overlap of the placed quad.
+        assert!(hits(Rect::new(10.5, 19.5, 11.5, 20.5)));
+        // Whole placed quad.
+        assert!(hits(Rect::new(9.5, 19.5, 11.5, 21.5)));
+        // The doubled-origin box usvg would have used, and a clear miss.
+        assert!(!hits(Rect::new(20.2, 40.2, 20.8, 40.8)));
+        assert!(!hits(Rect::new(0.0, 0.0, 5.0, 5.0)));
+        // Strictly inside the quad: no corner inside and no boundary crossing.
+        assert!(!hits(Rect::new(10.2, 20.2, 10.8, 20.8)));
+    }
+
+    #[test]
+    fn marquee_selects_rotated_scaled_image_by_transformed_quad() {
+        // Local rect (10, 20) size 10×10, scale 2 then +90° (y-down clockwise):
+        // (10,20)->(-40,20), (20,20)->(-40,40), (20,30)->(-60,40), (10,30)->(-60,20).
+        let transform = Affine::rotate(std::f64::consts::FRAC_PI_2) * Affine::scale(2.0);
+        let (vector, tree) = image_vector(Rect::new(10.0, 20.0, 20.0, 30.0), transform);
+        let hits = |rect: Rect| vector.item_intersects_marquee(&tree, 0, rect);
+        // Corner (-60, 20).
+        assert!(hits(Rect::new(-61.0, 19.0, -59.0, 21.0)));
+        // Crosses the edge x=-40, y=20..40, without containing a corner.
+        assert!(hits(Rect::new(-41.0, 25.0, -39.0, 28.0)));
+        // Untransformed x/y box, and a marquee strictly inside the quad.
+        assert!(!hits(Rect::new(10.0, 20.0, 20.0, 30.0)));
+        assert!(!hits(Rect::new(-50.0, 28.0, -45.0, 32.0)));
+        assert!(!hits(Rect::new(0.0, 0.0, 5.0, 5.0)));
     }
 }

@@ -736,11 +736,14 @@ impl Editor {
                 {
                     return;
                 }
-                // The host emits TargetsUpdate when it applies each edit in queue order.
-                let id_changed = !sound.sound_id.is_empty()
-                    && self.sound_id.as_deref() != Some(sound.sound_id.as_str());
-                let asset_changed = self.asset_id.as_ref() != Some(&sound.asset_id);
-                let acknowledged = !count_changed
+                // scratch-gui containers/sound-editor.jsx:68-76 resets history on
+                // soundId changes. The VM rewrites assetId on every audio edit.
+                let sound_id = (!sound.sound_id.is_empty()).then_some(sound.sound_id.as_str());
+                let id_changed = self.sound_id.as_deref() != sound_id;
+                let legacy_asset_changed =
+                    sound_id.is_none() && self.asset_id.as_ref() != Some(&sound.asset_id);
+                let acknowledged = sound_id.is_none()
+                    && !count_changed
                     && !id_changed
                     && self.pending_edits.front()
                         == Some(&(sound.sample_count as usize, sound.rate))
@@ -750,11 +753,11 @@ impl Editor {
                         .is_some_and(|loaded| loaded.name == sound.name);
                 if acknowledged {
                     self.pending_edits.pop_front();
-                } else if id_changed || asset_changed {
+                } else if id_changed || legacy_asset_changed {
                     self.reset_for_sound_change(false);
                     self.last_key = None;
                 }
-                self.sound_id = (!sound.sound_id.is_empty()).then(|| sound.sound_id.clone());
+                self.sound_id = sound_id.map(str::to_owned);
                 self.asset_id = Some(sound.asset_id.clone());
                 if let Some(loaded) = &mut self.loaded {
                     loaded.name.clone_from(&sound.name);
@@ -1225,8 +1228,10 @@ impl Editor {
         let Some(loaded) = self.loaded.as_ref() else {
             return false;
         };
-        self.pending_edits
-            .push_back((loaded.buffer.samples.len(), loaded.buffer.sample_rate));
+        if self.sound_id.is_none() {
+            self.pending_edits
+                .push_back((loaded.buffer.samples.len(), loaded.buffer.sample_rate));
+        }
         let pcm = Pcm {
             sample_rate: loaded.buffer.sample_rate,
             channels: [&loaded.buffer.samples],
@@ -2650,6 +2655,37 @@ mod tests {
             editing_target: state.editing_target,
         });
         assert_eq!(editor.loaded.as_ref().unwrap().name, "unique name");
+    }
+
+    #[test]
+    fn same_length_edit_keeps_history_across_vm_updates() {
+        let (mut editor, mut state, mut rt) = setup();
+        let original = samples(&editor);
+        editor.apply_effect(Effect::Reverse, &mut rt);
+        let reversed = samples(&editor);
+
+        // An unrelated snapshot arrives while the host encodes the edit.
+        editor.on_event(&Event::TargetsUpdate {
+            targets: state.targets.clone(),
+            editing_target: state.editing_target.clone(),
+        });
+        state.targets[0].sounds[0].asset_id = "reversed".into();
+        editor.on_event(&Event::TargetsUpdate {
+            targets: state.targets.clone(),
+            editing_target: state.editing_target.clone(),
+        });
+        assert_eq!(editor.undo_stack.len(), 1);
+        editor.undo(&mut rt);
+        assert_eq!(samples(&editor), original);
+
+        state.targets[0].sounds[0].asset_id = "original".into();
+        editor.on_event(&Event::TargetsUpdate {
+            targets: state.targets,
+            editing_target: state.editing_target,
+        });
+        assert_eq!(editor.redo_stack.len(), 1);
+        editor.redo(&mut rt);
+        assert_eq!(samples(&editor), reversed);
     }
 
     #[test]
