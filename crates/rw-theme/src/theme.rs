@@ -100,6 +100,9 @@ pub struct Theme {
     pub ui_black_transparent: Color32,
     pub text_primary: Color32,
     pub text_primary_transparent: Color32,
+    /// Browser text-selection highlight (`::selection` background). Chromium, not scratch-gui:
+    /// no stylesheet in `reference/` sets `::selection`.
+    pub text_selection_background: Color32,
     pub motion_primary: Color32,
     pub motion_primary_transparent: Color32,
     pub motion_tertiary: Color32,
@@ -196,6 +199,20 @@ impl Theme {
             _ => hsl(225.0, 15, 40, 1.0),            // scratch-gui lib/themes/gui/light.js:21
         };
         let text_primary_transparent = hsl(225.0, 15, 40, 0.75); // scratch-gui lib/themes/gui/light.js:22
+        // Chromium's UA `::selection` (no scratch-gui stylesheet sets it; the editor only
+        // inherits the browser default). Blink `LayoutTheme::ActiveSelectionBackgroundColor`
+        // takes the platform highlight and `BlendWithWhite`s it
+        // (third_party/blink/renderer/core/layout/layout_theme.cc); on macOS the highlight is
+        // #B3D7FF (`ui/color/mac/css_system_color_mixer_mac.mm`) or, for `color-scheme: dark`,
+        // #3F638B at 204/255 (`layout_theme.cc` IS_MAC branch). `BlendWithWhite` keeps the
+        // opaque cue and lowers alpha from 60% in 17/255 steps until the channels stay positive:
+        // #B3D7FF becomes rgba(128, 188, 255, 0.6). The selected glyphs keep the field's own
+        // `color` on macOS (`layout_theme_mac.h` `SupportsSelectionForegroundColors()` is false,
+        // so `DefaultForegroundColor` returns nullopt and the originating colour is used).
+        let text_selection_background = match mode {
+            Mode::Dark => hexa(0x3F638BCC), // `color-scheme: dark` (gui/dark.js:2)
+            _ => hexa(0x80BCFF99),          // `color-scheme: light` (gui/light.js:2)
+        };
         let motion_primary = match accent {
             Accent::Red | Accent::Rainbow => hex(0xFF4C4C), // scratch-gui lib/themes/accent/red.js:2, rainbow.js:2
             Accent::Purple => hsl(260.0, 60, 60, 1.0),      // scratch-gui lib/themes/accent/purple.js:2
@@ -385,6 +402,7 @@ impl Theme {
             ui_black_transparent,
             text_primary,
             text_primary_transparent,
+            text_selection_background,
             motion_primary,
             motion_primary_transparent,
             motion_tertiary,
@@ -630,6 +648,8 @@ mod tests {
         assert_eq!(light.ui_black_transparent, hexa(0x00000026)); // gui/light.js:19
         assert_eq!(light.text_primary, hex(0x575E75)); // gui/light.js:21
         assert_eq!(light.text_primary_transparent, hexa(0x575E75BF)); // gui/light.js:22
+        // Chromium UA `::selection`: #B3D7FF blended with white (Blink `BlendWithWhite`, 128,188,255 @ 60%).
+        assert_eq!(light.text_selection_background, hexa(0x80BCFF99));
         assert_eq!(light.menu_bar_foreground, hex(0xFFFFFF)); // gui/light.js:60
         assert_eq!(light.assets_background, hex(0xFFFFFF)); // gui/light.js:62
         assert_eq!(light.input_background, hex(0xFFFFFF)); // gui/light.js:64
@@ -659,6 +679,8 @@ mod tests {
         assert_eq!(dark.ui_white_transparent, hexa(0xFFFFFF40));
         assert_eq!(dark.ui_black_transparent, hexa(0xFFFFFF26)); // gui/dark.js:16
         assert_eq!(dark.text_primary, hex(0xEEEEEE)); // gui/dark.js:18
+        // Chromium UA `::selection` for `color-scheme: dark`: #3F638B at 204/255.
+        assert_eq!(dark.text_selection_background, hexa(0x3F638BCC));
         assert_eq!(dark.menu_bar_background, hex(0x333333)); // gui/dark.js:20
         assert_eq!(dark.menu_bar_foreground, hex(0xFFFFFF)); // gui/light.js:60
         assert_eq!(dark.assets_background, hex(0x111111)); // gui/dark.js:22
