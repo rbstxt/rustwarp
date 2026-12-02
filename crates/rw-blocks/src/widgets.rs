@@ -2301,9 +2301,13 @@ impl Editor {
                 next_separator = true;
             }
             for action in addon_actions {
+                // `addons/api.js:589-595` draws `item.separator` as a border above the item.
+                // Upstream separators: the first blocks2image export, editor-devtools' Make
+                // Space / Paste and Copy All (`DevTools.js:88,95,103`).
                 if matches!(
                     action,
-                    BlockAction::CopyAll | BlockAction::ExportAllSvg | BlockAction::ExportSelectedSvg
+                    BlockAction::ExportAllSvg | BlockAction::ExportSelectedSvg | BlockAction::MakeSpace
+                        | BlockAction::Paste | BlockAction::CopyAll
                 ) {
                     next_separator = true;
                 }
