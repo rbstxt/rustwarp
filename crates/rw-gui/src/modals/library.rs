@@ -2590,11 +2590,15 @@ mod tests {
     fn clicking_the_play_circle_previews_and_does_not_add_the_sound() {
         // `PlayButton.handleClick` stops the click from bubbling to the card (`containers/
         // play-button.jsx:39-42`), and `handleMouseDown` calls `onPlay` rather than `onSelect`
-        // (:43-58). Clicking the circle must therefore never send `addSound`.
+        // (:43-58). Clicking the circle must preview and must never add the sound.
         let (_, rects) = run_sound_library(pos2(0.0, 0.0), false);
         let card = first_sound_card(&rects).expect("the sound grid must register its first card");
         let button = sound_play_button_rect(card, false);
         let (methods, _) = run_sound_library(button.center(), true);
+        assert!(
+            methods.iter().any(|m| m == "playSoundPreview"),
+            "clicking the play circle must preview the sound, got {methods:?}"
+        );
         assert!(
             !methods.iter().any(|m| m == "addSound"),
             "clicking the play circle must not add the sound, got {methods:?}"
