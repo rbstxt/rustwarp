@@ -2528,8 +2528,10 @@ mod tests {
             .drop_without_applying_deltas();
         };
 
-        // The grid is laid out on the first frame; hover edge triggers land on the next one.
-        for _ in 0..2 {
+        // The modal `Area` needs one frame to learn its rect and the grid a frame after that, so the
+        // first few passes have no hoverable widget under the pointer yet. Run several: the preview
+        // fires once and the `last_hovered_sound` guard keeps it from repeating.
+        for _ in 0..8 {
             frame(vec![egui::Event::PointerMoved(pos)]);
         }
         if click {
