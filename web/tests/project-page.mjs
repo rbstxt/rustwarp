@@ -533,6 +533,33 @@ try {
         {menuPhotos},
         'playground/interface.css:46-63 (no position: fixed/sticky on .menu or .center)',
     );
+
+    // The document is as tall as its content, not as tall as the window: TurboWarp's
+    // `html, body` are content-sized (`playground/interface.css:46-63`), so growing the
+    // viewport must not add scrollable space below the footer. RustWarp used to
+    // allocate the document height through the vertical egui layout, which wrapped the
+    // oversize child into a new column and grew `min_size` with the viewport (measured:
+    // document height ~ 1448 + windowHeight / 2, so the page scrolled far past the text).
+    await page.mouse.move(100, 600);
+    await page.mouse.wheel(0, -100000);
+    await page.waitForTimeout(600);
+    const shortDocument = (await probeNow()).documentBottom;
+    const originalViewport = page.viewportSize();
+    const documentBottoms = [];
+    for (const height of [720, 900, 1400]) {
+        await page.setViewportSize({width: originalViewport.width, height});
+        await page.waitForTimeout(500);
+        documentBottoms.push({height, bottom: (await probeNow()).documentBottom});
+    }
+    await page.setViewportSize(originalViewport);
+    await page.waitForTimeout(500);
+    check(
+        'player document height follows the content, not the window height',
+        typeof shortDocument === 'number' &&
+            documentBottoms.every(entry => Math.abs(entry.bottom - shortDocument) < 1.5),
+        {shortDocument, documentBottoms},
+        'playground/interface.css:46-63 (html, body are content-sized)',
+    );
     const inputFonts = await page.evaluate(() => window.__rwVerify.measureTexts
         .filter(entry => entry.text.startsWith('https://scratch.mit.edu/projects/'))
         .map(entry => entry.font));

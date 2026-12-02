@@ -2425,6 +2425,93 @@ mod tests {
     }
 
     #[test]
+    fn wheel_over_flyout_or_workspace_does_not_scroll_the_page() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
+        let wheel_event = || egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -40.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState::default();
+        editor.on_event(&Event::ProjectLoaded);
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let mut origin = Pos2::ZERO;
+        // Leftover page-scroll delta the enclosing document `ScrollArea` would eat.
+        let page_delta = vec2(0.0, -120.0);
+        // `run` seeds the page delta, draws one frame, and returns what is left of it.
+        let run = |editor: &mut Editor,
+                   runtime: &mut RecordingRuntime,
+                   events: Vec<egui::Event>|
+         -> egui::Vec2 {
+            let input = egui::RawInput {
+                screen_rect: Some(rect),
+                events,
+                ..Default::default()
+            };
+            let mut remaining = egui::Vec2::ZERO;
+            ctx.run_ui(input, |ui| {
+                origin = ui.cursor().min;
+                ui.input_mut(|input| input.smooth_scroll_delta = page_delta);
+                editor.show(ui, &mut state, runtime, &theme);
+                remaining = ui.input(|input| input.smooth_scroll_delta);
+            })
+            .drop_without_applying_deltas();
+            remaining
+        };
+        run(&mut editor, &mut runtime, vec![]);
+        let template = editor.flyout.layout.scripts.first().unwrap();
+        let flyout_pos = origin
+            + vec2(CATEGORY_WIDTH + 1.0, 3.0)
+            + template.blocks[0].bounds.center().to_vec2() * START_SCALE;
+        // The palette swallows the wheel like `core/flyout_vertical.js:448-450`.
+        assert_eq!(
+            run(
+                &mut editor,
+                &mut runtime,
+                vec![egui::Event::PointerMoved(flyout_pos), wheel_event()],
+            ),
+            egui::Vec2::ZERO,
+            "wheel over the flyout must not leave a page-scroll delta"
+        );
+        // Same for the workspace (`core/workspace_svg.js:1495`).
+        assert_eq!(
+            run(
+                &mut editor,
+                &mut runtime,
+                vec![
+                    egui::Event::PointerMoved(origin + vec2(500.0, 300.0)),
+                    wheel_event(),
+                ],
+            ),
+            egui::Vec2::ZERO,
+            "wheel over the workspace must not leave a page-scroll delta"
+        );
+        // The category rail is a plain scroll container upstream, so the page keeps it.
+        assert_eq!(
+            run(
+                &mut editor,
+                &mut runtime,
+                vec![
+                    egui::Event::PointerMoved(origin + vec2(5.0, 300.0)),
+                    wheel_event(),
+                ],
+            ),
+            page_delta,
+            "wheel over the category rail still reaches the page"
+        );
+    }
+
+    #[test]
     fn batch6_xml_control_chars_and_cyclic_graph_never_panic() {
         let mut escaped = String::new();
         model::escape(&mut escaped, "bad\x00\x07\x0B\x0C\x1F\t\nok");
