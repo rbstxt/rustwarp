@@ -172,8 +172,7 @@ impl Block {
     pub fn argument_ids(&self) -> Vec<String> {
         self.mutation
             .as_ref()
-            .and_then(|m| m.attr("argumentids"))
-            .and_then(|s| serde_json::from_str(s).ok())
+            .map(|mutation| mutation.argument_list("argumentids"))
             .unwrap_or_default()
     }
 }
@@ -196,6 +195,12 @@ impl Xml {
 
     pub fn attr(&self, key: &str) -> Option<&str> {
         self.attrs.get(key).map(String::as_str)
+    }
+
+    fn argument_list(&self, key: &str) -> Vec<String> {
+        self.attr(key)
+            .and_then(|value| serde_json::from_str(value).ok())
+            .unwrap_or_default()
     }
 
     /// Parse a `<mutation>` subtree without recursion. The DOM is already built, so this walks
@@ -660,6 +665,113 @@ impl Workspace {
     /// [`Workspace::from_binary`] plus the [`IngestReport`] describing anything that was repaired.
     pub fn from_binary_reported(data: &[u8]) -> Option<(Self, IngestReport)> {
         Self::decode_binary(data, MAX_INGEST_BLOCKS)
+    }
+
+    /// Mirror scratch-blocks' procedures.js populateArgumentOnPrototype_ for loaded prototypes.
+    pub fn restore_prototype_arguments(&mut self) {
+        let prototypes: Vec<_> = self
+            .blocks
+            .iter()
+            .filter(|(_, block)| block.opcode == "procedures_prototype")
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut sequence = 0;
+        let mut displaced = false;
+        for prototype in prototypes {
+            let Some(mutation) = self.blocks[&prototype].mutation.as_ref() else {
+                continue;
+            };
+            let Some(code) = mutation.attr("proccode") else {
+                continue;
+            };
+            let kinds = parse_proccode(code).into_iter().filter_map(|part| match part {
+                ProcPart::Arg(kind) => Some(kind),
+                ProcPart::Label(_) => None,
+            });
+            let ids = mutation.argument_list("argumentids");
+            let names = mutation.argument_list("argumentnames");
+            let mut seen_slots = BTreeSet::new();
+            let mut used_reporters = BTreeSet::new();
+            for (index, (kind, slot)) in kinds.zip(ids).enumerate() {
+                if !seen_slots.insert(slot.clone()) || slot.is_empty() {
+                    continue;
+                }
+                let opcode = if kind == 'b' {
+                    "argument_reporter_boolean"
+                } else {
+                    "argument_reporter_string_number"
+                };
+                let input = self.blocks[&prototype].inputs.get(&slot);
+                let existing = input
+                    .into_iter()
+                    .flat_map(|input| input.active.iter().chain(input.shadow.iter()))
+                    .find(|id| {
+                        !used_reporters.contains(*id)
+                            && self
+                                .blocks
+                                .get(*id)
+                                .is_some_and(|block| block.opcode == opcode)
+                    })
+                    .cloned();
+                let reporter = if let Some(id) = existing {
+                    id
+                } else {
+                    if self.blocks.len() >= MAX_INGEST_BLOCKS {
+                        continue;
+                    }
+                    loop {
+                        sequence += 1;
+                        let id = format!("rustwarp-prototype-argument-{sequence}");
+                        if let std::collections::btree_map::Entry::Vacant(entry) =
+                            self.blocks.entry(id.clone())
+                        {
+                            entry.insert(Block {
+                                opcode: opcode.into(),
+                                ..Block::default()
+                            });
+                            break id;
+                        }
+                    }
+                };
+                used_reporters.insert(reporter.clone());
+                let block = self.blocks.get_mut(&reporter).unwrap();
+                block.shadow = true;
+                if let Some(name) = names.get(index) {
+                    block
+                        .fields
+                        .entry("VALUE".into())
+                        .or_default()
+                        .text
+                        .clone_from(name);
+                }
+                let previous = self.blocks.get_mut(&prototype).unwrap().inputs.insert(
+                    slot,
+                    Input {
+                        shadow: Some(reporter.clone()),
+                        ..Input::default()
+                    },
+                );
+                displaced |= previous.is_some_and(|input| {
+                    input
+                        .active
+                        .into_iter()
+                        .chain(input.shadow)
+                        .any(|id| id != reporter)
+                });
+            }
+        }
+        if displaced {
+            let reachable: BTreeSet<_> = self
+                .roots
+                .iter()
+                .flat_map(|root| self.descendants(root))
+                .map(str::to_owned)
+                .collect();
+            self.blocks.retain(|id, _| reachable.contains(id));
+            self.comments.retain(|_, comment| {
+                comment.block.as_ref().is_none_or(|id| reachable.contains(id))
+            });
+        }
     }
 
     /// Decode an `RWB1` payload, inserting at most `max_blocks` block records.
