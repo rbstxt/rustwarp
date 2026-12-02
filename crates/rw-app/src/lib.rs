@@ -1238,6 +1238,23 @@ impl eframe::App for RustWarpApp {
                     perf_measure("first-pass-stage-header", start, perf_now());
                 }
 
+                // Scratch GUI focuses the answer input on mount (components/question/question.jsx:23-25).
+                // Its DOM input cannot scroll the egui page, so reveal the input's region here.
+                let reveal_question = rt.take_stage_question_focus();
+                if reveal_question && needs_scroll && !stage_hidden {
+                    let stage = layout.stage_rect;
+                    // web/style.css #question and #answer: 8px margin, 2px border,
+                    // 16px padding and a 32px answer row.
+                    let margin = 8.0 + 2.0 + 16.0;
+                    ui.scroll_to_rect(
+                        Rect::from_min_max(
+                            stage.left_bottom() + vec2(margin, -margin - 32.0),
+                            stage.right_bottom() - vec2(margin, margin),
+                        ),
+                        None,
+                    );
+                }
+
                 // ステージ枠（透明な stage_rect の周りだけを塗る）
                 if !stage_hidden {
                     draw_stage_frame(ui, layout.stage_frame, &theme, stage_radius);
@@ -1369,7 +1386,10 @@ impl eframe::App for RustWarpApp {
                 args_json: format!("[{paint_eyedropper}]"),
             });
         }
-        let overlay_blocking = state.modals.any_modal_open()
+        let recording_dialog = rw_gui::modals::stage_recording::show(
+            &ctx, rt, &theme, !state.player_only && !state.embedded && !state.fullscreen,
+        );
+        let overlay_blocking = recording_dialog || state.modals.any_modal_open()
             || state.modals.loader.visible
             || self.addons.settings_visible(&ctx)
             || (!state.has_started

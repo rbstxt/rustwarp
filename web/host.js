@@ -8,6 +8,7 @@ import {assetMethods, emitCostumeAsset, emitCostumeThumbnail, emitSoundData, emi
 import {assetActions} from './asset-actions.js';
 import {audioMethods, getEditorAudioContext} from './editor-audio.js';
 import {editorActions} from './editor-actions.js';
+import {createStageRecorder} from './stage-recording.js';
 import {download, withExtension} from './download.js';
 import {connectEvents} from './events.js';
 import {extractProjectJson, tryFastLoadSb3} from './fast-sb3.js';
@@ -430,7 +431,8 @@ export function createHost(editorCanvas) {
     let isFullscreenState = isFullscreenInit;
     let browserRouteRevision = 0;
 
-    const stage = connectStage(vm, editorCanvas, emit, reportError);
+    const recorder = createStageRecorder(vm, () => title, () => onEvents?.(), reportError);
+    const stage = connectStage(vm, editorCanvas, emit, reportError, () => onEvents?.());
     // The editor is the only mode that materializes a block workspace; the player / fullscreen /
     // embed modes skip it, exactly like TurboWarp's player (web/project-guard.js).
     const workspaceMode = {
@@ -1136,6 +1138,8 @@ export function createHost(editorCanvas) {
         'tw.saveToHandle': saveToHandle,
         'tw.saveAsNew': saveAsNew,
         'tw.smartSave': smartSave,
+        'stageRecording.start': recorder.start,
+        'stageRecording.stop': recorder.stop,
         'tw.setWindowFullscreen': enabled => {
             if (enabled) {
                 if (!document.fullscreenElement) {
@@ -1413,6 +1417,7 @@ export function createHost(editorCanvas) {
         'tw.securityManagerResponse', 'tw.unknownPlatformResponse',
         'uploadSprite', 'uploadCostume', 'uploadBackdrop', 'uploadSound', 'playSoundPreview', 'stopSoundPreview',
         'pickCustomFontFile', 'setPaintEyedropper', 'highlightTarget',
+        'stageRecording.start', 'stageRecording.stop',
     ]);
     const projectCommands = new Set(['loadProject', 'loadProjectId', 'loadProjectUrl']);
     const projectMethods = new Set(['tw.newProject', 'loadDefaultProject', 'restorePoints.load']);
@@ -1484,6 +1489,8 @@ export function createHost(editorCanvas) {
     };
 
     window.rustwarpHost = {
+        stageRecordingStatus: recorder.status,
+        takeStageQuestionFocus: stage.takeQuestionFocus,
         send(json) {
             try {
                 const command = JSON.parse(json);
