@@ -41,8 +41,6 @@ const TAG_PAD_X: f32 = 16.0;
 const TAG_FONT_SIZE: f32 = 14.0;
 // scratch-gui components/library/library.css:34 (.filter-bar-item margin-right: .75rem = 12px)
 const TAG_GAP_X: f32 = 12.0;
-// scratch-gui css/units.css:4 ($space: 0.5rem = 8px, multi-row wrap vertical gap)
-const TAG_GAP_Y: f32 = 8.0;
 // scratch-gui css/colors.css:42 ($sound-primary: hsla(300, 53%, 60%, 1) = #CF63CF)
 const SOUND_PRIMARY: Color32 = Color32::from_rgb(0xCF, 0x63, 0xCF);
 // scratch-gui components/library-item/library-item.css:18-20 (border-width: 2px)
@@ -588,10 +586,9 @@ fn filter_bar(
             })
             .collect();
     let tag_widths: Vec<f32> = measured_tags.iter().map(|(_, _, w)| *w).collect();
-    let (tag_positions, tag_rows) = layout_tag_rows(&tag_widths, tag_area_width);
-    let tags_total_h =
-        tag_rows as f32 * TAG_HEIGHT + tag_rows.saturating_sub(1) as f32 * TAG_GAP_Y;
-    let bar_height = FILTER_BAR_HEIGHT.max(tags_total_h + 32.0);
+    let (tag_positions, _) = layout_tag_rows(&tag_widths, tag_area_width);
+    // library.css:22-30,56-62 fixes the bar height and clips wrapped tag rows.
+    let bar_height = FILTER_BAR_HEIGHT;
 
     let bar = Rect::from_min_size(body.min, vec2(body.width(), bar_height));
     ui.painter().rect_filled(bar, 0, pal.looks_transparent);
@@ -644,7 +641,7 @@ fn filter_bar(
         TextInput::unframed(
             &mut lib.filter_query,
             input_rect,
-            TextStyle::gui(12.0),
+            TextStyle::gui(12.0).letter_spacing(0.15), // filter.css:112-113
             pal.text_primary,
         )
         .id(egui::Id::unique("library-search"))
@@ -653,8 +650,9 @@ fn filter_bar(
         // `opacity: .5`, `padding: 0 0 0 0.25rem` = 4px inset in LTR / `0 0.25rem 0 0` in RTL)
         .hint_text_styled(
             rw_i18n::t("gui.library.filterPlaceholder", "Search"),
-            TextStyle::gui(14.0),
+            TextStyle::gui(14.0).letter_spacing(0.15), // filter.css:128-129
         )
+        .hint_when_focused() // filter.jsx:29-35 uses a native input placeholder.
         .hint_inset(4.0)
         .hint_alpha(0.5)
         // `.filter-input` sits on the opaque `$ui-white` pill painted above; the placeholder
@@ -744,15 +742,18 @@ fn filter_bar(
     ui.painter().add(dashes);
 
     let tags_top = bar.top() + 16.0;
-    for ((tag, galley, btn_w), (row, offset_x)) in measured_tags.into_iter().zip(tag_positions) {
-        let btn_y = tags_top + row as f32 * (TAG_HEIGHT + TAG_GAP_Y);
+    for ((tag, galley, btn_w), (_, offset_x)) in measured_tags
+        .into_iter()
+        .zip(tag_positions)
+        .take_while(|(_, (row, _))| *row == 0)
+    {
         let button = if rtl {
             Rect::from_min_size(
-                pos2(tag_start_x - offset_x - btn_w, btn_y),
+                pos2(tag_start_x - offset_x - btn_w, tags_top),
                 vec2(btn_w, TAG_HEIGHT),
             )
         } else {
-            Rect::from_min_size(pos2(tag_start_x + offset_x, btn_y), vec2(btn_w, TAG_HEIGHT))
+            Rect::from_min_size(pos2(tag_start_x + offset_x, tags_top), vec2(btn_w, TAG_HEIGHT))
         };
         let active = lib.selected_tag.eq_ignore_ascii_case(tag.tag);
         let resp = ui
@@ -2507,7 +2508,7 @@ mod tests {
     }
 
     #[test]
-    fn tag_bar_wraps_instead_of_dropping_trailing_tags() {
+    fn tag_layout_identifies_rows_beyond_the_visible_first_row() {
         // Simulates 1024px viewport with 10 verbose German sprite tags (~900px total > ~760px available).
         let widths = [62.0, 68.0, 96.0, 88.0, 98.0, 80.0, 76.0, 84.0, 92.0, 114.0];
         let (positions, rows) = layout_tag_rows(&widths, 760.0);
