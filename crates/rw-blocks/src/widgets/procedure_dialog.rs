@@ -21,8 +21,6 @@ const NUMBER_FIELD_RADIUS: f32 = 16.5;
 /// `.blocklyWidgetDiv.fieldTextInput { box-shadow: 0 0 0 4px $colour_fieldShadow }`.
 // scratch-blocks core/field_textinput.js:295, core/css.js:280-283
 const FIELD_SHADOW_SPREAD: f32 = 4.0;
-/// Chromium's default form-control accent for an unstyled checkbox.
-const ACCENT_BLUE: Color32 = Color32::from_rgb(0x00, 0x75, 0xFF);
 
 impl Editor {
     pub(super) fn show_procedure_dialog(
@@ -258,40 +256,42 @@ impl Editor {
                 let label_width = rw_theme::text::measure(ui.ctx(), &label, label_style).x;
                 let mut checkbox_target = checkbox.expand(3.0);
                 checkbox_target.extend_with_x(checkbox.right() + 3.0 + label_width);
-                if ui
+                let warp_response = ui
                     .interact(checkbox_target, id.with("warp"), Sense::click())
-                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                    .clicked()
-                {
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                if warp_response.clicked() {
                     procedure.warp = !procedure.warp;
                 }
-                // `components/custom-procedures/custom-procedures.css:13-15` only adds a
-                // 3px margin, so TurboWarp keeps Chromium's native checkbox: a 13x13
-                // control with a `#767676` border, white fill and 2px radius. Dark mode
-                // (`color-scheme: dark`, lib/themes/gui/dark.js:2) paints a dark fill.
+                // custom-procedures.jsx:107-112 and custom-procedures.css:14-17 use a
+                // native input. Chromium native_theme_base.cc (0397ac4), GetControlColor
+                // and GetDarkModeControlColor supply its light and dark state colors.
+                let hovered = warp_response.hovered()
+                    && ui.rect_contains_pointer(checkbox);
+                let pressed = warp_response.is_pointer_button_down_on();
+                let dark = theme.mode == rw_theme::Mode::Dark;
+                let state = if pressed { 2 } else { usize::from(hovered) };
+                let (background, accents, borders) = if dark {
+                    (0x3B3B3B, [0x99C8FF, 0xD1E6FF, 0x61A9FF], [0x858585, 0xACACAC, 0x6E6E6E])
+                } else {
+                    (0xFFFFFF, [0x0075FF, 0x005CC8, 0x3793FF], [0x767676, 0x4F4F4F, 0x8D8D8D])
+                };
+                let rgb = |value: u32| {
+                    Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
+                };
                 if procedure.warp {
-                    // Chromium's native checked accent (no `accent-color` is set).
-                    ui.painter()
-                        .rect(checkbox, 2.0, ACCENT_BLUE, Stroke::NONE, StrokeKind::Inside);
+                    ui.painter().rect_filled(checkbox, 2, rgb(accents[state]));
+                    // Chromium native_theme_base.cc:605-613, PaintCheckbox.
+                    let point = |x, y| checkbox.min + checkbox.size() * vec2(x, y);
                     ui.painter().add(egui::Shape::line(
-                        vec![
-                            checkbox.min + vec2(3.0, 7.0),
-                            checkbox.min + vec2(5.5, 9.5),
-                            checkbox.min + vec2(10.0, 4.0),
-                        ],
-                        Stroke::new(1.5, Color32::WHITE),
+                        vec![point(0.2, 0.5), point(0.4, 0.7), point(0.8, 0.2)],
+                        Stroke::new(checkbox.height() * 0.16, rgb(background)),
                     ));
                 } else {
-                    let (fill, border) = if theme.mode == rw_theme::Mode::Dark {
-                        (theme.input_background, Color32::from_rgb(0x8E, 0x8E, 0x8E))
-                    } else {
-                        (Color32::WHITE, Color32::from_rgb(0x76, 0x76, 0x76))
-                    };
                     ui.painter().rect(
                         checkbox,
-                        2.0,
-                        fill,
-                        Stroke::new(1.0, border),
+                        2,
+                        rgb(background),
+                        Stroke::new(1.0, rgb(borders[state])),
                         StrokeKind::Inside,
                     );
                 }
@@ -380,7 +380,7 @@ impl Editor {
         };
         let scale = PREVIEW_SCALE;
         let style = TextStyle::new(Font::Blocks, 16.0 * scale).weight(Weight::Medium);
-        let fields: Vec<_> = procedure
+        let fields: Vec<f32> = procedure
             .parts
             .iter()
             .map(|part| {
@@ -392,18 +392,7 @@ impl Editor {
                     Part::Input { name, .. } => (name, 30.0),
                 };
                 let text = rw_theme::text::measure(ui.ctx(), name, style).x / scale;
-                // The declaration's label editor draws a `box_` around its text
-                // (`updateWidth` adds `2 * BOX_FIELD_PADDING = 16`); argument editors are
-                // shadow reporters, so the field is just the text plus
-                // `EDITABLE_FIELD_PADDING = 6` and the block adds the output-shape
-                // padding (round 3wu, hexagon 5wu per side).
-                // scratch-blocks core/field.js:483-493, core/block_render_svg_vertical.js:448-457
-                let field_box = if matches!(part, Part::Label(_)) {
-                    text + 22.0
-                } else {
-                    text + 6.0
-                };
-                ((text + padding).max(40.0), field_box)
+                (text + padding).max(40.0)
             })
             .collect();
         // Statement row: `INPUT_AND_FIELD_MIN_X = 48` bumps the first editable label field,
@@ -416,7 +405,7 @@ impl Editor {
             8.0
         };
         let width =
-            (lead + fields.iter().map(|(cell, _)| *cell).sum::<f32>() + fields.len() as f32 * 8.0)
+            (lead + fields.iter().sum::<f32>() + fields.len() as f32 * 8.0)
                 .max(64.0);
         let height = STACK_HEIGHT + NOTCH_HEIGHT;
         let scaled_size = vec2(width, height) * scale;
@@ -465,7 +454,6 @@ impl Editor {
             .addon_settings
             .as_deref()
             .is_some_and(rw_addons::SettingsStore::reorder_custom_inputs);
-        let hover = ui.ctx().pointer_hover_pos();
         let mut left = lead;
         let mut remove = None;
         let mut shift: Option<(usize, usize)> = None;
@@ -474,9 +462,7 @@ impl Editor {
         if procedure.selected_part.is_some_and(|sel| sel >= part_count) {
             procedure.selected_part = part_count.checked_sub(1);
         }
-        for (index, (part, (width, box_width))) in
-            procedure.parts.iter_mut().zip(fields).enumerate()
-        {
+        for (index, (part, width)) in procedure.parts.iter_mut().zip(fields).enumerate() {
             let field = view.rect(Rect::from_min_size(pos2(left, 8.0), vec2(width, 32.0)));
             left += width + 8.0;
             let part_id = id.with(("part", index));
@@ -507,68 +493,45 @@ impl Editor {
             // widget div 1px (unscaled) wider/taller, adds `getBorderRadius() + 0.5`, and
             // `showEditor_` adds a 4px `$colour_fieldShadow` box-shadow.
             // scratch-blocks core/field_textinput.js:295,509-530
-            let widget = Rect::from_center_size(
-                field.center(),
-                vec2((box_width + 1.0) * scale, (32.0 + 1.0) * scale),
-            );
+            // Shadow inputs start at the full reporter width. The label starts at
+            // the width of its editable field (field_textinput.js:479-485).
+            let widget = field.expand(0.5 * scale);
             let widget_radius = if shape == Some(Shape::Round) {
                 NUMBER_FIELD_RADIUS * scale
             } else {
                 TEXT_FIELD_RADIUS * scale
             };
-            if focused && shape != Some(Shape::Boolean) {
+            if focused {
                 painter.rect_filled(
                     widget.expand(FIELD_SHADOW_SPREAD * scale),
                     widget_radius + FIELD_SHADOW_SPREAD * scale,
                     field_shadow,
                 );
             }
-            if shape == Some(Shape::Boolean) {
-                let outline = Outline {
-                    size: field.size(),
-                    shape: Shape::Boolean,
-                    mouths: Vec::new(),
-                    define_hat: false,
-                    rtl: false,
-                    scale: rw_addons::theme::ShapeScale::DEFAULT,
-                    cat_ears: false,
-                };
-                let mut mesh = egui::Mesh::default();
-                layout::tessellate(
-                    &mut mesh,
-                    &outline.points(),
-                    field.min.to_vec2(),
-                    field_bg,
-                    Stroke::NONE,
-                );
-                painter.add(egui::Shape::mesh(mesh));
-            } else if focused {
-                // The editor is the `blocklyWidgetDiv` overlay: `.blocklyHtmlInput` fills it
-                // with `$colour_textField` and `resizeEditor_` sets its 1px border to the
-                // source block's tertiary colour (the argument editors are shadows of
-                // `Colours.textField`, so only the declaration label shows the category hue).
-                // scratch-blocks core/css.js:721-735, core/field_textinput.js:509-521
-                let outline = if is_label { colors[2] } else { field_bg };
-                painter.rect(
-                    widget,
-                    widget_radius,
-                    text_field_bg,
-                    Stroke::new(scale, outline),
-                    StrokeKind::Inside,
-                );
-            } else {
-                let radius = if shape == Some(Shape::Round) {
-                    16.0 * scale
+            if focused {
+                // The CSS input and its border have the same color for shadow
+                // reporters (procedures.js:879-890). One fill avoids a seam
+                // between two separately antialiased edges.
+                // scratch-blocks core/css.js:167-178,721-735
+                if is_label {
+                    painter.rect(
+                        widget,
+                        widget_radius,
+                        text_field_bg,
+                        Stroke::new(scale, colors[2]),
+                        StrokeKind::Inside,
+                    );
+                } else if shape == Some(Shape::Round) {
+                    paint_reporter(&painter, widget, Shape::Round, text_field_bg);
                 } else {
-                    0.0
-                };
-                painter.rect(
-                    field,
-                    radius,
-                    field_bg,
-                    Stroke::new(scale, field_bg),
-                    StrokeKind::Outside,
-                );
+                    painter.rect_filled(widget, widget_radius, text_field_bg);
+                }
+            } else if let Some(shape) = shape {
+                // The SVG reporter has a 1wu stroke centered on the outline.
+                // scratch-blocks core/css.js:412-415
+                paint_reporter(&painter, field.expand(0.5 * scale), shape, field_bg);
+            } else {
+                painter.rect_filled(field, 0, field_bg);
             }
             if field.intersects(preview) {
                 // The dialog opens with the last editor focused and its whole value selected
@@ -634,32 +597,28 @@ impl Editor {
                     ui.memory_mut(|memory| memory.surrender_focus(part_id));
                 }
             }
-            // `.blocklyTextRemoveIcon { width/height:24px; top:-40px }` sits inside the
-            // widget div's 1px border, so its centre is 27.5px (unscaled) above the field.
-            // scratch-blocks core/css.js:184-192
-            let delete_y = field.top() - 27.5 * scale;
-            // reorder-custom-inputs positions the 20x40 arrow SVGs at `top:-50px`;
-            // their path centre (y=21.5/40) lands 28px (unscaled) above the field.
+            // The remove.svg image is a child of the focused editor, positioned
+            // relative to its padding box. scratch-blocks core/css.js:167-192,
+            // core/field_textinput_removable.js:60-71, media/icons/remove.svg:2
+            if focused {
+                let delete = Rect::from_center_size(
+                    pos2(widget.center().x, widget.top() + (1.0 - 40.0 + 12.0) * scale),
+                    Vec2::splat(24.0 * scale),
+                );
+                render::paint_media(&painter, "icons/remove.svg", delete);
+                let button = ui
+                    .interact(delete.intersect(preview), id.with(("remove", index)), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                // Upstream removes on mousedown, before the editor loses focus.
+                // scratch-blocks core/field_textinput_removable.js:69-70,
+                // blocks_vertical/procedures.js:730-734
+                if button.is_pointer_button_down_on() && part_count > 1 {
+                    remove = Some(index);
+                }
+            }
+            // reorder-custom-inputs positions the 20x40 arrow SVGs at top:-50px.
             // scratch-gui src/addons/addons/reorder-custom-inputs/{style.css,userscript.js}
             let controls_y = field.top() - 28.0 * scale;
-            let delete =
-                Rect::from_center_size(pos2(field.center().x, delete_y), Vec2::splat(24.0 * scale));
-            // Both the declaration's label editor and the argument editors are
-            // `field_input_removable`, so the floating remove icon is painted whenever one of
-            // them is focused or hovered, even with a single input.
-            // scratch-blocks blocks_vertical/procedures.js:330-335,989-1025,
-            // core/field_textinput_removable.js:53-67
-            let button = ui
-                .interact(delete, id.with(("remove", index)), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if active || button.hovered() || hover.is_some_and(|point| field.contains(point)) {
-                render::paint_media(&painter, "icons/remove.svg", delete);
-            }
-            // `removeFieldCallback` refuses to delete when only one input is left.
-            // scratch-blocks blocks_vertical/procedures.js:730-734
-            if button.clicked() && part_count > 1 {
-                remove = Some(index);
-            }
             if reorder_enabled && part_count > 1 && active {
                 let arrow_dx = 24.0;
                 let arrow_size = vec2(24.0, 28.0);
@@ -751,6 +710,25 @@ impl Editor {
         // Pressing Enter only closes the inline field editor; OK still applies the dialog.
         false
     }
+}
+
+fn paint_reporter(painter: &egui::Painter, rect: Rect, shape: Shape, fill: Color32) {
+    let outline = Outline {
+        size: rect.size(),
+        shape,
+        mouths: Vec::new(),
+        define_hat: false,
+        rtl: false,
+        scale: rw_addons::theme::ShapeScale::DEFAULT,
+        cat_ears: false,
+    };
+    let path = outline
+        .points()
+        .into_iter()
+        .map(|point| rect.min + point.to_vec2())
+        .collect();
+    // Let egui feather the path edges at the current device pixel ratio.
+    painter.add(egui::Shape::convex_polygon(path, fill, Stroke::NONE));
 }
 
 fn preview_scrollbars(
