@@ -165,14 +165,18 @@ pub enum TextDirection {
 }
 
 impl TextDirection {
-    /// The direction to shape an optional style with: the explicit one, else the UI locale's.
-    pub fn resolve(self: Option<Self>) -> Self {
-        self.unwrap_or(if is_rtl() { Self::Rtl } else { Self::Ltr })
-    }
-
     pub fn is_rtl(self) -> bool {
         matches!(self, Self::Rtl)
     }
+}
+
+/// The direction to shape an optional run with: the explicit one, else the UI locale's.
+fn resolve_direction(direction: Option<TextDirection>) -> TextDirection {
+    direction.unwrap_or(if is_rtl() {
+        TextDirection::Rtl
+    } else {
+        TextDirection::Ltr
+    })
 }
 
 impl TextStyle {
@@ -195,7 +199,7 @@ impl TextStyle {
 
     /// The direction this style shapes with.
     pub fn resolved_direction(self) -> TextDirection {
-        self.direction.resolve()
+        resolve_direction(self.direction)
     }
 
     pub const fn gui(size: f32) -> Self {
