@@ -221,10 +221,12 @@ impl Editor {
                         );
                     }
                     if response.clicked() {
+                        // scratch-blocks blocks_vertical/procedures.js:664-693 uses English
+                        // defaults. Procedure serialization supplies the separating space.
                         let new_part = match i {
                             0 | 1 => Part::Input {
                                 kind: if i == 0 { 's' } else { 'b' },
-                                name: rw_i18n::t(detail_id, detail),
+                                name: if i == 0 { "number or text" } else { "boolean" }.into(),
                                 id: self.new_id(),
                             },
                             _ => Part::Label("label text".into()),
