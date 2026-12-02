@@ -46,6 +46,16 @@ import {VideoProvider} from './video-provider.js';
 import {concatBinaryFrames, frameProjectSaved} from './workspace-binary.js';
 import {fixOrderOfItemsInFolders, getFolderFromName, setFolderOfName} from './addons/runtime.js';
 
+// scratch-gui addons/addons/folders/userscript.js:797-815,1173-1184.
+// Use the VM rename path to preserve block references and avoid duplicate names.
+function renameAssetIntoFolder(target, kind, index, folder) {
+    if (kind === 'costume') {
+        target.renameCostume(index, setFolderOfName(target.sprite.costumes[index].name, folder));
+    } else {
+        target.renameSound(index, setFolderOfName(target.sprite.sounds[index].name, folder));
+    }
+}
+
 function escapeAttr(s) {
     return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
@@ -1284,7 +1294,7 @@ export function createHost(editorCanvas) {
                 }
                 if (updateFolder) {
                     for (const item of moving) {
-                        item.name = setFolderOfName(item.name, newFolder || null, false);
+                        renameAssetIntoFolder(target, kind, remaining.indexOf(item), newFolder);
                     }
                 }
                 if (kind === 'costume' && currentCostume) {
@@ -1317,9 +1327,9 @@ export function createHost(editorCanvas) {
                 const target = getTarget(vm, targetId);
                 const list = kind === 'costume' ? target.sprite.costumes : target.sprite.sounds;
                 const currentCostume = kind === 'costume' ? list[target.currentCostume] : null;
-                for (const item of list) {
-                    if (getFolderFromName(item.name) === oldFolder) {
-                        item.name = setFolderOfName(item.name, nextFolder, false);
+                for (let index = 0; index < list.length; index++) {
+                    if (getFolderFromName(list[index].name) === oldFolder) {
+                        renameAssetIntoFolder(target, kind, index, nextFolder);
                     }
                 }
                 const fixed = fixOrderOfItemsInFolders(list, item => item.name);
@@ -1354,7 +1364,7 @@ export function createHost(editorCanvas) {
                 const idx = Number(itemKey);
                 if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) return;
                 const currentCostume = kind === 'costume' ? list[target.currentCostume] : null;
-                list[idx].name = setFolderOfName(list[idx].name, nextFolder, false);
+                renameAssetIntoFolder(target, kind, idx, nextFolder);
                 const fixed = fixOrderOfItemsInFolders(list, item => item.name);
                 if (kind === 'costume') {
                     target.sprite.costumes = fixed;

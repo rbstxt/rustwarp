@@ -76,11 +76,16 @@ pub fn show(
         );
     }
 
-    let border = if selected || hovered || asset_drop_hover || raised_hovered {
-        theme.looks_secondary
-    } else {
-        theme.ui_black_transparent
-    };
+    // scratch-gui components/stage-selector/stage-selector.css:18-35.
+    let border_progress = ui.ctx().animate_bool_with_time_and_easing(
+        id.with("border"),
+        selected || hovered || asset_drop_hover || raised_hovered,
+        0.25,
+        rw_theme::css_ease,
+    );
+    let border = theme
+        .ui_black_transparent
+        .lerp_to_gamma(theme.looks_secondary, border_progress);
     // scratch-gui components/stage-selector/stage-selector.jsx:65 raises on
     // drag-over. stage-selector.css:102-105 transitions the card and header.
     let raised_alpha = ui.ctx().animate_bool_with_time_and_easing(
