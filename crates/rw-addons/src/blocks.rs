@@ -1610,10 +1610,10 @@ impl BlockAddons {
         }
         let popup = self.insert.as_mut()?;
         // scratch-gui addons/middle-click-popup/userstyle.css:118
-        // (`.sa-mcp-preview-block-bg-selection { fill: #7774 }` = `rgba(119, 119, 119, 0.267)`):
-        // the highlighted row is the addon's own grey wash, not a browser selection.
+        // (`.sa-mcp-preview-block-bg-selection { fill: #7774 }` = `rgba(119, 119, 119, 0.267)`,
+        // stored premultiplied: 0x77 * 0x44/255 = 0x1E).
         const MIDDLE_CLICK_SELECTION: Color32 =
-            Color32::from_rgba_unmultiplied(0x77, 0x77, 0x77, 0x44);
+            Color32::from_rgba_premultiplied(0x1E, 0x1E, 0x1E, 0x44);
         let opening = popup.autofocus;
         let id = Id::unique("addon-block-insert");
         let viewport = ctx.content_rect();
