@@ -46,6 +46,9 @@ impl Surface<'_> {
         commands: &mut Vec<MonitorCommand>,
     ) {
         let mut slider_ui = ui.new_child(UiBuilder::new().id_salt("slider").max_rect(rect));
+        // The `<input type="range">` (components/monitor/monitor.css:67-70) is a native control:
+        // its track fill is not a text selection, so keep the accent rather than `::selection`.
+        slider_ui.visuals_mut().selection.bg_fill = self.theme.looks_transparent;
         if self.blocked {
             slider_ui.disable();
         }
@@ -160,6 +163,11 @@ impl MonitorUi {
                 ("gui.monitor.contextMenu.slider", "slider"),
             ];
             for (&mode, (id, label)) in modes.iter().zip(labels) {
+                // scratch-gui components/menu/menu.jsx renders every `MenuItem` the same; the
+                // monitor context menu has no checked item (components/monitor/monitor.jsx:77-102).
+                // Keep the previous accent fill for this menu instead of the page's `::selection`.
+                ui.visuals_mut().selection.bg_fill = surface.theme.looks_transparent;
+                ui.visuals_mut().selection.stroke = Stroke::new(1.0, surface.theme.text_primary);
                 if ui
                     .selectable_label(monitor.mode == mode, rw_i18n::t(id, label))
                     .clicked()

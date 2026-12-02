@@ -715,6 +715,13 @@ impl Widget for TextInput<'_> {
         // Slot for a focused single-line value's LCD tile. It is reserved before the editor
         // paints, so the tile lands after the field fill but under the caret the editor draws.
         let focused_tile = ui.painter().add(Shape::Noop);
+        // Chromium's UA `::selection` only colours the highlight on macOS: selected glyphs keep the
+        // field's own `color` (`layout_theme_mac.h` `SupportsSelectionForegroundColors()` is false,
+        // so `DefaultForegroundColor` returns nullopt). egui reads the highlight from
+        // `selection.bg_fill` and the glyph colour from `selection.stroke`, so keep the enclosing
+        // highlight and bind only the glyph colour to this field's `self.color`.
+        let previous_selection = ui.visuals().selection;
+        ui.visuals_mut().selection.stroke = Stroke::new(1.0, self.color);
         // `<input>` `background-color` (scratch-gui components/forms/input.css:12) or the fill the
         // caller painted under an unframed field.
         let fill = self.background.or_else(|| theme.map(|theme| theme.input_background));
@@ -810,6 +817,7 @@ impl Widget for TextInput<'_> {
         } else {
             edit.show(ui)
         };
+        ui.visuals_mut().selection = previous_selection;
         let mut response = output.response.response;
         if pre_mutated_text {
             response.mark_changed();
@@ -859,7 +867,9 @@ impl Widget for TextInput<'_> {
         store_ime_state(ui.ctx(), id, ime_state);
 
         if let (Some(theme), Some(background)) = (theme, background) {
-            let border = if focused || response.hovered() {
+            // CSS :hover persists while a press or text selection is in progress.
+            // scratch-gui components/forms/input.css:35-41
+            let border = if focused || (response.enabled() && response.contains_pointer()) {
                 theme.looks_secondary
             } else {
                 theme.ui_black_transparent

@@ -387,19 +387,22 @@ impl Addons {
         if small {
             return;
         }
-        // scratch-gui addons/mouse-pos/style.css:4,6,11,14 (min-width: 45px + 0.25rem*2 = 53px, font-size: 0.6rem = 9.6px, color: #5cb1d6)
+        // scratch-gui addons/mouse-pos/style.css:4-7 (45px content + 4px padding per side).
+        const MOUSE_POS_WIDTH: f32 = 53.0;
         if mode == ProjectMode::Editor
             && self.active.enabled("mouse-pos")
-            && ui.available_width() >= 53.0
+            && ui.available_width() >= MOUSE_POS_WIDTH
         {
-            let (rect, _) = ui.allocate_exact_size(vec2(53.0, 24.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(MOUSE_POS_WIDTH, 24.0), Sense::hover());
             if !vol_expanded {
                 let [x, y] = self.runtime.mouse.map(|value| (value + 0.5).floor() as i64);
-                ui.painter().text(
+                // scratch-gui addons/mouse-pos/style.css:7,11-15 (centered, 9.6px bold).
+                rw_theme::text::paint_aligned(
+                    ui.painter(),
                     rect.center(),
                     Align2::CENTER_CENTER,
                     format!("{x}, {y}"),
-                    FontId::proportional(9.6),
+                    rw_theme::text::TextStyle::gui(9.6).bold(),
                     Color32::from_rgb(0x5c, 0xb1, 0xd6),
                 );
             }
@@ -694,6 +697,11 @@ impl Addons {
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
+                        // Not a text selection: keep the editor's own selected-item colours
+                        // (`selection` now carries the browser's `::selection` wash).
+                        ui.visuals_mut().selection.bg_fill = theme.looks_transparent;
+                        ui.visuals_mut().selection.stroke =
+                            Stroke::new(1.0, theme.text_primary);
                         for (tab, title) in [
                             (DebuggerTab::Logs, "Logs"),
                             (DebuggerTab::Threads, "Threads"),
@@ -1113,7 +1121,7 @@ impl Addons {
         location
     }
 
-    fn show_gamepad_settings(&mut self, ctx: &egui::Context, _theme: &Theme, open: &mut bool) {
+    fn show_gamepad_settings(&mut self, ctx: &egui::Context, theme: &Theme, open: &mut bool) {
         let state = &self.runtime.gamepad;
         if !state
             .controllers
@@ -1150,6 +1158,12 @@ impl Addons {
                 egui::ComboBox::from_id_salt("controller")
                     .selected_text(&controller)
                     .show_ui(ui, |ui| {
+                        // `<select>` options (addons/gamepad/gamepadlib.js:704-759) have no CSS in
+                        // the addon, so keep the editor's previous list highlight instead of the
+                        // page's `::selection` wash.
+                        ui.visuals_mut().selection.bg_fill = theme.looks_transparent;
+                        ui.visuals_mut().selection.stroke =
+                            Stroke::new(1.0, theme.text_primary);
                         for option in &state.controllers {
                             ui.selectable_value(&mut controller, option.id.clone(), &option.id);
                         }
@@ -1186,7 +1200,7 @@ impl Addons {
                             for (index, mapping) in mappings.iter().enumerate() {
                                 let updated = ui
                                     .push_id((axis, index), |ui| {
-                                        edit_mapping(ui, axis, index, mapping, &mut capturing)
+                                        edit_mapping(ui, theme, axis, index, mapping, &mut capturing)
                                     })
                                     .inner;
                                 if let Some(mapping) = updated {
@@ -1306,6 +1320,7 @@ fn draw_perf_chart(
 
 fn edit_mapping(
     ui: &mut Ui,
+    theme: &Theme,
     axis: bool,
     index: usize,
     mapping: &crate::runtime::Mapping,
@@ -1313,6 +1328,10 @@ fn edit_mapping(
 ) -> Option<crate::runtime::Mapping> {
     let mut value = mapping.clone();
     ui.horizontal(|ui| {
+        // Not a text selection: `<select>` options in the addon (addons/gamepad/gamepadlib.js:704-759,
+        // 909-925) keep the editor's own selected-item colours.
+        ui.visuals_mut().selection.bg_fill = theme.looks_transparent;
+        ui.visuals_mut().selection.stroke = Stroke::new(1.0, theme.text_primary);
         ui.label(format!(
             "{} {}",
             if axis { "Axis" } else { "Button" },
