@@ -734,6 +734,7 @@ mod tests {
 
     #[test]
     fn statement_preview_moves_the_following_block_without_editing_the_workspace() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let workspace = Workspace::parse(
             r#"<xml><block id="hat" type="event_whenflagclicked"><next>
             <block id="after" type="motion_movesteps"/></next></block></xml>"#,
@@ -845,6 +846,7 @@ mod tests {
 
     #[test]
     fn bumps_overlapping_unconnected_neighbours_and_reverses_for_immovable() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let mut workspace = Workspace::parse(
             r#"<xml>
             <block id="a" type="event_whenflagclicked" x="0" y="0"/>
@@ -887,6 +889,7 @@ mod tests {
 
     #[test]
     fn terminal_tail_stack_preview_follows_the_top_block_connection() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let workspace = Workspace::parse(
             r#"<xml><block id="hat" type="event_whenflagclicked"><next>
             <block id="after" type="motion_movesteps"/></next></block></xml>"#,
@@ -1038,6 +1041,7 @@ mod tests {
 
     #[test]
     fn c_block_auto_wraps_standalone_stack_into_substack() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let workspace = Workspace::parse(
             r#"<xml><block id="standalone" type="motion_movesteps" x="100" y="100"/></xml>"#,
         )
@@ -1099,6 +1103,7 @@ mod tests {
 
     #[test]
     fn dragged_previous_snaps_into_c_block_mouth() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = rw_theme::Theme::default();
         theme.install(&ctx);

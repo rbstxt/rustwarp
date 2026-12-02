@@ -1633,6 +1633,7 @@ mod tests {
 
     #[test]
     fn find_items_lists_events_stage_variables_and_skips_spurious_entries() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = rw_theme::Theme::default();
         theme.install(&ctx);

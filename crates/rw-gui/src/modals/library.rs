@@ -2510,7 +2510,7 @@ mod tests {
     /// Run one library session, driving the pointer (and optionally a click) at `pos`, then return
     /// the `Raw` methods sent and the interactive rects of the last frame.
     fn run_sound_library(pos: egui::Pos2, click: bool) -> (Vec<String>, Vec<Rect>) {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);

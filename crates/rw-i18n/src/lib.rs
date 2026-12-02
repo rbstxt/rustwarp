@@ -453,21 +453,50 @@ pub fn extension_messages() -> Vec<(&'static str, &'static str)> {
     GUI.all_messages(current_index())
 }
 
+/// Helpers for tests that observe or change the process-wide locale.
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_util {
+    use super::{Locale, init_locale, locale};
+    use std::sync::{Mutex, MutexGuard};
+
+    static LOCALE_LOCK: Mutex<()> = Mutex::new(());
+
+    #[must_use = "keep the guard alive while using the test locale"]
+    pub struct LocaleGuard {
+        _lock: MutexGuard<'static, ()>,
+        previous: Locale,
+    }
+
+    impl Drop for LocaleGuard {
+        fn drop(&mut self) {
+            init_locale(self.previous);
+        }
+    }
+
+    /// Sets the locale until the guard drops, including if the test panics.
+    pub fn locale_guard(code: &str) -> LocaleGuard {
+        let target = Locale::from_code(code).unwrap_or_else(|| panic!("unknown locale {code}"));
+        let lock = LOCALE_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = LocaleGuard {
+            _lock: lock,
+            previous: locale(),
+        };
+        init_locale(target);
+        guard
+    }
+
+    pub fn with_locale(code: &str, f: impl FnOnce()) {
+        let _locale = locale_guard(code);
+        f();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    /// Tests mutate one process-wide locale; serialize the ones that do.
-    static LOCK: Mutex<()> = Mutex::new(());
-
-    fn with_locale(code: &str, f: impl FnOnce()) {
-        let _guard = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let previous = locale();
-        assert!(set_locale_code(code), "locale {code} should be supported");
-        f();
-        set_locale(previous);
-    }
+    use test_util::with_locale;
 
     #[test]
     fn english_keeps_call_site_defaults() {

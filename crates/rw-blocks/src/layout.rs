@@ -2074,6 +2074,7 @@ mod tests {
     use super::*;
 
     fn build_layout(xml: &str, mode: Mode, blocks: BlockTheme) -> Layout {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ws = Workspace::parse(xml).expect("valid test workspace XML");
         let theme = Theme::new(mode, Accent::Red, blocks);
         let ctx = Context::default();
@@ -2657,17 +2658,7 @@ mod tests {
     /// in an RTL locale, so `-23`/`-5`/`-100.5` cannot be painted as `23-`/`5-`/`100.5-`.
     #[test]
     fn palette_motion_fields_shape_ltr_in_rtl_locales() {
-        let _guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let previous_locale = rw_i18n::locale();
-        struct Restore(rw_i18n::Locale);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                rw_i18n::set_locale(self.0);
-            }
-        }
-        let _restore = Restore(previous_locale);
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         let workspace = Workspace::parse(
             r#"<xml>
@@ -2739,6 +2730,5 @@ mod tests {
                 "{text} must shape LTR in an LTR locale"
             );
         }
-        rw_i18n::set_locale_code("en");
     }
 }
