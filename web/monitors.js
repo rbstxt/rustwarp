@@ -66,8 +66,9 @@ const OPCODE_MAP = {
 const ROW_HEIGHT = 24;
 const ROW_OVERSCAN = 4;
 
-// `components/monitor/list-monitor.jsx:36-40` renders `gui.monitor.listMonitor.listLength`
-// (`length {length}`); `(empty)` is `gui.monitor.listMonitor.empty` (`list-monitor.jsx:52`).
+// `components/monitor/list-monitor.jsx:31-43` renders `gui.monitor.listMonitor.listLength`
+// (`length {length}`); `(empty)` is `gui.monitor.listMonitor.empty`
+// (`components/monitor/list-monitor-scroller.jsx:23-32`).
 function listLengthLabel(length) {
     return guiTextArgs('gui.monitor.listMonitor.listLength', 'length {length}', {length});
 }
