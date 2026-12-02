@@ -5468,19 +5468,7 @@ fn show_inline_field_editor(
         size: (world_text_style.size * zoom).max(1.0),
         ..world_text_style
     };
-    let font_id = screen_text_style.egui_id();
-    let canvas_w = rw_theme::text::measure_width(ui.ctx(), value, screen_text_style);
-    let egui_w = if value.is_empty() {
-        0.0
-    } else {
-        ui.fonts_mut(|fonts| {
-            fonts
-                .layout_no_wrap(value.clone(), font_id.clone(), field_fg)
-                .size()
-                .x
-        })
-    };
-    let text_w = canvas_w.max(egui_w);
+    let text_w = rw_theme::text::measure_width(ui.ctx(), value, screen_text_style);
     let rtl = rw_i18n::is_rtl();
     let has_arrow = arg.kind == "field_numberdropdown";
     let pill_rect = inline_pill_rect(base_rect, text_w, zoom, bounds, rtl, is_shadow, has_arrow);
@@ -5573,17 +5561,14 @@ fn show_inline_field_editor(
             visuals.ime_composition.inactive_underline_stroke =
                 Stroke::new((1.0 * zoom).clamp(1.0, 2.0), field_fg.gamma_multiply(0.7));
 
+            // scratch-blocks core/css.js:468-473,721-734 uses weight 500 for
+            // both the SVG label and HTML input. Use the workspace style and
+            // transparent glyph coverage over both the pill and the selection.
             let resp = ui.add(
-                egui::TextEdit::singleline(value)
+                rw_theme::TextInput::unframed(value, pill_rect, screen_text_style, field_fg)
                     .id(edit_id)
-                    .frame(Frame::NONE.inner_margin(inner_margin))
-                    .background_color(Color32::TRANSPARENT)
-                    .font(font_id)
-                    .text_color(field_fg)
-                    .align(Align2::CENTER_CENTER)
-                    .min_size(pill_rect.size())
-                    .desired_width(pill_rect.width())
-                    .clip_text(true),
+                    .margin(inner_margin)
+                    .centered(true),
             );
             if has_arrow {
                 // scratch-blocks/core/field_textdropdown.js:99, field_dropdown.js:125,129

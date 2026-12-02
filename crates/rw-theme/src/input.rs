@@ -168,6 +168,7 @@ pub struct TextInput<'a> {
     value: &'a mut dyn egui::TextBuffer,
     theme: Option<&'a Theme>,
     rect: Option<Rect>,
+    margin: Margin,
     id: Option<Id>,
     style: TextStyle,
     color: Color32,
@@ -221,6 +222,7 @@ impl<'a> TextInput<'a> {
             value,
             theme: None,
             rect: Some(rect),
+            margin: Margin::ZERO,
             id: None,
             style,
             color,
@@ -283,6 +285,12 @@ impl<'a> TextInput<'a> {
 
     pub fn id(mut self, id: Id) -> Self {
         self.id = Some(id);
+        self
+    }
+
+    /// Set the text insets for an unframed input whose caller draws the border.
+    pub fn margin(mut self, margin: Margin) -> Self {
+        self.margin = margin;
         self
     }
 
@@ -797,7 +805,7 @@ impl Widget for TextInput<'_> {
             .frame(if theme.is_some() {
                 Frame::new().inner_margin(Margin::symmetric(horizontal + 1, vertical + 1))
             } else {
-                Frame::NONE
+                Frame::NONE.inner_margin(self.margin)
             })
             .interactive(self.interactive)
             .char_limit(self.char_limit)
@@ -903,7 +911,9 @@ impl Widget for TextInput<'_> {
                 ),
             )
         } else {
-            self.rect.unwrap_or(output.text_clip_rect)
+            self.rect.map_or(output.text_clip_rect, |rect| {
+                rect.intersect(output.text_clip_rect)
+            })
         };
         let ink = ui.painter_at(clip_rect);
         if output.galley.text().is_empty() && !self.hint.is_empty() && !focused {
