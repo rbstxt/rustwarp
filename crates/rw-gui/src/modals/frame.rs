@@ -125,6 +125,8 @@ pub struct ModalSpec {
     pub top: f32,
     /// Whether pressing Escape closes this modal.
     pub close_on_escape: bool,
+    // Prompt's CSS uses a content-box width and fixed top margin (prompt.css:4-6, modal.css:20-25).
+    prompt_width: Option<f32>,
 }
 
 impl ModalSpec {
@@ -137,11 +139,17 @@ impl ModalSpec {
             body_fill: None,
             top: TOP_MARGIN,
             close_on_escape: true,
+            prompt_width: None,
         }
     }
 
     pub fn width(mut self, width: f32) -> Self {
         self.width = Some(width);
+        self
+    }
+
+    pub(super) fn prompt(mut self, content_width: f32) -> Self {
+        self.prompt_width = Some(content_width);
         self
     }
 
@@ -185,12 +193,14 @@ pub fn modal<R>(
     let fullscreen = spec.fullscreen;
     let width = if fullscreen {
         screen.width()
+    } else if let Some(width) = spec.prompt_width {
+        width
     } else {
         (spec.width.unwrap_or(750.0) + BORDER * 2.0).min((screen.width() - BORDER * 2.0).max(120.0))
     };
     let top = if fullscreen {
         0.0
-    } else if screen.height() <= 600.0 {
+    } else if spec.prompt_width.is_none() && screen.height() <= 600.0 {
         spec.top.min(COMPACT_TOP_MARGIN) // scratch-gui components/tw-settings-modal/settings-modal.css:18-21
     } else {
         spec.top
@@ -201,6 +211,9 @@ pub fn modal<R>(
     } else {
         egui::Modal::default_area(Id::unique(id)).anchor(Align2::CENTER_TOP, vec2(0.0, top))
     };
+    // The fixed overlay contains a normal-flow dialog (modal.css:5-29, modal.jsx:17-24).
+    // Leave its top margin in place even when the dialog extends below the viewport.
+    let area = area.constrain(spec.prompt_width.is_none());
     let frame = if fullscreen {
         egui::Frame::NONE.fill(spec.body_fill.unwrap_or(pal.ui_secondary))
     } else {
@@ -394,7 +407,13 @@ pub fn modal<R>(
                         help_clicked = true;
                     }
                 }
-                close |= close_button(ui, &pal, header, "modal-close");
+                close |= draw_close_button(
+                    ui,
+                    &pal,
+                    header,
+                    "modal-close",
+                    spec.prompt_width.is_some(),
+                );
             }
 
             // Area の前フレームの矩形に引きずられないよう、本文の領域は画面から計算する。
@@ -461,6 +480,10 @@ fn paint_header_label(
 
 /// 右上（RTL では左上）の × ボタン。`components/close-button/close-button.css` の `large`。
 pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool {
+    draw_close_button(ui, pal, header, id, false)
+}
+
+fn draw_close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str, animate: bool) -> bool {
     // scratch-gui components/modal/modal.css:81 (padding: 1rem = 16px)
     // + components/close-button/close-button.css:36 (width: 1.75rem = 28px -> radius 14px)
     let cx = if rw_i18n::is_rtl() {
@@ -468,21 +491,28 @@ pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool 
     } else {
         header.right() - HEADER_ITEM_PAD - CLOSE_LARGE_SIZE * 0.5
     };
-    let button = Rect::from_center_size(pos2(cx, header.center().y), vec2(36.0, 36.0));
+    let hit_size = if animate { CLOSE_LARGE_SIZE } else { 36.0 };
+    let button = Rect::from_center_size(pos2(cx, header.center().y), Vec2::splat(hit_size));
     let resp = ui
         .interact(button, ui.scope_id().with(id), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    let hovered = resp.hovered();
-    // scratch-gui components/close-button/close-button.css:19-20,36-38
-    let size = if hovered {
-        CLOSE_LARGE_SIZE * CLOSE_HOVER_SCALE
+    // scratch-gui components/close-button/close-button.css:15,18-20,36-38
+    let hover = if animate {
+        ui.ctx().animate_bool_with_time_and_easing(
+            resp.id.with("hover"),
+            resp.hovered(),
+            0.15,
+            rw_theme::css_ease_out,
+        )
     } else {
-        CLOSE_LARGE_SIZE
+        f32::from(u8::from(resp.hovered()))
     };
-    let ring_width = if hovered {
-        CLOSE_RING_HOVER
+    let scale = egui::lerp(1.0..=CLOSE_HOVER_SCALE, hover);
+    let ring_width = egui::lerp(CLOSE_RING_DEFAULT..=CLOSE_RING_HOVER, hover);
+    let radius = if animate {
+        (CLOSE_LARGE_SIZE * 0.5 + ring_width) * scale
     } else {
-        CLOSE_RING_DEFAULT
+        CLOSE_LARGE_SIZE * 0.5 * scale + ring_width
     };
     let center = pos2(cx, header.center().y.round());
     // `background-color: $looks-secondary` と `box-shadow: 0 0 0 2px $looks-secondary`
@@ -490,7 +520,7 @@ pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool 
     // 2 枚に分けるとリングの内側と塗りの外側の AA が重なって 1px の継ぎ目が残る。
     // scratch-gui components/close-button/close-button.css:18-20,36-38
     ui.painter()
-        .circle_filled(center, size * 0.5 + ring_width, pal.ui_black_transparent);
+        .circle_filled(center, radius, pal.ui_black_transparent);
 
     // `components/close-button/icon--close.svg`: viewBox 7.48、縦 `y1=6.48 -> y2=1`、
     // 横 `x1=1 -> x2=6.48`、`stroke-width: 2px`、`stroke-linecap: round`。CSS で 45° 回転し、
@@ -498,8 +528,9 @@ pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool 
     // （scratch-gui components/close-button/close-button.css:31,51,64-65）。
     // 回転前の腕は中心から ±0.75 単位ぶん内側で止まるので、回転後の対角線の半長は
     // (3.74 - 1) * 12 / 7.48 / √2 ≈ 3.11px、丸い線端（1.2px 半径）を足して約 4.3px。
-    let half = (3.74 - 1.0) * 12.0 / 7.48 / std::f32::consts::SQRT_2;
-    let stroke = Stroke::new(CLOSE_ICON_STROKE, pal.header_foreground);
+    let icon_scale = if animate { scale } else { 1.0 };
+    let half = (3.74 - 1.0) * 12.0 / 7.48 / std::f32::consts::SQRT_2 * icon_scale;
+    let stroke = Stroke::new(CLOSE_ICON_STROKE * icon_scale, pal.header_foreground);
     ui.painter().line_segment(
         [center + vec2(-half, -half), center + vec2(half, half)],
         stroke,
