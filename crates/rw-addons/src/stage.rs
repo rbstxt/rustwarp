@@ -1,8 +1,11 @@
 //! Stage controls and layout hooks for runtime-facing addons.
 
-use egui::{Align2, Color32, FontId, Image, Rect, Sense, Stroke, Ui, pos2, vec2};
+use egui::{Align2, Color32, Image, Rect, Sense, Stroke, Ui, pos2, vec2};
 use rw_core::{AppState, StageSizeMode};
-use rw_theme::Theme;
+use rw_theme::{
+    Theme,
+    text::{self, TextStyle},
+};
 use serde_json::json;
 
 use crate::{Addons, SettingsStore, blocks::Location};
@@ -374,8 +377,10 @@ impl Addons {
         mode: ProjectMode,
     ) {
         let small = state.stage_size == StageSizeMode::Small && !state.fullscreen;
-        let vol_expanded = if self.active.enabled("vol-slider") {
-            self.volume_slider(ui, small)
+        // Shared-space order: vol-slider/userscript.js:78, mouse-pos/userscript.js:57,
+        // clones/userscript.js:87.
+        let opacity = if self.active.enabled("vol-slider") {
+            1.0 - self.volume_slider(ui, small)
         } else {
             if self.active.enabled("mute-project")
                 && self.runtime.volume == 0.0
@@ -384,10 +389,9 @@ impl Addons {
                 let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
                 icon!("mute").paint_at(ui, rect);
             }
-            false
+            1.0
         };
-        ui.ctx()
-            .data_mut(|d| d.insert_temp(vol_slider_hover_id(), vol_expanded));
+        ui.multiply_opacity(opacity);
         if small {
             return;
         }
@@ -398,18 +402,16 @@ impl Addons {
             && ui.available_width() >= MOUSE_POS_WIDTH
         {
             let (rect, _) = ui.allocate_exact_size(vec2(MOUSE_POS_WIDTH, 24.0), Sense::hover());
-            if !vol_expanded {
-                let [x, y] = self.runtime.mouse.map(|value| (value + 0.5).floor() as i64);
-                // scratch-gui addons/mouse-pos/style.css:7,11-15 (centered, 9.6px bold).
-                rw_theme::text::paint_aligned(
-                    ui.painter(),
-                    rect.center(),
-                    Align2::CENTER_CENTER,
-                    format!("{x}, {y}"),
-                    rw_theme::text::TextStyle::gui(9.6).bold(),
-                    Color32::from_rgb(0x5c, 0xb1, 0xd6),
-                );
-            }
+            let [x, y] = self.runtime.mouse.map(|value| (value + 0.5).floor() as i64);
+            // scratch-gui addons/mouse-pos/style.css:7,11-15 (centered, 9.6px bold).
+            text::paint_aligned(
+                ui.painter(),
+                rect.center(),
+                Align2::CENTER_CENTER,
+                format!("{x}, {y}"),
+                TextStyle::gui(9.6).bold(),
+                Color32::from_rgb(0x5c, 0xb1, 0xd6),
+            );
         }
         let clones = self.runtime.clones;
         if clones > 0
@@ -433,44 +435,36 @@ impl Addons {
             } else {
                 rw_i18n::addon_msg_args("clones/clones", &[("cloneCount", &clones.to_string())])
             };
-            // `.clone-container` is `font-size: 0.625rem; font-weight: bold; font-family:
-            // "Helvetica Neue", Helvetica, Arial, sans-serif` (addons/clones/style.css:10-14);
-            // `TextStyle::gui` is the same stack (`css/typography.css:2`).
-            let style = rw_theme::text::TextStyle::gui(10.0).bold();
-            let needed_w = 36.0 + rw_theme::text::measure(ui.ctx(), &label, style).x;
+            let style = TextStyle::gui(10.0).bold();
+            let needed_w = 32.0 + text::measure(ui.ctx(), &label, style).x;
             if ui.available_width() >= needed_w {
                 let (rect, _) = ui.allocate_exact_size(vec2(needed_w, 24.0), Sense::hover());
-                if !vol_expanded {
-                    icon.paint_at(
-                        ui,
-                        Rect::from_min_size(rect.left_center() + vec2(8.0, -8.0), vec2(16.0, 16.0)),
-                    );
-                    rw_theme::text::paint_aligned(
-                        ui.painter(),
-                        pos2(rect.left() + 28.0, rect.center().y),
-                        Align2::LEFT_CENTER,
-                        &label,
-                        style,
-                        color,
-                    );
-                }
+                let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
+                let (icon_left, label_x, align) = if rtl {
+                    (rect.right() - 24.0, rect.right() - 28.0, Align2::RIGHT_CENTER)
+                } else {
+                    (rect.left() + 8.0, rect.left() + 28.0, Align2::LEFT_CENTER)
+                };
+                icon.paint_at(
+                    ui,
+                    Rect::from_min_size(pos2(icon_left, rect.center().y - 8.0), vec2(16.0, 16.0)),
+                );
+                text::paint_aligned(
+                    ui.painter(),
+                    pos2(label_x, rect.center().y),
+                    align,
+                    label,
+                    style,
+                    color,
+                );
             }
         }
     }
 
-    /// True while the hover-mode volume slider is expanded over sibling indicators.
-    pub fn vol_slider_hover_expanded(&self, ctx: &egui::Context) -> bool {
-        self.active.enabled("vol-slider")
-            && !self.active.bool_setting("vol-slider", "always")
-            && ctx
-                .data(|d| d.get_temp::<bool>(vol_slider_hover_id()))
-                .unwrap_or(false)
-    }
-
-    fn volume_slider(&self, ui: &mut Ui, small: bool) -> bool {
+    fn volume_slider(&self, ui: &mut Ui, small: bool) -> f32 {
         let volume = self.runtime.volume;
         if small && volume > 0.0 {
-            return false;
+            return 0.0;
         }
         let image = if volume == 0.0 {
             icon!("volume-mute")
@@ -486,7 +480,7 @@ impl Addons {
 
         if small {
             if ui.available_width() < 28.0 {
-                return false;
+                return 0.0;
             }
             let (slot, _) = ui.allocate_exact_size(vec2(28.0, height), Sense::hover());
             let icon_rect = Rect::from_center_size(slot.center(), vec2(20.0, 20.0));
@@ -497,12 +491,12 @@ impl Addons {
             if resp.clicked() {
                 self.invoke("toggleMute", &json!({}));
             }
-            return false;
+            return 0.0;
         }
 
         if !hover_only {
             if ui.available_width() < 81.0 {
-                return false;
+                return 0.0;
             }
             // `.sa-vol-slider`: 4px pad + 20px icon + 3px gap + 50px track + 4px pad = 81px
             let (slot, _) = ui.allocate_exact_size(vec2(81.0, height), Sense::hover());
@@ -534,12 +528,12 @@ impl Addons {
             if resp.clicked() {
                 self.invoke("toggleMute", &json!({}));
             }
-            self.volume_track(ui, track_rect, id, volume);
-            return false;
+            self.volume_track(ui, track_rect, id, volume, 1.0);
+            return 0.0;
         }
 
         if ui.available_width() < 28.0 {
-            return false;
+            return 0.0;
         }
         // Hover mode: allocate 28px collapsed width (4px pad + 20px icon + 4px pad).
         // Expand track onto foreground layer with a seamless combined hit zone (zero deadzone).
@@ -579,17 +573,34 @@ impl Addons {
             over_icon
         };
 
+        // vol-slider/userstyle.css:42-46 and hover.css:22-32,39-48.
+        let progress = rw_theme::css_ease(ui.ctx().animate_value_with_time(
+            id.with("expand"),
+            if open { 1.0 } else { 0.0 },
+            0.25,
+        ));
+        let animated_track = if rtl {
+            Rect::from_min_size(
+                pos2(icon_rect.left() + 3.0 - 56.0 * progress, slot.top()),
+                vec2(50.0 * progress, slot.height()),
+            )
+        } else {
+            Rect::from_min_size(
+                pos2(icon_rect.right() - 3.0 + 6.0 * progress, slot.top()),
+                vec2(50.0 * progress, slot.height()),
+            )
+        };
         let mut now_dragging = false;
-        if open {
+        if progress > 0.0 {
             now_dragging = ui
                 .scope_builder(
                     egui::UiBuilder::new()
-                        .max_rect(track_rect)
+                        .max_rect(animated_track)
                         .layer_id(egui::LayerId::new(
                             egui::Order::Foreground,
                             id.with("slider-layer"),
                         )),
-                    |ui| self.volume_track(ui, track_rect, id, volume),
+                    |ui| self.volume_track(ui, animated_track, id, volume, progress),
                 )
                 .inner;
         }
@@ -600,15 +611,23 @@ impl Addons {
         if next_open != was_open {
             ui.ctx().request_repaint();
         }
-        open
+        progress
     }
 
-    fn volume_track(&self, ui: &mut Ui, rect: Rect, id: egui::Id, volume: f32) -> bool {
+    fn volume_track(
+        &self,
+        ui: &mut Ui,
+        rect: Rect,
+        id: egui::Id,
+        volume: f32,
+        opacity: f32,
+    ) -> bool {
         let track = ui
             .interact(rect, id.with("volume-track"), Sense::click_and_drag())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
-        let usable_min = rect.left() + 6.0;
-        let usable_max = rect.right() - 6.0;
+        let inset = 6.0_f32.min(rect.width() * 0.5);
+        let usable_min = rect.left() + inset;
+        let usable_max = rect.right() - inset;
         let value_at = |x: f32| {
             let fraction = ((x - usable_min) / (usable_max - usable_min).max(1.0)).clamp(0.0, 1.0);
             (fraction * 50.0).round() / 50.0
@@ -638,12 +657,18 @@ impl Addons {
 
         // scratch-gui addons/vol-slider/userstyle.css:3-4,13-14,42-45,50,60-63
         // (pad: 0.25rem = 4px, icon: 20px, gap: 3px, track: 50px x 6px radius 3 #de91de, thumb: 12px #c234c2)
-        let bar = Rect::from_center_size(rect.center(), vec2(50.0, 6.0));
-        ui.painter()
-            .rect_filled(bar, 3, Color32::from_rgb(0xde, 0x91, 0xde));
+        let bar = Rect::from_center_size(rect.center(), vec2(rect.width(), 6.0));
+        ui.painter().rect_filled(
+            bar,
+            3,
+            Color32::from_rgb(0xde, 0x91, 0xde).gamma_multiply(opacity),
+        );
         let thumb = pos2(egui::lerp(usable_min..=usable_max, shown), rect.center().y);
-        ui.painter()
-            .circle_filled(thumb, 6.0, Color32::from_rgb(0xc2, 0x34, 0xc2));
+        ui.painter().circle_filled(
+            thumb,
+            6.0,
+            Color32::from_rgb(0xc2, 0x34, 0xc2).gamma_multiply(opacity),
+        );
         track.dragged()
     }
 
@@ -1625,10 +1650,6 @@ fn mapping_key(
             }
         }
     }
-}
-
-fn vol_slider_hover_id() -> egui::Id {
-    egui::Id::unique("sa_vol_slider_hover_expanded")
 }
 
 fn stage_icon(
