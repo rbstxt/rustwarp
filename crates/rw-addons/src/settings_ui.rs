@@ -126,6 +126,7 @@ struct CardText {
 
 enum Dialog {
     ResetAll,
+    /// Native only: the browser page asks with `window.confirm()` instead.
     Danger(String),
     Import,
     Export,
@@ -293,7 +294,7 @@ impl SettingsPage {
             .show(&mut body, |ui| {
                 ui.set_min_width(width);
                 ui.add_space(ADDONS_PADDING);
-                self.list(ui, state.store, state.dirty, &colors);
+                self.list(ui, state.store, state.dirty, state.platform, &colors);
                 self.footer(ui, state.store, &colors, state.platform);
                 ui.add_space(ADDONS_PADDING);
             });
@@ -543,6 +544,7 @@ impl SettingsPage {
         ui: &mut Ui,
         store: &mut SettingsStore,
         dirty: &BTreeSet<String>,
+        platform: &Platform,
         colors: &Colors<'_>,
     ) {
         if !self.search.is_empty() {
@@ -562,7 +564,7 @@ impl SettingsPage {
                 // `.addon { margin: 10px 0 }`; the first card's margin collapses to the section top.
                 ui.add_space(CARD_GAP);
                 for &addon in matches.iter() {
-                    self.visible_card(ui, addon, store, dirty, colors);
+                    self.visible_card(ui, addon, store, dirty, platform, colors);
                 }
             }
             return;
@@ -594,7 +596,7 @@ impl SettingsPage {
             ui.add_space(CARD_GAP);
             if open {
                 for addon in group {
-                    self.visible_card(ui, addon, store, dirty, colors);
+                    self.visible_card(ui, addon, store, dirty, platform, colors);
                 }
             }
         }
@@ -663,6 +665,7 @@ impl SettingsPage {
         addon: &'static Manifest,
         store: &mut SettingsStore,
         dirty: &BTreeSet<String>,
+        platform: &Platform,
         colors: &Colors<'_>,
     ) {
         const CLOSED_HEIGHT: f32 = CARD_HEADER + 2.0 * CARD_BORDER;
@@ -681,7 +684,7 @@ impl SettingsPage {
         if top > clip.bottom() + shadow || top + height < clip.top() - shadow {
             ui.add_space(height);
         } else {
-            self.card(ui, addon, enabled, store, dirty, colors);
+            self.card(ui, addon, enabled, store, dirty, platform, colors);
             if enabled {
                 self.card_heights.insert(&addon.id, ui.cursor().top() - top);
             }
@@ -697,6 +700,7 @@ impl SettingsPage {
         enabled: bool,
         store: &mut SettingsStore,
         dirty: &BTreeSet<String>,
+        platform: &Platform,
         colors: &Colors<'_>,
     ) {
         let card_id = ui.scope_id().with(&addon.id);
@@ -797,10 +801,25 @@ impl SettingsPage {
                 .interact(label, ui.scope_id().with("enabled"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if toggle.clicked() {
-                if !enabled && addon.tags.iter().any(|tag| tag == "danger") {
-                    self.dialog = Some(Dialog::Danger(addon.id.clone()));
+                // `addons/settings/settings.jsx:566-574`: `setAddonEnabled` runs only when
+                // `!value || !manifest.tags.includes('danger') || confirm(enableDangerous)`.
+                // Enabling a `danger` addon therefore asks the browser's blocking `confirm()`;
+                // Cancel leaves the switch off and only OK reaches the store. Disabling never asks.
+                let value = !enabled;
+                let ask = value && addon.tags.iter().any(|tag| tag == "danger");
+                let confirmed = if ask {
+                    platform.confirm(self.locale.label("enableDangerous"))
                 } else {
-                    let _ = store.set_enabled(&addon.id, Some(!enabled));
+                    Some(true)
+                };
+                match confirmed {
+                    Some(true) => {
+                        let _ = store.set_enabled(&addon.id, Some(value));
+                    }
+                    Some(false) => {}
+                    // The native window has no browser dialog (`Platform::confirm`), so it keeps
+                    // the in-page dialog to gate the same decision.
+                    None => self.dialog = Some(Dialog::Danger(addon.id.clone())),
                 }
             }
 
@@ -1838,6 +1857,8 @@ impl SettingsPage {
                         );
                     }
                     Dialog::Danger(_) => {
+                        // Native fallback for the browser `confirm()`; the web page never sets
+                        // this variant because `Platform::confirm` answers it directly.
                         ui.add(
                             text::Label::new(self.locale.label("enableDangerous"))
                                 .style(TextStyle::gui(14.0))
@@ -2657,6 +2678,102 @@ mod tests {
             matches!(page.dialog, Some(Dialog::Import)),
             "Import button at {import_pos:?} (rects={footer_rects:?}) should trigger on the very first click while search was focused"
         );
+    }
+
+    #[test]
+    fn danger_addon_toggle_requires_the_browser_confirm() {
+        // `addons/settings/settings.jsx:566-574` only calls `SettingsStore.setAddonEnabled` when
+        // `!value || !manifest.tags.includes('danger') || confirm(enableDangerous)`.
+        let theme = Theme::default();
+        let dirty = BTreeSet::new();
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+
+        for (answer, expected) in [(Some(false), false), (Some(true), true), (None, false)] {
+            let mut store = SettingsStore::default();
+            assert!(!store.enabled("tw-remove-backpack"));
+            let mut platform = Platform::new();
+            platform.set_confirm_answer(answer);
+            // `SettingsPage` reads the query from the platform every frame, so the list holds
+            // only the danger addon's card.
+            platform.set_search("tw-remove-backpack".to_owned());
+            let mut page = SettingsPage::default();
+            let run =
+                |page: &mut SettingsPage, store: &mut SettingsStore, events: Vec<egui::Event>| {
+                    let mut out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            page.show(
+                                ui,
+                                PageState {
+                                    store,
+                                    dirty: &dirty,
+                                    reload_required: false,
+                                    closable: false,
+                                    platform: &platform,
+                                },
+                                &theme,
+                                "en",
+                            );
+                        },
+                    );
+                    out.textures_delta.clear();
+                    out
+                };
+
+            // The search field already holds the id, so the card is the only result and its
+            // label sits at the reference switch position (`settings.css:280-291`).
+            let out = run(&mut page, &mut store, Vec::new());
+            let toggle = out
+                .shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    // The 12px switch knob (`settings.css:280-291`) is the only white circle in
+                    // the card's left gutter.
+                    egui::Shape::Circle(circle)
+                        if circle.fill == Color32::WHITE
+                            && (circle.radius - 6.0).abs() < 0.5
+                            && circle.center.x < 200.0 =>
+                    {
+                        Some(circle.center)
+                    }
+                    _ => None,
+                })
+                .next()
+                .expect("expected the 12px switch knob");
+
+            for pressed in [true, false] {
+                run(
+                    &mut page,
+                    &mut store,
+                    vec![
+                        egui::Event::PointerMoved(toggle),
+                        egui::Event::PointerButton {
+                            pos: toggle,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(
+                store.enabled("tw-remove-backpack"),
+                expected,
+                "danger confirm answer {answer:?} must leave the addon {}",
+                if expected { "enabled" } else { "disabled" }
+            );
+            // Without a browser dialog the native path holds the decision in its own modal.
+            assert_eq!(
+                matches!(page.dialog, Some(Dialog::Danger(_))),
+                answer.is_none(),
+                "native fallback must show the in-page dialog"
+            );
+        }
     }
 
     #[test]
