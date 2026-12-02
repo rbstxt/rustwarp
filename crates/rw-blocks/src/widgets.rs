@@ -3038,6 +3038,7 @@ impl Editor {
         flyout: Rect,
         state: &AppState,
         rt: &mut dyn Runtime,
+        theme: &Theme,
         palette: Palette,
     ) {
         let Some(mut edit) = self.field.take() else {
@@ -3098,6 +3099,7 @@ impl Editor {
         };
         let arg = &edit.field.arg;
         let mut selected = None;
+        let mut hex_commit = false;
         let mut close = false;
         let mut action = None;
         let menu = layout::is_menu(arg);
@@ -3367,12 +3369,21 @@ impl Editor {
                 )
             })
         });
+        let edit_id = WidgetId::unique((
+            &self.instance_key,
+            "rw_block_field_edit",
+            &edit.block,
+            &edit.field.arg.name,
+        ));
         if !ime_active && ui.input(|input| input.key_pressed(Key::Escape)) {
+            if color {
+                ui.data_mut(|data| data.remove::<String>(edit_id.with("hex-color")));
+            }
             ui.ctx().request_repaint();
             return;
         }
         // Consume Tab before egui focus navigation steals it while editing an inline text/number field.
-        let tab_dir = if !ime_active && (!menu || numeric || note) {
+        let tab_dir = if !ime_active && !color && (!menu || numeric || note) {
             ui.input_mut(|input| {
                 if input.consume_key(egui::Modifiers::SHIFT, Key::Tab) {
                     Some(false)
@@ -3385,12 +3396,6 @@ impl Editor {
         } else {
             None
         };
-        let edit_id = WidgetId::unique((
-            &self.instance_key,
-            "rw_block_field_edit",
-            &edit.block,
-            &edit.field.arg.name,
-        ));
         if !dropdown {
             let inline_rect = show_inline_field_editor(
                 ui,
@@ -3967,7 +3972,8 @@ impl Editor {
                             raw(rt, "playNote", json!([pitch, note_extension]));
                         }
                     } else if color {
-                        let rgb = definitions::parse_color(&edit.value).unwrap_or(Color32::RED);
+                        ui.spacing_mut().item_spacing = Vec2::ZERO;
+                        let mut rgb = definitions::parse_color(&edit.value).unwrap_or(Color32::RED);
                         let mut hsv = edit.hsv.unwrap_or_else(|| {
                             egui::ecolor::Hsva::from_rgb(
                                 [rgb.r(), rgb.g(), rgb.b()].map(|v| f32::from(v) / 255.0),
@@ -3977,12 +3983,15 @@ impl Editor {
                             let [r, g, b, _] = hsv
                                 .to_rgba_unmultiplied()
                                 .map(|v| (v * 255.0).round() as u8);
+                            rgb = Color32::from_rgb(r, g, b);
                             edit.value = format!("#{r:02x}{g:02x}{b:02x}");
                             edit.hsv = Some(hsv);
                         }
-                        if let Some(color) = settings
-                            .as_deref()
-                            .and_then(|settings| rw_addons::blocks::hex_color_input(ui, settings, rgb))
+                        if let Some(color) = settings.as_deref().and_then(|settings| {
+                            rw_addons::blocks::hex_color_input(
+                                ui, settings, edit_id.with("hex-color"), rgb, theme,
+                            )
+                        }) && color != rgb
                         {
                             edit.value = format!(
                                 "#{:02x}{:02x}{:02x}",
@@ -3991,25 +4000,20 @@ impl Editor {
                                 color.b()
                             );
                             edit.hsv = None;
+                            hex_commit = true;
                         }
-                        ui.add_space(4.0);
+                        // scratch-blocks core/css.js:991-999 (top border, 5px top padding).
                         let (btn_rect, btn) = ui.allocate_exact_size(
-                            vec2(ui.available_width().max(150.0), 28.0),
+                            vec2(166.0, 26.0),
                             Sense::click(),
                         );
-                        ui.painter().rect(
-                            btn_rect,
-                            4.0,
-                            if btn.hovered() {
-                                Color32::from_black_alpha(18)
-                            } else {
-                                Color32::TRANSPARENT
-                            },
+                        ui.painter().hline(
+                            btn_rect.x_range(),
+                            btn_rect.top() + 0.5,
                             Stroke::new(1.0, dd_border),
-                            StrokeKind::Inside,
                         );
                         let icon_rect = Rect::from_center_size(
-                            btn_rect.center(),
+                            btn_rect.center() + vec2(0.0, 3.0),
                             Vec2::splat(20.0),
                         );
                         render::paint_media(ui.painter(), "eyedropper.svg", icon_rect);
@@ -4107,6 +4111,13 @@ impl Editor {
             return;
         }
         let commit_now = enter || clicked_out || wheel_out || tab_dir.is_some();
+        if hex_commit && !commit_now {
+            let value = edit.value.clone();
+            self.commit_field(ui.ctx(), state, palette, edit.clone(), value.clone(), value, rt);
+        }
+        if color && commit_now {
+            ui.ctx().data_mut(|data| data.remove::<String>(edit_id.with("hex-color")));
+        }
         if selected.is_none() && commit_now && (!menu || numeric) {
             let valid = if numeric {
                 normalize_number(&edit.value, arg)
@@ -5194,17 +5205,43 @@ fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palet
     ];
     for (index, label) in labels.iter().enumerate() {
         let current = [hsv.h, hsv.s, hsv.v][index];
-        let text = palette.get("valueReportForeground");
-        ui.add_space(6.0);
-        ui.label(
-            egui::RichText::new(format!("{label}    {}", (current * 100.0).floor()))
-                .size(10.4)
-                .color(text),
+        let color = palette.get("valueReportForeground");
+        // scratch-blocks core/css.js:1002-1014 (8px margins, 0.65rem, 10px gap).
+        let readout_style =
+            TextStyle::custom_family("\"Helvetica Neue\", Helvetica, sans-serif", 10.4);
+        let label_style = readout_style.bold();
+        let label_size = rw_theme::text::measure(ui.ctx(), label, label_style);
+        ui.add_space(8.0);
+        let (header, _) = ui.allocate_exact_size(vec2(166.0, label_size.y), Sense::hover());
+        let label_at = header.left_center() + vec2(8.0, 0.0);
+        rw_theme::text::paint_aligned(
+            ui.painter(),
+            label_at,
+            Align2::LEFT_CENTER,
+            label,
+            label_style,
+            color,
         );
-        ui.add_space(4.0);
-        let (rect, response) = ui.allocate_exact_size(vec2(166.0, 28.0), Sense::click_and_drag());
-        let track = Rect::from_center_size(rect.center(), vec2(150.0, 22.0));
+        rw_theme::text::paint_aligned(
+            ui.painter(),
+            label_at + vec2(label_size.x + 10.0, 0.0),
+            Align2::LEFT_CENTER,
+            &format!("{}", (current * 100.0).floor()),
+            readout_style,
+            color,
+        );
+        // scratch-blocks core/css.js:969-989 (150x22 track, 8px horizontal
+        // margins, 11px radius, and a 26px thumb with a 4px shadow).
+        ui.add_space(8.0);
+        let (row, _) = ui.allocate_exact_size(vec2(166.0, 22.0), Sense::hover());
+        let track = row.shrink2(vec2(8.0, 0.0));
+        let response = ui.interact(
+            track,
+            ui.make_persistent_id(("colour-slider", index)),
+            Sense::click_and_drag(),
+        );
         let radius = 11.0_f32;
+        let thumb_radius = 13.0;
         let sample_color = |fraction: f32| {
             let mut sample = *hsv;
             match index {
@@ -5217,53 +5254,55 @@ fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palet
                 .map(|v| (v * 255.0).round() as u8);
             Color32::from_rgb(r, g, b)
         };
-        // Pill-rounded gradient track (11px caps + smooth gradient interior).
-        ui.painter().circle_filled(
-            pos2(track.left() + radius, track.center().y),
-            radius,
-            sample_color(0.0),
-        );
-        ui.painter().circle_filled(
-            pos2(track.right() - radius, track.center().y),
-            radius,
-            sample_color(1.0),
-        );
-        let inner = Rect::from_min_max(
-            pos2(track.left() + radius, track.top()),
-            pos2(track.right() - radius, track.bottom()),
-        );
+        // field_colour_slider.js:130-167 puts 19 evenly spaced color stops
+        // across the entire track. Add vertices in the caps to round the mesh.
+        const SEGMENTS: u32 = 18;
+        let mut fractions: Vec<_> = (0..=SEGMENTS)
+            .map(|step| step as f32 / SEGMENTS as f32)
+            .collect();
+        for step in 1..=12 {
+            let angle = std::f32::consts::FRAC_PI_2 * step as f32 / 12.0;
+            let offset = radius * (1.0 - angle.cos()) / track.width();
+            fractions.extend([offset, 1.0 - offset]);
+        }
+        fractions.sort_by(f32::total_cmp);
         let mut mesh = egui::Mesh::default();
-        let segments = 18;
-        for i in 0..=segments {
-            let fraction = i as f32 / segments as f32;
-            let color = sample_color(fraction);
-            let x = egui::lerp(inner.x_range(), fraction);
-            mesh.colored_vertex(pos2(x, inner.top()), color);
-            mesh.colored_vertex(pos2(x, inner.bottom()), color);
-            if i > 0 {
-                let v = i * 2;
+        for (step, fraction) in fractions.into_iter().enumerate() {
+            let x = egui::lerp(track.x_range(), fraction);
+            let dx = (radius - (x - track.left()).min(track.right() - x)).max(0.0);
+            let inset = radius - (radius * radius - dx * dx).max(0.0).sqrt();
+            let position = fraction * SEGMENTS as f32;
+            let stop = (position.floor() as u32).min(SEGMENTS - 1);
+            let a = sample_color(stop as f32 / SEGMENTS as f32);
+            let b = sample_color((stop + 1) as f32 / SEGMENTS as f32);
+            let mix = |a: u8, b: u8| {
+                egui::lerp(f32::from(a)..=f32::from(b), position - stop as f32).round() as u8
+            };
+            let color = Color32::from_rgb(mix(a.r(), b.r()), mix(a.g(), b.g()), mix(a.b(), b.b()));
+            mesh.colored_vertex(pos2(x, track.top() + inset), color);
+            mesh.colored_vertex(pos2(x, track.bottom() - inset), color);
+            if step > 0 {
+                let v = 2 * step as u32;
                 mesh.add_triangle(v - 2, v, v + 1);
                 mesh.add_triangle(v - 2, v + 1, v - 1);
             }
         }
         ui.painter().add(egui::Shape::mesh(mesh));
-        ui.painter().rect_stroke(
-            track,
-            radius,
-            Stroke::new(1.0, Color32::from_black_alpha(38)),
-            StrokeKind::Inside,
+        let thumb_x = egui::lerp(
+            track.left() + thumb_radius..=track.right() - thumb_radius,
+            current,
         );
-        let thumb_x = egui::lerp(track.left() + radius..=track.right() - radius, current);
-        let thumb = pos2(thumb_x, track.center().y);
+        // CSS top:-1px places the center 12px below the track top.
+        let thumb = pos2(thumb_x, track.top() + thumb_radius - 1.0);
         ui.painter()
-            .circle_filled(thumb, 17.0, Color32::from_black_alpha(38));
-        ui.painter().circle_filled(thumb, 13.0, Color32::WHITE);
+            .circle_filled(thumb, thumb_radius + 4.0, Color32::from_black_alpha(38));
+        ui.painter().circle_filled(thumb, thumb_radius, Color32::WHITE);
         if let Some(pointer) = response
             .interact_pointer_pos()
             .filter(|_| response.dragged() || response.clicked())
         {
-            let value = ((pointer.x - (track.left() + radius))
-                / (track.width() - 2.0 * radius).max(1.0))
+            let value = ((pointer.x - track.left() - thumb_radius)
+                / (track.width() - 2.0 * thumb_radius))
             .clamp(0.0, 1.0);
             match index {
                 0 => hsv.h = value,
@@ -5271,7 +5310,8 @@ fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palet
                 _ => hsv.v = value,
             }
         }
-        ui.add_space(14.0);
+        // The next label's 8px margin collapses into this 20px margin.
+        ui.add_space(if index == labels.len() - 1 { 20.0 } else { 12.0 });
     }
     *hsv != original
 }
