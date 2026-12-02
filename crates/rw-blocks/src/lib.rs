@@ -1664,6 +1664,11 @@ impl Editor {
             if duplicate_argument && let Some(block) = floating.blocks.get_mut(&root) {
                 block.shadow = false;
             }
+            // The import positioned everything relative to the root at the origin; store comments in
+            // absolute workspace coordinates like a stolen stack so one offset serves both paths.
+            for comment in floating.comments.values_mut() {
+                comment.at += origin_at.to_vec2();
+            }
             (root, None, None)
         } else {
             let root_script = if !single && !has_parent {
@@ -2422,6 +2427,139 @@ mod tests {
         );
         assert!(editor.drag.is_none());
         assert_eq!(editor.block_count(), 1);
+    }
+
+    /// Dragging a block takes its attached comments with it: scratch-blocks keeps every icon of the
+    /// dragged tree in `dragIconData_` and moves them with the block
+    /// (core/block_dragger.js:135-152,203-204,418-424), and `ScratchBubble.moveDuringDrag` follows the
+    /// icon (core/scratch_bubble.js:650-667). RustWarp stores those comments in `drag.workspace`, so
+    /// `draw_comments` must paint them from there while the drag is live.
+    #[test]
+    fn dragging_a_block_keeps_its_attached_comment_in_the_drag_workspace() {
+        let _locale_guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        rw_i18n::set_locale_code("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        editor.on_event(&Event::ProjectLoaded);
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: r#"<xml>
+                <block id="mv" type="motion_movesteps" x="120" y="120">
+                    <value name="STEPS"><shadow id="num" type="math_number"><field name="NUM">10</field></shadow></value>
+                </block>
+                <block id="other" type="looks_nextcostume" x="120" y="240"/>
+            </xml>"#
+                .into(),
+        });
+        // One comment per block, with the attach positions the editor would write.
+        editor.workspace.comments.insert(
+            "note_mv".into(),
+            model::Comment {
+                block: Some("mv".into()),
+                text: "on motion".into(),
+                at: pos2(400.0, 132.0),
+                size: vec2(200.0, 120.0),
+                minimized: false,
+            },
+        );
+        editor.workspace.comments.insert(
+            "note_other".into(),
+            model::Comment {
+                block: Some("other".into()),
+                text: "on looks".into(),
+                at: pos2(400.0, 252.0),
+                size: vec2(200.0, 120.0),
+                minimized: false,
+            },
+        );
+        editor.layout_dirty = true;
+
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let mut origin = Pos2::ZERO;
+        let mut frame = |editor: &mut Editor, runtime: &mut RecordingRuntime, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                origin = ui.cursor().min;
+                editor.show(ui, &mut state, runtime, &theme);
+            })
+            .drop_without_applying_deltas();
+            origin
+        };
+        let _origin = frame(&mut editor, &mut runtime, vec![]);
+        let workspace = editor.workspace_rect;
+        let block_at = editor.layout.block("mv").unwrap().at;
+        let from = editor.view(workspace).point(block_at + vec2(24.0, 10.0));
+
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let to = from + vec2(90.0, 40.0);
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerMoved(to)],
+        );
+
+        let drag = editor.drag.as_ref().expect("block is being dragged");
+        assert_eq!(drag.workspace.blocks.keys().cloned().collect::<Vec<_>>(), ["mv"]);
+        assert_eq!(
+            drag.workspace.comments.keys().cloned().collect::<Vec<_>>(),
+            ["note_mv"],
+            "only the dragged block's own comment rides along"
+        );
+        // The comment keeps absolute workspace coordinates so it lands back in place on drop, and
+        // the drag layout places the root at the origin.
+        assert_eq!(drag.workspace.comments["note_mv"].at, pos2(400.0, 132.0));
+        // Its anchor resolves inside the drag layout, i.e. the connector line would be drawn.
+        let comment = &drag.workspace.comments["note_mv"];
+        assert!(Editor::comment_anchor(comment, &drag.layout).is_some());
+
+        // Releasing away from other blocks returns the block and its comment together.
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerButton {
+                pos: to,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(editor.drag.is_none());
+        let note = &editor.workspace.comments["note_mv"];
+        assert_eq!(note.block.as_deref(), Some("mv"));
+        assert_eq!(
+            editor.workspace.blocks["mv"].at,
+            editor.layout.block("mv").unwrap().at
+        );
     }
 
     #[test]

@@ -1045,6 +1045,19 @@ impl Editor {
                 );
             }
         }
+        // The dragged stack's attached comments are drawn last, above the blocks on the drag
+        // surface, matching `.blocklyBubbleCanvas` sitting above `.blocklyBlockCanvas`
+        // (scratch-blocks core/workspace_svg.js:430-462).
+        if self.drag.is_some() {
+            let editor_rect = category_rect
+                .union(workspace)
+                .union(flyout)
+                .union(outer);
+            if editor_rect.is_positive() {
+                let dp = painter.with_clip_rect(painter.clip_rect().intersect(editor_rect));
+                self.draw_drag_comments(ui, &dp, view, rt);
+            }
+        }
     }
 }
 
@@ -1588,49 +1601,110 @@ impl Editor {
     }
 
     fn draw_comments(&mut self, ui: &mut egui::Ui, painter: &Painter, view: View, rt: &mut dyn Runtime) {
+        let jobs: Vec<(Id, Comment, View, Option<(Rect, Color32)>, bool)> = self
+            .workspace
+            .comments
+            .iter()
+            .map(|(id, comment)| {
+                let anchor = Self::comment_anchor(comment, &self.layout);
+                (id.clone(), comment.clone(), view, anchor, false)
+            })
+            .collect();
+        self.paint_comments(ui, painter, view, rt, jobs);
+    }
+
+    /// Attached comments of a dragged stack ride along with it (scratch-blocks
+    /// core/block_dragger.js:135-152,203-204,418-424: `dragIcons_` moves every icon of the dragged
+    /// tree, and `ScratchBubble.moveDuringDrag` follows the icon). While a block drags its comments
+    /// live in `drag.workspace` and only `drag.layout` is painted, so they are drawn separately —
+    /// after the dragged stack, the way `.blocklyBubbleCanvas` sits above `.blocklyBlockCanvas`
+    /// (core/workspace_svg.js:430-462).
+    fn draw_drag_comments(&mut self, ui: &mut egui::Ui, painter: &Painter, view: View, rt: &mut dyn Runtime) {
+        let Some(drag) = self.drag.as_ref() else {
+            return;
+        };
+        // `drag.layout` places the dragged root at the origin while `drag.workspace` comments stay in
+        // absolute workspace coordinates, so shift them by `origin_at` into the layout's space and
+        // draw them through the same view the dragged stack uses (`render::draw` above passes
+        // `view.point(drag.at)` as that view's origin).
+        let drag_view = View {
+            origin: view.point(drag.at),
+            zoom: view.zoom,
+        };
+        let jobs: Vec<(Id, Comment, View, Option<(Rect, Color32)>, bool)> = drag
+            .workspace
+            .comments
+            .iter()
+            .map(|(id, comment)| {
+                let mut comment = comment.clone();
+                comment.at -= drag.origin_at.to_vec2();
+                let anchor = Self::comment_anchor(&comment, &drag.layout);
+                (id.clone(), comment, drag_view, anchor, true)
+            })
+            .collect();
+        self.paint_comments(ui, painter, drag_view, rt, jobs);
+    }
+
+    fn paint_comments(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &Painter,
+        view: View,
+        rt: &mut dyn Runtime,
+        jobs: Vec<(Id, Comment, View, Option<(Rect, Color32)>, bool)>,
+    ) {
         let field_colors = self
             .addon_settings
             .as_deref()
             .and_then(rw_addons::SettingsStore::field_colors);
         let paper = field_colors.map_or(Color32::from_rgb(254, 244, 156), |fc| fc.comment);
-        let border = field_colors.map_or(Color32::from_rgb(188, 169, 3), |fc| fc.comment_border);
+        // `.scratchWorkspaceCommentBorder { stroke: #bcA903 }` (scratch-blocks core/css.js:681-684).
+        // Only a *workspace* comment uses this; an attached comment's bubble and connector take the
+        // parent block's tertiary (`core/scratch_block_comment.js:286-294`).
+        let detached_border =
+            field_colors.map_or(Color32::from_rgb(188, 169, 3), |fc| fc.comment_border);
         let comment_fg = field_colors.map_or(Color32::BLACK, |fc| fc.comment_text);
         let rtl = rw_i18n::is_rtl();
-        let ids: Vec<Id> = self.workspace.comments.keys().cloned().collect();
         let mut commit_edit = false;
-        for id in ids {
-            let Some(mut comment) = self.workspace.comments.get(&id).cloned() else {
-                continue;
-            };
+        for (id, mut comment, view, anchor, riding) in jobs {
             let pointer = painter.ctx().pointer_interact_pos();
-            match (&self.press, pointer) {
-                (Some(Press::Comment { id: moving, at, .. }), Some(pointer)) if moving == &id => {
-                    comment.at += view.world(pointer) - *at;
+            if !riding {
+                match (&self.press, pointer) {
+                    (Some(Press::Comment { id: moving, at, .. }), Some(pointer)) if moving == &id => {
+                        comment.at += view.world(pointer) - *at;
+                    }
+                    (
+                        Some(Press::ResizeComment {
+                            id: resized,
+                            at,
+                            size,
+                        }),
+                        Some(pointer),
+                    ) if resized == &id => {
+                        comment.size = (*size + (view.world(pointer) - *at)).max(vec2(64.0, 54.0));
+                    }
+                    _ => {}
                 }
-                (
-                    Some(Press::ResizeComment {
-                        id: resized,
-                        at,
-                        size,
-                    }),
-                    Some(pointer),
-                ) if resized == &id => {
-                    comment.size = (*size + (view.world(pointer) - *at)).max(vec2(64.0, 54.0));
-                }
-                _ => {}
             }
             let rect = view.rect(input::comment_rect(&comment));
             let header = view.rect(input::comment_header(&comment));
             if !rect.intersects(painter.clip_rect()) {
                 continue;
             }
-            if let Some(block) = comment.block.as_ref().and_then(|bid| self.layout.block(bid)) {
+            // An attached comment strokes its bubble and connector with the block's tertiary
+            // (`Blockly.ScratchBlockComment.prototype.updateColour`, core/scratch_block_comment.js:286-294
+            // -> `ScratchBubble.setColour`, core/scratch_bubble.js:641-649). A free workspace comment
+            // keeps the CSS `.scratchWorkspaceCommentBorder` colour.
+            let border = anchor.map_or(detached_border, |(_, tertiary)| tertiary);
+            if let Some((bounds, _)) = anchor {
                 let (from, to) = if rtl {
-                    (view.rect(block.bounds).left_center(), header.right_center())
+                    (view.rect(bounds).left_center(), header.right_center())
                 } else {
-                    (view.rect(block.bounds).right_center(), header.left_center())
+                    (view.rect(bounds).right_center(), header.left_center())
                 };
-                painter.line_segment([from, to], Stroke::new(2.0 * view.zoom, border));
+                // `ScratchBubble.LINE_THICKNESS = 1` (core/scratch_bubble.js:124-129), stroked along
+                // the bubble's top-bar centre to the icon anchor (core/scratch_bubble.js:610-638).
+                painter.line_segment([from, to], Stroke::new(view.zoom, border));
             }
             painter.rect(
                 rect,
@@ -1691,7 +1765,8 @@ impl Editor {
             if !comment.minimized {
                 let body = Rect::from_min_max(pos2(rect.left(), header.bottom()), rect.max)
                     .shrink(12.0 * view.zoom);
-                let is_editing = self.editing_comment.as_deref() == Some(id.as_str());
+                let is_editing =
+                    !riding && self.editing_comment.as_deref() == Some(id.as_str());
                 if is_editing
                     && body.is_positive()
                     && let Some(comment_mut) = self.workspace.comments.get_mut(&id)
@@ -2504,6 +2579,11 @@ impl Editor {
                         if let Some(root) =
                             floating.import(&source, &id, Pos2::ZERO, true, || self.new_id())
                         {
+                            // Keep comments in absolute workspace coordinates, matching a stack
+                            // stolen from the workspace, so `draw_comments` shifts both the same way.
+                            for comment in floating.comments.values_mut() {
+                                comment.at += block_at.to_vec2();
+                            }
                             let drag_layout = Layout::build(
                                 ui.ctx(),
                                 &floating,
@@ -2827,6 +2907,19 @@ impl Editor {
             }),
             None => {}
         }
+    }
+
+    /// Where an attached comment's connector line ends and which colour it strokes with.
+    ///
+    /// `ScratchBlockComment.updateColour` gives the bubble the parent block's
+    /// `getColourTertiary()` (scratch-blocks core/scratch_block_comment.js:286-294,
+    /// core/scratch_bubble.js:641-649), and the line runs from the bubble's top-bar centre to the
+    /// comment icon on the block (core/scratch_bubble.js:610-638; core/scratch_block_comment.js:180-200
+    /// puts that icon at the block's right edge, centred in its first row). A comment with no block,
+    /// or whose block is not laid out, is a detached workspace comment: `None`.
+    pub(super) fn comment_anchor(comment: &Comment, layout: &Layout) -> Option<(Rect, Color32)> {
+        let block = comment.block.as_ref().and_then(|id| layout.block(id))?;
+        Some((block.bounds, block.tertiary))
     }
 
     fn clean_switch_label(raw: &str) -> String {
