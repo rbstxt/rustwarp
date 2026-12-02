@@ -454,7 +454,7 @@ pub(crate) fn draw(
     format: Option<wgpu::TextureFormat>,
     slot: egui::Id,
     grid: Option<GridSpec>,
-    skip_script: Option<usize>,
+    skip_scripts: &[usize],
     glow_solid: Option<Arc<SolidBatch>>,
 ) {
     let clip = painter.clip_rect().intersect(rect);
@@ -508,7 +508,7 @@ pub(crate) fn draw(
     let mut visible_scripts: Vec<(usize, Rect)> = Vec::new();
     let mut pack_script_ids: Vec<usize> = Vec::new();
     for (idx, script) in layout.scripts.iter().enumerate() {
-        if skip_script == Some(idx) {
+        if skip_scripts.contains(&idx) {
             continue;
         }
         if script.bounds.intersects(pack_world) {
@@ -608,7 +608,7 @@ pub(crate) fn draw(
         // On native (non-wasm32), fall back to culled egui text painting since Canvas2D is web-only.
         #[cfg(not(target_arch = "wasm32"))]
         if has_text {
-            draw_text_fallback(&painter, layout, world, view, skip_script);
+            draw_text_fallback(&painter, layout, world, view, skip_scripts);
         }
     } else {
         // Software / test fallback (no wgpu device).
@@ -667,15 +667,18 @@ pub(crate) fn draw(
                 let range = 0..glow.indices.len() as u32;
                 painter.add(Shape::mesh(emit_solid_mesh(glow, &[range])));
             }
-            draw_text_fallback(&painter, layout, world, view, skip_script);
+            draw_text_fallback(&painter, layout, world, view, skip_scripts);
         }
     }
 
     // Rare non-dropdown-arrow SVG icons (green-flag.svg, repeat.svg, rotate-*, extension icons).
     // Typically 0-30 items even in a 15,936-block sprite!
-    let skip_img = skip_script.and_then(|s| layout.scripts.get(s).map(|sc| sc.image_range.clone()));
+    let skip_images: Vec<_> = skip_scripts
+        .iter()
+        .filter_map(|&script| layout.scripts.get(script).map(|sc| &sc.image_range))
+        .collect();
     for (idx, img) in layout.fallback_images.iter().enumerate() {
-        if skip_img.as_ref().is_some_and(|r| r.contains(&idx)) || !img.rect.intersects(world) {
+        if skip_images.iter().any(|range| range.contains(&idx)) || !img.rect.intersects(world) {
             continue;
         }
         if img.opacity < 1.0 {
@@ -780,7 +783,7 @@ fn draw_text_fallback(
     layout: &Layout,
     world: Rect,
     view: View,
-    skip_script: Option<usize>,
+    skip_scripts: &[usize],
 ) {
     // Skip illegible sub-2.5px text when zoomed all the way out.
     if BLOCK_BASE_FONT_SIZE_WU * view.zoom * painter.pixels_per_point() < 2.5 {
@@ -788,7 +791,7 @@ fn draw_text_fallback(
     }
     let text_scene = &layout.text;
     for (idx, script) in layout.scripts.iter().enumerate() {
-        if skip_script == Some(idx) || !script.bounds.intersects(world) {
+        if skip_scripts.contains(&idx) || !script.bounds.intersects(world) {
             continue;
         }
         let range = text_scene.script_run_ranges[idx].clone();

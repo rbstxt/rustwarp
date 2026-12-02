@@ -249,9 +249,33 @@ impl Editor {
             },
         );
         let preview = self.drag.as_ref().and_then(|drag| drag.preview.as_ref());
-        let skip_script = preview
-            .and_then(|p| p.hidden_script)
-            .or_else(|| self.drag.as_ref().and_then(|d| d.hidden_script));
+        // Scratch moves the dragged stack to its own surface even while an insertion marker
+        // is connected to a stationary script (core/block_dragger.js:177–180).
+        let dragged_script = self.drag.as_ref().and_then(|drag| drag.hidden_script);
+        let replaced_script = preview.and_then(|preview| preview.hidden_script);
+        let skipped_scripts: Vec<_> = dragged_script.into_iter().chain(replaced_script).collect();
+        let now = ui.input(|i| i.time);
+        if let Some(id) = self.flash_pending.take() {
+            self.flash = Some((id, now));
+        }
+        // find-bar/blockly/BlockFlasher.js:17–39 alternates the SVG fill every 200ms.
+        let flashing = if let Some((_, started)) = &self.flash {
+            let phase = ((now - *started) / 0.2) as u32;
+            if phase >= 3 {
+                self.flash = None;
+                None
+            } else {
+                let remaining = 0.2 * f64::from(phase + 1) - (now - *started);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(remaining.max(0.0)));
+                self.flash
+                    .as_ref()
+                    .filter(|_| phase.is_multiple_of(2))
+                    .map(|(id, _)| id)
+            }
+        } else {
+            None
+        };
         self.stack_glow_textures
             .retain(|id, _| self.script_glows.contains(id));
         let stack_glows: Vec<_> = self
@@ -294,20 +318,28 @@ impl Editor {
                     self.format,
                     WidgetId::unique((&self.instance_key, "workspace-glow-grid")),
                     workspace_grid,
-                    None,
+                    &[],
                     None,
                 );
             }
             wp.extend(stack_glows);
             None
         };
-        // Build transient BlockGlow `colourSecondary` fill overlay (drawn under Pass 3 text).
-        let glow_solid = if self.block_glows.is_empty() {
+        // Draw transient fill changes below the block labels.
+        let glow_solid = if self.block_glows.is_empty() && flashing.is_none() {
             None
         } else {
             let mut batch = layout::SolidBatch::default();
             let mut scratch = geometry::TriangulateScratch::default();
-            for id in &self.block_glows {
+            for id in self
+                .block_glows
+                .iter()
+                .filter(|id| Some(*id) != flashing)
+                .chain(flashing)
+            {
+                let Some(model_block) = self.workspace.blocks.get(id) else {
+                    continue;
+                };
                 let Some(b) = preview
                     .and_then(|p| p.overlay.block(id))
                     .or_else(|| self.layout.block(id))
@@ -317,7 +349,11 @@ impl Editor {
                 geometry::triangulate_outline(
                     &b.measure.outline,
                     b.at.to_vec2(),
-                    b.measure.colors[1],
+                    if flashing == Some(id) {
+                        Color32::from_rgb(0xFF, 0xFF, 0x80) // BlockFlasher.js:27
+                    } else {
+                        b.measure.colors[1]
+                    },
                     Stroke::new(1.0, b.measure.colors[2]),
                     &mut batch.vertices,
                     &mut batch.indices,
@@ -380,24 +416,22 @@ impl Editor {
                     }
                 }
                 // Re-emit value-input children (e.g. shadow pills) so they stay visible on top.
-                if let Some(model_block) = self.workspace.blocks.get(id) {
-                    for input in model_block.inputs.values() {
-                        if input.statement {
-                            continue;
-                        }
-                        let Some(cid) = input.visible() else { continue };
-                        for desc_id in self.workspace.descendants(cid) {
-                            if let Some(cb) = self.layout.block(desc_id) {
-                                geometry::triangulate_outline(
-                                    &cb.measure.outline,
-                                    cb.at.to_vec2(),
-                                    cb.measure.colors[0],
-                                    Stroke::new(1.0, cb.measure.colors[2]),
-                                    &mut batch.vertices,
-                                    &mut batch.indices,
-                                    &mut scratch,
-                                );
-                            }
+                for input in model_block.inputs.values() {
+                    if input.statement {
+                        continue;
+                    }
+                    let Some(cid) = input.visible() else { continue };
+                    for desc_id in self.workspace.descendants(cid) {
+                        if let Some(cb) = self.layout.block(desc_id) {
+                            geometry::triangulate_outline(
+                                &cb.measure.outline,
+                                cb.at.to_vec2(),
+                                cb.measure.colors[0],
+                                Stroke::new(1.0, cb.measure.colors[2]),
+                                &mut batch.vertices,
+                                &mut batch.indices,
+                                &mut scratch,
+                            );
                         }
                     }
                 }
@@ -412,7 +446,7 @@ impl Editor {
             self.format,
             WidgetId::unique((&self.instance_key, "workspace")),
             workspace_grid,
-            skip_script,
+            &skipped_scripts,
             glow_solid,
         );
         if let Some(preview) = preview {
@@ -424,13 +458,9 @@ impl Editor {
                 self.format,
                 WidgetId::unique((&self.instance_key, "preview")),
                 None,
-                None,
+                &[],
                 None,
             );
-        }
-        let now = ui.input(|i| i.time);
-        if let Some(pending_id) = self.flash_pending.take() {
-            self.flash = Some((pending_id, now));
         }
         if let Some(color) = self
             .addon_settings
@@ -459,36 +489,7 @@ impl Editor {
                 }
             }
         }
-        if let Some((flash_id, started)) = self.flash.clone() {
-            let elapsed = now - started;
-            if elapsed < 0.9 {
-                let pulse = (((elapsed * std::f64::consts::TAU * 2.0).sin() * 0.5 + 0.5) as f32)
-                    .max(0.25)
-                    * (1.0 - (elapsed / 0.9) as f32);
-                if let Some(block) = self.layout.block(&flash_id) {
-                    let pts: Vec<Pos2> = block
-                        .measure
-                        .outline
-                        .points()
-                        .into_iter()
-                        .map(|point| view.point(block.at + point.to_vec2()))
-                        .collect();
-                    let flash_color = Color32::from_rgb(0xFF, 0xCC, 0x00).gamma_multiply(pulse);
-                    wp.add(egui::Shape::closed_line(
-                        pts.clone(),
-                        Stroke::new(10.0 * view.zoom, flash_color.gamma_multiply(0.45)),
-                    ));
-                    wp.add(egui::Shape::closed_line(
-                        pts,
-                        Stroke::new(4.0 * view.zoom, flash_color),
-                    ));
-                }
-                ui.ctx().request_repaint();
-            } else {
-                self.flash = None;
-            }
-        }
-        self.draw_cat_faces(ui, &wp, view, workspace);
+        self.draw_cat_faces(ui, &wp, view, workspace, dragged_script);
         self.draw_comments(ui, &wp, view, rt);
         self.draw_comment_preview(ui, workspace, view);
         if let Some(hooks) = &self.hooks {
@@ -558,7 +559,7 @@ impl Editor {
                         self.format,
                         WidgetId::unique((&self.instance_key, "flyout-glow-grid")),
                         flyout_grid,
-                        None,
+                        &[],
                         None,
                     );
                 }
@@ -573,7 +574,7 @@ impl Editor {
                 self.format,
                 WidgetId::unique((&self.instance_key, "flyout")),
                 flyout_grid,
-                None,
+                &[],
                 None,
             );
             let pointer = ui.ctx().pointer_hover_pos();
@@ -824,7 +825,8 @@ impl Editor {
                 let inner_w = (measured.size.x + copy_extra)
                     .clamp(VALUE_REPORT_MIN_W, VALUE_REPORT_MAX_W);
                 let inner_h = measured.size.y.min(VALUE_REPORT_MAX_H);
-                let size = vec2(inner_w, inner_h) + Vec2::splat(VALUE_REPORT_INSETS);
+                // The DropDownDiv has a 15px minimum content height (core/css.js:239–251).
+                let size = vec2(inner_w, inner_h.max(15.0)) + Vec2::splat(VALUE_REPORT_INSETS);
                 // The box starts at its initial origin and transitions `transform: translate()` to the
                 // final origin over `ANIMATION_TIME` 0.25s with the CSS default `ease` timing function
                 // (scratch-blocks core/dropdowndiv.js:96,127-129,254-256,330-342).
@@ -854,7 +856,6 @@ impl Editor {
                     palette.get("dropDownShadow"),
                     1.0,
                 ));
-                dropdown_ui::paint_arrow(&rp, rect, anchor_rect.center().x, above, bg, border);
                 rp.rect(
                     rect,
                     VALUE_REPORT_RADIUS,
@@ -862,6 +863,7 @@ impl Editor {
                     Stroke::new(1.0, border),
                     StrokeKind::Inside,
                 );
+                dropdown_ui::paint_arrow(&rp, rect, anchor_rect.center().x, above, bg, border);
                 let content_rect = if copy_enabled {
                     Rect::from_min_max(
                         rect.min + Vec2::splat(VALUE_REPORT_INSETS * 0.5),
@@ -908,7 +910,7 @@ impl Editor {
                         &clipped,
                         &measured,
                         content_rect.left(),
-                        content_rect.top(),
+                        content_rect.center().y - inner_h / 2.0,
                         content_rect.width(),
                         fg,
                     );
@@ -1040,7 +1042,7 @@ impl Editor {
                     self.format,
                     WidgetId::unique((&self.instance_key, "drag")),
                     None,
-                    None,
+                    &[],
                     None,
                 );
             }
@@ -1185,7 +1187,14 @@ fn paint_category_bubble(
 }
 
 impl Editor {
-    fn draw_cat_faces(&mut self, ui: &egui::Ui, painter: &Painter, view: View, workspace: Rect) {
+    fn draw_cat_faces(
+        &mut self,
+        ui: &egui::Ui,
+        painter: &Painter,
+        view: View,
+        workspace: Rect,
+        dragged_script: Option<usize>,
+    ) {
         let Some(watch) = self
             .addon_settings
             .as_deref()
@@ -1196,7 +1205,10 @@ impl Editor {
         let now = ui.input(|i| i.time);
         let pointer = ui.ctx().pointer_hover_pos();
         let mut needs_repaint = false;
-        for script in &self.layout.scripts {
+        for (index, script) in self.layout.scripts.iter().enumerate() {
+            if dragged_script == Some(index) {
+                continue;
+            }
             let Some(block) = script.blocks.first() else {
                 continue;
             };
@@ -1936,6 +1948,7 @@ impl Editor {
         {
             if !self.context_from_flyout
                 && block.attrs.get("deletable").is_none_or(|v| v != "false")
+                && block.attrs.get("movable").is_none_or(|v| v != "false")
             {
                 let attached = self
                     .workspace
@@ -1965,8 +1978,10 @@ impl Editor {
                 );
                 let is_proc_def = block.opcode == "procedures_definition";
                 let heal = !is_proc_def;
-                let del_count = self.workspace.delete_count(id, heal);
-                // scratch-blocks core/contextmenu.js:242: only a single descendant is "Delete Block".
+                // Scratch counts the delete label with the next stack excluded, then overrides
+                // the definition's callback to delete the whole stack
+                // (core/contextmenu.js:231–248, blocks_vertical/vertical_extensions.js:161–192).
+                let del_count = self.workspace.delete_count(id, true);
                 let delete_label = if del_count == 1 {
                     definitions::block_msg_or("DELETE_BLOCK", "Delete Block").into_owned()
                 } else {
@@ -2084,7 +2099,7 @@ impl Editor {
             {
                 push_entry(
                     true,
-                    definitions::block_msg_or("PROCEDURES_EDIT", "Edit").into_owned(),
+                    definitions::block_msg_or("EDIT_PROCEDURE", "Edit").into_owned(),
                     MenuAction::EditProcedure(id.clone()),
                     &mut next_separator,
                 );
@@ -3340,7 +3355,8 @@ impl Editor {
             .show(ui.ctx(), |ui| {
                 let shadow_slot = dropdown.then(|| ui.painter().add(egui::Shape::Noop));
                 if dropdown {
-                    ui.multiply_opacity(progress);
+                    // DropDownDiv becomes visible at its initial position, then translates
+                    // (scratch-blocks core/dropdowndiv.js:245–256).
                     ui.visuals_mut().override_text_color = Some(dd_text);
                 }
                 let frame_resp = style.show(ui, |ui| {
@@ -3909,7 +3925,7 @@ impl Editor {
                             dropdown_ui::shadow_shape(
                                 box_rect,
                                 palette.get("dropDownShadow"),
-                                progress,
+                                1.0,
                             ),
                         );
                     }
