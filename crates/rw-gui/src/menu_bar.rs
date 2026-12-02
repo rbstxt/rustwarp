@@ -2246,7 +2246,7 @@ mod tests {
 
     #[test]
     fn menu_bar_labels_keep_their_dpr1_position_and_drop_one_css_px_at_dpr2() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2283,7 +2283,7 @@ mod tests {
 
     #[test]
     fn block_count_label_sits_after_the_feedback_button_in_the_reference_plural_form() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2372,7 +2372,7 @@ mod tests {
 
     #[test]
     fn save_status_renders_on_1280px_menu_bar_when_dirty_and_triggers_smart_save() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2438,7 +2438,7 @@ mod tests {
 
     #[test]
     fn see_project_page_button_rect_and_click_toggle_player_mode() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2504,7 +2504,7 @@ mod tests {
 
     #[test]
     fn player_mode_renders_author_info_and_hides_restore_in_edit_menu() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2560,7 +2560,7 @@ mod tests {
 
     #[test]
     fn editor_project_title_selects_all_on_focus_and_clean_blur_does_not_commit() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2605,7 +2605,7 @@ mod tests {
 
     #[test]
     fn editor_localizes_default_title_from_project_metadata() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         assert!(rw_i18n::set_locale_code("ja"));
         let ctx = egui::Context::default();
         let theme = Theme::default();
@@ -2631,7 +2631,7 @@ mod tests {
 
     #[test]
     fn title_input_uses_full_192px_width_and_padding_box_clip() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2664,7 +2664,7 @@ mod tests {
 
     #[test]
     fn file_menu_matches_turbowarp_when_picker_is_available_without_a_file() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let mut state = AppState::default();
         state.fs_access_available = true;
         state.fs_handle_name = None;
@@ -2694,7 +2694,7 @@ mod tests {
 
     #[test]
     fn file_menu_prepends_save_to_file_when_a_handle_exists() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let mut state = AppState::default();
         state.fs_access_available = true;
         state.fs_handle_name = Some("My Project.sb3".into());
@@ -2709,7 +2709,7 @@ mod tests {
 
     #[test]
     fn file_menu_without_picker_downloads_directly() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let mut state = AppState::default();
         state.fs_access_available = false;
         state.fs_handle_name = None;
@@ -2728,7 +2728,7 @@ mod tests {
 
     #[test]
     fn settings_about_entry_opens_about_modal_and_closes_menu() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2825,7 +2825,7 @@ mod tests {
 
     #[test]
     fn custom_menu_bar_collapses_labels_to_icons_at_1124px_breakpoint() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2872,7 +2872,7 @@ mod tests {
 
     #[test]
     fn custom_menu_bar_labels_mode_hides_icons_and_carets_and_reduces_width() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2920,7 +2920,7 @@ mod tests {
 
     #[test]
     fn edit_menu_shows_disabled_cloud_variables_when_unavailable() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let menu_state = MenuBarState::default();
 
         let mut unavailable_state = AppState {

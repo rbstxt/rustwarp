@@ -52,33 +52,6 @@ pub use sprite_info::SpriteInfoSize;
 pub(crate) use widgets::ContextMenuItem;
 pub use widgets::show_drag_layer;
 
-#[cfg(test)]
-pub(crate) static LOCALE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[cfg(test)]
-pub(crate) struct LocaleTestGuard {
-    _lock: std::sync::MutexGuard<'static, ()>,
-    prev: rw_i18n::Locale,
-}
-
-#[cfg(test)]
-impl Drop for LocaleTestGuard {
-    fn drop(&mut self) {
-        rw_i18n::init_locale(self.prev);
-    }
-}
-
-/// Serialize tests that read or mutate the process-global `rw_i18n` locale and reset to English.
-#[cfg(test)]
-pub(crate) fn locale_test_guard() -> LocaleTestGuard {
-    let lock = LOCALE_TEST_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let prev = rw_i18n::locale();
-    rw_i18n::init_locale(rw_i18n::Locale::ENGLISH);
-    LocaleTestGuard { _lock: lock, prev }
-}
-
 pub fn show(
     ui: &mut Ui,
     state: &mut AppState,

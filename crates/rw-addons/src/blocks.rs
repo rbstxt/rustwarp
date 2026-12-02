@@ -2618,19 +2618,7 @@ fn parse_hex_color(value: &str) -> Option<Color32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
-
-    static LOCALE_LOCK: Mutex<()> = Mutex::new(());
-
-    fn with_locale(code: &str, f: impl FnOnce()) {
-        let _guard = LOCALE_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let prev = rw_i18n::locale();
-        assert!(rw_i18n::set_locale_code(code));
-        f();
-        rw_i18n::set_locale(prev);
-    }
+    use rw_i18n::test_util::with_locale;
 
     fn dummy_item(label: &str, detail: &str, kind: FindKind) -> FindItem {
         let loc = Location::Block {

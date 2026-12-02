@@ -1265,7 +1265,7 @@ mod tests {
 
     #[test]
     fn sprite_info_height_tracks_measured_labels_without_hardcoded_ja_overshoot() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
 
         let mut h_en = 0.0;
@@ -1302,7 +1302,7 @@ mod tests {
 
     #[test]
     fn small_stage_sprite_info_is_97px_and_hides_show_and_direction() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
