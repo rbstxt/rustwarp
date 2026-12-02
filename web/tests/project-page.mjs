@@ -514,12 +514,26 @@ try {
     // The document scrolls as one: the menu bar is not sticky (`.menu` has no
     // `position`, components/menu-bar/menu-bar.css:1-36), so it leaves the viewport
     // together with the stage. One scroll area reaches both the menu bar and the footer.
+    // egui smooths each wheel notch over several frames, so one large delta can land
+    // well short of the requested distance. Wheel in steps and wait for the stage to
+    // stop moving rather than assuming the whole delta arrived in 400 ms.
+    // down: scroll until the stage is off the top (the probe stops reporting it).
+    // up: scroll until the stage is back on screen below the menu bar.
+    const wheelUntil = async (direction, done) => {
+        for (let attempt = 0; attempt < 40; attempt++) {
+            const p = await probeNow();
+            if (done(p)) return p;
+            await page.mouse.move(100, 600);
+            await page.mouse.wheel(0, direction * 400);
+            await page.waitForTimeout(120);
+        }
+        return probeNow();
+    };
+    const atTop = p => p.stageFrame !== null && p.stageFrame[1] > 0;
+    const gone = p => p.stageFrame === null;
     const menuPhotos = [];
     for (const target of [0, 1200]) {
-        await page.mouse.move(100, 600);
-        await page.mouse.wheel(0, target === 0 ? -2000 : 2000);
-        await page.waitForTimeout(400);
-        const p = await probeNow();
+        const p = await wheelUntil(target === 0 ? -1 : 1, target === 0 ? atTop : gone);
         menuPhotos.push({scroll: target, stageFrame: p.stageFrame});
     }
     check(
