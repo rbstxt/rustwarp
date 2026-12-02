@@ -125,10 +125,24 @@ export function installEditorRuntime(vm, host) {
         return true;
     }
 
+    // blocks2image/userscript.js:208-211 (SVG) and :244-247 (PNG).
+    // `toLocaleDateString` / `toLocaleTimeString` leave month, day, and clock
+    // parts unpadded (`2026/12/2-19:54:29`). Browsers rewrite `/` and `:` to `_`
+    // when saving, which is the `block_2026_12_2-19_54_29.png` name.
+    function blocksImageFilename(extension) {
+        const date = new Date();
+        const timestamp = `${date.toLocaleDateString()}-${date.toLocaleTimeString()}`
+            .replace(/[\\/:]/g, "_");
+        return `block_${timestamp}.${extension}`;
+    }
+
     function exportBlocksImage(svg, png) {
         if (typeof svg !== "string" || !svg) return false;
         if (!png) {
-            return downloadBlob(new Blob([svg], { type: "image/svg+xml;charset=utf-8" }), "blocks.svg");
+            return downloadBlob(
+                new Blob([svg], { type: "image/svg+xml;charset=utf-8" }),
+                blocksImageFilename("svg"),
+            );
         }
         if (typeof Image === "undefined" || !globalThis.document) return false;
         const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
@@ -145,7 +159,7 @@ export function installEditorRuntime(vm, host) {
                 ctx.scale(2, 2);
                 ctx.drawImage(img, 0, 0, width, height);
                 canvas.toBlob(pngBlob => {
-                    if (pngBlob) downloadBlob(pngBlob, "blocks.png");
+                    if (pngBlob) downloadBlob(pngBlob, blocksImageFilename("png"));
                 }, "image/png");
             } finally {
                 URL.revokeObjectURL(url);

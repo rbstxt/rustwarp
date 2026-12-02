@@ -8,6 +8,9 @@ pub use web::Platform;
 #[cfg(not(target_arch = "wasm32"))]
 pub struct Platform {
     search: String,
+    /// Native has no `window.confirm()`, so `None` and the page keeps its in-page dialog.
+    /// Tests script the answer here.
+    confirm_answer: Option<bool>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -15,6 +18,7 @@ impl Platform {
     pub fn new() -> Self {
         Self {
             search: String::new(),
+            confirm_answer: None,
         }
     }
 
@@ -72,6 +76,18 @@ impl Platform {
     }
     pub fn copy_text(&self, _: &str) -> bool {
         false
+    }
+
+    /// The native window has no browser `confirm()`, so this reports `None` and
+    /// `SettingsPage` shows its own dialog instead. Tests script an answer to exercise the
+    /// web branch.
+    pub fn confirm(&self, _: &str) -> Option<bool> {
+        self.confirm_answer
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_confirm_answer(&mut self, answer: Option<bool>) {
+        self.confirm_answer = answer;
     }
 }
 
@@ -527,6 +543,13 @@ mod web {
                 return true;
             }
             false
+        }
+
+        /// TurboWarp's addon settings page asks with the browser's blocking `window.confirm()`
+        /// (`scratch-gui addons/settings/settings.jsx:566-574`), so the danger warning is that
+        /// same native dialog; `None` only when the browser has no `window`.
+        pub fn confirm(&self, message: &str) -> Option<bool> {
+            web_sys::window().and_then(|window| window.confirm_with_message(message).ok())
         }
 
         pub fn export_file(&self, data: &str) -> bool {

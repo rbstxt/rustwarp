@@ -19,6 +19,7 @@ the exact upstream declaration it mirrors (or drops), and where the code lives.
 
 | Animation | Upstream value | RustWarp |
 | --- | --- | --- |
+| Prompt close button | `transition: all 0.15s ease-out`, hover scales the button to 1.1 and increases its shadow spread from 2px to 4px (`components/close-button/close-button.css:15-20,35-39`) | Same timing, scale, and shadow spread (`crates/rw-gui/src/modals/frame.rs`) |
 | Library search field width | `.filter-input { width: 11.5rem; transition: .2s }`, `:focus`/non-empty → `18.75rem` (`components/library/library.css:41-48`); default `ease` | 0.2 s, CSS `ease`, lerping 184 → 300 px (`crates/rw-gui/src/modals/library.rs`) |
 | Sprite-properties drawer | `transition-property: height, padding, transform; transition-duration: var(--spriteProperties-transitionDuration)` = `0s`/`0.15s`/`0.25s`/`0.5s` (`addons/addons/sprite-properties/userstyle.css:5-6`, `_manifest_entry.js:26-39`); default `ease` | Same duration from the addon setting, CSS `ease`; `none` is instant (`crates/rw-gui/src/target_pane.rs`) |
 | `drag-drop` drop highlight | `element.animate([{}, {backgroundColor: "hsla(0,100%,77%,1)"}], {duration: 250, fill: "forwards", easing: "ease"})`, reversed on dragleave (`addons/addons/drag-drop/userscript.js:16-35`) | 250 ms, CSS `ease` (`crates/rw-gui/src/drop_zones.rs`) |
