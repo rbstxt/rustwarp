@@ -1,5 +1,5 @@
 use kurbo::{
-    BezPath, Cap, Ellipse, Join, Line, ParamCurve, ParamCurveNearest, PathEl, PathSeg, Point,
+    Affine, BezPath, Cap, Ellipse, Join, Line, ParamCurve, ParamCurveNearest, PathEl, PathSeg, Point,
     QuadBez, Rect, Shape, Stroke, StrokeOpts, Vec2,
 };
 use linesweeper::{FillRule, topology::Topology};
@@ -176,7 +176,7 @@ fn closed(path: &BezPath) -> BezPath {
 }
 
 pub(crate) fn contains_with_rule(path: &BezPath, point: Point, even_odd: bool) -> bool {
-    let w = path.winding(point);
+    let w = closed(path).winding(point);
     if even_odd {
         w.abs() % 2 == 1
     } else {
@@ -708,10 +708,37 @@ pub(crate) fn move_control(
     BezPath::from_vec(elements)
 }
 
+/// Test the centerline in project space. The projected stroke radius uses the
+/// affine transform of the local stroke in the direction of the hit.
+pub(crate) fn hits_curve(
+    path: &BezPath,
+    world: Affine,
+    point: Point,
+    tolerance: f64,
+    stroke_radius: f64,
+) -> bool {
+    let [a, b, c, d, _, _] = world.as_coeffs();
+    path.segments().any(|segment| {
+        let segment = world * segment;
+        let nearest = segment.nearest(point, 1e-3);
+        if nearest.distance_sq <= tolerance * tolerance {
+            return true;
+        }
+        if stroke_radius == 0.0 {
+            return false;
+        }
+        let distance = nearest.distance_sq.sqrt();
+        let normal = (point - segment.eval(nearest.t)) / distance;
+        let radius = stroke_radius * (a * normal.x + b * normal.y).hypot(c * normal.x + d * normal.y);
+        distance <= tolerance + radius
+    })
+}
+
 /// Insert a new anchor point on the closest curve segment within `tolerance`, matching
 /// `PointTool.addPoint` (smoothing straight segments automatically).
 pub(crate) fn insert_point_on_curve(
     path: &BezPath,
+    world: Affine,
     point: Point,
     tolerance: f64,
 ) -> Option<(BezPath, usize)> {
@@ -750,7 +777,7 @@ pub(crate) fn insert_point_on_curve(
                 s
             }
         };
-        let nearest = seg.nearest(point, 1e-3);
+        let nearest = (world * seg).nearest(point, 1e-3);
         if nearest.distance_sq <= tolerance * tolerance
             && best.is_none_or(|(_, _, _, d2)| nearest.distance_sq < d2)
         {
@@ -998,7 +1025,7 @@ mod tests {
     #[test]
     fn inserting_and_removing_anchor_updates_path() {
         let path = rectangle((0.0, 0.0).into(), (100.0, 100.0).into());
-        let (divided, inserted) = insert_point_on_curve(&path, (50.0, 0.0).into(), 4.0).unwrap();
+        let (divided, inserted) = insert_point_on_curve(&path, Affine::IDENTITY, (50.0, 0.0).into(), 4.0).unwrap();
         assert!(divided.elements().len() > path.elements().len());
         let removed = remove_anchor(&divided, inserted).unwrap();
         assert_eq!(removed.elements().len(), path.elements().len());

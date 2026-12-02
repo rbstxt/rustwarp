@@ -412,6 +412,9 @@ impl Palette {
             "sound" => "sounds",
             "events" => "event",
             "variables" => "data",
+            // data-category-tweaks-v2/userscript.js:168-170 (id `lists`,
+            // colour `Colours.data_lists.primary`, secondaryColour `.tertiary`).
+            "lists" => "data_lists",
             "procedures" | "myBlocks" => "more",
             other => other,
         };
