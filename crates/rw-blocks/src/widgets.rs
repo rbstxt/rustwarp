@@ -3216,8 +3216,16 @@ impl Editor {
         let mut hex_commit = false;
         let mut close = false;
         let mut action = None;
+        const NEW_BROADCAST: &str = "NEW_BROADCAST_MESSAGE_ID";
+        const RENAME_BROADCAST: &str = "RENAME_BROADCAST_MESSAGE_ID";
         let mut pending_delete: Option<Id> = None;
         let menu = layout::is_menu(arg);
+        let broadcast_menu = arg.kind == "field_variable"
+            && toolbox::variable_kind(arg) == "broadcast_msg";
+        let can_search_broadcast = matches!(
+            block.opcode.as_str(),
+            "event_broadcast_menu" | "event_whenbroadcastreceived"
+        );
         let color = arg.kind == "field_colour_slider";
         let matrix = arg.kind == "field_matrix";
         let note = arg.kind == "field_note";
@@ -3613,42 +3621,20 @@ impl Editor {
                         let search_enabled = settings
                             .as_deref()
                             .is_some_and(|s| s.enabled("editor-searchable-dropdowns"))
-                            && all_options.len() > 1;
+                            && (broadcast_menu || all_options.len() > 1);
 
-                        // Build localized variable/list/broadcast action rows (hidden while searching,
+                        // Build localized variable/list action rows (hidden while searching,
                         // matching upstream editor-searchable-dropdowns SCRATCH_ITEMS_TO_HIDE).
                         enum VarAction {
-                            NewBroadcast,
                             RenameVariable(Id),
                             DeleteVariable(Id),
                         }
                         let mut var_actions: Vec<(String, VarAction)> = Vec::new();
-                        if arg.kind == "field_variable" && edit.search.is_empty() {
+                        if arg.kind == "field_variable" && edit.search.trim().is_empty() {
                             let kind = toolbox::variable_kind(arg);
-                            if kind == "broadcast_msg" {
-                                var_actions.push((
-                                    definitions::block_msg_or(
-                                        "NEW_BROADCAST_MESSAGE",
-                                        "New message",
-                                    )
-                                    .into_owned(),
-                                    VarAction::NewBroadcast,
-                                ));
-                                if self.workspace.variables.contains_key(&edit.value)
-                                    && settings
-                                        .as_deref()
-                                        .is_some_and(|s| s.enabled("rename-broadcasts"))
-                                {
-                                    var_actions.push((
-                                        rw_i18n::addon_msg_or(
-                                            "rename-broadcasts/RENAME_BROADCAST",
-                                            "Rename message",
-                                        )
-                                        .to_owned(),
-                                        VarAction::RenameVariable(edit.value.clone()),
-                                    ));
-                                }
-                            } else if let Some(var) = self.workspace.variables.get(&edit.value) {
+                            if !broadcast_menu
+                                && let Some(var) = self.workspace.variables.get(&edit.value)
+                            {
                                 let (rename_label, delete_label) = if kind == "list" {
                                     (
                                         definitions::block_msg_or("RENAME_LIST", "Rename list")
@@ -3683,6 +3669,20 @@ impl Editor {
                                 ));
                             }
                         }
+                        let new_message = definitions::block_msg_or(
+                            "NEW_BROADCAST_MESSAGE",
+                            "New message",
+                        );
+                        // rename-broadcasts/userscript.js:10–21 appends Rename after messages.
+                        let rename_message = (broadcast_menu
+                            && self.workspace.variables.contains_key(&edit.value)
+                            && settings.as_deref().is_some_and(|s| s.enabled("rename-broadcasts")))
+                        .then(|| {
+                            rw_i18n::addon_msg_or(
+                                "rename-broadcasts/RENAME_BROADCAST",
+                                "Rename message",
+                            )
+                        });
 
                         // Compute menu width matching `.blocklyDropDownDiv .goog-menuitem`
                         // (`padding: 4px 7em 4px 28px`, bold 13px) so localized action items like
@@ -3692,6 +3692,8 @@ impl Editor {
                                 .iter()
                                 .take(64)
                                 .map(|(label, _)| label.as_str())
+                                .chain(broadcast_menu.then_some(new_message.as_ref()))
+                                .chain(rename_message)
                                 .chain(var_actions.iter().map(|(label, _)| label.as_str()))
                                 .map(|label| {
                                     rw_theme::text::measure(ui.ctx(), label, item_style).x.ceil()
@@ -3747,15 +3749,15 @@ impl Editor {
                                     search_focused,
                                     prev_hovered,
                                 );
+                            // userscript.css:1–13 uses border-box width and 0.5rem padding
+                            // on all sides. The menu itself has zero padding (core/css.js:844–846).
                             let search_frame = Frame::new()
                                 .fill(search_bg)
                                 .stroke(Stroke::new(1.0, search_border))
                                 .corner_radius(4)
-                                .inner_margin(Margin::symmetric(8, 7));
-                            let search_inner_w = sound_content_width.map_or_else(
-                                || (min_menu_w - 16.0).max(40.0),
-                                |width| width - search_frame.total_margin().sum().x,
-                            );
+                                .inner_margin(Margin::same(8));
+                            let search_inner_w =
+                                min_menu_w - search_frame.total_margin().sum().x;
                             let search_box = search_frame.show(ui, |ui| {
                                 ui.set_width(search_inner_w);
                                 ui.scope(|ui| {
@@ -3794,7 +3796,7 @@ impl Editor {
                                 search_resp.request_focus();
                             }
                             if search_resp.changed() {
-                                edit.highlighted = Some(0);
+                                edit.highlighted = (!broadcast_menu).then_some(0);
                             }
                             let trimmed = edit.search.trim();
                             if trimmed.is_empty() {
@@ -3821,13 +3823,42 @@ impl Editor {
                                         2_u8
                                     }
                                 });
+                                // userscript.js:38–40, 119–120, 167–206. Creation follows
+                                // existing matches and is offered only for an unused name.
+                                if broadcast_menu
+                                    && can_search_broadcast
+                                    && !self.workspace.variables.values().any(|var| {
+                                        var.kind == "broadcast_msg" && var.name == trimmed
+                                    })
+                                {
+                                    let label = rw_i18n::addon_msg_or(
+                                        "editor-searchable-dropdowns/createBroadcast",
+                                        "Create message \"{name}\"",
+                                    )
+                                    .replace("{name}", trimmed);
+                                    matched.push((label, NEW_BROADCAST.to_owned()));
+                                }
                                 Some(matched)
                             }
                         } else {
                             None
-                        };
+                        }
+                        .or_else(|| {
+                            // scratch-blocks core/field_variable.js:313–314 puts New message first.
+                            broadcast_menu.then(|| {
+                                std::iter::once((
+                                    new_message.into_owned(),
+                                    NEW_BROADCAST.to_owned(),
+                                ))
+                                    .chain(all_options.iter().cloned())
+                                    .chain(rename_message.map(|label| {
+                                        (label.to_owned(), RENAME_BROADCAST.to_owned())
+                                    }))
+                                    .collect()
+                            })
+                        });
 
-                        if !edit.search.is_empty() {
+                        if !edit.search.trim().is_empty() {
                             var_actions.clear();
                         }
                         let visible_options = filtered.as_deref().unwrap_or(all_options);
@@ -3863,7 +3894,7 @@ impl Editor {
                                 })
                             {
                                 let pick_idx = edit.highlighted.or_else(|| {
-                                    (!edit.search.is_empty()).then_some(0)
+                                    (!edit.search.trim().is_empty()).then_some(0)
                                 });
                                 if let Some((label, value)) =
                                     pick_idx.and_then(|i| visible_options.get(i))
@@ -3964,7 +3995,6 @@ impl Editor {
                                 );
                                 if resp.clicked() {
                                     pending_var_action = Some(match kind_action {
-                                        VarAction::NewBroadcast => VarAction::NewBroadcast,
                                         VarAction::RenameVariable(id) => {
                                             VarAction::RenameVariable(id.clone())
                                         }
@@ -4046,19 +4076,6 @@ impl Editor {
 
                         if let Some(var_act) = pending_var_action {
                             match var_act {
-                                VarAction::NewBroadcast => {
-                                    action = Some(Dialog::Variable {
-                                        request: None,
-                                        kind: "broadcast_msg".into(),
-                                        id: None,
-                                        value: String::new(),
-                                        cloud: false,
-                                        local: false,
-                                        target_block: (!edit.from_flyout).then(|| {
-                                            (edit.block.clone(), arg.name.clone())
-                                        }),
-                                    });
-                                }
                                 VarAction::RenameVariable(id) => {
                                     self.rename_dialog(id);
                                     close = true;
@@ -4271,6 +4288,36 @@ impl Editor {
         let current_field_name = edit.field.arg.name.clone();
         let touch_mode = edit.touch;
         if let Some((label, value)) = selected {
+            if broadcast_menu && value == RENAME_BROADCAST {
+                self.rename_dialog(edit.value);
+                return;
+            }
+            if broadcast_menu && value == NEW_BROADCAST {
+                let name = edit.search.trim();
+                let dialog = Dialog::Variable {
+                    request: None,
+                    kind: "broadcast_msg".into(),
+                    id: None,
+                    value: name.to_owned(),
+                    cloud: false,
+                    local: false,
+                    target_block: (!from_flyout)
+                        .then(|| (current_block.clone(), current_field_name.clone())),
+                };
+                // userscript.js:128–144 creates and selects the typed name in one action.
+                if name.is_empty() {
+                    self.dialog = Some(dialog);
+                } else if self.submit_dialog(&dialog, state, rt)
+                    && from_flyout
+                    && let Some((id, var)) = self.workspace.variables.iter().find(|(_, var)| {
+                        var.kind == "broadcast_msg" && var.name.eq_ignore_ascii_case(name)
+                    })
+                {
+                    let (label, value) = (var.name.clone(), id.clone());
+                    self.commit_field(ui.ctx(), state, palette, edit, label, value, rt);
+                }
+                return;
+            }
             self.commit_field(ui.ctx(), state, palette, edit, label, value, rt);
         } else if !commit_now {
             edit.fresh = false;
@@ -6031,7 +6078,7 @@ mod dropdown_ui {
     pub(super) const ROW_H: f32 = 32.0;
     /// `.blocklyDropDownContent`: `max-height: 300px`.
     pub(super) const CONTENT_MAX_H: f32 = 300.0;
-    /// Vertical height reserved for `.u-dropdown-searchbar` (13px bold + 7px×2 padding + 2px border).
+    /// Search input line box plus 8px padding and 1px border per side (userscript.css:7–12).
     pub(super) const SEARCH_RESERVE_H: f32 = 34.0;
     /// `.blocklyDropDownDiv .goog-menuitem` left padding (`28px` for checkmark column).
     pub(super) const ITEM_PAD_LEFT: f32 = 28.0;

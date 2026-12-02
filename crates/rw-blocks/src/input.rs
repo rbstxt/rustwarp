@@ -65,6 +65,18 @@ impl Editor {
                 return;
             }
         }
+        // Scratch closes DropDownDiv when the workspace gesture starts and opens the
+        // clicked field on release (core/gesture.js:483–501, 591–592, 730–732).
+        if pressed
+            && pointer.is_some_and(|pos| response.rect.contains(pos))
+            && ui.rect_contains_pointer(response.rect)
+            && self.field.as_ref().is_some_and(|edit| {
+                layout::is_menu(&edit.field.arg)
+                    && edit.field.arg.kind != "field_numberdropdown"
+            })
+        {
+            self.field = None;
+        }
         if self.dialog.is_some()
             || self.field.is_some()
             || response.context_menu_opened()
