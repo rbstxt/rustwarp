@@ -284,8 +284,10 @@ impl Addons {
     pub fn show_gamepad_tool_sized(&mut self, ui: &mut Ui, theme: &Theme, size: f32) {
         // scratch-gui addons/pause/style.css:4 (padding: 0.375rem = 6px => icon = size - 12px)
         let icon_size = (size - 12.0).clamp(14.0, 20.0);
+        // addons/gamepad/userscript.js:214 (`addon.tab.createModal(msg("settings"))`).
+        let gamepad_label = rw_i18n::addon_msg_or("gamepad/settings", "Gamepad Settings");
         if self.show_gamepad_button()
-            && stage_icon(ui, theme, size, icon_size, icon!("gamepad"), "Gamepad settings").clicked()
+            && stage_icon(ui, theme, size, icon_size, icon!("gamepad"), gamepad_label).clicked()
         {
             self.stage.gamepad = !self.stage.gamepad;
         }
@@ -345,10 +347,12 @@ impl Addons {
         if !self.active.enabled("pause") {
             return;
         }
+        // scratch-gui addons/pause/userscript.js:9,13 (`img.title = msg("pause")`,
+        // `isPaused() ? msg("play") : msg("pause")`; addons-l10n/en.json "Pause"/"Resume").
         let label = if self.runtime.paused {
-            "Resume"
+            rw_i18n::addon_msg_or("pause/play", "Resume")
         } else {
-            "Pause"
+            rw_i18n::addon_msg_or("pause/pause", "Pause")
         };
         let image = if self.runtime.paused {
             icon!("play")
@@ -409,7 +413,9 @@ impl Addons {
             && self.active.enabled("clones")
             && (mode == ProjectMode::Editor || self.active.bool_setting("clones", "projectpage"))
         {
-            // scratch-gui addons/clones/style.css:4,6,10,17,20-21,29 (font-size: 0.625rem = 10px, icon: 16px, color: #a065ff / full: #ff6680)
+            // scratch-gui addons/clones/style.css:4,6,10,17,20-21,29 (font-size: 0.625rem = 10px,
+            // icon: 16px, color: #a065ff / full: #ff6680; `.clone-container` is
+            // `font-weight: bold; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif`).
             let full = self.runtime.max_clones.is_some_and(|max| clones >= max);
             let icon = if full { icon!("300cats") } else { icon!("cat") };
             let color = if full {
@@ -417,14 +423,18 @@ impl Addons {
             } else {
                 Color32::from_rgb(0xa0, 0x65, 0xff)
             };
+            // addons/clones/userscript.js:31,48 (`msg("clones", {cloneCount})`),
+            // addons-l10n/en.json `clones/clones` = "clones: {cloneCount}".
             let label = if self.active.bool_setting("clones", "showicononly") {
                 clones.to_string()
             } else {
-                format!("clones: {clones}")
+                rw_i18n::addon_msg_args("clones/clones", &[("cloneCount", &clones.to_string())])
             };
-            let font = FontId::proportional(10.0);
-            let galley = ui.painter().layout_no_wrap(label, font, color);
-            let needed_w = 36.0 + galley.size().x;
+            // `.clone-container` is `font-size: 0.625rem; font-weight: bold; font-family:
+            // "Helvetica Neue", Helvetica, Arial, sans-serif` (addons/clones/style.css:10-14);
+            // `TextStyle::gui` is the same stack (`css/typography.css:2`).
+            let style = rw_theme::text::TextStyle::gui(10.0).bold();
+            let needed_w = 36.0 + rw_theme::text::measure(ui.ctx(), &label, style).x;
             if ui.available_width() >= needed_w {
                 let (rect, _) = ui.allocate_exact_size(vec2(needed_w, 24.0), Sense::hover());
                 if !vol_expanded {
@@ -432,9 +442,12 @@ impl Addons {
                         ui,
                         Rect::from_min_size(rect.left_center() + vec2(8.0, -8.0), vec2(16.0, 16.0)),
                     );
-                    ui.painter().galley(
-                        rect.left_center() + vec2(28.0, -galley.size().y / 2.0),
-                        galley,
+                    rw_theme::text::paint_aligned(
+                        ui.painter(),
+                        pos2(rect.left() + 28.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        &label,
+                        style,
                         color,
                     );
                 }
@@ -638,8 +651,10 @@ impl Addons {
 
     pub fn show_stage_tools_sized(&mut self, ui: &mut Ui, theme: &Theme, size: f32) {
         let icon_size = (size - 12.0).clamp(14.0, 20.0);
+        // addons/debugger/_manifest_entry.js:4 (`"name": "Debugger"`).
+        let debugger_label = rw_i18n::addon_msg_or("debugger/@name", "Debugger");
         if self.active.enabled("debugger")
-            && stage_icon(ui, theme, size, icon_size, icon!("debug"), "Debugger").clicked()
+            && stage_icon(ui, theme, size, icon_size, icon!("debug"), debugger_label).clicked()
         {
             self.stage.debugger = !self.stage.debugger;
         }
@@ -681,7 +696,7 @@ impl Addons {
                 .inner_margin(egui::Margin::symmetric(8, 4));
             let previous_open_fill = ctx.global_style().visuals.widgets.open.weak_bg_fill;
             ctx.global_style_mut(|style| style.visuals.widgets.open.weak_bg_fill = DEBUGGER_HEADER);
-            let resp = egui::Window::new("Debugger")
+            let resp = egui::Window::new(rw_i18n::addon_msg_or("debugger/@name", "Debugger"))
                 .default_pos(pos2(100.0, 96.0))
                 .default_size(vec2(540.0, 400.0))
                 // Keep the CSS box size so the window never grows into the Gamepad window below it.
@@ -694,11 +709,25 @@ impl Addons {
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
+                        // addons/debugger/logs.js:8, threads.js:15, performance.js:37,
+                        // timing/createTimingTab.js:423 (tab `text: msg("tab-…")`).
                         for (tab, title) in [
-                            (DebuggerTab::Logs, "Logs"),
-                            (DebuggerTab::Threads, "Threads"),
-                            (DebuggerTab::Performance, "Performance"),
-                            (DebuggerTab::Timing, "Timing"),
+                            (
+                                DebuggerTab::Logs,
+                                rw_i18n::addon_msg_or("debugger/tab-logs", "Logs"),
+                            ),
+                            (
+                                DebuggerTab::Threads,
+                                rw_i18n::addon_msg_or("debugger/tab-threads", "Threads"),
+                            ),
+                            (
+                                DebuggerTab::Performance,
+                                rw_i18n::addon_msg_or("debugger/tab-performance", "Performance"),
+                            ),
+                            (
+                                DebuggerTab::Timing,
+                                rw_i18n::addon_msg_or("debugger/tab-timing", "Timing"),
+                            ),
                         ] {
                             ui.selectable_value(&mut self.stage.debugger_tab, tab, title);
                         }
@@ -728,7 +757,11 @@ impl Addons {
                         DebuggerTab::Logs => {
                             ui.horizontal(|ui| {
                                 if ui
-                                    .button(if self.runtime.paused { "Resume" } else { "Pause" })
+                                    .button(if self.runtime.paused {
+                                        rw_i18n::addon_msg_or("debugger/unpause", "Resume")
+                                    } else {
+                                        rw_i18n::addon_msg_or("pause/pause", "Pause")
+                                    })
                                     .clicked()
                                 {
                                     self.invoke("togglePause", &json!({}));
@@ -742,15 +775,28 @@ impl Addons {
                                                 .fit_to_exact_size(vec2(16.0, 16.0)),
                                         ),
                                     )
-                                    .on_hover_text("Step")
+                                    // addons/debugger/userscript.js:221 (`button.title = description`),
+                                    // addons-l10n/en.json `debugger/step-desc`.
+                                    .on_hover_text(rw_i18n::addon_msg_or(
+                                        "debugger/step-desc",
+                                        "Executes one block.",
+                                    ))
                                     .clicked()
                                 {
                                     self.invoke("singleStep", &json!({}));
                                 }
-                                if ui.button("Export").clicked() {
+                                // addons/debugger/logs.js:88 (`text: msg("export")`).
+                                if ui
+                                    .button(rw_i18n::addon_msg_or("debugger/export", "Export"))
+                                    .clicked()
+                                {
                                     self.invoke("exportDebuggerLogs", &json!({}));
                                 }
-                                if ui.button("Clear").clicked() {
+                                // addons/debugger/logs.js:120 (`text: msg("clear")`).
+                                if ui
+                                    .button(rw_i18n::addon_msg_or("debugger/clear", "Clear"))
+                                    .clicked()
+                                {
                                     self.invoke("clearDebugger", &json!({}));
                                 }
                             });
@@ -825,7 +871,11 @@ impl Addons {
                         DebuggerTab::Threads => {
                             ui.horizontal(|ui| {
                                 if ui
-                                    .button(if self.runtime.paused { "Resume" } else { "Pause" })
+                                    .button(if self.runtime.paused {
+                                        rw_i18n::addon_msg_or("debugger/unpause", "Resume")
+                                    } else {
+                                        rw_i18n::addon_msg_or("pause/pause", "Pause")
+                                    })
                                     .clicked()
                                 {
                                     self.invoke("togglePause", &json!({}));
@@ -839,7 +889,12 @@ impl Addons {
                                                 .fit_to_exact_size(vec2(16.0, 16.0)),
                                         ),
                                     )
-                                    .on_hover_text("Step")
+                                    // addons/debugger/userscript.js:221 (`button.title = description`),
+                                    // addons-l10n/en.json `debugger/step-desc`.
+                                    .on_hover_text(rw_i18n::addon_msg_or(
+                                        "debugger/step-desc",
+                                        "Executes one block.",
+                                    ))
                                     .clicked()
                                 {
                                     self.invoke("singleStep", &json!({}));
@@ -889,9 +944,13 @@ impl Addons {
                         DebuggerTab::Performance => {
                             let fancy = self.active.bool_setting("debugger", "fancy_graphs");
                             let max_fps = self.runtime.debugger_state.max_fps.max(30.0);
+                            // addons/debugger/performance.js:69 (`title: msg("performance-framerate-title")`).
                             draw_perf_chart(
                                 ui,
-                                "Frames per second",
+                                rw_i18n::addon_msg_or(
+                                    "debugger/performance-framerate-title",
+                                    "FPS",
+                                ),
                                 &self.runtime.debugger_state.perf_fps,
                                 max_fps,
                                 fancy,
@@ -904,9 +963,13 @@ impl Addons {
                                 .map(|m| m as f32)
                                 .unwrap_or(300.0)
                                 .max(10.0);
+                            // addons/debugger/performance.js:112 (`title: msg("performance-clonecount-title")`).
                             draw_perf_chart(
                                 ui,
-                                "Clones",
+                                rw_i18n::addon_msg_or(
+                                    "debugger/performance-clonecount-title",
+                                    "Clones",
+                                ),
                                 &self.runtime.debugger_state.perf_clones,
                                 max_clones,
                                 fancy,
@@ -938,11 +1001,39 @@ impl Addons {
                                         .striped(true)
                                         .min_col_width(56.0)
                                         .show(ui, |ui| {
-                                            ui.strong("Label");
-                                            ui.strong("Calls");
-                                            ui.strong("Total (ms)");
-                                            ui.strong("Avg (ms)");
-                                            ui.strong(if show_ratio { "Ratio" } else { "%" });
+                                            // addons/debugger/timing/createTimingTab.js:277 headers
+                                            // (`msg("timing-label")`, call count, total/avg time).
+                                            ui.strong(rw_i18n::addon_msg_or(
+                                                "debugger/timing-label",
+                                                "Label",
+                                            ));
+                                            ui.strong(rw_i18n::addon_msg_or(
+                                                "debugger/timing-call-count",
+                                                "Call Count",
+                                            ));
+                                            ui.strong(rw_i18n::addon_msg_or(
+                                                "debugger/timing-total-time",
+                                                "Total Time",
+                                            ));
+                                            ui.strong(rw_i18n::addon_msg_or(
+                                                "debugger/timing-average-time",
+                                                "Average Time",
+                                            ));
+                                            // addons/debugger/timing/createTimingTab.js:277
+                                            // (`msg("timing-ratio-time")` / `msg("timing-percent-time")`).
+                                            ui.strong(if show_ratio {
+                                                rw_i18n::addon_msg_or(
+                                                    "debugger/timing-ratio-time",
+                                                    "Ratio Time",
+                                                )
+                                            } else {
+                                                rw_i18n::addon_msg_or(
+                                                    "debugger/timing-percent-time",
+                                                    "Percent Time",
+                                                )
+                                            });
+                                            // Column of sprite links; the addon's timing table has no
+                                            // equivalent header, so this stays untranslated for now.
                                             ui.strong("Target");
                                             ui.end_row();
 
@@ -1137,7 +1228,7 @@ impl Addons {
         // Reserve the window title bar (34px) so `top + content + title` stays inside the viewport.
         let content_h = (viewport.bottom() - gamepad_top - 34.0).clamp(96.0, 400.0);
         let list_max_h = (content_h - 88.0).clamp(48.0, 360.0);
-        let resp = egui::Window::new("Gamepad settings")
+        let resp = egui::Window::new(rw_i18n::addon_msg_or("gamepad/settings", "Gamepad Settings"))
             .default_pos(pos2(120.0, gamepad_top))
             .default_size(vec2(340.0, content_h))
             .min_size(vec2(240.0, 96.0))
