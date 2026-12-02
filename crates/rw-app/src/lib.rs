@@ -1041,6 +1041,9 @@ impl eframe::App for RustWarpApp {
             let custom = clamp_stage_size(state.custom_stage_size);
             let min_w = PAGE_MIN_WIDTH + (custom.width - FIXED_WIDTH).max(0.0);
             let min_h = PAGE_MIN_HEIGHT + (custom.height - metrics::STAGE_HEIGHT).max(0.0);
+            // `containers/gui.jsx:231-232`: `.page-wrapper` scrolls only below its
+            // 1024x640 minimum (plus any custom-stage extra). At or above it the editor
+            // is exactly the viewport and TurboWarp shows no page scrollbar.
             let needs_scroll = viewport.width() < min_w || viewport.height() < min_h;
 
             let compact = self.addons.active().compact();
@@ -1961,11 +1964,21 @@ fn show_player(
             // `{isHomepage && <Footer />}` は `.center` の外側（render-interface.jsx:302）
             // なのでページ幅で描く。
             let footer_end = homepage::footer(ui, theme, page.left(), page.width(), sections_end);
-            // 文書全体の高さを確定させる（要素を置かないと ScrollArea が高さを知らない）。
-            ui.allocate_exact_size(
-                vec2(page.width(), (footer_end - origin.y).max(0.0)),
-                Sense::hover(),
-            );
+            // 文書全体の高さを確定させる。ここで `ui.allocate_exact_size` を使うと、
+            // カーソルがすでにコンテンツ下端より下にあるため、縦レイアウトは
+            // 「利用可能な高さ」を超える子を新しい列へ折り返す
+            // （`egui-0.37 src/layout.rs:544-552`）。その結果 `min_size` がビューポートの
+            // 高さに比例して伸び、ウィンドウを縦に広げるほど文書も伸びていた
+            // （実測: 幅 1280px・高さ h=60..900 で文書高 ≒ 1448 + h/2）。
+            // TurboWarp の文書高さはフッター下端だけで決まり、ウィンドウの高さに
+            // 依存しない（`playground/interface.css:46-63`: `.container` は通常フロー、
+            // `html, body` は内容の高さ）。レイアウトを通さず、文書の矩形を
+            // そのまま 1 つ進めて `min_rect` に含める。
+            ui.advance_cursor_after_rect(Rect::from_min_max(
+                pos2(page.left(), origin.y),
+                pos2(page.right(), footer_end),
+            ));
+            project_page::probe_document_bottom(footer_end - origin.y);
         });
 
     state.stage_rect = stage_rect;

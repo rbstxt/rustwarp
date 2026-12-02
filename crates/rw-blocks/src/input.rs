@@ -215,6 +215,20 @@ impl Editor {
                     }
                 }
             }
+            // scratch-blocks ends the flyout and workspace wheel handlers with
+            // `preventDefault` (`core/flyout_vertical.js:448-450`,
+            // `core/workspace_svg.js:1495`), so a wheel over the palette or the block
+            // area never scrolls the page under the editor -- even mid-gesture, because
+            // the handlers are bound to the workspace's own SVG group. The category
+            // rail is a plain scrolling element upstream and does let the page scroll
+            // (measured on turbowarp.org: wheel over the rail scrolls the document),
+            // so it is deliberately not consumed here.
+            // egui's `ScrollArea` consumes `smooth_scroll_delta` the same way
+            // (`egui-0.37 src/containers/scroll_area.rs:1361-1373`); zero it so the
+            // page `ScrollArea` in `rw-app` does not also move.
+            if (workspace.contains(pointer) || in_flyout) && (wheel.x != 0.0 || wheel.y != 0.0) {
+                ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
+            }
         }
         if let Some(target) = self.flyout_scroll_target {
             let target = target.min(self.flyout_limit(flyout));

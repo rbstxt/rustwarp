@@ -401,6 +401,9 @@ pub struct PageProbe {
     pub intro: Option<[f32; 4]>,
     pub featured: Option<[f32; 4]>,
     pub footer_top: Option<f32>,
+    /// 文書の高さ（`show_player` が確定させたコンテンツ下端）。ウィンドウの高さに
+    /// 依存してはならない（TurboWarp の `html, body` は内容の高さ）。
+    pub document_bottom: Option<f32>,
     /// メニューバーの「See inside」/「See Project Page」ボタン（rw-gui が記録）。
     pub toggle_button: Option<[f32; 4]>,
     /// 折り返された段落の行矩形。
@@ -438,6 +441,7 @@ impl PageProbe {
             "intro": rect(&self.intro),
             "featured": rect(&self.featured),
             "footerTop": self.footer_top,
+            "documentBottom": self.document_bottom,
             "toggleButton": rect(&self.toggle_button),
             "introLines": self.intro_lines,
             "links": self
@@ -538,6 +542,14 @@ pub fn probe_json() -> String {
 /// `crate::homepage::footer` が持つ（`.center` ではなくページ幅に置く）。
 pub(crate) fn probe_footer_top(y: f32) {
     probe(|p| p.footer_top = Some(y));
+}
+
+/// 文書の高さ（= フッター下端）を Playwright に知らせる。
+///
+/// TurboWarp の `html, body` は内容の高さなので、この値はウィンドウの高さに依存
+/// しない（`playground/interface.css:46-63`）。
+pub(crate) fn probe_document_bottom(y: f32) {
+    probe(|p| p.document_bottom = Some(y));
 }
 
 // ============================================================================
