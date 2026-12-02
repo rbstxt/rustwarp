@@ -840,11 +840,14 @@ fn draw_grid_fallback(painter: &Painter, rect: Rect, view: View, grid: GridSpec)
     let color = grid
         .cover
         .map_or(grid.color, |cover| cover.color_at_coverage(grid.color, 1.0));
-    let mut x = rect.left() + (view.origin.x - rect.left() + offset).rem_euclid(spacing);
-    let start_y = rect.top() + (view.origin.y - rect.top() + offset).rem_euclid(spacing);
-    while x < rect.right() {
+    // SVG clips the pattern at the background edge, including marks
+    // centered just outside it (scratch-blocks/core/grid.js:136-153).
+    let bounds = rect.expand(half_len);
+    let mut x = bounds.left() + (view.origin.x - bounds.left() + offset).rem_euclid(spacing);
+    let start_y = bounds.top() + (view.origin.y - bounds.top() + offset).rem_euclid(spacing);
+    while x < bounds.right() {
         let mut y = start_y;
-        while y < rect.bottom() {
+        while y < bounds.bottom() {
             painter.rect_filled(
                 Rect::from_min_max(pos2(x - half_len, y - half_w), pos2(x + half_len, y + half_w)),
                 0.0,

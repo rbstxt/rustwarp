@@ -546,7 +546,8 @@ mod web {
 
         /// scratch-blocks asks with the browser's blocking `window.confirm()`
         /// (`scratch-blocks/core/blockly.js:383-385`), so the delete confirmation is that same
-        /// native dialog; `None` only when the browser has no `window`.
+        /// native dialog; addon settings use it too (scratch-gui
+        /// addons/settings/settings.jsx:566-574). `None` only when the browser has no `window`.
         pub fn confirm(&self, message: &str) -> Option<bool> {
             web_sys::window().and_then(|window| window.confirm_with_message(message).ok())
         }

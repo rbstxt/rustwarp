@@ -518,12 +518,13 @@ impl Editor {
             );
         }
         if self.options.show_flyout && flyout.is_positive() {
-            let fp = painter.with_clip_rect(painter.clip_rect().intersect(flyout));
+            let clip = toolbox::flyout_clip(flyout).intersect(painter.clip_rect());
+            let fp = painter.with_clip_rect(clip);
             let cover = render::GridCover {
                 workspace: palette.get("workspace"),
                 flyout: palette.get("flyout"),
             };
-            fp.rect_filled(flyout, 0.0, cover.background());
+            painter.rect_filled(flyout, 0.0, cover.background());
             let flyout_grid = self.options.show_grid.then_some(render::GridSpec {
                 color: palette.get("gridColor"),
                 size: grid_size,
@@ -562,33 +563,28 @@ impl Editor {
                     )
                 })
                 .collect();
-            let flyout_grid = if flyout_glows.is_empty() {
-                flyout_grid
-            } else {
-                if flyout_grid.is_some() {
-                    render::draw(
-                        &painter,
-                        &Layout::default(),
-                        flyout,
-                        fview,
-                        self.format,
-                        WidgetId::unique((&self.instance_key, "flyout-glow-grid")),
-                        flyout_grid,
-                        None,
-                        None,
-                    );
-                }
-                fp.extend(flyout_glows);
-                None
-            };
+            if flyout_grid.is_some() {
+                render::draw(
+                    &painter,
+                    &Layout::default(),
+                    flyout,
+                    fview,
+                    self.format,
+                    WidgetId::unique((&self.instance_key, "flyout-grid")),
+                    flyout_grid,
+                    None,
+                    None,
+                );
+            }
+            fp.extend(flyout_glows);
             render::draw(
-                &painter,
+                &fp,
                 &self.flyout.layout,
                 flyout,
                 fview,
                 self.format,
                 WidgetId::unique((&self.instance_key, "flyout")),
-                flyout_grid,
+                None,
                 None,
                 None,
             );
@@ -753,7 +749,10 @@ impl Editor {
                 .ctx()
                 .pointer_hover_pos()
                 .is_some_and(|p| bar.track.contains(p));
+            // The flyout scrollbar is an SVG sibling (scratch-blocks/core/scrollbar.js:627),
+            // so the ordinary themed fill applies (core/css.js:770-777).
             let color = palette.get(if hover { "scrollbarHover" } else { "scrollbar" });
+            // scratch-blocks/core/scrollbar.js:619: floor((11 - 5) / 2).
             painter.rect_filled(bar.handle, 3.0, color);
         }
         if self.options.show_zoom_controls && workspace.width() >= 72.0 {
@@ -4284,6 +4283,11 @@ impl Editor {
             self.show_variable_dialog(dialog, state, rt);
             return;
         }
+        // Make a Block and the delete confirms are local egui::Modals, not
+        // `state.modals`, so they never set `#stage-overlays.modal-blocked`.
+        // The backdrop covers the viewport; registering it drops list and
+        // variable monitors behind the dialog (`popup-over-stage`).
+        rw_theme::register_foreground_popup(ui.ctx(), ui.ctx().content_rect());
         if let Dialog::Procedure(procedure) = &mut dialog {
             let (accepted, cancelled) = self.show_procedure_dialog(ui, theme, procedure);
             if !cancelled && (!accepted || !self.submit_dialog(&dialog, state, rt)) {
@@ -4489,7 +4493,10 @@ impl Editor {
                     *local = outcome.scope == VariableScope::Local;
                     *cloud = outcome.is_cloud;
                 }
-                if !self.submit_dialog(&dialog, state, rt) {
+                // scratch-gui containers/blocks.jsx:620-625 closes the creation prompt
+                // after scratch-blocks core/variables.js:444-459 handles invalid names.
+                let keep_on_error = id.is_some() || kind == "broadcast_msg";
+                if !self.submit_dialog(&dialog, state, rt) && keep_on_error {
                     self.dialog = Some(dialog);
                 }
             } else if state
@@ -4533,6 +4540,7 @@ impl Editor {
                 show_list_message: kind == "list",
                 show_cloud_option: kind.is_empty(),
                 can_add_cloud_variable: !disable_cloud,
+                // scratch-gui lib/tw-cloud-limits.js:5
                 is_adding_cloud_variable_scratch_safe: cloud_count < 10,
             };
             prompt
@@ -4598,7 +4606,8 @@ impl Editor {
                     return true;
                 }
                 // §6.1: Prepend cloud prefix BEFORE uniqueness check!
-                let name = if *cloud && !raw_name.starts_with('☁') {
+                // New cloud names always get the prefix (scratch-blocks core/variables.js:451-452).
+                let name = if *cloud && (id.is_none() || !raw_name.starts_with('☁')) {
                     format!("☁ {raw_name}")
                 } else {
                     raw_name.to_owned()
