@@ -4296,6 +4296,11 @@ impl Editor {
             self.show_variable_dialog(dialog, state, rt);
             return;
         }
+        // Make a Block and the delete confirms are local egui::Modals, not
+        // `state.modals`, so they never set `#stage-overlays.modal-blocked`.
+        // The backdrop covers the viewport; registering it drops list and
+        // variable monitors behind the dialog (`popup-over-stage`).
+        rw_theme::register_foreground_popup(ui.ctx(), ui.ctx().content_rect());
         if let Dialog::Procedure(procedure) = &mut dialog {
             let (accepted, cancelled) = self.show_procedure_dialog(ui, theme, procedure);
             if !cancelled && (!accepted || !self.submit_dialog(&dialog, state, rt)) {

@@ -550,12 +550,10 @@ pub(crate) fn project_input_id() -> egui::Id {
     egui::Id::unique("tw_player_project_input")
 }
 
-/// `<input>` の値。`${PROJECT_BASE}${projectId}` で、既定プロジェクト `'0'` は
-/// 空文字（project-input.jsx:93-95）。
-///
-/// 読み込みが失敗しても TurboWarp はルートの ID を出し続ける（`/1` の unshared
-/// 画面でも入力欄は `…/projects/1`）。RustWarp の `project_id` はメタデータ到着時に
-/// しか埋まらないので、`requested_project_id` を先に見る。
+const PROJECT_URL_PREFIX: &str = "https://scratch.mit.edu/projects/";
+
+/// Full controlled input value (project-input.jsx:93-106).
+/// Keep the requested route ID visible even when the project fails to load.
 pub(crate) fn project_input_text(state: &AppState) -> String {
     let id = state
         .project_id
@@ -563,19 +561,10 @@ pub(crate) fn project_input_text(state: &AppState) -> String {
         .or(state.requested_project_id.as_deref())
         .filter(|id| !id.is_empty() && *id != "0")
         .unwrap_or("");
-    format!("https://scratch.mit.edu/projects/{id}")
+    format!("{PROJECT_URL_PREFIX}{id}")
 }
 
-/// `ProjectInput` の入力欄。
-///
-/// `.input { border: none; width: 100%; font-size: 23px; line-height: 32px;
-/// opacity: 0.5; background-color: transparent; color: inherit }` と
-/// `.input:focus { opacity: 1 }`（project-input.css:4-15）。
-///
-/// 値は常に `${PROJECT_BASE}${projectId}`（project-input.jsx:28,95）で、フォーカス時に
-/// `e.target.select()`（project-input.jsx:80-84）、`Enter` で `blur()` → `setProjectId`
-/// （project-input.jsx:72-77, 84-90）。`extractProjectId` は最初の `\d+`
-/// （project-input.jsx:65-68）だが、RustWarp では TurboWarp URL / 自前 URL も受け付ける。
+/// Project URL input (project-input.css:4-15).
 pub fn project_input(
     ui: &mut Ui,
     state: &mut AppState,
@@ -724,7 +713,9 @@ pub fn project_input(
         }
         ui.ctx()
             .data_mut(|d| d.insert_temp(pending_select_key, false));
-        if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), input_id) {
+        if text_val != PROJECT_URL_PREFIX
+            && let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), input_id)
+        {
             let len = text_val.chars().count();
             edit_state
                 .cursor
@@ -737,6 +728,26 @@ pub fn project_input(
         ui.ctx().request_repaint();
     }
     if resp.changed() {
+        // React's controlled input restores the prefix after every edit and keeps
+        // the first run of digits (project-input.jsx:65-79, 93-106).
+        let id = text_val
+            .split(|c: char| !c.is_ascii_digit())
+            .find(|part| !part.is_empty())
+            .filter(|id| *id != "0")
+            .unwrap_or_default();
+        let canonical = format!("{PROJECT_URL_PREFIX}{id}");
+        if text_val != canonical {
+            text_val = canonical;
+            if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), input_id) {
+                edit_state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
+                        text_val.len(),
+                    ))));
+                egui::TextEdit::store_state(ui.ctx(), input_id, edit_state);
+            }
+            ui.ctx().request_repaint();
+        }
         ui.ctx().data_mut(|d| d.insert_temp(dirty_key, true));
     }
     // `handleKeyDown`: Enter で blur → `handleBlur` が `setProjectId` を呼ぶ
@@ -759,22 +770,13 @@ pub fn project_input(
         if pressed_enter {
             ui.memory_mut(|m| m.surrender_focus(input_id));
         }
-        let trimmed = text_val.trim();
-        if let Some(id) = extract_scratch_id(trimmed) {
-            if state.project_id.as_deref() != Some(id.as_str())
-                && state.requested_project_id.as_deref() != Some(id.as_str())
-            {
-                // `setProjectId` は wildcard ルーティングで `location.href = '/<id>'`
-                // （`lib/tw-navigation-utils.js:5-11`）。TurboWarp は新しい文書として
-                // 読み込む（履歴 `[/, /<id>]`、実測）ので、ページ側でも同じ遷移をする。
-                navigate_project_route(rt, &id);
-            }
-        } else if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
-            && !trimmed.starts_with("https://scratch.mit.edu/projects/")
-        {
-            rt.send(Command::LoadProjectUrl {
-                url: trimmed.to_owned(),
-            });
+        let id = extract_scratch_id(&text_val).unwrap_or_else(|| "0".to_owned());
+        let effective_id = effective_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or("0");
+        if id != effective_id {
+            navigate_project_route(rt, &id);
         }
     }
     if resp.lost_focus() {
@@ -1945,7 +1947,9 @@ fn paint_project_card(
     // `normal` のまま（`height: 20px` は行ボックスではなく div の高さ）。Chromium の
     // 行ボックスは content の先頭に置かれ、baseline は ascent の位置になる。
     let title_style = TextStyle::gui(12.8).bold();
-    let title_layout = text::layout(ui.ctx(), &proj.title, title_style, Overflow::Ellipsis(CARD_W));
+    // CSS collapses whitespace before laying out the single line (studioview.css:52-56).
+    let title = proj.title.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    let title_layout = text::layout(ui.ctx(), &title, title_style, Overflow::Ellipsis(CARD_W));
     text::paint_baseline(
         ui.painter(),
         pos2(
