@@ -227,13 +227,17 @@ pub enum BlockAction {
 
 impl BlockAction {
     pub fn label(self) -> &'static str {
+        // Scratch Addons addons/editor-devtools/DevTools.js:60,88,104,112 (text: this.m("…")),
+        // addons-l10n/en.json `editor-devtools/*`.
         match self {
-            Self::Paste => "Paste",
-            Self::CleanUpPlus => "Clean up Blocks +",
-            Self::MakeSpace => "Make Space",
-            Self::CopyAll => "Copy All",
-            Self::CopyBlock => "Copy Block",
-            Self::CutBlock => "Cut Block",
+            Self::Paste => rw_i18n::addon_msg_or("editor-devtools/paste", "Paste"),
+            Self::CleanUpPlus => {
+                rw_i18n::addon_msg_or("editor-devtools/clean-plus", "Clean up Blocks +")
+            }
+            Self::MakeSpace => rw_i18n::addon_msg_or("editor-devtools/make-space", "Make Space"),
+            Self::CopyAll => rw_i18n::addon_msg_or("editor-devtools/copy-all", "Copy All"),
+            Self::CopyBlock => rw_i18n::addon_msg_or("editor-devtools/copy-block", "Copy Block"),
+            Self::CutBlock => rw_i18n::addon_msg_or("editor-devtools/cut-block", "Cut Block"),
             Self::CopyReporter => rw_i18n::addon_msg_or("copy-reporter/copy-value", "Copy value"),
             Self::ExportAllSvg => {
                 rw_i18n::addon_msg_or("blocks2image/export_all_to_SVG", "Export all as SVG")
@@ -249,7 +253,9 @@ impl BlockAction {
                 "blocks2image/export_selected_to_PNG",
                 "Export block as PNG",
             ),
-            Self::RenameMessage => "Rename message",
+            Self::RenameMessage => {
+                rw_i18n::addon_msg_or("rename-broadcasts/RENAME_BROADCAST", "Rename message")
+            }
         }
     }
 }
