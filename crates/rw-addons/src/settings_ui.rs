@@ -684,18 +684,19 @@ impl SettingsPage {
     ) {
         const CLOSED_HEIGHT: f32 = CARD_HEADER + 2.0 * CARD_BORDER;
         let enabled = store.enabled_manifest(addon);
+        // Measure newly expanded cards even when clipped. The notice and settings
+        // rows in settings.jsx:624-669 still take up space in the browser's layout.
         let height = if enabled {
-            self.card_heights
-                .get(addon.id.as_str())
-                .copied()
-                .unwrap_or(CLOSED_HEIGHT)
+            self.card_heights.get(addon.id.as_str()).copied()
         } else {
-            CLOSED_HEIGHT
+            Some(CLOSED_HEIGHT)
         };
         let top = ui.cursor().top();
         let shadow = f32::from(colors.shadow.blur) + f32::from(colors.shadow.offset[1].abs());
         let clip = ui.clip_rect();
-        if top > clip.bottom() + shadow || top + height < clip.top() - shadow {
+        if let Some(height) = height
+            && (top > clip.bottom() + shadow || top + height < clip.top() - shadow)
+        {
             ui.add_space(height);
         } else {
             self.card(ui, addon, enabled, store, dirty, platform, colors);
@@ -1139,13 +1140,18 @@ impl SettingsPage {
         width: f32,
         top: f32,
     ) -> f32 {
+        // settings.css:408-422 (flex wrap, 35px minimum height, 10px margins,
+        // 30px right margin and 10px gap after the label).
+        const CELL_MARGIN: f32 = 40.0;
+        const LABEL_GAP: f32 = 10.0;
+        const MIN_SETTING_HEIGHT: f32 = 35.0;
         let label_style = TextStyle::gui(12.0).bold();
         struct Cell<'a> {
             setting: &'a Setting,
-            label: String,
-            label_width: f32,
+            label: text::TextLayout,
             control_width: f32,
             control_height: f32,
+            wraps: bool,
         }
         let mut cells: Vec<Cell<'_>> = Vec::new();
         for setting in addon
@@ -1161,7 +1167,6 @@ impl SettingsPage {
                     &setting.name,
                 )
                 .to_uppercase();
-            let label_width = text::measure_width(ui.ctx(), &label, label_style);
             let (control_width, control_height) = match setting.kind {
                 // settings.css:436-440 (20x20 checkbox via `.setting input[type="checkbox"]`)
                 SettingKind::Boolean => (20.0, 20.0),
@@ -1191,23 +1196,32 @@ impl SettingsPage {
                     (total, 38.0)
                 }
             };
+            let natural = text::layout(ui.ctx(), &label, label_style, Overflow::Visible);
+            let label_limit = (width - CELL_MARGIN - LABEL_GAP).max(0.0);
+            let wraps = natural.size.x + control_width > label_limit;
+            let label = if natural.size.x > label_limit {
+                text::layout(ui.ctx(), &label, label_style, Overflow::Wrap(label_limit))
+            } else {
+                natural
+            };
             cells.push(Cell {
                 setting,
                 label,
-                label_width,
                 control_width,
                 control_height,
+                wraps,
             });
         }
 
-        // `.setting { margin: 10px; margin-right: 30px; }`
-        const CELL_MARGIN: f32 = 40.0;
-        const LABEL_GAP: f32 = 10.0;
         let mut lines: Vec<Vec<&Cell<'_>>> = Vec::new();
         let mut line: Vec<&Cell<'_>> = Vec::new();
         let mut line_width = 0.0;
         for cell in &cells {
-            let outer = CELL_MARGIN + cell.label_width + LABEL_GAP + cell.control_width;
+            let outer = if cell.wraps {
+                width
+            } else {
+                CELL_MARGIN + cell.label.size.x + LABEL_GAP + cell.control_width
+            };
             if !line.is_empty() && line_width + outer > width {
                 lines.push(std::mem::take(&mut line));
                 line_width = 0.0;
@@ -1224,21 +1238,36 @@ impl SettingsPage {
         for line in lines {
             let line_height = line
                 .iter()
-                .map(|cell| cell.control_height.max(35.0))
-                .fold(35.0, f32::max);
+                .map(|cell| {
+                    if cell.wraps {
+                        cell.label.size.y + cell.control_height
+                    } else {
+                        cell.label.size.y.max(cell.control_height)
+                    }
+                })
+                .fold(MIN_SETTING_HEIGHT, f32::max);
             let cy = y + line_height * 0.5;
             let mut x = left;
             for cell in line {
                 let content_x = x + 10.0;
-                text::paint_aligned(
+                let (label_y, control_x, control_y) = if cell.wraps {
+                    (
+                        y,
+                        content_x,
+                        y + cell.label.size.y + cell.control_height * 0.5,
+                    )
+                } else {
+                    (
+                        cy - cell.label.size.y * 0.5,
+                        content_x + cell.label.size.x + LABEL_GAP,
+                        cy,
+                    )
+                };
+                cell.label.paint(
                     ui.painter(),
-                    pos2(content_x, cy),
-                    Align2::LEFT_CENTER,
-                    &cell.label,
-                    label_style,
+                    pos2(content_x, label_y),
                     colors.text.gamma_multiply(0.8),
                 );
-                let control_x = content_x + cell.label_width + LABEL_GAP;
                 let value = store
                     .setting(&addon.id, &cell.setting.id)
                     .unwrap_or(&cell.setting.default)
@@ -1249,11 +1278,11 @@ impl SettingsPage {
                     cell.setting,
                     &value,
                     control_x,
-                    cy,
+                    control_y,
                     colors,
                     store,
                 );
-                x += CELL_MARGIN + cell.label_width + LABEL_GAP + cell.control_width;
+                x += CELL_MARGIN + cell.label.size.x + LABEL_GAP + cell.control_width;
             }
             y += line_height + 20.0;
             height += line_height + 20.0;
