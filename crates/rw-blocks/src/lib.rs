@@ -2458,36 +2458,23 @@ mod tests {
         editor.on_event(&Event::ProjectLoaded);
         editor.on_event(&Event::WorkspaceUpdate {
             target: "sprite".into(),
+            // `<comment>` children of a `<block>` are attached comments (model::parse_comment);
+            // x/y and w/h are in workspace units.
             xml: r#"<xml>
                 <block id="mv" type="motion_movesteps" x="120" y="120">
                     <value name="STEPS"><shadow id="num" type="math_number"><field name="NUM">10</field></shadow></value>
+                    <comment id="note_mv" x="400" y="132" w="200" h="120">on motion</comment>
                 </block>
-                <block id="other" type="looks_nextcostume" x="120" y="240"/>
+                <block id="other" type="looks_nextcostume" x="120" y="240">
+                    <comment id="note_other" x="400" y="252" w="200" h="120">on looks</comment>
+                </block>
             </xml>"#
                 .into(),
         });
-        // One comment per block, with the attach positions the editor would write.
-        editor.workspace.comments.insert(
-            "note_mv".into(),
-            model::Comment {
-                block: Some("mv".into()),
-                text: "on motion".into(),
-                at: pos2(400.0, 132.0),
-                size: vec2(200.0, 120.0),
-                minimized: false,
-            },
+        assert_eq!(
+            editor.workspace.comments["note_mv"].block.as_deref(),
+            Some("mv")
         );
-        editor.workspace.comments.insert(
-            "note_other".into(),
-            model::Comment {
-                block: Some("other".into()),
-                text: "on looks".into(),
-                at: pos2(400.0, 252.0),
-                size: vec2(200.0, 120.0),
-                minimized: false,
-            },
-        );
-        editor.layout_dirty = true;
 
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
         let mut origin = Pos2::ZERO;
