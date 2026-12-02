@@ -1537,13 +1537,11 @@ fn draw_title(
             StrokeKind::Inside,
         );
     } else {
-        // Snap the box edges before computing the stroke centerline, as Blink does
-        // in BoxBorderPainter::DrawCurvedDashedDottedBoxSide.
         let border_box = input_rect.round_to_pixels(ui.painter().pixels_per_point());
         dashed_rounded_rect(
             ui.painter(),
-            border_box.shrink(0.5),
-            3.5,
+            border_box,
+            4.0,
             theme.ui_black_transparent,
         );
     }
@@ -2031,15 +2029,9 @@ fn draw_feedback(ui: &mut egui::Ui, rect: Rect, label: &str, theme: &Theme) {
     }
 }
 
-/// CSS の `border: 1px dashed` を角丸のパスに沿って描く。
-///
-/// Blink は dashed の角丸ボーダーを「角丸矩形の中央線パスを 2.2px 幅でストロークし、
-/// ボーダーのリングでクリップする」形で描く（box_border_painter.cc:1805-1835
-/// `DrawCurvedDashedDottedBoxSide`）。ダッシュ配列は styled_stroke_data.cc:26-42
-/// `SelectBestDashGap` が dash 3px / gap 2px を閉パスの長さに合わせて調整して決める。
-/// Skia のストロークは butt cap なので、egui の round cap 付きポリストロークではなく
-/// 1 本ずつ塗りつぶした四角形で描く（round cap だと 3px のダッシュが 4px に見える）。
+/// scratch-gui components/menu-bar/project-title-input.css:12-13.
 fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: Color32) {
+    use crate::border::{DASH_LENGTH, fit_dash_gap};
     use std::f32::consts::{FRAC_PI_2, PI};
 
     let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
@@ -2053,8 +2045,9 @@ fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: 
             ));
         }
     };
-    // Blink の中央線パスは左上の接点から時計回りに始まる。この始点がダッシュの位相を
-    // 決める（リファレンスでは上辺のダッシュが x=494 の接点から 3px 間隔で並ぶ）。
+    // Blink path_builder.cc:324-328 starts at the top-left tangent and carries
+    // phase clockwise around the closed contour. CenterOutsets applies a zero
+    // integer inset to a 1px border, so measure along the outer contour.
     let mut points = Vec::with_capacity(4 * (ARC_SEGMENTS as usize + 2));
     points.push(Pos2::new(rect.left() + radius, rect.top()));
     points.push(Pos2::new(rect.right() - radius, rect.top()));
@@ -2085,42 +2078,19 @@ fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: 
         PI,
         PI + FRAC_PI_2,
     );
-    // scratch-gui components/menu-bar/project-title-input.css:12-13 (`1px dashed`).
-    // styled_stroke_data.cc:37-50: DashLengthRatio(1) = 3, DashGapRatio(1) = 2.
-    let dash_length = 3.0;
-    let preferred_gap = 2.0;
-    // styled_stroke_data.cc:26-42 `SelectBestDashGap(..., closed_path = true)` with
-    // `path_length = static_cast<int>(centerline_path.length())`.
-    let path_length = points
-        .windows(2)
-        .map(|edge| edge[0].distance(edge[1]))
-        .sum::<f32>()
-        .trunc()
-        .max(dash_length + preferred_gap);
-    let fewer_dashes = (path_length / (dash_length + preferred_gap)).floor().max(1.0);
-    let wider_gap = (path_length - fewer_dashes * dash_length) / fewer_dashes;
-    let narrower_gap = (path_length - (fewer_dashes + 1.0) * dash_length) / (fewer_dashes + 1.0);
-    let gap = if (wider_gap - preferred_gap).abs() < (narrower_gap - preferred_gap).abs() {
-        wider_gap
-    } else {
-        narrower_gap
-    };
-    // Blink strokes the path with a `SkDashPathEffect` (phase 0) and butt caps
-    // (styled_stroke_data.cc:149-160). `Shape::dashed_line` starts a dash at the
-    // path start and carries the phase across segments, so emit each dash as a
-    // filled quad instead of a round-capped stroke.
+    let perimeter = 2.0 * (rect.width() + rect.height() - 4.0 * radius) + 2.0 * PI * radius;
+    let (_, gap) = fit_dash_gap(perimeter.trunc(), true);
+    // Clip the butt-ended dashes inward to the 1px border ring.
+    let corner_centers = rect.shrink(radius);
+    let inset = |point: Pos2| point + (corner_centers.clamp(point) - point).normalized();
     let mut quads = Vec::new();
-    for shape in egui::Shape::dashed_line(&points, Stroke::new(1.0, color), dash_length, gap) {
+    for shape in egui::Shape::dashed_line(&points, Stroke::new(1.0, color), DASH_LENGTH, gap)
+    {
         let egui::Shape::LineSegment { points: [a, b], .. } = shape else {
             continue;
         };
-        let direction = (b - a).normalized();
-        if !direction.is_finite() {
-            continue;
-        }
-        let normal = Vec2::new(-direction.y, direction.x) * 0.5;
         quads.push(egui::Shape::convex_polygon(
-            vec![a + normal, b + normal, b - normal, a - normal],
+            vec![a, b, inset(b), inset(a)],
             color,
             Stroke::NONE,
         ));
