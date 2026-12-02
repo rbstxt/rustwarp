@@ -1621,6 +1621,8 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
             ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                 ui.set_width(content.width());
                 let mut y = content.top();
+                // scratch-gui css/typography.css:10-13 sets paragraph size and leading.
+                let help_style = TextStyle::gui(16.0).line_height(24.0);
 
                 if um.must_change {
                     let reset_it = rw_i18n::t(
@@ -1632,7 +1634,16 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                         "Sorry, the cloud variable server thinks your username may be unsafe. Please change it to something else or {resetIt}.",
                         &[("resetIt", &reset_it)],
                     );
-                    y += paragraph_aligned(ui, content, y, &msg, &pal, rtl);
+                    // scratch-gui components/tw-username-modal/username-modal.css:62-68
+                    let galley = text::layout(
+                        ui.ctx(),
+                        &msg,
+                        help_style.bold(),
+                        Overflow::Wrap(content.width()),
+                    );
+                    let x = if rtl { content.right() - galley.size.x } else { content.left() };
+                    galley.paint(ui.painter(), pos2(x, y), pal.modal_foreground);
+                    y += galley.size.y + 16.0;
                 }
 
                 // scratch-gui components/tw-username-modal/username-modal.css:18-26 (.text-input: margin-bottom: 1rem; border-radius: 5px; padding: 0 1rem; height: 3rem; font-size: .875rem)
@@ -1676,7 +1687,7 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                 }
                 y += 48.0 + 16.0;
 
-                // scratch-gui css/typography.css:11 (body 16px) + username-modal.css:63 (.help-text margin-bottom: 1rem = 16px)
+                // scratch-gui components/tw-username-modal/username-modal.css:62-64 (.help-text margin-bottom: 1rem)
                 let help1 = rw_i18n::t(
                     "tw.usernameModal.help",
                     "This value will be stored in your browser's storage. It may be logged when you interact with projects that contain cloud variables.",
@@ -1686,9 +1697,9 @@ fn username_modal(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtim
                     "Values that do not correspond to a valid Scratch account will typically be rejected by the cloud variable server. We recommend leaving it as-is or changing it to your Scratch username.",
                 );
                 for text_str in [&help1, &help2] {
-                    let g = text::layout(ui.ctx(), text_str, TextStyle::gui(16.0), Overflow::Wrap(content.width()));
+                    let g = text::layout(ui.ctx(), text_str, help_style, Overflow::Wrap(content.width()));
                     let tx = if rtl { content.right() - g.size.x } else { content.left() };
-                    g.paint(ui.painter(), pos2(tx, y), pal.text_primary);
+                    g.paint(ui.painter(), pos2(tx, y), pal.modal_foreground);
                     y += g.size.y + 16.0;
                 }
 

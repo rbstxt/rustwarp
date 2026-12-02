@@ -199,19 +199,19 @@ pub fn show_with_addons(
                 "sprite-properties/close-properties-panel-tooltip",
                 "Collapse properties panel",
             ));
-        if resp.hovered() {
-            painter.rect_filled(bar, 0.0, theme.ui_tertiary);
-        }
-        painter.line_segment(
-            [
-                Pos2::new(bar.left(), bar.top() + 0.5),
-                Pos2::new(bar.right(), bar.top() + 0.5),
-            ],
-            Stroke::new(1.0, black_transparent(theme)),
+        // sprite-properties/userstyle.css:82-103 and collapse.svg:1.
+        // The full-width button has 8px of top padding and fades only its icon.
+        let icon_rect = Rect::from_center_size(
+            bar.center() + egui::vec2(0.0, 4.0),
+            egui::vec2(12.7, 8.79),
         );
-        let icon_rect = Rect::from_center_size(bar.center(), Vec2::splat(14.0));
+        let hover = ui.ctx().animate_bool_with_time(
+            resp.id.with("icon-opacity"),
+            resp.hovered(),
+            0.25,
+        );
         rw_addons::stage::sprite_collapse_icon()
-            .tint(theme.text_primary)
+            .tint(Color32::WHITE.gamma_multiply(1.0 - 0.25 * hover))
             .paint_at(ui, icon_rect);
         close_clicked = resp.clicked();
     }
@@ -1265,7 +1265,7 @@ mod tests {
 
     #[test]
     fn sprite_info_height_tracks_measured_labels_without_hardcoded_ja_overshoot() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
 
         let mut h_en = 0.0;
@@ -1302,7 +1302,7 @@ mod tests {
 
     #[test]
     fn small_stage_sprite_info_is_97px_and_hides_show_and_direction() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);

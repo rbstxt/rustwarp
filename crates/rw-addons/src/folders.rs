@@ -385,6 +385,13 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_costume_replaces_or_removes_its_folder_prefix() {
+        assert_eq!(set_folder_of_name("Idle", Some("Poses")), "Poses//Idle");
+        assert_eq!(set_folder_of_name("Old//Idle", Some("Poses")), "Poses//Idle");
+        assert_eq!(set_folder_of_name("Poses//Idle", None), "Idle");
+    }
+
+    #[test]
     fn contiguous_grouping_and_plan_reorder() {
         let mut store = SettingsStore::default();
         store.set_enabled("folders", Some(true)).unwrap();

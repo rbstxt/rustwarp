@@ -104,9 +104,6 @@ const BODY_FONT_SIZE: f32 = 16.0;
 /// `<p>` のブラウザ既定マージン `1em 0`（`normalize.css:1` は `p` の margin を消していない）。
 // scratch-gui components/normalize.css:1
 const PARAGRAPH_MARGIN: f32 = 16.0;
-/// `.body { background: $ui-modal-background }` = `#FFFFFF`。
-// scratch-gui lib/themes/gui/light.js:10
-const BODY_BG: Color32 = Color32::WHITE;
 
 struct SettingText {
     label: String,
@@ -511,6 +508,7 @@ fn raw(rt: &mut dyn Runtime, method: &str, args: serde_json::Value) {
 /// 本文のテキストを描く。HTML のテキストは不透明な面の上にあるので、Chromium は LCD
 /// (subpixel) カバレッジで描く。`text::paint_opaque` で同じラスタライザを通し、使えない
 /// 環境では通常のグレースケール描画へ落とす。
+// Foreground inherits $ui-modal-foreground (scratch-gui components/modal/modal.css:13).
 fn paint_text(
     ui: &Ui,
     position: egui::Pos2,
@@ -557,8 +555,8 @@ fn header(ui: &mut Ui, width: f32, pal: &Palette, text: &str) {
         ui,
         pos2(ink_x, rect.top()),
         &galley,
-        pal.text_primary,
-        BODY_BG,
+        pal.modal_foreground,
+        pal.modal_background,
     );
     let y = rect.center().y.floor() + 0.5;
     let (start, end_x) = if rtl {
@@ -586,7 +584,13 @@ fn header(ui: &mut Ui, width: f32, pal: &Palette, text: &str) {
 /// `.setting { padding: 0.5rem 1rem; margin: 0.25rem 0; border-radius: 4px }`。隣り合う
 /// `.setting` の上下マージンは 4px に折りたたまれるので、呼び出し側は先に 4px だけ空ける
 /// （scratch-gui components/tw-settings-modal/settings-modal.css:28-40）。
-fn setting_box(ui: &mut Ui, width: f32, height: f32, active: bool, pal: &Palette) -> Rect {
+fn setting_box(
+    ui: &mut Ui,
+    width: f32,
+    height: f32,
+    active: bool,
+    pal: &Palette,
+) -> (Rect, Color32) {
     ui.add_space(SETTING_MARGIN_Y);
     let (row, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
     let hovered = ui.rect_contains_pointer(row);
@@ -595,11 +599,12 @@ fn setting_box(ui: &mut Ui, width: f32, height: f32, active: bool, pal: &Palette
     } else if active {
         pal.badge_background // .setting.active { background: $badge-background }
     } else {
-        Color32::TRANSPARENT
+        // scratch-gui components/tw-settings-modal/settings-modal.css:9-10
+        pal.modal_background
     };
     ui.painter()
         .rect_filled(row, CornerRadius::same(SETTING_RADIUS), fill);
-    row.shrink2(vec2(SETTING_PAD_X, SETTING_PAD_Y))
+    (row.shrink2(vec2(SETTING_PAD_X, SETTING_PAD_Y)), fill)
 }
 
 fn help_icon_source(theme: &Theme) -> egui::ImageSource<'static> {
@@ -765,7 +770,7 @@ impl Detail {
             ui,
             pos2(origin.x, top),
             &self.help,
-            pal.text_primary,
+            pal.modal_foreground,
             background,
         );
         let extra_clicked = self.extra.as_ref().is_some_and(|(galley, offset)| {
@@ -813,7 +818,6 @@ fn boolean_setting(
         Overflow::Wrap(max_label_w),
     );
     let header_h = label_galley.size.y.max(LABEL_HEIGHT);
-    let background = if on { pal.badge_background } else { BODY_BG };
 
     // カスタム FPS は本文の `{customFramerate}` の位置にリンクを差し込む。英語の文面では
     // プレースホルダが文末にあるので、本文のあとにリンクが続く
@@ -842,7 +846,7 @@ fn boolean_setting(
     });
     let detail_height = detail.as_ref().map_or(0.0, |detail| detail.height);
     let row_height = SETTING_PAD_Y * 2.0 + header_h + detail_height;
-    let content = setting_box(ui, width, row_height, on, pal);
+    let (content, background) = setting_box(ui, width, row_height, on, pal);
     let label_rect = Rect::from_min_size(content.min, vec2(inner_w, header_h));
     let (check, label_rect, help_rect) = label_row(label_rect, label_galley.size, rtl);
     let hit = Rect::from_min_max(
@@ -860,7 +864,7 @@ fn boolean_setting(
         ui,
         label_rect.min,
         &label_galley,
-        pal.text_primary,
+        pal.modal_foreground,
         background,
     );
     egui::Image::new(help_icon_source(theme)).paint_at(ui, help_rect);
@@ -958,7 +962,6 @@ fn custom_stage_size(
     } else {
         LABEL_HEIGHT
     };
-    let background = if on { pal.badge_background } else { BODY_BG };
     let learn_label = rw_i18n::t("gui.alerts.cloudInfoLearnMore", "Learn more.");
     let detail = help_open.then(|| Detail::new(ui.ctx(), inner_w, &text.help, None, &learn_label));
     let detail_height = detail.as_ref().map_or(0.0, |detail| detail.height);
@@ -983,7 +986,7 @@ fn custom_stage_size(
         g.size.y + SETTING_PAD_Y * 2.0 + SETTING_MARGIN_Y * 2.0
     });
     let row_height = SETTING_PAD_Y * 2.0 + header_h + detail_height + warning_height;
-    let content = setting_box(ui, width, row_height, on, pal);
+    let (content, background) = setting_box(ui, width, row_height, on, pal);
     let label_rect = Rect::from_min_size(content.min, vec2(inner_w, header_h));
     let controls_cy = if wrap_controls {
         label_rect.top() + LABEL_HEIGHT + INPUT_HEIGHT * 0.5
@@ -1004,7 +1007,7 @@ fn custom_stage_size(
         ui,
         pos2(label_x, label_y),
         &label_galley,
-        pal.text_primary,
+        pal.modal_foreground,
         background,
     );
 
@@ -1031,7 +1034,7 @@ fn custom_stage_size(
         Align2::LEFT_CENTER,
         "×",
         TextStyle::gui(BODY_FONT_SIZE),
-        pal.text_primary,
+        pal.modal_foreground,
     );
     x += times_galley.size.x + STAGE_CONTROL_GAP;
     let height_rect = Rect::from_min_size(
@@ -1137,7 +1140,7 @@ fn stage_size_input(ui: &mut Ui, rect: Rect, text: &mut String, pal: &Palette, i
             text,
             rect.shrink2(vec2(INPUT_PAD_X, 0.0)),
             TextStyle::gui(INPUT_FONT_SIZE).bold(),
-            pal.text_primary,
+            pal.modal_foreground,
         )
         .id(egui::Id::unique(id))
         .centered(true),
@@ -1170,9 +1173,7 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
     // padding の内側で button の下に `<p>`（上下 1em マージン）が続く。
     let btn_h = btn_galley.size.y + BUTTON_PAD_Y * 2.0;
     let row_h = SETTING_PAD_Y * 2.0 + btn_h + PARAGRAPH_MARGIN * 2.0 + help_galley.size.y;
-    ui.add_space(SETTING_MARGIN_Y);
-    let (row, _) = ui.allocate_exact_size(vec2(width, row_h), Sense::hover());
-    let content = row.shrink2(vec2(SETTING_PAD_X, SETTING_PAD_Y));
+    let (content, background) = setting_box(ui, width, row_h, false, pal);
     let btn_x = if rtl {
         content.right() - btn_w
     } else {
@@ -1211,8 +1212,8 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
         ui,
         pos2(help_x, button.bottom() + PARAGRAPH_MARGIN),
         &help_galley,
-        pal.text_primary,
-        BODY_BG,
+        pal.modal_foreground,
+        background,
     );
 }
 

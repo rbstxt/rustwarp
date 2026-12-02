@@ -439,8 +439,10 @@ fn measure_icon_button(
     let cell_w = min_width.max((min_content_w + 8.0).ceil());
     let wrap_limit = (cell_w - 4.0).max(1.0);
     let label_layout = text::layout(ctx, title, FONT_TINY, text::Overflow::Wrap(wrap_limit));
+    // Flex items keep the fractional line box in their intrinsic height
+    // (scratch-gui components/sound-editor/sound-editor.css:163-203).
     let cell_h = min_height.max(
-        (ICON_BUTTON_PAD_Y + icon_size + ICON_BUTTON_LABEL_GAP + label_layout.size.y + ICON_BUTTON_PAD_Y).ceil(),
+        2.0 * ICON_BUTTON_PAD_Y + icon_size + ICON_BUTTON_LABEL_GAP + label_layout.size.y,
     );
     (cell_w, cell_h, label_layout)
 }

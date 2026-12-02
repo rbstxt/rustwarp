@@ -1484,7 +1484,7 @@ impl DesktopRuntimeState {
             }
             "tw.setLocale" => {
                 if let Some(locale) = args.get(0).and_then(Value::as_str) {
-                    self.vm.send_raw("setLocale", json!([locale]));
+                    self.vm.send_raw("setLocale", json!([locale, args.get(1)]));
                 }
             }
             "setEditorDragStyle" => {

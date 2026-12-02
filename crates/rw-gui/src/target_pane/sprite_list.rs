@@ -105,20 +105,18 @@ pub fn show(
 
     // Handle backpack folder drop confirmation if user dragged a folder onto Backpack.
     let bp_confirm_id = ui.make_persistent_id("rw_backpack_folder_confirm_req");
-    if let Some((folder_name, sprite_ids)) = crate::backpack::take_pending_folder_save(ui.ctx()) {
-        let title = rw_i18n::addon_msg_or("folders/confirm-backpack-title", "Save Folder");
-        let translated = rw_i18n::addon_msg_args(
-            "folders/confirm-backpack-message",
-            &[("folder", &folder_name)],
-        );
-        let message = if translated.is_empty() || translated == "folders/confirm-backpack-message" {
-            format!("Save entire folder \"{folder_name}\" to backpack?")
-        } else {
-            translated
-        };
+    if let Some((_folder_name, sprite_ids)) = crate::backpack::take_pending_folder_save(ui.ctx()) {
+        // Scratch Addons addons/folders/userscript.js:1275 confirms with an empty title and
+        // `msg("confirm-backpack-folder")` (addons-l10n/en.json: "Save entire folder to backpack?").
+        let message = rw_i18n::addon_msg_or(
+            "folders/confirm-backpack-folder",
+            "Save entire folder to backpack?",
+        )
+        .to_owned();
         let req_id = state.modals.request_confirm(ConfirmRequest {
             id: 0,
-            title: title.to_owned(),
+            // Scratch's `confirm` draws no title for an empty string (api.js `createDialog`).
+            title: String::new(),
             message,
             confirm_label: rw_i18n::t("gui.prompt.ok", "OK"),
             danger: false,
@@ -280,16 +278,15 @@ pub fn show(
     if backpack_drop_tint {
         painter.rect_filled(list_rect, 0.0, theme.drop_highlight);
     }
-    // A sprite is `raised` while blocks or a costume / sound / Backpack item is dragged
-    // (`sprite-list.jsx:68-77`): every sprite except the editing target gets the
-    // `$drop-highlight` tile background (`.raised`, `sprite-selector.css:88-95`).
+    // scratch-gui components/sprite-selector/sprite-list.jsx:57-69 also raises
+    // the editing sprite for asset drags because self-sharing duplicates the asset.
     let asset_drag = dragging_asset.as_ref().is_some_and(|asset| {
         matches!(
             asset.kind,
             crate::backpack::Kind::Costume | crate::backpack::Kind::Sound
         )
     });
-    let raise_sprites = state.dragging_block || asset_drag || dragging_backpack;
+    let raise_for_asset = asset_drag || dragging_backpack;
     // The tiles are transparent cards over the pane's `$ui-secondary`
     // (`sprite-selector.css:10`), which is what an idle tile label is painted on. A drop tint
     // repaints the pane, so the label falls back to the grayscale painter while it is shown.
@@ -548,7 +545,7 @@ pub fn show(
                     continue;
                 }
                 let is_selected = selected.as_deref() == Some(sprite.id.as_str());
-                let is_raised = raise_sprites && !is_selected;
+                let is_raised = raise_for_asset || (state.dragging_block && !is_selected);
                 let visible_tile_pre = rect.intersect(list_rect);
                 let raised_hovered =
                     is_raised && drag_pointer.is_some_and(|p| visible_tile_pre.contains(p));
@@ -604,15 +601,16 @@ pub fn show(
                 if options.selected
                     && let Some(props_open) = sprite_props.as_deref_mut()
                 {
-                    let badge_size = 20.0;
+                    // sprite-properties/userstyle.css:54-79.
+                    let badge_size = 16.0;
                     let badge_pos = if rtl {
-                        Pos2::new(rect.right() - badge_size + 4.0, rect.top() - 4.0)
+                        Pos2::new(rect.right() - badge_size + 2.0, rect.top() - 2.0)
                     } else {
-                        Pos2::new(rect.left() - 4.0, rect.top() - 4.0)
+                        Pos2::new(rect.left() - 2.0, rect.top() - 2.0)
                     };
                     let badge_rect = Rect::from_min_size(badge_pos, Vec2::splat(badge_size));
                     let badge_hit = badge_rect.intersect(list_rect);
-                    if badge_hit.is_positive() {
+                    if !*props_open && badge_hit.is_positive() {
                         let badge_resp = ui
                             .interact(badge_hit, item_id.with("sprite_props_info"), Sense::click())
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -622,22 +620,16 @@ pub fn show(
                             ));
                         painter.circle_filled(
                             badge_rect.center(),
-                            badge_size * 0.5 + 1.5,
-                            widgets::looks_transparent(theme),
-                        );
-                        painter.circle_filled(
-                            badge_rect.center(),
                             badge_size * 0.5,
                             theme.looks_secondary,
                         );
                         rw_addons::stage::sprite_info_icon()
-                            .tint(Color32::WHITE)
                             .paint_at(
                                 ui,
-                                Rect::from_center_size(badge_rect.center(), Vec2::splat(14.0)),
+                                Rect::from_center_size(badge_rect.center(), Vec2::splat(10.0)),
                             );
                         if badge_resp.clicked() {
-                            *props_open = !*props_open;
+                            *props_open = true;
                             info_badge_clicked = true;
                         }
                     }
@@ -891,29 +883,43 @@ pub fn show(
 }
 
 fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, String) {
+    // search-sprites/search-bar.css:7-15 leaves font and color to the browser.
+    // Chromium html.css:415-423 uses -webkit-small-control (13.3333px Arial,
+    // 15px normal line box) and FieldText.
+    let font = rw_theme::text::TextStyle::custom_family("Arial", 40.0 / 3.0).line_height(15.0);
+    // lib/themes/global-styles.css:6-8 sets the color scheme used by native form controls.
+    let value_color = if theme.mode == rw_theme::Mode::Dark {
+        Color32::WHITE
+    } else {
+        Color32::BLACK
+    };
+    // search-sprites/search-bar.css:12-14 adds 5px padding on each side of the
+    // line box and a 1px bottom border.
+    const PAD_Y: f32 = 5.0;
+    const BORDER: f32 = 1.0;
+    const HEIGHT: f32 = 15.0 + 2.0 * PAD_Y + BORDER;
     let mut query = ui
         .data(|data| data.get_temp::<String>(id))
         .unwrap_or_default();
     let field = Rect::from_min_size(
         list.min,
-        egui::vec2(list.width(), 27.0_f32.min(list.height())),
+        egui::vec2(list.width(), HEIGHT.min(list.height())),
     );
     let input = Rect::from_min_max(
-        field.min + egui::vec2(10.0, 3.0),
-        field.right_bottom() - egui::vec2(20.0, 3.0),
+        field.min + egui::vec2(10.0, PAD_Y),
+        field.right_bottom() - egui::vec2(20.0, PAD_Y + BORDER),
     );
     ui.add(
-        rw_theme::TextInput::unframed(
-            &mut query,
-            input,
-            rw_theme::text::TextStyle::gui(13.333),
-            theme.text_primary,
-        )
-        .id(id.with("input"))
-        .hint_text(rw_i18n::addon_msg_or(
-            "search-sprites/placeholder",
-            "Search sprites...",
-        )),
+        rw_theme::TextInput::unframed(&mut query, input, font, value_color)
+            .id(id.with("input"))
+            .hint_text(rw_i18n::addon_msg_or(
+                "search-sprites/placeholder",
+                "Search sprites...",
+            ))
+            .hint_when_focused() // search-sprites/userscript.js:11-18 uses a native input.
+            // Chromium html.css:573-575 (input placeholder color).
+            .hint_color(Color32::from_gray(117))
+            .hint_alpha(1.0),
     );
     if !query.is_empty() {
         let clear =
@@ -931,14 +937,14 @@ fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, S
             egui::Align2::CENTER_CENTER,
             "×",
             25.0,
-            theme.text_primary,
+            value_color,
             false,
         );
     }
-    ui.painter().hline(
-        field.x_range(),
-        field.bottom() - 0.5,
-        Stroke::new(1.0, theme.ui_black_transparent),
+    ui.painter().rect_filled(
+        Rect::from_min_max(field.left_bottom() - egui::vec2(0.0, BORDER), field.max),
+        0.0,
+        theme.ui_black_transparent,
     );
     let matching = query.to_lowercase();
     ui.data_mut(|data| data.insert_temp(id, query));

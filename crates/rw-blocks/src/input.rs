@@ -65,6 +65,18 @@ impl Editor {
                 return;
             }
         }
+        // Scratch closes DropDownDiv when the workspace gesture starts and opens the
+        // clicked field on release (core/gesture.js:483–501, 591–592, 730–732).
+        if pressed
+            && pointer.is_some_and(|pos| response.rect.contains(pos))
+            && ui.rect_contains_pointer(response.rect)
+            && self.field.as_ref().is_some_and(|edit| {
+                layout::is_menu(&edit.field.arg)
+                    && edit.field.arg.kind != "field_numberdropdown"
+            })
+        {
+            self.field = None;
+        }
         if self.dialog.is_some()
             || self.field.is_some()
             || response.context_menu_opened()
@@ -202,6 +214,20 @@ impl Editor {
                         self.pan += wheel;
                     }
                 }
+            }
+            // scratch-blocks ends the flyout and workspace wheel handlers with
+            // `preventDefault` (`core/flyout_vertical.js:448-450`,
+            // `core/workspace_svg.js:1495`), so a wheel over the palette or the block
+            // area never scrolls the page under the editor -- even mid-gesture, because
+            // the handlers are bound to the workspace's own SVG group. The category
+            // rail is a plain scrolling element upstream and does let the page scroll
+            // (measured on turbowarp.org: wheel over the rail scrolls the document),
+            // so it is deliberately not consumed here.
+            // egui's `ScrollArea` consumes `smooth_scroll_delta` the same way
+            // (`egui-0.37 src/containers/scroll_area.rs:1361-1373`); zero it so the
+            // page `ScrollArea` in `rw-app` does not also move.
+            if (workspace.contains(pointer) || in_flyout) && (wheel.x != 0.0 || wheel.y != 0.0) {
+                ui.input_mut(|input| input.smooth_scroll_delta = egui::Vec2::ZERO);
             }
         }
         if let Some(target) = self.flyout_scroll_target {
@@ -362,12 +388,13 @@ impl Editor {
                 }
             } else if in_flyout {
                 let at = self.flyout_view(flyout).world(pointer);
+                let content_hit = toolbox::flyout_clip(flyout).contains(pointer);
                 // Check expanded checkbox hit-targets BEFORE block hit-testing (Scratch's 40x40 hitbox).
                 if let Some((id, source, displayed_id)) = self
                     .flyout
                     .checkboxes
                     .iter()
-                    .filter(|c| c.rect.expand(12.0).contains(at))
+                    .filter(|c| content_hit && c.rect.expand(12.0).contains(at))
                     .min_by(|a, b| {
                         a.rect
                             .center()
@@ -380,8 +407,8 @@ impl Editor {
                     return;
                 }
                 let flyout_viewport = self.viewport(flyout, self.flyout_view(flyout));
-                self.press = Some(if let Some(block) =
-                    self.flyout.layout.hit_in(at, flyout_viewport)
+                self.press = Some(if content_hit
+                    && let Some(block) = self.flyout.layout.hit_in(at, flyout_viewport)
                 {
                     let is_shadow = self
                         .flyout
@@ -768,6 +795,9 @@ impl Editor {
             return None;
         }
         if in_flyout {
+            if !toolbox::flyout_clip(flyout).contains(pointer) {
+                return None;
+            }
             let at = self.flyout_view(flyout).world(pointer);
             if self
                 .flyout
@@ -1244,6 +1274,9 @@ impl Editor {
     }
 
     fn click_flyout(&mut self, pointer: Pos2, flyout: Rect, rt: &mut dyn Runtime) {
+        if !toolbox::flyout_clip(flyout).contains(pointer) {
+            return;
+        }
         let point = self.flyout_view(flyout).world(pointer);
         if let Some(action) = self
             .flyout
@@ -1373,12 +1406,8 @@ impl Editor {
         if !rect.is_positive() {
             return 0.0;
         }
-        let last = self
-            .flyout
-            .categories
-            .last()
-            .map_or(0.0, |category| category.y * START_SCALE);
-        (self.flyout.scroll_height * START_SCALE - rect.height()).max(last)
+        let view_height = toolbox::flyout_view_height(rect.height());
+        (self.flyout.scroll_content_height(view_height) - view_height).max(0.0)
     }
 
     pub(crate) fn category_rects(&self, categories: Rect) -> (Vec<Rect>, Rect) {
@@ -1534,27 +1563,30 @@ impl Editor {
                 ));
             }
         }
-        let limit = self.flyout_limit(flyout);
-        if self.options.show_flyout && limit > 0.0 {
-            let track = if rtl {
-                Rect::from_min_max(
-                    flyout.left_top() + vec2(2.5, 2.5),
-                    flyout.left_bottom() + vec2(13.5, -2.5),
-                )
+        let view = toolbox::flyout_clip(flyout);
+        let content_height = self.flyout.scroll_content_height(view.height());
+        // scratch-blocks/core/scrollbar.js:301,547-590. The flyout has an unpaired scrollbar.
+        let track_height = view.height() - 1.0;
+        if self.options.show_flyout && track_height > 0.0 && track_height < content_height {
+            let x = if rtl {
+                view.left() + 0.5
             } else {
-                Rect::from_min_max(
-                    flyout.right_top() - vec2(13.5, -2.5),
-                    flyout.right_bottom() - vec2(2.5, 2.5),
-                )
+                view.right() - 11.5
             };
-            bars.push(Scrollbar::new(
+            let y = view.top() + toolbox::FLYOUT_SCROLLBAR_PADDING + 0.5;
+            let track = Rect::from_min_size(pos2(x, y), vec2(11.0, track_height));
+            let ratio = track_height / content_height;
+            let handle_height = (view.height() * ratio).min(track_height);
+            let offset = (self.flyout_scroll * ratio).clamp(0.0, track_height - handle_height);
+            // scratch-blocks/core/scrollbar.js:230-235.
+            let handle =
+                Rect::from_min_size(track.min + vec2(2.5, offset), vec2(6.0, handle_height));
+            bars.push(Scrollbar {
                 track,
-                false,
-                true,
-                limit,
-                flyout.height(),
-                self.flyout_scroll,
-            ));
+                handle,
+                horizontal: false,
+                flyout: true,
+            });
         }
         bars
     }

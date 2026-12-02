@@ -247,7 +247,7 @@
             installedMain = installPackIntoWasm(wasm, mainPack);
         }
 
-        if (installedMain && syncVm) {
+        if (installedMain && syncVm && document.documentElement.lang === resolved.code) {
             if (window.rustwarpHost?.send && wasm && typeof wasm.vm_locale_messages_json === 'function') {
                 try {
                     const messagesJson = wasm.vm_locale_messages_json(resolved.code);

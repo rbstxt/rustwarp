@@ -190,6 +190,7 @@ impl Editor {
                             card.center_top() + vec2(0.0, 42.0),
                             vec2(48.0 * 50.0 / 43.0, 48.0),
                         ),
+                        false,
                     );
                     #[cfg(target_arch = "wasm32")]
                     if i == 2 {
@@ -477,7 +478,6 @@ impl Editor {
             if has_edit_focus {
                 procedure.selected_part = Some(index);
             }
-            let active = has_edit_focus || procedure.selected_part == Some(index);
             let focused = has_edit_focus;
             let is_label = matches!(part, Part::Label(_));
             let (name, shape) = match part {
@@ -622,82 +622,40 @@ impl Editor {
                     remove = Some(index);
                 }
             }
-            // reorder-custom-inputs positions the 20x40 arrow SVGs at top:-50px.
-            // scratch-gui src/addons/addons/reorder-custom-inputs/{style.css,userscript.js}
-            let controls_y = field.top() - 28.0 * scale;
-            if reorder_enabled && part_count > 1 && active {
-                let arrow_dx = 24.0;
-                let arrow_size = vec2(24.0, 28.0);
-                let orange = Color32::from_rgb(0xFF, 0x66, 0x1A);
-
-                let left_rect = Rect::from_center_size(
-                    pos2(field.center().x - arrow_dx, controls_y),
-                    arrow_size,
-                );
-                let can_left = index > 0;
-                let left_btn = ui.interact(
-                    left_rect,
-                    id.with(("shift-left", index)),
-                    if can_left {
-                        Sense::click()
-                    } else {
-                        Sense::hover()
-                    },
-                );
-                if can_left && left_btn.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                let left_color = if can_left {
-                    orange
-                } else {
-                    orange.gamma_multiply(0.35)
-                };
-                let lc = left_rect.center();
-                painter.add(egui::Shape::line(
-                    vec![
-                        lc + vec2(4.0, -8.5),
-                        lc + vec2(-4.0, -0.5),
-                        lc + vec2(4.0, 8.5),
-                    ],
-                    Stroke::new(2.0, left_color),
-                ));
-                if can_left && left_btn.clicked() {
-                    shift = Some((index, index - 1));
-                }
-
-                let right_rect = Rect::from_center_size(
-                    pos2(field.center().x + arrow_dx, controls_y),
-                    arrow_size,
-                );
-                let can_right = index + 1 < part_count;
-                let right_btn = ui.interact(
-                    right_rect,
-                    id.with(("shift-right", index)),
-                    if can_right {
-                        Sense::click()
-                    } else {
-                        Sense::hover()
-                    },
-                );
-                if can_right && right_btn.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                }
-                let right_color = if can_right {
-                    orange
-                } else {
-                    orange.gamma_multiply(0.35)
-                };
-                let rc = right_rect.center();
-                painter.add(egui::Shape::line(
-                    vec![
-                        rc + vec2(-4.0, -8.5),
-                        rc + vec2(4.0, -0.5),
-                        rc + vec2(-4.0, 8.5),
-                    ],
-                    Stroke::new(2.0, right_color),
-                ));
-                if can_right && right_btn.clicked() {
-                    shift = Some((index, index + 1));
+            if reorder_enabled && focused {
+                // reorder-custom-inputs/arrows.css:1-6, userscript.js:4-17,176-180.
+                // The SVGs use fixed CSS pixels relative to WidgetDiv, even at editor zoom.
+                for (side, offset, target, path) in [
+                    ("shift-left", -20.0, index.checked_sub(1), [17.0, 9.0, 17.0]),
+                    (
+                        "shift-right",
+                        20.0,
+                        (index + 1 < part_count).then_some(index + 1),
+                        [9.0, 17.0, 9.0],
+                    ),
+                ] {
+                    let origin = pos2(widget.center().x + offset - 12.5, widget.top() - 50.0);
+                    let rect = Rect::from_min_size(origin, vec2(20.0, 40.0));
+                    painter.add(egui::Shape::line(
+                        vec![
+                            origin + vec2(path[0], 13.0),
+                            origin + vec2(path[1], 21.0),
+                            origin + vec2(path[2], 30.0),
+                        ],
+                        Stroke::new(2.0, Color32::from_rgb(0xFF, 0x66, 0x1A)),
+                    ));
+                    let button = ui
+                        .interact(
+                            rect.intersect(preview),
+                            id.with((side, index)),
+                            Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    if button.clicked()
+                        && let Some(target) = target
+                    {
+                        shift = Some((index, target));
+                    }
                 }
             }
         }

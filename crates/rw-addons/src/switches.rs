@@ -27,6 +27,9 @@ pub struct BlockSwitch {
     pub is_noop: bool,
     pub opcode: Option<String>,
     pub msg: Option<String>,
+    /// scratch-gui addon message id (`block-switching/debugger_log`), for the rules whose
+    /// label is an addon string rather than a block name.
+    pub msg_key: Option<String>,
     pub field_value: Option<String>,
     #[serde(default)]
     pub split_inputs: Vec<String>,
@@ -107,6 +110,7 @@ impl SettingsStore {
                 is_noop: current == argument,
                 opcode: None,
                 msg: Some(argument.to_owned()),
+                msg_key: None,
                 field_value: Some(argument.to_owned()),
                 split_inputs: Vec::new(),
                 remap_input_name: BTreeMap::new(),
