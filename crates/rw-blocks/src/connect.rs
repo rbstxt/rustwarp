@@ -269,6 +269,41 @@ pub(crate) fn find(
                     consider(Dock::At(socket, true), target_next, local);
                 }
             }
+            // A C-block mouth is a NEXT_STATEMENT connection too. The dragged
+            // previous notch docks to it the same way it docks to a block's next
+            // notch (`reference/scratch-blocks/core/connection.js` isConnectionAllowed
+            // NEXT_STATEMENT ~468-488; the mouth's connection sits at the statement
+            // notch, `reference/scratch-blocks/core/block_render_svg_vertical.js`
+            // ~1348-1359). `custom_block` is the procedures prototype, which never
+            // takes part in snapping.
+            for port in &target.measure.ports {
+                if !port.statement {
+                    continue;
+                }
+                let Socket::Input(_, name) = &port.socket else {
+                    continue;
+                };
+                if name.as_str() == "custom_block" {
+                    continue;
+                }
+                let occupant = target_block
+                    .inputs
+                    .get(name)
+                    .and_then(|input| input.visible())
+                    .and_then(|id| workspace.blocks.get(id));
+                if statement_insert_allowed(
+                    shape,
+                    definitions,
+                    first_statement_empty,
+                    occupant,
+                ) {
+                    consider(
+                        Dock::At(port.socket.clone(), true),
+                        target.at + port.at.to_vec2(),
+                        local,
+                    );
+                }
+            }
         }
         // Local output connection -> value input.
         if let Some(local) = output_point {
@@ -1061,5 +1096,112 @@ mod tests {
             );
         })
         .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn dragged_previous_snaps_into_c_block_mouth() {
+        let ctx = egui::Context::default();
+        let theme = rw_theme::Theme::default();
+        theme.install(&ctx);
+        let palette = crate::Palette::new(&theme, false, false);
+        let definitions = Definitions::default();
+        let floating =
+            Workspace::parse(r#"<xml><block id="move" type="motion_movesteps"/></xml>"#).unwrap();
+
+        let snap_into = |workspace_xml: &str, target: &str, input: &str| {
+            let workspace = Workspace::parse(workspace_xml).unwrap();
+            let mut connected = None;
+            ctx.run_ui(Default::default(), |_| {
+                let ws_layout =
+                    Layout::build(&ctx, &workspace, &definitions, palette, None, |_, _| {
+                        Vec::new()
+                    });
+                let drag_layout =
+                    Layout::build(&ctx, &floating, &definitions, palette, None, |_, _| {
+                        Vec::new()
+                    });
+                let host = ws_layout.block(target).unwrap();
+                let port = host
+                    .measure
+                    .ports
+                    .iter()
+                    .find(|port| matches!(&port.socket, Socket::Input(_, name) if name == input))
+                    .unwrap_or_else(|| panic!("{target} is missing statement input {input}"));
+                let notch = notch_x(&drag_layout.block("move").unwrap().measure.outline);
+                // Place the dragged previous notch on the statement-input connection.
+                let drop_at = host.at + port.at.to_vec2() - vec2(notch, 0.0);
+                let snap = find(
+                    &ws_layout,
+                    &drag_layout,
+                    &workspace,
+                    &floating,
+                    &definitions,
+                    "move",
+                    drop_at,
+                    None,
+                )
+                .unwrap_or_else(|| panic!("{target}.{input} did not accept the previous notch"));
+                assert_eq!(
+                    snap.dock,
+                    Dock::At(Socket::Input(target.into(), input.into()), true)
+                );
+                let mut next = workspace.clone();
+                drop(
+                    &mut next,
+                    floating.clone(),
+                    "move",
+                    drop_at,
+                    Some(snap),
+                    &ws_layout,
+                    &definitions,
+                );
+                connected = Some(next);
+            })
+            .drop_without_applying_deltas();
+            connected.expect("layout ran")
+        };
+
+        let forever = snap_into(
+            r#"<xml><block id="loop" type="control_forever"/></xml>"#,
+            "loop",
+            "SUBSTACK",
+        );
+        assert_eq!(forever.roots, ["loop"]);
+        assert_eq!(
+            forever.blocks["loop"].inputs["SUBSTACK"].active.as_deref(),
+            Some("move")
+        );
+        assert_eq!(forever.blocks["move"].next, None);
+
+        let branch = snap_into(
+            r#"<xml><block id="branch" type="control_if_else"/></xml>"#,
+            "branch",
+            "SUBSTACK2",
+        );
+        assert_eq!(branch.roots, ["branch"]);
+        assert_eq!(
+            branch.blocks["branch"].inputs["SUBSTACK2"].active.as_deref(),
+            Some("move")
+        );
+        assert_eq!(
+            branch.blocks["branch"]
+                .inputs
+                .get("SUBSTACK")
+                .and_then(|input| input.active.as_deref()),
+            None
+        );
+
+        let occupied = snap_into(
+            r#"<xml><block id="loop" type="control_forever"><statement name="SUBSTACK">
+            <block id="old" type="motion_movesteps"/></statement></block></xml>"#,
+            "loop",
+            "SUBSTACK",
+        );
+        assert_eq!(occupied.roots, ["loop"]);
+        assert_eq!(
+            occupied.blocks["loop"].inputs["SUBSTACK"].active.as_deref(),
+            Some("move")
+        );
+        assert_eq!(occupied.blocks["move"].next.as_deref(), Some("old"));
     }
 }
