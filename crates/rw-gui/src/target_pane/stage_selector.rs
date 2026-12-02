@@ -40,8 +40,8 @@ pub fn show(
 
     let stage = stage_index.and_then(|idx| state.targets.get(idx));
     let stage_id = stage.map(|s| s.id.clone());
-    let is_raised = state.dragging_block && !selected;
-    let raised_hovered = is_raised
+    let raised_for_blocks = state.dragging_block && !selected;
+    let raised_hovered = raised_for_blocks
         && ui
             .ctx()
             .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
@@ -86,13 +86,21 @@ pub fn show(
     let border = theme
         .ui_black_transparent
         .lerp_to_gamma(theme.looks_secondary, border_progress);
-    let card_bg = if is_raised {
-        // `.raised, .raised .header { background-color: $drop-highlight }`
-        // (scratch-gui components/stage-selector/stage-selector.css:102-105).
-        theme.drop_highlight
-    } else {
-        theme.ui_white
-    };
+    // scratch-gui components/stage-selector/stage-selector.jsx:65 raises on
+    // drag-over. stage-selector.css:102-105 transitions the card and header.
+    let raised_alpha = ui.ctx().animate_bool_with_time_and_easing(
+        id.with("raised"),
+        raised_for_blocks || asset_drop_hover,
+        0.25,
+        super::action_menu::css_ease,
+    );
+    let card_bg = theme.ui_white.lerp_to_gamma(theme.drop_highlight, raised_alpha);
+    let card_bg = crate::drop_zones::DropZones::background(
+        ui.ctx(),
+        crate::drop_zones::DropZone::StageSelector,
+        !state.modals.any_modal_open() && crate::drop_zones::DropZones::file_drag_hovering(ui.ctx(), rect),
+        card_bg,
+    );
     let painter = ui.painter().with_clip_rect(rect);
     // scratch-gui components/stage-selector/stage-selector.css:19-21 (border-width: 1px; border-bottom: 0)
     let border_rect = Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.bottom() + 1.0));
@@ -113,10 +121,8 @@ pub fn show(
     );
     let header_bg = if selected {
         theme.looks_secondary
-    } else if is_raised {
-        theme.drop_highlight
     } else {
-        theme.ui_white
+        card_bg
     };
     let inner_radius = (radius - 1.0).max(0.0) as u8;
     painter.rect_filled(
@@ -364,16 +370,6 @@ pub fn show(
     }
 
     if asset_drop_hover {
-        painter.rect_filled(
-            rect,
-            CornerRadius {
-                nw: radius as u8,
-                ne: radius as u8,
-                sw: 0,
-                se: 0,
-            },
-            theme.drop_highlight.gamma_multiply(0.35),
-        );
         ui.painter().rect_stroke(
             rect.expand(1.0),
             CornerRadius {

@@ -3,7 +3,7 @@ use std::{ops::Range, sync::Arc};
 use egui::{Color32, Context, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use rustc_hash::{FxHashMap, FxHashSet};
 use rw_addons::theme::StackAppearance;
-use rw_theme::text::{self, Font, TextStyle, Weight};
+use rw_theme::text::{self, Font, TextDirection, TextStyle, Weight};
 use serde_json::Value;
 
 use crate::{
@@ -22,6 +22,8 @@ pub(crate) enum Visual {
         at: Pos2,
         size: f32,
         color: Color32,
+        /// CSS `direction` this label shapes with.
+        direction: TextDirection,
     },
     Image {
         source: String,
@@ -164,6 +166,8 @@ pub(crate) struct TextRun {
     pub world_size: f32,
     pub world_advance: f32,
     pub color: Color32,
+    /// CSS `direction` this run shapes with (see [`block_field_direction`]).
+    pub direction: TextDirection,
 }
 
 /// Unified world-space text scene with deduplicated unique strings for GPU atlas rendering.
@@ -618,6 +622,7 @@ impl Layout {
                             at: local_at,
                             size,
                             color,
+                            direction,
                         } => {
                             if !text.is_empty() {
                                 let string_id = if let Some(&sid) = string_ids.get(text.as_str()) {
@@ -640,10 +645,11 @@ impl Layout {
                                     world_advance: cached_width(
                                         ctx,
                                         text,
-                                        text_style,
+                                        text_style.direction(*direction),
                                         &mut width_cache,
                                     ),
                                     color: c,
+                                    direction: *direction,
                                 });
                             }
                         }
@@ -1190,12 +1196,20 @@ fn cached_width(
     if text.is_empty() {
         return 0.0;
     }
-    if let Some(&w) = cache.get(text) {
+    // The shaped width can differ per direction (a trailing space advances differently inside a
+    // bidi embedding, scratch-blocks/core/field.js:641-648), so only runs without a direction
+    // override share the plain-text cache entry.
+    let key = if style.direction.is_none() {
+        text.to_owned()
+    } else {
+        format!("{text}\u{0}{}", style.resolved_direction().is_rtl())
+    };
+    if let Some(&w) = cache.get(&key) {
         return w;
     }
     let w = text::measure_width(ctx, text, style);
     if text.len() <= 256 {
-        cache.insert(text.to_owned(), w);
+        cache.insert(key, w);
     }
     w
 }
@@ -1331,6 +1345,10 @@ impl Measure {
         };
         let rows = rows(block, def);
         let has_mouth = rows.iter().any(|row| row.statement.is_some());
+        // Block labels live in Scratch Blocks' RTL block, so they take the block's own direction
+        // (a plain `\u202B` RTL embedding covers them; only editable `math_number` fields get the
+        // LTR exception, see [`block_field_direction`]).
+        let label_direction = block_field_label_direction(rtl);
         let mut width = if has_mouth {
             m.mouth_width
         } else if shape == Shape::Hat {
@@ -1393,8 +1411,10 @@ impl Measure {
                     at: pos2(x, cy + FIELD_TOP_PADDING),
                     size: text_style.size,
                     color: text_color,
+                    direction: label_direction,
                 });
-                x += cached_width(ctx, leading, text_style, width_cache) + m.padding;
+                x += cached_width(ctx, leading, text_style.direction(label_direction), width_cache)
+                    + m.padding;
             }
             if let Some((child_id, _)) = child {
                 children.push((child_id.clone(), vec2(x, 0.0)));
@@ -1414,8 +1434,9 @@ impl Measure {
                     at: pos2(x, cy + FIELD_TOP_PADDING),
                     size: text_style.size,
                     color: text_color,
+                    direction: label_direction,
                 });
-                x += cached_width(ctx, trailing, text_style, width_cache);
+                x += cached_width(ctx, trailing, text_style.direction(label_direction), width_cache);
             }
             width = width.max(x + m.padding);
             y = body_h;
@@ -1561,8 +1582,9 @@ impl Measure {
                             at: pos2(x, cy + FIELD_TOP_PADDING),
                             size: text_style.size,
                             color: text_color,
+                            direction: label_direction,
                         });
-                        x += cached_width(ctx, text, text_style, width_cache);
+                        x += cached_width(ctx, text, text_style.direction(label_direction), width_cache);
                     }
                     Token::Arg(arg) if is_value_slot(arg) => {
                         if shape.previous() {
@@ -1707,7 +1729,13 @@ impl Measure {
                         } else {
                             display.as_str()
                         };
-                        let text_width = cached_width(ctx, measured_text, text_style, width_cache);
+                        let field_direction = block_field_direction(&block.opcode, rtl);
+                        let text_width = cached_width(
+                            ctx,
+                            measured_text,
+                            text_style.direction(field_direction),
+                            width_cache,
+                        );
                         // scratch-blocks/core/block_render_svg_vertical.js:336,342,348,354
                         let base = text_width + if editable { EDITABLE_FIELD_PADDING } else { 0.0 };
                         // Dropdown arrow span: DROPDOWN_ARROW_PADDING(8) + ARROW_SIZE(12) = 20wu
@@ -1756,6 +1784,7 @@ impl Measure {
                             ),
                             size: text_style.size,
                             color: text_color,
+                            direction: field_direction,
                         });
                         if menu {
                             // scratch-blocks/core/field_dropdown.js:125,129 (ARROW_SIZE=12, ARROW_Y=11)
@@ -1892,8 +1921,18 @@ impl Measure {
             };
             for visual in &mut decorations {
                 match visual {
-                    Visual::Text { text, at, .. } => {
-                        let tw = cached_width(ctx, text, text_style, width_cache);
+                    Visual::Text {
+                        text,
+                        at,
+                        direction,
+                        ..
+                    } => {
+                        let tw = cached_width(
+                            ctx,
+                            text,
+                            text_style.direction(*direction),
+                            width_cache,
+                        );
                         at.x = width - (at.x + tw);
                     }
                     Visual::Image { rect, .. }
@@ -1962,6 +2001,36 @@ pub(crate) fn is_menu(arg: &Arg) -> bool {
         arg.kind.as_str(),
         "field_dropdown" | "field_numberdropdown" | "field_variable"
     )
+}
+
+/// The CSS `direction` a block's non-field label text shapes with.
+///
+/// Scratch Blocks renders its workspace under `<container dir="LTR">`
+/// (`scratch-blocks/core/inject.js:88-92`) and re-orders right-to-left text itself: a label's plain
+/// `textContent` inherits the block's direction, which is RTL only for right-to-left locales.
+/// Labels never carry the numeric exception below.
+pub(crate) fn block_field_label_direction(rtl: bool) -> TextDirection {
+    if rtl {
+        TextDirection::Rtl
+    } else {
+        TextDirection::Ltr
+    }
+}
+
+/// The CSS `direction` a block's field text shapes with.
+///
+/// Scratch Blocks wraps every field in a bidi embedding when its block is RTL
+/// (`scratch-blocks/core/field.js:641-648`): `\\u{202A}…\\u{202C}` (LTR) for an editable
+/// `math_number` field, `\\u{202B}…\\u{202C}` (RTL) for everything else. Without the `math_number`
+/// exception the neutral `-` of a negative coordinate is reordered behind the digits, which is how
+/// the palette painted `-23` as `23-` in Arabic/Hebrew locales.
+pub(crate) fn block_field_direction(opcode: &str, rtl: bool) -> TextDirection {
+    if opcode == "math_number" {
+        // `text = '\\u202A' + text + '\\u202C'` (scratch-blocks/core/field.js:643-644).
+        TextDirection::Ltr
+    } else {
+        block_field_label_direction(rtl)
+    }
 }
 
 pub(crate) fn block_text_style(
@@ -2531,5 +2600,145 @@ mod tests {
                 .hit_in(inside, script.blocks[0].bounds.expand(32.0))
                 .is_none()
         );
+    }
+
+    /// A block's number field must shape left-to-right in right-to-left locales.
+    ///
+    /// Scratch Blocks wraps an editable `math_number` field in an LTR embedding
+    /// (`scratch-blocks/core/field.js:641-648`) precisely so negative values keep their sign in
+    /// front. Shaping the run with the GUI locale's CSS `direction: "rtl"` instead moves the
+    /// neutral `-` behind the digits: the palette painted the sprite's `-23` as `23-` in Arabic
+    /// and Hebrew. This checks the reference rule for every numeric block the motion palette
+    /// fills from the sprite position (`motion_gotoxy`, `motion_glidesecstoxy`, `motion_setx`,
+    /// `motion_sety`, `motion_changexby`, `motion_changeyby`) plus the plain `math_number` shadow
+    /// that carries the value.
+    #[test]
+    fn negative_number_fields_keep_their_sign_in_rtl_locales() {
+        // The value an RTL locale must never reorder.
+        for value in ["-23", "-5", "-100.5"] {
+            // `math_number` shadows hold the digits: upstream forces LTR for them.
+            assert_eq!(
+                block_field_direction("math_number", true),
+                TextDirection::Ltr,
+                "{value}: a math_number field must stay LTR"
+            );
+            // The same holds in an LTR locale.
+            assert_eq!(
+                block_field_direction("math_number", false),
+                TextDirection::Ltr
+            );
+            // The value text itself keeps its leading minus; only the shaping direction changes.
+            assert!(value.starts_with('-'));
+            assert!(value.chars().skip(1).any(|c| c.is_ascii_digit()));
+        }
+
+        // Non-numeric fields inside an Arabic/Hebrew block are RTL (the field's plain embedding,
+        // `scratch-blocks/core/field.js:645-646`), and LTR otherwise.
+        for opcode in [
+            "motion_gotoxy",
+            "motion_glidesecstoxy",
+            "motion_setx",
+            "motion_sety",
+            "motion_changexby",
+            "motion_changeyby",
+            "looks_sayforsecs",
+            "data_setvariableto",
+        ] {
+            assert_eq!(block_field_direction(opcode, true), TextDirection::Rtl, "{opcode}");
+            assert_eq!(block_field_direction(opcode, false), TextDirection::Ltr, "{opcode}");
+        }
+
+        // Block labels follow the block: RTL for an RTL locale, LTR for an LTR one.
+        assert_eq!(block_field_label_direction(true), TextDirection::Rtl);
+        assert_eq!(block_field_label_direction(false), TextDirection::Ltr);
+    }
+
+    /// End-to-end: the palette's `go to x: (…) y: (…)` block hands its number fields an LTR run
+    /// in an RTL locale, so `-23`/`-5`/`-100.5` cannot be painted as `23-`/`5-`/`100.5-`.
+    #[test]
+    fn palette_motion_fields_shape_ltr_in_rtl_locales() {
+        let _guard = crate::LOCALE_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let previous_locale = rw_i18n::locale();
+        struct Restore(rw_i18n::Locale);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                rw_i18n::set_locale(self.0);
+            }
+        }
+        let _restore = Restore(previous_locale);
+
+        let workspace = Workspace::parse(
+            r#"<xml>
+            <block id="go" type="motion_gotoxy">
+                <value name="X"><shadow id="sx" type="math_number"><field name="NUM">-23</field></shadow></value>
+                <value name="Y"><shadow id="sy" type="math_number"><field name="NUM">-100.5</field></shadow></value>
+            </block>
+            <block id="setx" type="motion_setx">
+                <value name="X"><shadow id="setx_num" type="math_number"><field name="NUM">-5</field></shadow></value>
+            </block>
+            </xml>"#,
+        )
+        .expect("valid test workspace XML");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+
+        // `(direction, text)` for every run, keyed back to the deduplicated string table.
+        let runs = |ctx: &Context| {
+            let mut out = Vec::new();
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let layout = Layout::build(
+                    ui.ctx(),
+                    &workspace,
+                    &Definitions::new(),
+                    Palette::new(&theme, false, false),
+                    None,
+                    |_, _| Vec::new(),
+                );
+                for run in &layout.text.runs {
+                    out.push((
+                        run.direction,
+                        layout.text.unique_strings[run.string_id as usize].clone(),
+                    ));
+                }
+            })
+            .drop_without_applying_deltas();
+            out
+        };
+
+        // Arabic is a right-to-left locale, so the labels inside the block go RTL while the number
+        // fields keep upstream's LTR embedding.
+        assert!(rw_i18n::set_locale_code("ar"));
+        let arabic = runs(&ctx);
+        for value in ["-23", "-5", "-100.5"] {
+            let (direction, _) = arabic
+                .iter()
+                .find(|(_, text)| text == value)
+                .unwrap_or_else(|| panic!("{value} run missing from the Arabic layout"));
+            assert_eq!(
+                *direction,
+                TextDirection::Ltr,
+                "{value} must shape LTR so the minus stays in front"
+            );
+        }
+        assert!(
+            arabic
+                .iter()
+                .any(|(direction, _)| *direction == TextDirection::Rtl),
+            "the Arabic labels inside the block still shape RTL"
+        );
+
+        // English is left-to-right: every run is LTR.
+        assert!(rw_i18n::set_locale_code("en"));
+        for (direction, text) in runs(&ctx) {
+            assert_eq!(
+                direction,
+                TextDirection::Ltr,
+                "{text} must shape LTR in an LTR locale"
+            );
+        }
+        rw_i18n::set_locale_code("en");
     }
 }

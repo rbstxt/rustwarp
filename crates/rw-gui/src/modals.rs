@@ -30,6 +30,7 @@ mod dialogs;
 mod extension_gallery;
 mod fonts;
 mod frame;
+pub mod stage_recording;
 mod library;
 mod loader;
 pub mod project_load_error;

@@ -59,7 +59,7 @@ const STAGE_OVERLAY_CSS = `
 const DRAG_THRESHOLD = 3;
 const DRAG_DELAY = 400;
 
-export function connectStage(vm, editorCanvas, emit, reportError) {
+export function connectStage(vm, editorCanvas, emit, reportError, wakeEditor) {
     const renderer = attachRustStageRendererIfRequested(vm) || vm.renderer;
     const stage = document.getElementById('stage');
     const overlays = document.getElementById('stage-overlays');
@@ -483,12 +483,26 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
         dismissPopups();
     }, true);
 
+    let revealQuestion = false;
+    let focusAnswer = false;
+    function focusVisibleAnswer() {
+        if (!focusAnswer || !rect) return;
+        const bounds = answer.getBoundingClientRect();
+        if (bounds.right > 0 && bounds.left < window.innerWidth &&
+            bounds.bottom > 0 && bounds.top < window.innerHeight) {
+            focusAnswer = false;
+            answer.focus({preventScroll: true});
+        }
+    }
+
     vm.runtime.on('QUESTION', text => {
+        revealQuestion = focusAnswer = text !== null;
         question.hidden = text === null;
         answer.value = '';
         if (text !== null) {
             question.querySelector('label').textContent = text;
-            if (rect) answer.focus();
+            focusVisibleAnswer();
+            wakeEditor();
         } else if (document.activeElement === answer) {
             answer.blur();
             editorCanvas.focus({preventScroll: true});
@@ -496,6 +510,7 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
     });
     question.addEventListener('submit', event => {
         event.preventDefault();
+        revealQuestion = focusAnswer = false;
         const value = answer.value;
         answer.value = '';
         question.hidden = true;
@@ -651,6 +666,11 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
             editorDragStyle = value;
             monitors.setDraggable(value);
         },
+        takeQuestionFocus() {
+            const pending = revealQuestion;
+            revealQuestion = false;
+            return pending;
+        },
         setRect(next) {
             if (next && (next[2] <= 0 || next[3] <= 0)) next = null;
             const dpr = window.devicePixelRatio || 1;
@@ -678,10 +698,8 @@ export function connectStage(vm, editorCanvas, emit, reportError) {
                 renderer.draw();
             }
             resizeMonitors();
-            if (!previous) {
-                monitors.update(monitorRecords);
-                if (!question.hidden) answer.focus();
-            }
+            if (!previous) monitors.update(monitorRecords);
+            focusVisibleAnswer();
         },
     };
 }

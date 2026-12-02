@@ -744,7 +744,6 @@ impl Editor {
             border,
             StrokeKind::Inside,
         );
-        self.draw_categories(ui, outer, category_rect, state, palette, theme);
         for bar in self.scrollbars(workspace, flyout) {
             let hover = ui
                 .ctx()
@@ -756,6 +755,8 @@ impl Editor {
             // scratch-blocks/core/scrollbar.js:619: floor((11 - 5) / 2).
             painter.rect_filled(bar.handle, 3.0, color);
         }
+        // hide-flyout/style.css:105-110 puts the toolbox above the flyout scrollbar.
+        self.draw_categories(ui, outer, category_rect, state, palette, theme);
         if self.options.show_zoom_controls && workspace.width() >= 72.0 {
             let icons = if theme.mode == rw_theme::Mode::Dark {
                 [
@@ -1447,20 +1448,18 @@ impl Editor {
                         .as_deref()
                         .and_then(|settings| settings.palette_icon(&category.id))
                     {
-                        egui::Image::new(icon).paint_at(
-                            ui,
-                            Rect::from_center_size(center, Vec2::splat((bubble * 0.6).max(8.0))),
-                        );
+                        // block-palette-icons/userstyle.css:5-14 covers the bubble inside its 1px border.
+                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)));
                     }
                 }
                 let label_offset =
                     input::COLUMNS_ITEM_PADDING + bubble + input::COLUMNS_BUBBLE_GAP;
                 let max_w = (row.width() - label_offset - input::COLUMNS_ITEM_PADDING).max(8.0);
-                // scratch-blocks/core/css.js:1303 (.scratchCategoryMenu { font-size: 0.7rem } = 11.2px)
+                // blocks/blocks.css:93 sets the label font size in both category layouts.
                 let label_layout = rw_theme::text::layout(
                     ui.ctx(),
                     &category.name,
-                    TextStyle::gui(11.2),
+                    toolbox::category_label_style(),
                     rw_theme::text::Overflow::Ellipsis(max_w),
                 );
                 let label_x = if rtl {
@@ -1505,10 +1504,8 @@ impl Editor {
                         .as_deref()
                         .and_then(|settings| settings.palette_icon(&category.id))
                     {
-                        egui::Image::new(icon).paint_at(
-                            ui,
-                            Rect::from_center_size(center, Vec2::splat((bubble * 0.6).max(8.0))),
-                        );
+                        // block-palette-icons/userstyle.css:5-14 covers the bubble inside its 1px border.
+                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)));
                     }
                 }
                 let label_style = if compact.active {
@@ -1562,54 +1559,101 @@ impl Editor {
                 );
             }
         }
-        let (chrome, button, fade) = if compact.active || columns {
-            let fade = Rect::from_min_max(
-                extension.left_top() - vec2(0.0, EXTENSION_FADE_HEIGHT),
-                extension.right_top(),
+        let button = if columns {
+            // columns/style.css:44-89 and userscript.js:59,173-179.
+            // 292×26 content box, a 1px border, and a 28px icon (gui.css:272-276).
+            let button = Rect::from_min_size(
+                pos2(extension.left() + 8.0, extension.bottom() - 33.0),
+                vec2(294.0_f32.min((extension.width() - 16.0).max(0.0)), 28.0),
             );
-            (cp, extension, fade)
-        } else {
-            let (button, fade) = extension_button_rects(extension);
-            (ui.painter().with_clip_rect(outer), button, fade)
-        };
-        chrome.rect_filled(button, 0.0, theme.looks_secondary);
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(fade.left_top(), Color32::TRANSPARENT);
-        mesh.colored_vertex(fade.right_top(), Color32::TRANSPARENT);
-        // scratch-gui/src/components/gui/gui.css:257 (rgba(0, 0, 0, 0.15)).
-        mesh.colored_vertex(fade.right_bottom(), Color32::from_black_alpha(38));
-        mesh.colored_vertex(fade.left_bottom(), Color32::from_black_alpha(38));
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        chrome.add(egui::Shape::mesh(mesh));
-        let ext_icon = if compact.active || columns { 22.0 } else { 28.0 };
-        let mut icon_center = extension.center();
-        if !compact.active && !columns {
-            // Inline image baseline in the button's normal line box
-            // (scratch-gui/src/components/gui/gui.jsx:405-413, gui.css:263-276).
-            let line = rw_theme::text::layout(
-                ui.ctx(),
-                "X",
-                // scratch-gui/src/lib/normalize.css:2 (button inherits the body font).
-                TextStyle::gui(rw_theme::REM),
-                rw_theme::text::Overflow::Visible,
-            );
-            if let Some(line) = line.lines.first() {
-                icon_center.y -= (line.height - line.baseline) * 0.5;
+            let hovered = pointer.is_some_and(|p| button.contains(p));
+            if hovered {
+                cp.rect_filled(button, 4.0, theme.ui_white);
             }
-        }
-        image(
-            &chrome,
-            rw_theme::gui_asset!("components/gui/icon--extensions.svg"),
-            Rect::from_center_size(icon_center, Vec2::splat(ext_icon)),
-        );
-        if pointer.is_some_and(|p| extension.contains(p)) && self.drag.is_none() {
+            cp.rect_stroke(button, 4.0, Stroke::new(1.0, theme.ui_black_transparent), StrokeKind::Inside);
+            // The button keeps the built-in borderless button's 2px block padding.
+            let icon_center = if rtl { button.right() - 15.0 } else { button.left() + 15.0 };
+            let icon_rect = Rect::from_center_size(pos2(icon_center, button.center().y), Vec2::splat(28.0));
+            let icon_painter = cp.with_clip_rect(button.intersect(cp.clip_rect()));
+            let icon_tint = if theme.mode == rw_theme::Mode::Dark { Color32::WHITE } else { Color32::from_gray(102) };
+            let icon = egui::Image::new(rw_theme::gui_asset!("components/gui/icon--extensions.svg"));
+            if let Ok(egui::load::TexturePoll::Ready { texture }) =
+                icon.load_for_size(ui.ctx(), icon_rect.size())
+            {
+                icon_painter.image(
+                    texture.id,
+                    icon_rect,
+                    Rect::from_min_max(pos2(if rtl { 1.0 } else { 0.0 }, 0.0), pos2(if rtl { 0.0 } else { 1.0 }, 1.0)),
+                    icon_tint,
+                );
+            }
+            let label = rw_i18n::t("gui.gui.addExtension", "Add Extension");
+            let (x, align) = if rtl {
+                (icon_rect.left(), Align2::RIGHT_CENTER)
+            } else {
+                (icon_rect.right(), Align2::LEFT_CENTER)
+            };
+            rw_theme::text::paint_aligned(
+                &icon_painter,
+                pos2(x, button.center().y),
+                align,
+                label,
+                TextStyle::gui(toolbox::CATEGORY_LABEL_FONT_SIZE),
+                if hovered { theme.text_primary } else { palette.get("toolboxText") },
+            );
+            button
+        } else {
+            let (chrome, button, fade) = if compact.active {
+                let fade = Rect::from_min_max(
+                    extension.left_top() - vec2(0.0, EXTENSION_FADE_HEIGHT),
+                    extension.right_top(),
+                );
+                (cp, extension, fade)
+            } else {
+                let (button, fade) = extension_button_rects(extension);
+                (ui.painter().with_clip_rect(outer), button, fade)
+            };
+            chrome.rect_filled(button, 0.0, theme.looks_secondary);
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(fade.left_top(), Color32::TRANSPARENT);
+            mesh.colored_vertex(fade.right_top(), Color32::TRANSPARENT);
+            // scratch-gui/src/components/gui/gui.css:257 (rgba(0, 0, 0, 0.15)).
+            mesh.colored_vertex(fade.right_bottom(), Color32::from_black_alpha(38));
+            mesh.colored_vertex(fade.left_bottom(), Color32::from_black_alpha(38));
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            chrome.add(egui::Shape::mesh(mesh));
+            let ext_icon = if compact.active { 22.0 } else { 28.0 };
+            let mut icon_center = extension.center();
+            if !compact.active {
+                // Inline image baseline in the button's normal line box
+                // (scratch-gui/src/components/gui/gui.jsx:405-413, gui.css:263-276).
+                let line = rw_theme::text::layout(
+                    ui.ctx(),
+                    "X",
+                    // scratch-gui/src/lib/normalize.css:2 (button inherits the body font).
+                    TextStyle::gui(rw_theme::REM),
+                    rw_theme::text::Overflow::Visible,
+                );
+                if let Some(line) = line.lines.first() {
+                    icon_center.y -= (line.height - line.baseline) * 0.5;
+                }
+            }
+            image(
+                &chrome,
+                rw_theme::gui_asset!("components/gui/icon--extensions.svg"),
+                Rect::from_center_size(icon_center, Vec2::splat(ext_icon)),
+            );
+            button
+        };
+        let hit = if columns { button } else { extension };
+        if pointer.is_some_and(|p| hit.contains(p)) && self.drag.is_none() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             // scratch-gui/src/components/gui/gui.jsx:404-413 — the button carries
             // `title={intl.formatMessage(messages.addExtension)}`, so the browser paints its own
             // tooltip. Draw the same label ourselves (react-tooltip solid styling already used by
             // the target pane) so the hint survives on canvas.
-            if self.field.is_none() && self.drag.is_none() {
+            if !columns && self.field.is_none() {
                 paint_rail_tooltip(
                     ui.ctx(),
                     button,
@@ -1618,7 +1662,7 @@ impl Editor {
                 );
             }
             if ui.input(|input| input.pointer.button_clicked(PointerButton::Primary))
-                && ui.rect_contains_pointer(extension)
+                && ui.rect_contains_pointer(hit)
                 && self.field.is_none()
                 && self.drag.is_none()
             {
@@ -3167,13 +3211,22 @@ impl Editor {
         let Some(block) = model.blocks.get(&edit.block) else {
             return;
         };
+        let block_opcode = block.opcode.clone();
         let arg = &edit.field.arg;
         let mut selected = None;
         let mut hex_commit = false;
         let mut close = false;
         let mut action = None;
+        const NEW_BROADCAST: &str = "NEW_BROADCAST_MESSAGE_ID";
+        const RENAME_BROADCAST: &str = "RENAME_BROADCAST_MESSAGE_ID";
         let mut pending_delete: Option<Id> = None;
         let menu = layout::is_menu(arg);
+        let broadcast_menu = arg.kind == "field_variable"
+            && toolbox::variable_kind(arg) == "broadcast_msg";
+        let can_search_broadcast = matches!(
+            block.opcode.as_str(),
+            "event_broadcast_menu" | "event_whenbroadcastreceived"
+        );
         let color = arg.kind == "field_colour_slider";
         let matrix = arg.kind == "field_matrix";
         let note = arg.kind == "field_note";
@@ -3386,12 +3439,14 @@ impl Editor {
                         at,
                         size,
                         color,
+                        direction,
                     } => {
                         let world_pos = *at + placed.at.to_vec2();
                         if !text.is_empty() && trigger_world.expand(2.0).contains(world_pos) {
                             let screen_pos = active_view.point(world_pos);
                             let style = TextStyle {
                                 size: (*size * active_zoom).max(1.0),
+                                direction: Some(*direction),
                                 ..world_text_style
                             };
                             render::paint_text(
@@ -3476,6 +3531,7 @@ impl Editor {
                 &mut edit.selection,
                 edit.fresh,
                 arg,
+                &block_opcode,
                 base_inline_rect,
                 active_zoom,
                 is_shadow,
@@ -3569,42 +3625,20 @@ impl Editor {
                         let search_enabled = settings
                             .as_deref()
                             .is_some_and(|s| s.enabled("editor-searchable-dropdowns"))
-                            && all_options.len() > 1;
+                            && (broadcast_menu || all_options.len() > 1);
 
-                        // Build localized variable/list/broadcast action rows (hidden while searching,
+                        // Build localized variable/list action rows (hidden while searching,
                         // matching upstream editor-searchable-dropdowns SCRATCH_ITEMS_TO_HIDE).
                         enum VarAction {
-                            NewBroadcast,
                             RenameVariable(Id),
                             DeleteVariable(Id),
                         }
                         let mut var_actions: Vec<(String, VarAction)> = Vec::new();
-                        if arg.kind == "field_variable" && edit.search.is_empty() {
+                        if arg.kind == "field_variable" && edit.search.trim().is_empty() {
                             let kind = toolbox::variable_kind(arg);
-                            if kind == "broadcast_msg" {
-                                var_actions.push((
-                                    definitions::block_msg_or(
-                                        "NEW_BROADCAST_MESSAGE",
-                                        "New message",
-                                    )
-                                    .into_owned(),
-                                    VarAction::NewBroadcast,
-                                ));
-                                if self.workspace.variables.contains_key(&edit.value)
-                                    && settings
-                                        .as_deref()
-                                        .is_some_and(|s| s.enabled("rename-broadcasts"))
-                                {
-                                    var_actions.push((
-                                        rw_i18n::addon_msg_or(
-                                            "rename-broadcasts/RENAME_BROADCAST",
-                                            "Rename message",
-                                        )
-                                        .to_owned(),
-                                        VarAction::RenameVariable(edit.value.clone()),
-                                    ));
-                                }
-                            } else if let Some(var) = self.workspace.variables.get(&edit.value) {
+                            if !broadcast_menu
+                                && let Some(var) = self.workspace.variables.get(&edit.value)
+                            {
                                 let (rename_label, delete_label) = if kind == "list" {
                                     (
                                         definitions::block_msg_or("RENAME_LIST", "Rename list")
@@ -3639,6 +3673,20 @@ impl Editor {
                                 ));
                             }
                         }
+                        let new_message = definitions::block_msg_or(
+                            "NEW_BROADCAST_MESSAGE",
+                            "New message",
+                        );
+                        // rename-broadcasts/userscript.js:10–21 appends Rename after messages.
+                        let rename_message = (broadcast_menu
+                            && self.workspace.variables.contains_key(&edit.value)
+                            && settings.as_deref().is_some_and(|s| s.enabled("rename-broadcasts")))
+                        .then(|| {
+                            rw_i18n::addon_msg_or(
+                                "rename-broadcasts/RENAME_BROADCAST",
+                                "Rename message",
+                            )
+                        });
 
                         // Compute menu width matching `.blocklyDropDownDiv .goog-menuitem`
                         // (`padding: 4px 7em 4px 28px`, bold 13px) so localized action items like
@@ -3648,6 +3696,8 @@ impl Editor {
                                 .iter()
                                 .take(64)
                                 .map(|(label, _)| label.as_str())
+                                .chain(broadcast_menu.then_some(new_message.as_ref()))
+                                .chain(rename_message)
                                 .chain(var_actions.iter().map(|(label, _)| label.as_str()))
                                 .map(|label| {
                                     rw_theme::text::measure(ui.ctx(), label, item_style).x.ceil()
@@ -3703,15 +3753,15 @@ impl Editor {
                                     search_focused,
                                     prev_hovered,
                                 );
+                            // userscript.css:1–13 uses border-box width and 0.5rem padding
+                            // on all sides. The menu itself has zero padding (core/css.js:844–846).
                             let search_frame = Frame::new()
                                 .fill(search_bg)
                                 .stroke(Stroke::new(1.0, search_border))
                                 .corner_radius(4)
-                                .inner_margin(Margin::symmetric(8, 7));
-                            let search_inner_w = sound_content_width.map_or_else(
-                                || (min_menu_w - 16.0).max(40.0),
-                                |width| width - search_frame.total_margin().sum().x,
-                            );
+                                .inner_margin(Margin::same(8));
+                            let search_inner_w =
+                                min_menu_w - search_frame.total_margin().sum().x;
                             let search_box = search_frame.show(ui, |ui| {
                                 ui.set_width(search_inner_w);
                                 ui.scope(|ui| {
@@ -3750,7 +3800,7 @@ impl Editor {
                                 search_resp.request_focus();
                             }
                             if search_resp.changed() {
-                                edit.highlighted = Some(0);
+                                edit.highlighted = (!broadcast_menu).then_some(0);
                             }
                             let trimmed = edit.search.trim();
                             if trimmed.is_empty() {
@@ -3777,13 +3827,42 @@ impl Editor {
                                         2_u8
                                     }
                                 });
+                                // userscript.js:38–40, 119–120, 167–206. Creation follows
+                                // existing matches and is offered only for an unused name.
+                                if broadcast_menu
+                                    && can_search_broadcast
+                                    && !self.workspace.variables.values().any(|var| {
+                                        var.kind == "broadcast_msg" && var.name == trimmed
+                                    })
+                                {
+                                    let label = rw_i18n::addon_msg_or(
+                                        "editor-searchable-dropdowns/createBroadcast",
+                                        "Create message \"{name}\"",
+                                    )
+                                    .replace("{name}", trimmed);
+                                    matched.push((label, NEW_BROADCAST.to_owned()));
+                                }
                                 Some(matched)
                             }
                         } else {
                             None
-                        };
+                        }
+                        .or_else(|| {
+                            // scratch-blocks core/field_variable.js:313–314 puts New message first.
+                            broadcast_menu.then(|| {
+                                std::iter::once((
+                                    new_message.into_owned(),
+                                    NEW_BROADCAST.to_owned(),
+                                ))
+                                    .chain(all_options.iter().cloned())
+                                    .chain(rename_message.map(|label| {
+                                        (label.to_owned(), RENAME_BROADCAST.to_owned())
+                                    }))
+                                    .collect()
+                            })
+                        });
 
-                        if !edit.search.is_empty() {
+                        if !edit.search.trim().is_empty() {
                             var_actions.clear();
                         }
                         let visible_options = filtered.as_deref().unwrap_or(all_options);
@@ -3819,7 +3898,7 @@ impl Editor {
                                 })
                             {
                                 let pick_idx = edit.highlighted.or_else(|| {
-                                    (!edit.search.is_empty()).then_some(0)
+                                    (!edit.search.trim().is_empty()).then_some(0)
                                 });
                                 if let Some((label, value)) =
                                     pick_idx.and_then(|i| visible_options.get(i))
@@ -3920,7 +3999,6 @@ impl Editor {
                                 );
                                 if resp.clicked() {
                                     pending_var_action = Some(match kind_action {
-                                        VarAction::NewBroadcast => VarAction::NewBroadcast,
                                         VarAction::RenameVariable(id) => {
                                             VarAction::RenameVariable(id.clone())
                                         }
@@ -4002,19 +4080,6 @@ impl Editor {
 
                         if let Some(var_act) = pending_var_action {
                             match var_act {
-                                VarAction::NewBroadcast => {
-                                    action = Some(Dialog::Variable {
-                                        request: None,
-                                        kind: "broadcast_msg".into(),
-                                        id: None,
-                                        value: String::new(),
-                                        cloud: false,
-                                        local: false,
-                                        target_block: (!edit.from_flyout).then(|| {
-                                            (edit.block.clone(), arg.name.clone())
-                                        }),
-                                    });
-                                }
                                 VarAction::RenameVariable(id) => {
                                     self.rename_dialog(id);
                                     close = true;
@@ -4143,6 +4208,7 @@ impl Editor {
                 &mut edit.selection,
                 edit.fresh,
                 arg,
+                &block_opcode,
                 base_inline_rect,
                 active_zoom,
                 is_shadow,
@@ -4227,6 +4293,36 @@ impl Editor {
         let current_field_name = edit.field.arg.name.clone();
         let touch_mode = edit.touch;
         if let Some((label, value)) = selected {
+            if broadcast_menu && value == RENAME_BROADCAST {
+                self.rename_dialog(edit.value);
+                return;
+            }
+            if broadcast_menu && value == NEW_BROADCAST {
+                let name = edit.search.trim();
+                let dialog = Dialog::Variable {
+                    request: None,
+                    kind: "broadcast_msg".into(),
+                    id: None,
+                    value: name.to_owned(),
+                    cloud: false,
+                    local: false,
+                    target_block: (!from_flyout)
+                        .then(|| (current_block.clone(), current_field_name.clone())),
+                };
+                // userscript.js:128–144 creates and selects the typed name in one action.
+                if name.is_empty() {
+                    self.dialog = Some(dialog);
+                } else if self.submit_dialog(&dialog, state, rt)
+                    && from_flyout
+                    && let Some((id, var)) = self.workspace.variables.iter().find(|(_, var)| {
+                        var.kind == "broadcast_msg" && var.name.eq_ignore_ascii_case(name)
+                    })
+                {
+                    let (label, value) = (var.name.clone(), id.clone());
+                    self.commit_field(ui.ctx(), state, palette, edit, label, value, rt);
+                }
+                return;
+            }
             self.commit_field(ui.ctx(), state, palette, edit, label, value, rt);
         } else if !commit_now {
             edit.fresh = false;
@@ -5679,6 +5775,7 @@ fn show_inline_field_editor(
     selection: &mut Option<(usize, usize)>,
     fresh: bool,
     arg: &definitions::Arg,
+    opcode: &str,
     base_rect: Rect,
     zoom: f32,
     is_shadow: bool,
@@ -5712,7 +5809,10 @@ fn show_inline_field_editor(
 
     let (field_bg, field_fg, field_shadow) = inline_field_colors(palette, settings);
     let (selection_bg, selection_fg) = inline_selection_colors(field_bg, field_fg);
-    let world_text_style = layout::block_text_style(settings, geometry::FIELD_TEXT_FONT_SIZE);
+    // The editor replaces the field's own text, so it shapes with that field's direction: a
+    // `math_number` value stays LTR even in an RTL locale (scratch-blocks/core/field.js:641-648).
+    let world_text_style = layout::block_text_style(settings, geometry::FIELD_TEXT_FONT_SIZE)
+        .direction(layout::block_field_direction(opcode, rw_i18n::is_rtl()));
     let screen_text_style = TextStyle {
         size: (world_text_style.size * zoom).max(1.0),
         ..world_text_style
@@ -5987,7 +6087,7 @@ mod dropdown_ui {
     pub(super) const ROW_H: f32 = 32.0;
     /// `.blocklyDropDownContent`: `max-height: 300px`.
     pub(super) const CONTENT_MAX_H: f32 = 300.0;
-    /// Vertical height reserved for `.u-dropdown-searchbar` (13px bold + 7px×2 padding + 2px border).
+    /// Search input line box plus 8px padding and 1px border per side (userscript.css:7–12).
     pub(super) const SEARCH_RESERVE_H: f32 = 34.0;
     /// `.blocklyDropDownDiv .goog-menuitem` left padding (`28px` for checkmark column).
     pub(super) const ITEM_PAD_LEFT: f32 = 28.0;

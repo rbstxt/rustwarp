@@ -140,6 +140,7 @@ pub(crate) fn blocks_svg(blocks: &[&PlacedBlock], bounds: Rect, bold: bool, shad
                     at,
                     size,
                     color: foreground,
+                    ..
                 } => {
                     if text.is_empty() {
                         continue;

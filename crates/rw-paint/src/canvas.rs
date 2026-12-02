@@ -1873,12 +1873,19 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                     painter.circle_filled(map.to_screen(p), radius, color);
                 }
             } else if editor.mode == Mode::Eraser {
-                for point in points {
-                    painter.circle_filled(
-                        map.to_screen(*point),
-                        (editor.vector_eraser * editor.view.zoom / 2.0) as f32,
-                        Color32::from_white_alpha(100),
-                    );
+                // scratch-paint helper/style-path.js:595-597 fills the entire
+                // live eraser blob white. blob-tools/blob.js:123 and :140-141
+                // keep the cursor above that blob and subtract it on release.
+                let width = (editor.vector_eraser * map.view.zoom) as f32;
+                let screen_points: Vec<_> = points.iter().map(|&p| map.to_screen(p)).collect();
+                if screen_points.len() > 1 {
+                    painter.add(egui::Shape::line(
+                        screen_points.clone(),
+                        Stroke::new(width, Color32::WHITE),
+                    ));
+                }
+                for point in screen_points {
+                    painter.circle_filled(point, width / 2.0, Color32::WHITE);
                 }
             } else if editor.mode == Mode::Line
                 && let Document::Vector(vector) = &editor.document

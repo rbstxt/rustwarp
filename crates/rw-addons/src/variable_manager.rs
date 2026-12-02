@@ -227,10 +227,11 @@ const SEARCH_ICON_SVG: &[u8] = include_bytes!("../assets/icons/search.svg");
 /// (tint multiplies the source channels), so the fill is rewritten instead.
 pub fn paint_tab_icon(ui: &Ui, rect: Rect, color: Color32) {
     let svg = core::str::from_utf8(TAB_ICON_SVG).unwrap_or_default();
-    let fill = format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
-    let svg = svg.replace("#855cd6", &fill);
+    // egui treats '#' as a URI fragment delimiter when checking the SVG extension.
+    let rgb = format!("{:02x}{:02x}{:02x}", color.r(), color.g(), color.b());
+    let svg = svg.replace("#855cd6", &format!("#{rgb}"));
     egui::Image::new(egui::ImageSource::Bytes {
-        uri: format!("bytes://addon-icons/variable-manager-{fill}.svg").into(),
+        uri: format!("bytes://addon-icons/variable-manager-{rgb}.svg").into(),
         bytes: egui::load::Bytes::Shared(svg.into_bytes().into()),
     })
     .paint_at(ui, rect);

@@ -278,16 +278,15 @@ pub fn show(
     if backpack_drop_tint {
         painter.rect_filled(list_rect, 0.0, theme.drop_highlight);
     }
-    // A sprite is `raised` while blocks or a costume / sound / Backpack item is dragged
-    // (`sprite-list.jsx:68-77`): every sprite except the editing target gets the
-    // `$drop-highlight` tile background (`.raised`, `sprite-selector.css:88-95`).
+    // scratch-gui components/sprite-selector/sprite-list.jsx:57-69 also raises
+    // the editing sprite for asset drags because self-sharing duplicates the asset.
     let asset_drag = dragging_asset.as_ref().is_some_and(|asset| {
         matches!(
             asset.kind,
             crate::backpack::Kind::Costume | crate::backpack::Kind::Sound
         )
     });
-    let raise_sprites = state.dragging_block || asset_drag || dragging_backpack;
+    let raise_for_asset = asset_drag || dragging_backpack;
     // The tiles are transparent cards over the pane's `$ui-secondary`
     // (`sprite-selector.css:10`), which is what an idle tile label is painted on. A drop tint
     // repaints the pane, so the label falls back to the grayscale painter while it is shown.
@@ -546,7 +545,7 @@ pub fn show(
                     continue;
                 }
                 let is_selected = selected.as_deref() == Some(sprite.id.as_str());
-                let is_raised = raise_sprites && !is_selected;
+                let is_raised = raise_for_asset || (state.dragging_block && !is_selected);
                 let visible_tile_pre = rect.intersect(list_rect);
                 let raised_hovered =
                     is_raised && drag_pointer.is_some_and(|p| visible_tile_pre.contains(p));
@@ -602,15 +601,16 @@ pub fn show(
                 if options.selected
                     && let Some(props_open) = sprite_props.as_deref_mut()
                 {
-                    let badge_size = 20.0;
+                    // sprite-properties/userstyle.css:54-79.
+                    let badge_size = 16.0;
                     let badge_pos = if rtl {
-                        Pos2::new(rect.right() - badge_size + 4.0, rect.top() - 4.0)
+                        Pos2::new(rect.right() - badge_size + 2.0, rect.top() - 2.0)
                     } else {
-                        Pos2::new(rect.left() - 4.0, rect.top() - 4.0)
+                        Pos2::new(rect.left() - 2.0, rect.top() - 2.0)
                     };
                     let badge_rect = Rect::from_min_size(badge_pos, Vec2::splat(badge_size));
                     let badge_hit = badge_rect.intersect(list_rect);
-                    if badge_hit.is_positive() {
+                    if !*props_open && badge_hit.is_positive() {
                         let badge_resp = ui
                             .interact(badge_hit, item_id.with("sprite_props_info"), Sense::click())
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -620,22 +620,16 @@ pub fn show(
                             ));
                         painter.circle_filled(
                             badge_rect.center(),
-                            badge_size * 0.5 + 1.5,
-                            widgets::looks_transparent(theme),
-                        );
-                        painter.circle_filled(
-                            badge_rect.center(),
                             badge_size * 0.5,
                             theme.looks_secondary,
                         );
                         rw_addons::stage::sprite_info_icon()
-                            .tint(Color32::WHITE)
                             .paint_at(
                                 ui,
-                                Rect::from_center_size(badge_rect.center(), Vec2::splat(14.0)),
+                                Rect::from_center_size(badge_rect.center(), Vec2::splat(10.0)),
                             );
                         if badge_resp.clicked() {
-                            *props_open = !*props_open;
+                            *props_open = true;
                             info_badge_clicked = true;
                         }
                     }

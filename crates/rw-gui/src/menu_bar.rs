@@ -464,6 +464,26 @@ fn show_mode(
         )
     })
     .collect();
+    // TurboWarp appends this text-only button to the file group
+    // (addons/mediarecorder/userscript.js:330-348).
+    let recorder = (!player && settings.as_ref().is_some_and(|s| s.enabled("mediarecorder")))
+        .then(|| rt.stage_recording_status())
+        .flatten()
+        .map(|status| {
+            let label = match status.as_str() {
+                "webm" | "mp4" => rw_i18n::addon_msg("mediarecorder/record").to_owned(),
+                "waiting" => rw_i18n::addon_msg("mediarecorder/click-flag").to_owned(),
+                "stop" => rw_i18n::addon_msg("mediarecorder/stop").to_owned(),
+                seconds => rw_i18n::addon_msg_args("mediarecorder/starting-in", &[("secs", seconds)]),
+            };
+            let end = cursor + direction * (text_width(&ctx, &label) + 2.0 * BAR_ITEM_PAD_X);
+            let rect = Rect::from_min_max(
+                Pos2::new(cursor.min(end), bar_rect.top()),
+                Pos2::new(cursor.max(end), bar_rect.bottom()),
+            );
+            cursor = end + direction * GAP;
+            (status, label, rect)
+        });
     let items_span = (cursor - start).abs();
     crate::perf::span("first-pass-menu-bar-layout", layout_start);
 
@@ -736,6 +756,30 @@ fn show_mode(
         }
     }
 
+    if let Some((status, label, rect)) = recorder {
+        let button = ui.interact(rect, ui.scope_id().with("stage-recording"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let surface = if button.hovered() {
+            ui.painter().rect_filled(rect, 0.0, theme.ui_black_transparent);
+            hover_surface(theme, fg, rect)
+        } else {
+            Some(bar_run_surface(theme, fg, rect, bar_rect))
+        };
+        paint_run(ui.painter(), rect.center(), Align2::CENTER_CENTER, &label, font, fg, surface);
+        let button = if status == "waiting" {
+            button.on_hover_text(rw_i18n::addon_msg("mediarecorder/click-flag-description"))
+        } else {
+            button
+        };
+        if button.clicked() {
+            ms.close();
+            if matches!(status.as_str(), "webm" | "mp4") {
+                crate::modals::stage_recording::open(&ctx, &status);
+            } else {
+                raw(rt, "stageRecording.stop", "[]");
+            }
+        }
+    }
     crate::perf::span("first-pass-menu-bar-items", items_start);
 
     if !player {
@@ -1377,7 +1421,7 @@ fn run_action(
     }
 }
 
-fn raw(rt: &mut dyn Runtime, method: &str, args_json: &str) {
+pub(crate) fn raw(rt: &mut dyn Runtime, method: &str, args_json: &str) {
     rt.send(Command::Raw {
         method: method.to_owned(),
         args_json: args_json.to_owned(),
@@ -1429,12 +1473,21 @@ fn draw_title(
     // A single-line <input> derives its height from the primary font's line box.
     // Fallback glyphs in its value affect the ink, not the control's height.
     // scratch-gui components/menu-bar/project-title-input.jsx:28-35, project-title-input.css:19-26.
-    let text_h = text::measure(ui.ctx(), "Mg", TextStyle::gui(TITLE_FONT_SIZE).bold())
-        .y
-        .round()
-        .max(14.0);
-    // 1px top/bottom border + 8px top/bottom padding = 18px + line-height (33px for 15px Latin line).
-    let input_h = (text_h + 18.0).clamp(32.0, item_rect.height() - 4.0);
+    let compact = rw_addons::Addons::settings_for(ui.ctx())
+        .is_some_and(|settings| settings.enabled("editor-compact"));
+    // scratch-gui addons/editor-compact/userstyle.css:71-75 (0.75rem).
+    let font_size = if compact { 12.0 } else { TITLE_FONT_SIZE };
+    let input_h = if compact {
+        // scratch-gui addons/editor-compact/userstyle.css:71-75 (1.5rem).
+        24.0
+    } else {
+        let text_h = text::measure(ui.ctx(), "Mg", TextStyle::gui(font_size).bold())
+            .y
+            .round()
+            .max(14.0);
+        // 1px top/bottom border + 8px top/bottom padding + line-height.
+        (text_h + 18.0).clamp(32.0, item_rect.height() - 4.0)
+    };
     let input_rect = Rect::from_min_size(
         Pos2::new(
             item_rect.left(),
@@ -1496,7 +1549,9 @@ fn draw_title(
     }
 
     // 1px border + 8px (`0.5rem`) horizontal padding (`project-title-input.css:12,20`).
-    let content = input_rect.shrink2(Vec2::new(9.0, 6.0));
+    // Compact uses 4px padding plus the 1px border (editor-compact/userstyle.css:71-75).
+    let padding = if compact { Vec2::splat(5.0) } else { Vec2::new(9.0, 6.0) };
+    let content = input_rect.shrink2(padding);
     let text_color = if focused {
         theme.text_primary
     } else {
@@ -1534,13 +1589,13 @@ fn draw_title(
         let (label, style, color) = if state.project_title.is_empty() {
             (
                 rw_i18n::t("gui.gui.projectTitlePlaceholder", "Project title here"),
-                TextStyle::gui(TITLE_FONT_SIZE),
+                TextStyle::gui(font_size),
                 Color32::from_rgba_unmultiplied(255, 255, 255, 204),
             )
         } else {
             (
                 state.project_title.clone(),
-                TextStyle::gui(TITLE_FONT_SIZE).bold(),
+                TextStyle::gui(font_size).bold(),
                 text_color,
             )
         };
@@ -1554,7 +1609,7 @@ fn draw_title(
         );
         return;
     }
-    let title_style = TextStyle::gui(TITLE_FONT_SIZE).bold();
+    let title_style = TextStyle::gui(font_size).bold();
     let response = if focused {
         ui.add(
             TextInput::unframed(
@@ -1646,7 +1701,7 @@ fn draw_title(
             Pos2::new(content.left(), content.center().y),
             Align2::LEFT_CENTER,
             rw_i18n::t("gui.gui.projectTitlePlaceholder", "Project title here"),
-            TextStyle::gui(TITLE_FONT_SIZE),
+            TextStyle::gui(font_size),
             Color32::from_rgba_unmultiplied(255, 255, 255, 204),
         );
     }

@@ -62,6 +62,7 @@ pub(super) fn show(
             Some(Icon::Sounds),
         ),
     ];
+    // variable-manager/userscript.js:412 inserts the tab after Sounds, before Find Bar.
     if variable_manager {
         items.push((
             EditorTab::Variables,
