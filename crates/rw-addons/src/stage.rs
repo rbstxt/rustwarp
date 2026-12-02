@@ -712,6 +712,11 @@ impl Addons {
                 .open(&mut open)
                 .show(ctx, |ui| {
                     ui.horizontal(|ui| {
+                        // Not a text selection: keep the editor's own selected-item colours
+                        // (`selection` now carries the browser's `::selection` wash).
+                        ui.visuals_mut().selection.bg_fill = theme.looks_transparent;
+                        ui.visuals_mut().selection.stroke =
+                            Stroke::new(1.0, theme.text_primary);
                         // addons/debugger/logs.js:8, threads.js:15, performance.js:37,
                         // timing/createTimingTab.js:423 (tab `text: msg("tab-…")`).
                         for (tab, title) in [
@@ -1207,7 +1212,7 @@ impl Addons {
         location
     }
 
-    fn show_gamepad_settings(&mut self, ctx: &egui::Context, _theme: &Theme, open: &mut bool) {
+    fn show_gamepad_settings(&mut self, ctx: &egui::Context, theme: &Theme, open: &mut bool) {
         let state = &self.runtime.gamepad;
         if !state
             .controllers
@@ -1244,6 +1249,12 @@ impl Addons {
                 egui::ComboBox::from_id_salt("controller")
                     .selected_text(&controller)
                     .show_ui(ui, |ui| {
+                        // `<select>` options (addons/gamepad/gamepadlib.js:704-759) have no CSS in
+                        // the addon, so keep the editor's previous list highlight instead of the
+                        // page's `::selection` wash.
+                        ui.visuals_mut().selection.bg_fill = theme.looks_transparent;
+                        ui.visuals_mut().selection.stroke =
+                            Stroke::new(1.0, theme.text_primary);
                         for option in &state.controllers {
                             ui.selectable_value(&mut controller, option.id.clone(), &option.id);
                         }
@@ -1280,7 +1291,7 @@ impl Addons {
                             for (index, mapping) in mappings.iter().enumerate() {
                                 let updated = ui
                                     .push_id((axis, index), |ui| {
-                                        edit_mapping(ui, axis, index, mapping, &mut capturing)
+                                        edit_mapping(ui, theme, axis, index, mapping, &mut capturing)
                                     })
                                     .inner;
                                 if let Some(mapping) = updated {
@@ -1400,6 +1411,7 @@ fn draw_perf_chart(
 
 fn edit_mapping(
     ui: &mut Ui,
+    theme: &Theme,
     axis: bool,
     index: usize,
     mapping: &crate::runtime::Mapping,
@@ -1407,6 +1419,10 @@ fn edit_mapping(
 ) -> Option<crate::runtime::Mapping> {
     let mut value = mapping.clone();
     ui.horizontal(|ui| {
+        // Not a text selection: `<select>` options in the addon (addons/gamepad/gamepadlib.js:704-759,
+        // 909-925) keep the editor's own selected-item colours.
+        ui.visuals_mut().selection.bg_fill = theme.looks_transparent;
+        ui.visuals_mut().selection.stroke = Stroke::new(1.0, theme.text_primary);
         ui.label(format!(
             "{} {}",
             if axis { "Axis" } else { "Button" },

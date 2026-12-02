@@ -140,16 +140,27 @@ pub fn selector_width(ctx: &egui::Context) -> f32 {
     }
 }
 
-/// Paint エディタの `min-width: 524px` + 1px border に合わせて 1024px 時に 70px へ縮小する列幅。
+/// The costume selector can shrink down to the width of its tiles.
 pub fn selector_width_for(ctx: &egui::Context, kind: AssetKind, inner_width: f32) -> f32 {
     let base = selector_width(ctx);
     if kind == AssetKind::Costumes {
-        const PAINT_MIN_WIDTH: f32 = 525.0; // 524px paint-editor + 1px detail border
-        if inner_width - base < PAINT_MIN_WIDTH {
-            return (inner_width - PAINT_MIN_WIDTH).clamp(64.0, base);
-        }
+        // scratch-paint components/paint-editor/paint-editor.css:29 plus the detail border
+        // (scratch-gui components/asset-panel/asset-panel.css:30-36).
+        const PAINT_MIN_WIDTH: f32 = 524.0 + 1.0;
+        return (inner_width - PAINT_MIN_WIDTH)
+            .clamp(selector_item_width(ctx), base)
+            .min(inner_width);
     }
     base.min(inner_width)
+}
+
+fn selector_item_width(ctx: &egui::Context) -> f32 {
+    // scratch-gui components/asset-panel/selector.css:64-77 ties tile width to the viewport.
+    if ctx.content_rect().width() <= metrics::FULL_SIZE_PAINT {
+        NARROW_ITEM_WIDTH
+    } else {
+        ITEM_HEIGHT
+    }
 }
 
 /// 互換用。コスチュームの一覧を state の選択位置で描く。
@@ -317,11 +328,7 @@ pub fn show_kind(
         .round();
     ui.data_mut(|d| d.insert_temp(scroll_id, scroll.clone()));
 
-    let item_w = if rect.width() <= NARROW_WIDTH {
-        NARROW_ITEM_WIDTH
-    } else {
-        ITEM_HEIGHT // selector.css:65 `.list-item { width: 5rem }`（高さと同じ 80px）
-    };
+    let item_w = selector_item_width(ui.ctx());
     let painter = ui.painter().with_clip_rect(rect);
     let mut drag = ui
         .data(|d| d.get_temp::<DragState>(drag_id))

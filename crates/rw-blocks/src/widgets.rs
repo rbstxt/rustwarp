@@ -502,12 +502,13 @@ impl Editor {
             );
         }
         if self.options.show_flyout && flyout.is_positive() {
-            let fp = painter.with_clip_rect(painter.clip_rect().intersect(flyout));
+            let clip = toolbox::flyout_clip(flyout).intersect(painter.clip_rect());
+            let fp = painter.with_clip_rect(clip);
             let cover = render::GridCover {
                 workspace: palette.get("workspace"),
                 flyout: palette.get("flyout"),
             };
-            fp.rect_filled(flyout, 0.0, cover.background());
+            painter.rect_filled(flyout, 0.0, cover.background());
             let flyout_grid = self.options.show_grid.then_some(render::GridSpec {
                 color: palette.get("gridColor"),
                 size: grid_size,
@@ -546,33 +547,28 @@ impl Editor {
                     )
                 })
                 .collect();
-            let flyout_grid = if flyout_glows.is_empty() {
-                flyout_grid
-            } else {
-                if flyout_grid.is_some() {
-                    render::draw(
-                        &painter,
-                        &Layout::default(),
-                        flyout,
-                        fview,
-                        self.format,
-                        WidgetId::unique((&self.instance_key, "flyout-glow-grid")),
-                        flyout_grid,
-                        None,
-                        None,
-                    );
-                }
-                fp.extend(flyout_glows);
-                None
-            };
+            if flyout_grid.is_some() {
+                render::draw(
+                    &painter,
+                    &Layout::default(),
+                    flyout,
+                    fview,
+                    self.format,
+                    WidgetId::unique((&self.instance_key, "flyout-grid")),
+                    flyout_grid,
+                    None,
+                    None,
+                );
+            }
+            fp.extend(flyout_glows);
             render::draw(
-                &painter,
+                &fp,
                 &self.flyout.layout,
                 flyout,
                 fview,
                 self.format,
                 WidgetId::unique((&self.instance_key, "flyout")),
-                flyout_grid,
+                None,
                 None,
                 None,
             );
@@ -737,7 +733,10 @@ impl Editor {
                 .ctx()
                 .pointer_hover_pos()
                 .is_some_and(|p| bar.track.contains(p));
+            // The flyout scrollbar is an SVG sibling (scratch-blocks/core/scrollbar.js:627),
+            // so the ordinary themed fill applies (core/css.js:770-777).
             let color = palette.get(if hover { "scrollbarHover" } else { "scrollbar" });
+            // scratch-blocks/core/scrollbar.js:619: floor((11 - 5) / 2).
             painter.rect_filled(bar.handle, 3.0, color);
         }
         if self.options.show_zoom_controls && workspace.width() >= 72.0 {
