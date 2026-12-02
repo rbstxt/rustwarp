@@ -1,10 +1,11 @@
 use std::{
+    collections::BTreeSet,
     ops::Range,
     sync::{Arc, Weak},
 };
 
 use bytemuck::{Pod, Zeroable};
-use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, pos2};
+use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, pos2, vec2};
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
 use rustc_hash::FxHashMap;
 use rw_theme::{
@@ -16,6 +17,7 @@ use wgpu::util::DeviceExt;
 use crate::{
     geometry::SolidVertex,
     layout::{Layout, SolidBatch, TextScene},
+    model::Id,
 };
 
 /// Block label base font size in workspace units: `.blocklyText { font-size: 12pt; }` = 16px at 96dpi
@@ -456,6 +458,7 @@ pub(crate) fn draw(
     grid: Option<GridSpec>,
     skip_scripts: &[usize],
     glow_solid: Option<Arc<SolidBatch>>,
+    glowing_scripts: Option<&BTreeSet<Id>>,
 ) {
     let clip = painter.clip_rect().intersect(rect);
     if !clip.is_positive() {
@@ -688,6 +691,106 @@ pub(crate) fn draw(
         } else {
             paint_media_flipped(&painter, &img.source, view.rect(img.rect), img.flip_x, true);
         }
+    }
+
+    if visible_scripts.iter().any(|&(index, _)| {
+        layout.scripts[index]
+            .blocks
+            .first()
+            .is_some_and(|block| block.measure.outline.cat_ears)
+    }) {
+        draw_cat_faces(
+            &painter,
+            layout,
+            &visible_scripts,
+            view,
+            slot,
+            glowing_scripts,
+        );
+    }
+}
+
+fn draw_cat_faces(
+    painter: &Painter,
+    layout: &Layout,
+    visible_scripts: &[(usize, Rect)],
+    view: View,
+    slot: egui::Id,
+    glowing_scripts: Option<&BTreeSet<Id>>,
+) {
+    const EARS: egui::ImageSource<'static> = egui::include_image!("../assets/cat-blocks/ears.svg");
+    const FACE: egui::ImageSource<'static> = egui::include_image!("../assets/cat-blocks/face.svg");
+    const BLINK: egui::ImageSource<'static> = egui::include_image!("../assets/cat-blocks/blink.svg");
+    // userscript.js:118-136 (hover blink), 183-185 (RTL face translation),
+    // 197-223 (elliptical cursor tracking), 253-255 (face center).
+    let ctx = painter.ctx();
+    let watch = rw_addons::Addons::settings_for(ctx)
+        .and_then(|settings| settings.cat_blocks())
+        .unwrap_or(false);
+    let pointer = ctx.pointer_hover_pos();
+    let now = ctx.input(|input| input.time);
+    for &(index, _) in visible_scripts {
+        let script = &layout.scripts[index];
+        let Some(block) = script.blocks.first() else {
+            continue;
+        };
+        let outline = &block.measure.outline;
+        if !outline.cat_ears {
+            continue;
+        }
+        let origin = block.at + vec2(if outline.rtl { outline.size.x } else { 0.0 }, 0.0);
+        let ears_left = if outline.rtl { -96.0 } else { 0.0 };
+        let face_left = if outline.rtl { -87.0 } else { 0.0 };
+        let ears = view.rect(Rect::from_min_size(
+            origin + vec2(ears_left, -crate::geometry::CAT_HAT_HEIGHT),
+            vec2(96.0, crate::geometry::CAT_HAT_HEIGHT),
+        ));
+        let face = view.rect(Rect::from_min_size(
+            origin + vec2(face_left, -9.0),
+            vec2(87.0, 10.0),
+        ));
+        if !ears.union(face).intersects(painter.clip_rect()) {
+            continue;
+        }
+
+        let mut look = egui::Vec2::ZERO;
+        if watch
+            && let Some(pointer) = pointer
+            && !glowing_scripts.is_some_and(|glows| glows.contains(&script.root))
+        {
+            let delta = view.world(pointer) - (origin + vec2(face_left + 43.5, -4.0));
+            let theta = delta.x.atan2(delta.y);
+            let (sin, cos) = theta.sin_cos();
+            let distance = delta.length();
+            let radius = 10.0 / ((5.0 * cos).powi(2) + (2.0 * sin).powi(2)).sqrt();
+            look = vec2(sin, cos) * (view.zoom * radius * distance / (distance + 1.0));
+        }
+        let face = face.translate(look);
+        let hovered = pointer.is_some_and(|p| {
+            painter.clip_rect().contains(p)
+                && (face.contains(p)
+                    || (ears.contains(p)
+                        && outline.hit(view.world(p) - block.at.to_vec2())))
+        });
+        let id = slot.with(("cat-blink", &script.root));
+        let (was_hovered, mut blink_until) = ctx
+            .data(|data| data.get_temp::<(bool, f64)>(id))
+            .unwrap_or_default();
+        if hovered && !was_hovered {
+            blink_until = now + 0.1;
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if hovered != was_hovered {
+            ctx.data_mut(|data| data.insert_temp(id, (hovered, blink_until)));
+        }
+        paint_svg(painter, EARS, ears, outline.rtl, true);
+        paint_svg(
+            painter,
+            if now < blink_until { BLINK } else { FACE },
+            face,
+            false,
+            true,
+        );
     }
 }
 
@@ -2836,7 +2939,17 @@ fn paint_media_flipped(
     else {
         return;
     };
-    let phys = media_raster_size(rect, painter.pixels_per_point(), field_image);
+    paint_svg(painter, source, rect, flip_x, field_image);
+}
+
+fn paint_svg(
+    painter: &Painter,
+    source: egui::ImageSource<'_>,
+    rect: Rect,
+    flip_x: bool,
+    fractional_sampling: bool,
+) {
+    let phys = media_raster_size(rect, painter.pixels_per_point(), fractional_sampling);
     let size_hint = egui::load::SizeHint::Size {
         width: phys.x as u32,
         height: phys.y as u32,

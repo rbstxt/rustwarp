@@ -336,6 +336,7 @@ impl Editor {
                     workspace_grid,
                     &[],
                     None,
+                    None,
                 );
             }
             wp.extend(stack_glows);
@@ -464,6 +465,7 @@ impl Editor {
             workspace_grid,
             &skipped_scripts,
             glow_solid,
+            Some(&self.script_glows),
         );
         if let Some(preview) = preview {
             render::draw(
@@ -475,6 +477,7 @@ impl Editor {
                 WidgetId::unique((&self.instance_key, "preview")),
                 None,
                 &[],
+                None,
                 None,
             );
         }
@@ -505,7 +508,6 @@ impl Editor {
                 }
             }
         }
-        self.draw_cat_faces(ui, &wp, view, workspace, dragged_script);
         self.draw_comments(ui, &wp, view, rt);
         self.draw_comment_preview(ui, workspace, view);
         if let Some(hooks) = &self.hooks {
@@ -575,6 +577,7 @@ impl Editor {
                     flyout_grid,
                     &[],
                     None,
+                    None,
                 );
             }
             fp.extend(flyout_glows);
@@ -587,6 +590,7 @@ impl Editor {
                 WidgetId::unique((&self.instance_key, "flyout")),
                 None,
                 &[],
+                None,
                 None,
             );
             let pointer = ui.ctx().pointer_hover_pos();
@@ -1060,6 +1064,7 @@ impl Editor {
                     None,
                     &[],
                     None,
+                    None,
                 );
             }
         }
@@ -1216,131 +1221,6 @@ fn paint_category_bubble(
 }
 
 impl Editor {
-    fn draw_cat_faces(
-        &mut self,
-        ui: &egui::Ui,
-        painter: &Painter,
-        view: View,
-        workspace: Rect,
-        dragged_script: Option<usize>,
-    ) {
-        let Some(watch) = self
-            .addon_settings
-            .as_deref()
-            .and_then(rw_addons::SettingsStore::cat_blocks)
-        else {
-            return;
-        };
-        let now = ui.input(|i| i.time);
-        let pointer = ui.ctx().pointer_hover_pos();
-        let mut needs_repaint = false;
-        for (index, script) in self.layout.scripts.iter().enumerate() {
-            if dragged_script == Some(index) {
-                continue;
-            }
-            let Some(block) = script.blocks.first() else {
-                continue;
-            };
-            if !block.measure.outline.cat_ears {
-                continue;
-            }
-            let head_world = Rect::from_min_max(
-                block.at + vec2(0.0, -32.0),
-                block.at + vec2(96.0, 12.0),
-            );
-            let head_screen = view.rect(head_world);
-            if !head_screen.intersects(workspace) {
-                continue;
-            }
-            let rtl = block.measure.outline.rtl;
-            let w = block.measure.outline.size.x;
-            let map_pt = |lx: f32, ly: f32| {
-                let wx = if rtl { w - lx } else { lx };
-                view.point(block.at + vec2(wx, ly))
-            };
-            let z = view.zoom;
-            let ear_pink = Color32::from_rgb(0xFF, 0xD5, 0xE6);
-            let face_dark = Color32::from_rgba_unmultiplied(0, 0, 0, 165);
-
-            // Inner pink ears
-            for ear in [
-                [map_pt(13.5, -18.0), map_pt(18.0, -27.0), map_pt(26.0, -19.5)],
-                [map_pt(70.0, -19.5), map_pt(78.0, -27.0), map_pt(82.5, -18.0)],
-            ] {
-                painter.add(egui::Shape::convex_polygon(ear.to_vec(), ear_pink, Stroke::NONE));
-            }
-
-            // Mouse-watch offset (clamped smoothly toward cursor)
-            let mut look = Vec2::ZERO;
-            if watch && let Some(ptr) = pointer {
-                let face_center = map_pt(48.0, -9.0);
-                let delta = ptr - face_center;
-                let dist = delta.length();
-                if dist > 1.0 {
-                    let mag = (dist / 120.0).min(1.0);
-                    look = (delta / dist) * (3.5 * mag * z);
-                }
-                // Ear flick on hover over ear area
-                let ear_zone = Rect::from_min_max(
-                    map_pt(10.0, -31.0).min(map_pt(86.0, -31.0)),
-                    map_pt(10.0, -14.0).max(map_pt(86.0, -14.0)),
-                );
-                if ear_zone.contains(ptr) {
-                    self.cat_flicks.entry(script.root.clone()).or_insert(now);
-                }
-            }
-
-            // Blink check (Guardrail C7: use `!self.script_glows.contains(&script.root)`, never deleted highlights)
-            let blinking = !self.script_glows.contains(&script.root) && {
-                let next_blink = *self
-                    .cat_blinks
-                    .entry(script.root.clone())
-                    .or_insert_with(|| now + 3.0 + (script.root.len() % 5) as f64);
-                if now >= next_blink + 0.14 {
-                    self.cat_blinks
-                        .insert(script.root.clone(), now + 4.0 + ((now * 17.0) as usize % 5) as f64);
-                    false
-                } else if now >= next_blink {
-                    needs_repaint = true;
-                    true
-                } else {
-                    false
-                }
-            };
-
-            let left_eye = map_pt(35.0, -9.0) + look;
-            let right_eye = map_pt(61.0, -9.0) + look;
-            if blinking {
-                for eye in [left_eye, right_eye] {
-                    painter.line_segment(
-                        [eye - vec2(3.0 * z, 0.0), eye + vec2(3.0 * z, 0.0)],
-                        Stroke::new(1.8 * z, face_dark),
-                    );
-                }
-            } else {
-                painter.circle_filled(left_eye, 2.7 * z, face_dark);
-                painter.circle_filled(right_eye, 2.7 * z, face_dark);
-            }
-            // Cute ":3" cat mouth centered below eyes
-            let mouth = map_pt(48.0, -5.0) + look * 0.7;
-            let w_m = 4.2 * z;
-            let h_m = 2.4 * z;
-            painter.add(egui::Shape::line(
-                vec![
-                    mouth + vec2(-w_m, -h_m * 0.3),
-                    mouth + vec2(-w_m * 0.5, h_m),
-                    mouth,
-                    mouth + vec2(w_m * 0.5, h_m),
-                    mouth + vec2(w_m, -h_m * 0.3),
-                ],
-                Stroke::new(1.4 * z, face_dark),
-            ));
-        }
-        if needs_repaint {
-            ui.ctx().request_repaint();
-        }
-    }
-
     fn draw_categories(
         &mut self,
         ui: &egui::Ui,
