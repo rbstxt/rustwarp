@@ -731,7 +731,6 @@ impl Editor {
             border,
             StrokeKind::Inside,
         );
-        self.draw_categories(ui, outer, category_rect, state, palette, theme);
         for bar in self.scrollbars(workspace, flyout) {
             let hover = ui
                 .ctx()
@@ -740,6 +739,8 @@ impl Editor {
             let color = palette.get(if hover { "scrollbarHover" } else { "scrollbar" });
             painter.rect_filled(bar.handle, 3.0, color);
         }
+        // hide-flyout/style.css:105-110 puts the toolbox above the flyout scrollbar.
+        self.draw_categories(ui, outer, category_rect, state, palette, theme);
         if self.options.show_zoom_controls && workspace.width() >= 72.0 {
             let icons = if theme.mode == rw_theme::Mode::Dark {
                 [
@@ -1407,20 +1408,18 @@ impl Editor {
                         .as_deref()
                         .and_then(|settings| settings.palette_icon(&category.id))
                     {
-                        egui::Image::new(icon).paint_at(
-                            ui,
-                            Rect::from_center_size(center, Vec2::splat((bubble * 0.6).max(8.0))),
-                        );
+                        // block-palette-icons/userstyle.css:5-14 covers the bubble inside its 1px border.
+                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)));
                     }
                 }
                 let label_offset =
                     input::COLUMNS_ITEM_PADDING + bubble + input::COLUMNS_BUBBLE_GAP;
                 let max_w = (row.width() - label_offset - input::COLUMNS_ITEM_PADDING).max(8.0);
-                // scratch-blocks/core/css.js:1303 (.scratchCategoryMenu { font-size: 0.7rem } = 11.2px)
+                // blocks/blocks.css:93 sets the label font size in both category layouts.
                 let label_layout = rw_theme::text::layout(
                     ui.ctx(),
                     &category.name,
-                    TextStyle::gui(11.2),
+                    toolbox::category_label_style(),
                     rw_theme::text::Overflow::Ellipsis(max_w),
                 );
                 let label_x = if rtl {
@@ -1465,10 +1464,8 @@ impl Editor {
                         .as_deref()
                         .and_then(|settings| settings.palette_icon(&category.id))
                     {
-                        egui::Image::new(icon).paint_at(
-                            ui,
-                            Rect::from_center_size(center, Vec2::splat((bubble * 0.6).max(8.0))),
-                        );
+                        // block-palette-icons/userstyle.css:5-14 covers the bubble inside its 1px border.
+                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)));
                     }
                 }
                 let label_style = if compact.active {
@@ -1522,54 +1519,101 @@ impl Editor {
                 );
             }
         }
-        let (chrome, button, fade) = if compact.active || columns {
-            let fade = Rect::from_min_max(
-                extension.left_top() - vec2(0.0, EXTENSION_FADE_HEIGHT),
-                extension.right_top(),
+        let button = if columns {
+            // columns/style.css:44-89 and userscript.js:59,173-179.
+            // 292×26 content box, a 1px border, and a 28px icon (gui.css:272-276).
+            let button = Rect::from_min_size(
+                pos2(extension.left() + 8.0, extension.bottom() - 33.0),
+                vec2(294.0_f32.min((extension.width() - 16.0).max(0.0)), 28.0),
             );
-            (cp, extension, fade)
-        } else {
-            let (button, fade) = extension_button_rects(extension);
-            (ui.painter().with_clip_rect(outer), button, fade)
-        };
-        chrome.rect_filled(button, 0.0, theme.looks_secondary);
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(fade.left_top(), Color32::TRANSPARENT);
-        mesh.colored_vertex(fade.right_top(), Color32::TRANSPARENT);
-        // scratch-gui/src/components/gui/gui.css:257 (rgba(0, 0, 0, 0.15)).
-        mesh.colored_vertex(fade.right_bottom(), Color32::from_black_alpha(38));
-        mesh.colored_vertex(fade.left_bottom(), Color32::from_black_alpha(38));
-        mesh.add_triangle(0, 1, 2);
-        mesh.add_triangle(0, 2, 3);
-        chrome.add(egui::Shape::mesh(mesh));
-        let ext_icon = if compact.active || columns { 22.0 } else { 28.0 };
-        let mut icon_center = extension.center();
-        if !compact.active && !columns {
-            // Inline image baseline in the button's normal line box
-            // (scratch-gui/src/components/gui/gui.jsx:405-413, gui.css:263-276).
-            let line = rw_theme::text::layout(
-                ui.ctx(),
-                "X",
-                // scratch-gui/src/lib/normalize.css:2 (button inherits the body font).
-                TextStyle::gui(rw_theme::REM),
-                rw_theme::text::Overflow::Visible,
-            );
-            if let Some(line) = line.lines.first() {
-                icon_center.y -= (line.height - line.baseline) * 0.5;
+            let hovered = pointer.is_some_and(|p| button.contains(p));
+            if hovered {
+                cp.rect_filled(button, 4.0, theme.ui_white);
             }
-        }
-        image(
-            &chrome,
-            rw_theme::gui_asset!("components/gui/icon--extensions.svg"),
-            Rect::from_center_size(icon_center, Vec2::splat(ext_icon)),
-        );
-        if pointer.is_some_and(|p| extension.contains(p)) && self.drag.is_none() {
+            cp.rect_stroke(button, 4.0, Stroke::new(1.0, theme.ui_black_transparent), StrokeKind::Inside);
+            // The button keeps the built-in borderless button's 2px block padding.
+            let icon_center = if rtl { button.right() - 15.0 } else { button.left() + 15.0 };
+            let icon_rect = Rect::from_center_size(pos2(icon_center, button.center().y), Vec2::splat(28.0));
+            let icon_painter = cp.with_clip_rect(button.intersect(cp.clip_rect()));
+            let icon_tint = if theme.mode == rw_theme::Mode::Dark { Color32::WHITE } else { Color32::from_gray(102) };
+            let icon = egui::Image::new(rw_theme::gui_asset!("components/gui/icon--extensions.svg"));
+            if let Ok(egui::load::TexturePoll::Ready { texture }) =
+                icon.load_for_size(ui.ctx(), icon_rect.size())
+            {
+                icon_painter.image(
+                    texture.id,
+                    icon_rect,
+                    Rect::from_min_max(pos2(if rtl { 1.0 } else { 0.0 }, 0.0), pos2(if rtl { 0.0 } else { 1.0 }, 1.0)),
+                    icon_tint,
+                );
+            }
+            let label = rw_i18n::t("gui.gui.addExtension", "Add Extension");
+            let (x, align) = if rtl {
+                (icon_rect.left(), Align2::RIGHT_CENTER)
+            } else {
+                (icon_rect.right(), Align2::LEFT_CENTER)
+            };
+            rw_theme::text::paint_aligned(
+                &icon_painter,
+                pos2(x, button.center().y),
+                align,
+                label,
+                TextStyle::gui(toolbox::CATEGORY_LABEL_FONT_SIZE),
+                if hovered { theme.text_primary } else { palette.get("toolboxText") },
+            );
+            button
+        } else {
+            let (chrome, button, fade) = if compact.active {
+                let fade = Rect::from_min_max(
+                    extension.left_top() - vec2(0.0, EXTENSION_FADE_HEIGHT),
+                    extension.right_top(),
+                );
+                (cp, extension, fade)
+            } else {
+                let (button, fade) = extension_button_rects(extension);
+                (ui.painter().with_clip_rect(outer), button, fade)
+            };
+            chrome.rect_filled(button, 0.0, theme.looks_secondary);
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(fade.left_top(), Color32::TRANSPARENT);
+            mesh.colored_vertex(fade.right_top(), Color32::TRANSPARENT);
+            // scratch-gui/src/components/gui/gui.css:257 (rgba(0, 0, 0, 0.15)).
+            mesh.colored_vertex(fade.right_bottom(), Color32::from_black_alpha(38));
+            mesh.colored_vertex(fade.left_bottom(), Color32::from_black_alpha(38));
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            chrome.add(egui::Shape::mesh(mesh));
+            let ext_icon = if compact.active { 22.0 } else { 28.0 };
+            let mut icon_center = extension.center();
+            if !compact.active {
+                // Inline image baseline in the button's normal line box
+                // (scratch-gui/src/components/gui/gui.jsx:405-413, gui.css:263-276).
+                let line = rw_theme::text::layout(
+                    ui.ctx(),
+                    "X",
+                    // scratch-gui/src/lib/normalize.css:2 (button inherits the body font).
+                    TextStyle::gui(rw_theme::REM),
+                    rw_theme::text::Overflow::Visible,
+                );
+                if let Some(line) = line.lines.first() {
+                    icon_center.y -= (line.height - line.baseline) * 0.5;
+                }
+            }
+            image(
+                &chrome,
+                rw_theme::gui_asset!("components/gui/icon--extensions.svg"),
+                Rect::from_center_size(icon_center, Vec2::splat(ext_icon)),
+            );
+            button
+        };
+        let hit = if columns { button } else { extension };
+        if pointer.is_some_and(|p| hit.contains(p)) && self.drag.is_none() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             // scratch-gui/src/components/gui/gui.jsx:404-413 — the button carries
             // `title={intl.formatMessage(messages.addExtension)}`, so the browser paints its own
             // tooltip. Draw the same label ourselves (react-tooltip solid styling already used by
             // the target pane) so the hint survives on canvas.
-            if self.field.is_none() && self.drag.is_none() {
+            if !columns && self.field.is_none() {
                 paint_rail_tooltip(
                     ui.ctx(),
                     button,
@@ -1578,7 +1622,7 @@ impl Editor {
                 );
             }
             if ui.input(|input| input.pointer.button_clicked(PointerButton::Primary))
-                && ui.rect_contains_pointer(extension)
+                && ui.rect_contains_pointer(hit)
                 && self.field.is_none()
                 && self.drag.is_none()
             {

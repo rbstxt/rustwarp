@@ -236,19 +236,6 @@ pub(super) fn show_with_addons(
     );
     ind_ui.set_clip_rect(remaining_rect.intersect(ind_ui.clip_rect()));
 
-    if let Some(addons) = addons {
-        let mut indicators = super::row(&mut ind_ui, remaining_rect, flow_rtl);
-        indicators.set_clip_rect(remaining_rect.intersect(indicators.clip_rect()));
-        addons.show_stage_indicators(&mut indicators, theme, state, mode);
-        if indicators.min_rect().width() > 0.0 {
-            cursor = if flow_rtl {
-                indicators.min_rect().left()
-            } else {
-                indicators.min_rect().right()
-            };
-        }
-    }
-
     let remaining_w = |cursor: f32| -> f32 {
         if flow_rtl {
             (cursor - remaining_rect.min.x).max(0.0)
@@ -256,8 +243,6 @@ pub(super) fn show_with_addons(
             (remaining_rect.max.x - cursor).max(0.0)
         }
     };
-
-    let hide_siblings = addons.is_some_and(|addons| addons.vol_slider_hover_expanded(ui.ctx()));
 
     let indicator_style = TextStyle::gui(INDICATOR_FONT_SIZE).bold();
 
@@ -277,41 +262,39 @@ pub(super) fn show_with_addons(
         let total_w = INDICATOR_PADDING * 2.0 + TURBO_ICON_SIZE + TURBO_ICON_MARGIN * 2.0 + label_w;
         if remaining_w(cursor) >= total_w {
             let container = next_rect(&mut cursor, total_w, HEIGHT, 0.0);
-            if !hide_siblings {
-                let icon = if flow_rtl {
-                    Rect::from_min_size(
-                        pos2(container.right() - icon_inset - TURBO_ICON_SIZE, y + icon_inset),
-                        vec2(TURBO_ICON_SIZE, TURBO_ICON_SIZE),
-                    )
+            let icon = if flow_rtl {
+                Rect::from_min_size(
+                    pos2(container.right() - icon_inset - TURBO_ICON_SIZE, y + icon_inset),
+                    vec2(TURBO_ICON_SIZE, TURBO_ICON_SIZE),
+                )
+            } else {
+                Rect::from_min_size(
+                    pos2(container.left() + icon_inset, y + icon_inset),
+                    vec2(TURBO_ICON_SIZE, TURBO_ICON_SIZE),
+                )
+            };
+            icons::paint(&ind_ui, Icon::Turbo, Filter::None, theme.looks_secondary, icon);
+            if let Some(label) = label {
+                let (pos, align) = if flow_rtl {
+                    (pos2(icon.left() - TURBO_ICON_MARGIN, y + HEIGHT / 2.0), Align2::RIGHT_CENTER)
                 } else {
-                    Rect::from_min_size(
-                        pos2(container.left() + icon_inset, y + icon_inset),
-                        vec2(TURBO_ICON_SIZE, TURBO_ICON_SIZE),
-                    )
+                    (pos2(icon.right() + TURBO_ICON_MARGIN, y + HEIGHT / 2.0), Align2::LEFT_CENTER)
                 };
-                icons::paint(&ind_ui, Icon::Turbo, Filter::None, theme.looks_secondary, icon);
-                if let Some(label) = label {
-                    let (pos, align) = if flow_rtl {
-                        (pos2(icon.left() - TURBO_ICON_MARGIN, y + HEIGHT / 2.0), Align2::RIGHT_CENTER)
-                    } else {
-                        (pos2(icon.right() + TURBO_ICON_MARGIN, y + HEIGHT / 2.0), Align2::LEFT_CENTER)
-                    };
-                    text::paint_aligned(
-                        ind_ui.painter(),
-                        pos,
-                        align,
-                        label,
-                        indicator_style,
-                        theme.control_primary,
-                    );
-                }
+                text::paint_aligned(
+                    ind_ui.painter(),
+                    pos,
+                    align,
+                    label,
+                    indicator_style,
+                    theme.control_primary,
+                );
             }
         }
     }
 
     // scratch-gui components/tw-framerate-indicator/framerate-indicator.css:3-16
     // hidden when `!isSmall` is false (small stage mode).
-    if !small && !hide_siblings {
+    if !small {
         let fps = state.modals.settings.framerate;
         // 0 means "at monitor refresh rate" and 30 is default; neither is displayed.
         if (fps - 30.0).abs() > 0.001 && fps.abs() > 0.001 {
@@ -352,6 +335,21 @@ pub(super) fn show_with_addons(
                     theme.control_primary,
                 );
             }
+        }
+    }
+    // controls.jsx:49-62 + addons/api.js:331-335,443-459: afterStopButton
+    // appends addon controls after the built-in Turbo, FPS and interpolation indicators.
+    if let Some(addons) = addons {
+        let mut addon_rect = remaining_rect;
+        if flow_rtl {
+            addon_rect.max.x = cursor;
+        } else {
+            addon_rect.min.x = cursor;
+        }
+        if addon_rect.is_positive() {
+            let mut indicators = super::row(&mut ind_ui, addon_rect, flow_rtl);
+            indicators.set_clip_rect(addon_rect.intersect(indicators.clip_rect()));
+            addons.show_stage_indicators(&mut indicators, theme, state, mode);
         }
     }
 }

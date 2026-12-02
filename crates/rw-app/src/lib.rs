@@ -1323,14 +1323,8 @@ impl eframe::App for RustWarpApp {
         if !state.modals.any_modal_open() {
             let drop_enabled = self.addons.active().enabled("drag-drop");
             let zones = rw_gui::drop_zones::DropZones::get(&ctx);
-            let (has_hovered, dropped, pointer) = ctx.input(|input| {
-                (
-                    !input.raw.hovered_files.is_empty(),
-                    input.raw.dropped_files.clone(),
-                    input.pointer.latest_pos(),
-                )
-            });
-            zones.paint_highlights(&ctx, drop_enabled && has_hovered, pointer, &theme);
+            let (dropped, pointer) =
+                ctx.input(|input| (input.raw.dropped_files.clone(), input.pointer.latest_pos()));
             if drop_enabled && !dropped.is_empty() {
                 handle_file_drops(&zones, &dropped, pointer, self.addons.active(), rt);
             }

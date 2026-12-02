@@ -604,15 +604,16 @@ pub fn show(
                 if options.selected
                     && let Some(props_open) = sprite_props.as_deref_mut()
                 {
-                    let badge_size = 20.0;
+                    // sprite-properties/userstyle.css:54-79.
+                    let badge_size = 16.0;
                     let badge_pos = if rtl {
-                        Pos2::new(rect.right() - badge_size + 4.0, rect.top() - 4.0)
+                        Pos2::new(rect.right() - badge_size + 2.0, rect.top() - 2.0)
                     } else {
-                        Pos2::new(rect.left() - 4.0, rect.top() - 4.0)
+                        Pos2::new(rect.left() - 2.0, rect.top() - 2.0)
                     };
                     let badge_rect = Rect::from_min_size(badge_pos, Vec2::splat(badge_size));
                     let badge_hit = badge_rect.intersect(list_rect);
-                    if badge_hit.is_positive() {
+                    if !*props_open && badge_hit.is_positive() {
                         let badge_resp = ui
                             .interact(badge_hit, item_id.with("sprite_props_info"), Sense::click())
                             .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -622,22 +623,16 @@ pub fn show(
                             ));
                         painter.circle_filled(
                             badge_rect.center(),
-                            badge_size * 0.5 + 1.5,
-                            widgets::looks_transparent(theme),
-                        );
-                        painter.circle_filled(
-                            badge_rect.center(),
                             badge_size * 0.5,
                             theme.looks_secondary,
                         );
                         rw_addons::stage::sprite_info_icon()
-                            .tint(Color32::WHITE)
                             .paint_at(
                                 ui,
-                                Rect::from_center_size(badge_rect.center(), Vec2::splat(14.0)),
+                                Rect::from_center_size(badge_rect.center(), Vec2::splat(10.0)),
                             );
                         if badge_resp.clicked() {
-                            *props_open = !*props_open;
+                            *props_open = true;
                             info_badge_clicked = true;
                         }
                     }
