@@ -2084,7 +2084,7 @@ impl Editor {
         let Document::Vector(vector) = &self.document else {
             return None;
         };
-        vector.hit_leaf(point, 6.25 / self.view.zoom)
+        vector.hit_leaf(self.scene.as_deref()?, point, 6.25 / self.view.zoom)
     }
 
     pub(crate) fn select_hit(&mut self, index: usize, extend: bool) -> bool {
