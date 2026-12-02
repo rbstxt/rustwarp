@@ -105,20 +105,18 @@ pub fn show(
 
     // Handle backpack folder drop confirmation if user dragged a folder onto Backpack.
     let bp_confirm_id = ui.make_persistent_id("rw_backpack_folder_confirm_req");
-    if let Some((folder_name, sprite_ids)) = crate::backpack::take_pending_folder_save(ui.ctx()) {
-        let title = rw_i18n::addon_msg_or("folders/confirm-backpack-title", "Save Folder");
-        let translated = rw_i18n::addon_msg_args(
-            "folders/confirm-backpack-message",
-            &[("folder", &folder_name)],
-        );
-        let message = if translated.is_empty() || translated == "folders/confirm-backpack-message" {
-            format!("Save entire folder \"{folder_name}\" to backpack?")
-        } else {
-            translated
-        };
+    if let Some((_folder_name, sprite_ids)) = crate::backpack::take_pending_folder_save(ui.ctx()) {
+        // Scratch Addons addons/folders/userscript.js:1275 confirms with an empty title and
+        // `msg("confirm-backpack-folder")` (addons-l10n/en.json: "Save entire folder to backpack?").
+        let message = rw_i18n::addon_msg_or(
+            "folders/confirm-backpack-folder",
+            "Save entire folder to backpack?",
+        )
+        .to_owned();
         let req_id = state.modals.request_confirm(ConfirmRequest {
             id: 0,
-            title: title.to_owned(),
+            // Scratch's `confirm` draws no title for an empty string (api.js `createDialog`).
+            title: String::new(),
             message,
             confirm_label: rw_i18n::t("gui.prompt.ok", "OK"),
             danger: false,

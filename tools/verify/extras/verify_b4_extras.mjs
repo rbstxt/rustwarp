@@ -1887,14 +1887,30 @@ async function runCheck5(browser, rwUrl, shot) {
             );
             // Display items in costume selector (width=150, center.x=75, top=92, margin=8, height=80, stride=96):
             // 0 = Folder(Pack) at y=140, 1 = Idle at y=236, 2 = Run at y=332
+            // Scratch Addons addons/move-to-top-bottom/userscript.js:22,44 labels the two items
+            // with `msg("top")`/`msg("bottom")` (en: "move to top"/"move to bottom"), so match the
+            // localized text instead of a hard-coded English label, and find the rows by their
+            // text rather than assuming fixed 32px item pitch.
+            const moveTopRe = /move to top|一番上に移動/i;
+            const moveBottomRe = /move to bottom|一番下に移動/i;
+            const menuItemCenter = (texts, re, bbox, menuTopPad = 5) => {
+                const index = texts.findIndex(t => re.test(t));
+                if (index < 0 || !bbox || texts.length === 0) return null;
+                // Rows sit inside the menu's 5px top/bottom padding
+                // (scratch-gui components/context-menu/context-menu.css:5-14); derive the pitch
+                // from the measured menu height so a taller CJK line box does not break the aim.
+                const inner = Math.max(0, bbox.h - menuTopPad * 2 - 2);
+                const pitch = inner / texts.length;
+                return { index, y: bbox.y + menuTopPad + index * pitch + pitch / 2 };
+            };
             const runMenu = await openContextMenuAt(75, 332, { x: 0, y: 200, w: 340, h: 360 });
             await captureCssPng(page, shot('c5_costume_run_menu'));
-            hasMoveToTopMenu = runMenu.texts.some(t => /move to top/i.test(t));
+            hasMoveToTopMenu = runMenu.texts.some(t => moveTopRe.test(t));
 
             if (hasMoveToTopMenu && runMenu.bbox) {
-                // Menu items for last costume Run: [duplicate, export, Move to top, delete, create folder, add to folder: Pack]
-                // Move to top is item index 2 -> bbox.y + 5 + 2*32 + 16 = bbox.y + 85
-                await page.mouse.click(runMenu.bbox.x + 65, runMenu.bbox.y + 85);
+                // Menu items for last costume Run: [duplicate, export, move to top, delete, create folder, add to folder: Pack]
+                const topItem = menuItemCenter(runMenu.texts, moveTopRe, runMenu.bbox);
+                await page.mouse.click(runMenu.bbox.x + 65, topItem.y);
                 await waitForFrames(page, 10);
                 await page.waitForTimeout(250);
                 costumesAfterTop = await costumeNames();
@@ -1906,10 +1922,11 @@ async function runCheck5(browser, rwUrl, shot) {
             }
 
             if (moveTopOk) {
-                // Now Run is display item 0 at y=140 -> right-click and click "Move to bottom" (item index 2)
+                // Now Run is display item 0 at y=140 -> right-click and click "move to bottom".
                 const topMenu = await openContextMenuAt(75, 140, { x: 0, y: 100, w: 340, h: 360 });
-                if (topMenu.texts.some(t => /move to bottom/i.test(t)) && topMenu.bbox) {
-                    await page.mouse.click(topMenu.bbox.x + 65, topMenu.bbox.y + 85);
+                const bottomItem = menuItemCenter(topMenu.texts, moveBottomRe, topMenu.bbox);
+                if (bottomItem && topMenu.bbox) {
+                    await page.mouse.click(topMenu.bbox.x + 65, bottomItem.y);
                     await waitForFrames(page, 10);
                     await page.waitForTimeout(250);
                     costumesAfterBottom = await costumeNames();
