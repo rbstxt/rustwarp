@@ -19,6 +19,7 @@
 use egui::{
     Align, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
+use egui::emath::GuiRounding;
 use rw_bridge::Runtime;
 use rw_addons::blocks::Location;
 use rw_core::{AppState, EditorTab, StageSize, StageSizeMode};
@@ -2098,6 +2099,8 @@ fn sound_editor_rect(detail: Rect, rtl: bool) -> Rect {
 /// `area` を `color` で塗る。`frame`（ステージの外枠）の内側は透明のまま残し、
 /// 下の scratch-render canvas を見せる。角丸の外側だけを塗る。
 fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32, radius: f32) {
+    // Align the mask with the stroke's device-pixel edges.
+    let frame = frame.round_to_pixels(ui.ctx().pixels_per_point());
     let painter = ui.painter();
     let strips = [
         // 上
@@ -2291,7 +2294,7 @@ fn paint_rounded_corner_masks(
 /// `.stage { border: 1px solid $ui-black-transparent; border-radius: $space }`
 fn draw_stage_frame(ui: &Ui, frame: Rect, theme: &Theme, radius: f32) {
     ui.painter().rect_stroke(
-        frame,
+        frame.round_to_pixels(ui.ctx().pixels_per_point()),
         CornerRadius::same(radius as u8),
         Stroke::new(STAGE_BORDER, theme.ui_black_transparent),
         StrokeKind::Inside,

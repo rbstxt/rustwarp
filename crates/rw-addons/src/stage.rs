@@ -391,13 +391,15 @@ impl Addons {
         if small {
             return;
         }
-        // scratch-gui addons/mouse-pos/style.css:4,6,11,14 (min-width: 45px + 0.25rem*2 = 53px, font-size: 0.6rem = 9.6px, color: #5cb1d6)
+        // scratch-gui addons/mouse-pos/style.css:4-7 (45px content + 4px padding per side).
+        const MOUSE_POS_WIDTH: f32 = 53.0;
         if mode == ProjectMode::Editor
             && self.active.enabled("mouse-pos")
-            && ui.available_width() >= 53.0
+            && ui.available_width() >= MOUSE_POS_WIDTH
         {
-            let (rect, _) = ui.allocate_exact_size(vec2(53.0, 24.0), Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(vec2(MOUSE_POS_WIDTH, 24.0), Sense::hover());
             let [x, y] = self.runtime.mouse.map(|value| (value + 0.5).floor() as i64);
+            // scratch-gui addons/mouse-pos/style.css:7,11-15 (centered, 9.6px bold).
             text::paint_aligned(
                 ui.painter(),
                 rect.center(),

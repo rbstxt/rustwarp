@@ -188,6 +188,7 @@ impl Flyout {
                 }
             })
             .collect();
+        let separate_lists = separate_list_category(ctx);
         let mut used = Vec::new();
         for node in builtins
             .root_element()
@@ -220,6 +221,11 @@ impl Flyout {
             .filter(|node| !used.contains(&node.attribute("id").unwrap_or_default()))
         {
             result.add_category(*ext, palette, project, true, defaults.procedure_returns);
+        }
+        // data-category-tweaks-v2/userscript.js:154-172 replaces the data
+        // category with Variables then Lists when `separateListCategory` is on.
+        if separate_lists {
+            result.split_list_category(palette);
         }
         if let Some(target) = state.editing().filter(|t| !t.is_stage) {
             result.set_motion_xy(target.x.round() as i32, target.y.round() as i32);
@@ -543,6 +549,59 @@ impl Flyout {
             entries,
         });
     }
+
+    /// Move the Make a List button and every list block into their own palette
+    /// category. The addon slices the generated data flyout at that button
+    /// (`callbackkey === "CREATE_LIST"`, userscript.js:13-20) and inserts the
+    /// Lists category immediately after Variables (make-toolbox-xml.js:802-822
+    /// places the replaced `data` XML between operators and myBlocks).
+    fn split_list_category(&mut self, palette: Palette) {
+        let Some(index) = self
+            .categories
+            .iter()
+            .position(|category| category.id == "variables")
+        else {
+            return;
+        };
+        let Some(split) = self.categories[index].entries.iter().position(|entry| {
+            matches!(
+                entry,
+                Entry::Button(_, FlyoutAction::Variable(kind), _) if kind == "list"
+            )
+        }) else {
+            return;
+        };
+        let entries = self.categories[index].entries.split_off(split);
+        // userscript.js:166-172. `secondaryColour` is the block tertiary color
+        // (make-toolbox-xml.js:724). `data_lists` primary/tertiary:
+        // scratch-blocks/core/colours.js:84-88 and
+        // scratch-gui/src/lib/themes/blocks/three.js:58-61.
+        let colors = palette.category("lists");
+        // userscript.js:167 `safeMsg("list-category")`; addons-l10n/en.json:34 "Lists".
+        let name =
+            rw_i18n::addon_msg_or("data-category-tweaks-v2/list-category", "Lists").to_owned();
+        self.categories.insert(
+            index + 1,
+            Category {
+                id: "lists".into(),
+                name,
+                color: [colors[0], colors[2]],
+                icon_uri: None,
+                show_status_button: false,
+                y: 0.0,
+                entries,
+            },
+        );
+    }
+}
+
+/// userscript.js:154-155: the addon is on and `separateListCategory` is true
+/// (manifest default `true`, `_manifest_entry.js:24`).
+fn separate_list_category(ctx: &Context) -> bool {
+    rw_addons::Addons::settings_for(ctx).is_some_and(|settings| {
+        settings.enabled("data-category-tweaks-v2")
+            && settings.bool_setting("data-category-tweaks-v2", "separateListCategory")
+    })
 }
 
 fn localize_toolbox_text_fields(workspace: &mut Workspace, root: &str) {
@@ -1826,6 +1885,133 @@ mod tests {
             let rail_h = 300.0;
             let scrolled = ensure_category_visible_heights(8, &heights, 46.0, rail_h, 0.0, 9);
             assert!((scrolled - (total_h - rail_h)).abs() < 1e-4);
+        })
+        .drop_without_applying_deltas();
+    }
+
+    fn install_addons(ctx: &Context, json: &str) {
+        let store = rw_addons::SettingsStore::from_local_storage(
+            json,
+            rw_addons::Capabilities::default(),
+        );
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("rw-active-addons"),
+                std::sync::Arc::new(store),
+            );
+        });
+    }
+
+    fn script_top(flyout: &Flyout, opcode: &str) -> f32 {
+        flyout
+            .layout
+            .scripts
+            .iter()
+            .find(|script| {
+                flyout
+                    .workspace
+                    .blocks
+                    .get(&script.root)
+                    .is_some_and(|block| block.opcode == opcode)
+            })
+            .map(|script| script.bounds.min.y)
+            .unwrap_or_else(|| panic!("missing flyout block {opcode}"))
+    }
+
+    #[test]
+    fn separate_list_category_inserts_a_lists_palette_after_variables() {
+        // userscript.js:13-20 and :154-172.
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let state = AppState::default();
+        let defs = Definitions::new();
+        let palette = Palette::new(&Theme::default(), false, false);
+        let mut project = Workspace::default();
+        project.variables.insert(
+            "score".into(),
+            Variable {
+                name: "score".into(),
+                ..Variable::default()
+            },
+        );
+        project.variables.insert(
+            "items".into(),
+            Variable {
+                name: "items".into(),
+                kind: "list".into(),
+                ..Variable::default()
+            },
+        );
+        let fields = BTreeMap::new();
+        let defaults = Defaults::new(&state);
+
+        ctx.run_ui(Default::default(), |ui| {
+            let off = Flyout::build(
+                ui.ctx(),
+                &defaults,
+                "",
+                &project,
+                &defs,
+                palette,
+                &state,
+                &fields,
+            );
+            assert!(off.categories.iter().all(|category| category.id != "lists"));
+
+            install_addons(
+                ui.ctx(),
+                r#"{"data-category-tweaks-v2":{"enabled":true,"separateListCategory":false}}"#,
+            );
+            let disabled = Flyout::build(
+                ui.ctx(),
+                &defaults,
+                "",
+                &project,
+                &defs,
+                palette,
+                &state,
+                &fields,
+            );
+            assert!(disabled.categories.iter().all(|category| category.id != "lists"));
+
+            install_addons(ui.ctx(), r#"{"data-category-tweaks-v2":{"enabled":true}}"#);
+            let flyout = Flyout::build(
+                ui.ctx(),
+                &defaults,
+                "",
+                &project,
+                &defs,
+                palette,
+                &state,
+                &fields,
+            );
+            let ids: Vec<&str> = flyout.categories.iter().map(|c| c.id.as_str()).collect();
+            let variables = ids.iter().position(|id| *id == "variables").unwrap();
+            let lists = ids.iter().position(|id| *id == "lists").unwrap();
+            let my_blocks = ids.iter().position(|id| *id == "myBlocks").unwrap();
+            assert_eq!(lists, variables + 1);
+            assert!(lists < my_blocks);
+
+            let category = flyout
+                .categories
+                .iter()
+                .find(|category| category.id == "lists")
+                .unwrap();
+            let [primary, _, tertiary] = palette.category("data_lists");
+            // colours.js:85,88 — primary `#FF661A`, tertiary `#E64D00`.
+            assert_eq!(category.color, [primary, tertiary]);
+            assert_eq!(category.color[0], Color32::from_rgb(0xFF, 0x66, 0x1A));
+            assert_eq!(category.color[1], Color32::from_rgb(0xE6, 0x4D, 0x00));
+            assert_eq!(
+                category.name,
+                rw_i18n::addon_msg_or("data-category-tweaks-v2/list-category", "Lists")
+            );
+
+            let lists_y = category.y;
+            assert!(script_top(&flyout, "data_setvariableto") < lists_y);
+            assert!(script_top(&flyout, "data_variable") < lists_y);
+            assert!(script_top(&flyout, "data_addtolist") >= lists_y);
+            assert!(script_top(&flyout, "data_listcontents") >= lists_y);
         })
         .drop_without_applying_deltas();
     }

@@ -40,8 +40,6 @@ const CARD_RADIUS: u8 = 5;
 // settings.css:280-291 (`.switch { width: 40px; height: 22px; border: 1px; }`)
 const SWITCH_WIDTH: f32 = 40.0;
 const SWITCH_HEIGHT: f32 = 22.0;
-// settings.css:322-328 (`.tag`: 16px line box + 2px padding * 2 + 2px bottom border)
-const TAG_HEIGHT: f32 = 22.0;
 // settings.css:70-90,460-475 (`.button` padding 8px 12px + 1px border around the 20px icon,
 // with `border-left-width: 0`): 20 + 24 + 1 = 45px
 const RESET_WIDTH: f32 = 45.0;
@@ -126,6 +124,7 @@ struct CardText {
 
 enum Dialog {
     ResetAll,
+    /// Native only: the browser page asks with `window.confirm()` instead.
     Danger(String),
     Import,
     Export,
@@ -223,14 +222,16 @@ impl SettingsPage {
         let colors = Colors::new(theme);
         let area = ui.available_rect_before_wrap();
         ui.painter().rect_filled(area, 0, colors.page);
+        if self.viewport_width != area.width() || locale_changed {
+            self.card_heights.clear();
+        }
         self.viewport_width = area.width();
         // settings.css:47-50,155-166 (`.section` max-width 1280px, gutter 20px / 5px <= 700px)
         let gutter = if area.width() <= 700.0 { 5.0 } else { 20.0 };
         let width = (area.width() - gutter * 2.0).clamp(0.0, SECTION_MAX_WIDTH);
         let left = area.center().x - width * 0.5;
         let header = Rect::from_min_size(area.min, vec2(area.width(), HEADER_HEIGHT));
-        // settings.css:52-57 (`background-color: $ui-secondary`, `box-shadow: 0 2px 5px $shadow`)
-        paint_box_shadow(ui.painter(), header, 0.0, &colors.shadow);
+        // settings.css:52-57 (`background-color: $ui-secondary`)
         ui.painter().rect_filled(header, 0, theme.ui_secondary);
         let resolve_hash = |query: String, locale: &Locale| {
             manifest(&query).map_or(query.clone(), |addon| {
@@ -262,41 +263,55 @@ impl SettingsPage {
             &colors,
             state.platform,
         );
-        let reload = if state.reload_required {
-            self.dirty_notice(ui, header, &colors, modal_open_before)
-        } else {
-            false
-        };
-        let list = Rect::from_min_max(pos2(left, header.max.y), pos2(left + width, area.max.y));
+        // settings.css:155-166: the scrollport spans the page. Only its contents are inset.
+        let list = Rect::from_min_max(pos2(area.left(), header.bottom()), area.max);
         let mut body = ui.new_child(
             UiBuilder::new()
                 .max_rect(list)
                 .layout(Layout::top_down(Align::Min)),
         );
-        // `.addons` (settings.css:155-160) is a full-width scroller with `padding: 10px 20px`, so a
-        // card's `box-shadow` is visible inside the gutter; only the header edge clips it. Clipping
-        // to the 1240px `.section` would cut the 1px penumbra column on both sides of every card.
-        let clip = Rect::from_min_max(
-            pos2(area.left(), list.top()),
-            pos2(area.right(), list.bottom()),
-        );
-        body.set_clip_rect(clip.intersect(ui.clip_rect()));
-        body.spacing_mut().item_spacing = vec2(0.0, 0.0);
+        let clip = list.intersect(ui.clip_rect());
+        body.set_clip_rect(clip);
+        let scrolling = ui.input(|input| input.smooth_scroll_delta().y != 0.0)
+            && ui.rect_contains_pointer(list);
+        let scroll_opacity = ui.ctx().animate_bool(body.id().with("scrolling"), scrolling);
+        let scroll = &mut body.spacing_mut().scroll;
+        *scroll = egui::style::ScrollStyle::floating();
+        // .addons uses the platform scrollbar (settings.css:155-160). Keep the
+        // overlay hidden at rest and reveal it during wheel or scrollbar interaction.
+        scroll.active_handle_opacity *= scroll_opacity;
+        scroll.dormant_handle_opacity = scroll.active_handle_opacity;
+        scroll.active_background_opacity = 0.0;
+        body.spacing_mut().item_spacing = Vec2::ZERO;
         body.visuals_mut().override_text_color = Some(colors.text);
 
         egui::ScrollArea::vertical()
             .id_salt("addons-list")
             .auto_shrink([false; 2])
-            // The reference page relies on macOS overlay scrollbars, which the capture never
-            // shows; drawing an egui scrollbar would add a visible bar on the right edge.
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .show(&mut body, |ui| {
-                ui.set_min_width(width);
                 ui.add_space(ADDONS_PADDING);
-                self.list(ui, state.store, state.dirty, &colors);
-                self.footer(ui, state.store, &colors, state.platform);
+                let section =
+                    Rect::from_min_size(pos2(left, ui.cursor().top()), vec2(width, 0.0));
+                ui.scope_builder(UiBuilder::new().max_rect(section), |ui| {
+                    ui.set_min_width(width);
+                    self.list(ui, state.store, state.dirty, state.platform, &colors);
+                    self.footer(ui, state.store, &colors, state.platform);
+                });
                 ui.add_space(ADDONS_PADDING);
             });
+
+        // settings.css:52-57: the positioned header casts its shadow over the scrolling cards.
+        paint_box_shadow(
+            &ui.painter().with_clip_rect(clip),
+            header,
+            0.0,
+            &colors.shadow,
+        );
+        let reload = if state.reload_required {
+            self.dirty_notice(ui, header, &colors, modal_open_before)
+        } else {
+            false
+        };
         self.dialogs(ui, state.store, &colors);
         ui.advance_cursor_after_rect(area);
         self.first_frame = true;
@@ -543,6 +558,7 @@ impl SettingsPage {
         ui: &mut Ui,
         store: &mut SettingsStore,
         dirty: &BTreeSet<String>,
+        platform: &Platform,
         colors: &Colors<'_>,
     ) {
         if !self.search.is_empty() {
@@ -562,7 +578,7 @@ impl SettingsPage {
                 // `.addon { margin: 10px 0 }`; the first card's margin collapses to the section top.
                 ui.add_space(CARD_GAP);
                 for &addon in matches.iter() {
-                    self.visible_card(ui, addon, store, dirty, colors);
+                    self.visible_card(ui, addon, store, dirty, platform, colors);
                 }
             }
             return;
@@ -594,7 +610,7 @@ impl SettingsPage {
             ui.add_space(CARD_GAP);
             if open {
                 for addon in group {
-                    self.visible_card(ui, addon, store, dirty, colors);
+                    self.visible_card(ui, addon, store, dirty, platform, colors);
                 }
             }
         }
@@ -663,6 +679,7 @@ impl SettingsPage {
         addon: &'static Manifest,
         store: &mut SettingsStore,
         dirty: &BTreeSet<String>,
+        platform: &Platform,
         colors: &Colors<'_>,
     ) {
         const CLOSED_HEIGHT: f32 = CARD_HEADER + 2.0 * CARD_BORDER;
@@ -681,7 +698,7 @@ impl SettingsPage {
         if top > clip.bottom() + shadow || top + height < clip.top() - shadow {
             ui.add_space(height);
         } else {
-            self.card(ui, addon, enabled, store, dirty, colors);
+            self.card(ui, addon, enabled, store, dirty, platform, colors);
             if enabled {
                 self.card_heights.insert(&addon.id, ui.cursor().top() - top);
             }
@@ -697,6 +714,7 @@ impl SettingsPage {
         enabled: bool,
         store: &mut SettingsStore,
         dirty: &BTreeSet<String>,
+        platform: &Platform,
         colors: &Colors<'_>,
     ) {
         let card_id = ui.scope_id().with(&addon.id);
@@ -797,10 +815,25 @@ impl SettingsPage {
                 .interact(label, ui.scope_id().with("enabled"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             if toggle.clicked() {
-                if !enabled && addon.tags.iter().any(|tag| tag == "danger") {
-                    self.dialog = Some(Dialog::Danger(addon.id.clone()));
+                // `addons/settings/settings.jsx:566-574`: `setAddonEnabled` runs only when
+                // `!value || !manifest.tags.includes('danger') || confirm(enableDangerous)`.
+                // Enabling a `danger` addon therefore asks the browser's blocking `confirm()`;
+                // Cancel leaves the switch off and only OK reaches the store. Disabling never asks.
+                let value = !enabled;
+                let ask = value && addon.tags.iter().any(|tag| tag == "danger");
+                let confirmed = if ask {
+                    platform.confirm(self.locale.label("enableDangerous"))
                 } else {
-                    let _ = store.set_enabled(&addon.id, Some(!enabled));
+                    Some(true)
+                };
+                match confirmed {
+                    Some(true) => {
+                        let _ = store.set_enabled(&addon.id, Some(value));
+                    }
+                    Some(false) => {}
+                    // The native window has no browser dialog (`Platform::confirm`), so it keeps
+                    // the in-page dialog to gate the same decision.
+                    None => self.dialog = Some(Dialog::Danger(addon.id.clone())),
                 }
             }
 
@@ -932,33 +965,25 @@ impl SettingsPage {
             let style = TextStyle::gui(14.0);
             let label = text::layout(ui.ctx(), message, style, Overflow::Visible);
             let width = label.size.x + 10.0;
-            let rect = Rect::from_min_size(
-                pos2(x + 10.0, cy - TAG_HEIGHT * 0.5),
-                vec2(width, TAG_HEIGHT),
-            );
+            let height = label.size.y + 6.0;
+            let rect =
+                Rect::from_min_size(pos2(x + 10.0, cy - height * 0.5), vec2(width, height));
             if rect.right() > right {
                 break;
             }
-            // settings.css:322-334 (`.tag`: radius 4px, `padding: 2px 5px`, `border-bottom: 2px`).
-            // Chromium paints the background under the whole border box and draws the 2px bottom
-            // border along the rounded bottom corners only, so the top edge keeps the background's
-            // own anti-aliased edge instead of a dark border rim.
+            // settings.css:322-328: clip the 2px bottom stripe to the full
+            // rounded border box so its corners retain the 4px outer radius.
             let fill = rgb(fill);
-            ui.painter().rect_filled(rect, 4, fill);
-            ui.painter().rect_filled(
-                Rect::from_min_max(pos2(rect.left(), rect.bottom() - 2.0), rect.max),
-                CornerRadius {
-                    nw: 0,
-                    ne: 0,
-                    sw: 4,
-                    se: 4,
-                },
-                rgb(border),
-            );
-            paint_text_opaque_aligned(
+            let seam = rect.bottom() - 2.0;
+            let top = Rect::from_min_max(rect.min, pos2(rect.right(), seam));
+            let bottom = Rect::from_min_max(pos2(rect.left(), seam), rect.max);
+            ui.painter().with_clip_rect(top).rect_filled(rect, 4, fill);
+            ui.painter()
+                .with_clip_rect(bottom)
+                .rect_filled(rect, 4, rgb(border));
+            paint_text_opaque(
                 ui.painter(),
-                pos2(rect.center().x, rect.center().y - 1.0),
-                Align2::CENTER_CENTER,
+                rect.min + vec2(5.0, 2.0),
                 &label,
                 text_color,
                 fill,
@@ -1000,27 +1025,39 @@ impl SettingsPage {
             // settings.css:370-378 (credits row: 14px, 5px gap after the title)
             let style = TextStyle::gui(14.0);
             let title = self.locale.label("credits");
-            let line_height = text::layout(ui.ctx(), title, style, Overflow::Visible)
-                .size
-                .y;
+            // Inline credits share an alphabetic baseline (settings.jsx:150-174,629-635).
+            let title_layout = text::layout(ui.ctx(), title, style, Overflow::Visible);
+            let names: Vec<_> = addon
+                .credits
+                .iter()
+                .map(|credit| text::layout(ui.ctx(), &credit.name, style, Overflow::Visible))
+                .collect();
+            let mut ascent = title_layout.baseline;
+            let mut descent = title_layout.size.y - ascent;
+            for name in &names {
+                ascent = ascent.max(name.baseline);
+                descent = descent.max(name.size.y - name.baseline);
+            }
+            let line_height = ascent + descent;
+            let baseline = y + ascent;
             let mut x = content_left;
-            text::paint(ui.painter(), pos2(x, y), title, style, colors.text);
+            text::paint_baseline(ui.painter(), pos2(x, baseline), title, style, colors.text);
             x += text::measure_width(ui.ctx(), title, style) + 5.0;
             let count = addon.credits.len();
-            for (index, credit) in addon.credits.iter().enumerate() {
-                let name_width = text::measure_width(ui.ctx(), &credit.name, style);
+            for (index, (credit, name)) in addon.credits.iter().zip(&names).enumerate() {
+                let name_width = name.size.x;
                 let name_rect = Rect::from_min_size(pos2(x, y), vec2(name_width, line_height));
                 if let Some(link) = &credit.link {
-                    text::paint(
+                    text::paint_baseline(
                         ui.painter(),
-                        pos2(x, y),
+                        pos2(x, baseline),
                         &credit.name,
                         style,
                         colors.theme.link_color,
                     );
                     ui.painter().hline(
                         x..=(x + name_width),
-                        y + line_height - 2.0,
+                        baseline + 1.0,
                         Stroke::new(1.0, colors.theme.link_color),
                     );
                     let response = ui
@@ -1034,12 +1071,24 @@ impl SettingsPage {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(link.as_str()));
                     }
                 } else {
-                    text::paint(ui.painter(), pos2(x, y), &credit.name, style, colors.text);
+                    text::paint_baseline(
+                        ui.painter(),
+                        pos2(x, baseline),
+                        &credit.name,
+                        style,
+                        colors.text,
+                    );
                 }
                 x += name_width;
                 if index + 1 < count {
                     let comma = ", ";
-                    text::paint(ui.painter(), pos2(x, y), comma, style, colors.text);
+                    text::paint_baseline(
+                        ui.painter(),
+                        pos2(x, baseline),
+                        comma,
+                        style,
+                        colors.text,
+                    );
                     x += text::measure_width(ui.ctx(), comma, style);
                 }
             }
@@ -1054,7 +1103,6 @@ impl SettingsPage {
             // settings.css:384-399 (`.notice { padding: 10px; border-radius: 5px; margin: 10px 0 }`)
             y += 10.0;
             y += notice(ui, content_left, y, content_width, &message);
-            y += 10.0;
         }
         if addon.no_compiler {
             y += 10.0;
@@ -1065,7 +1113,6 @@ impl SettingsPage {
                 content_width,
                 self.locale.label("noCompiler"),
             );
-            y += 10.0;
         }
 
         if !addon.settings.is_empty() || !addon.presets.is_empty() {
@@ -1074,7 +1121,8 @@ impl SettingsPage {
             y += self.settings(ui, addon, store, colors, content_left, content_width, y);
         }
 
-        // `.addon-details { margin-bottom: 10px; }` (no margin collapsing through the card border)
+        // Vertical margins between notices, the settings flex container, and the
+        // details wrapper collapse to 10px (settings.css:365-405).
         y += 10.0;
         y - top
     }
@@ -1663,7 +1711,7 @@ impl SettingsPage {
             self.dialog = Some(Dialog::Import);
         }
 
-        // settings.css:518-532 (`.footer { opacity: 0.8 }`, version has 10px bottom margin)
+        // settings.css:518-532 (`.footer { opacity: 0.8 }`)
         let unsupported: Vec<_> = CATALOG
             .addons
             .iter()
@@ -1713,7 +1761,8 @@ impl SettingsPage {
         if response.clicked() {
             self.debug = !self.debug;
         }
-        ui.add_space(10.0);
+        // The version is an inline span (settings.jsx:1158-1166), so its
+        // vertical margin (settings.css:529-532) adds no space to the line box.
     }
 
     fn dirty_notice(
@@ -1838,6 +1887,8 @@ impl SettingsPage {
                         );
                     }
                     Dialog::Danger(_) => {
+                        // Native fallback for the browser `confirm()`; the web page never sets
+                        // this variant because `Platform::confirm` answers it directly.
                         ui.add(
                             text::Label::new(self.locale.label("enableDangerous"))
                                 .style(TextStyle::gui(14.0))
@@ -2657,6 +2708,102 @@ mod tests {
             matches!(page.dialog, Some(Dialog::Import)),
             "Import button at {import_pos:?} (rects={footer_rects:?}) should trigger on the very first click while search was focused"
         );
+    }
+
+    #[test]
+    fn danger_addon_toggle_requires_the_browser_confirm() {
+        // `addons/settings/settings.jsx:566-574` only calls `SettingsStore.setAddonEnabled` when
+        // `!value || !manifest.tags.includes('danger') || confirm(enableDangerous)`.
+        let theme = Theme::default();
+        let dirty = BTreeSet::new();
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+
+        for (answer, expected) in [(Some(false), false), (Some(true), true), (None, false)] {
+            let mut store = SettingsStore::default();
+            assert!(!store.enabled("tw-remove-backpack"));
+            let mut platform = Platform::new();
+            platform.set_confirm_answer(answer);
+            // `SettingsPage` reads the query from the platform every frame, so the list holds
+            // only the danger addon's card.
+            platform.set_search("tw-remove-backpack".to_owned());
+            let mut page = SettingsPage::default();
+            let run =
+                |page: &mut SettingsPage, store: &mut SettingsStore, events: Vec<egui::Event>| {
+                    let mut out = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(screen),
+                            events,
+                            ..Default::default()
+                        },
+                        |ui| {
+                            page.show(
+                                ui,
+                                PageState {
+                                    store,
+                                    dirty: &dirty,
+                                    reload_required: false,
+                                    closable: false,
+                                    platform: &platform,
+                                },
+                                &theme,
+                                "en",
+                            );
+                        },
+                    );
+                    out.textures_delta.clear();
+                    out
+                };
+
+            // The search field already holds the id, so the card is the only result and its
+            // label sits at the reference switch position (`settings.css:280-291`).
+            let out = run(&mut page, &mut store, Vec::new());
+            let toggle = out
+                .shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    // The 12px switch knob (`settings.css:280-291`) is the only white circle in
+                    // the card's left gutter.
+                    egui::Shape::Circle(circle)
+                        if circle.fill == Color32::WHITE
+                            && (circle.radius - 6.0).abs() < 0.5
+                            && circle.center.x < 200.0 =>
+                    {
+                        Some(circle.center)
+                    }
+                    _ => None,
+                })
+                .next()
+                .expect("expected the 12px switch knob");
+
+            for pressed in [true, false] {
+                run(
+                    &mut page,
+                    &mut store,
+                    vec![
+                        egui::Event::PointerMoved(toggle),
+                        egui::Event::PointerButton {
+                            pos: toggle,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                );
+            }
+            assert_eq!(
+                store.enabled("tw-remove-backpack"),
+                expected,
+                "danger confirm answer {answer:?} must leave the addon {}",
+                if expected { "enabled" } else { "disabled" }
+            );
+            // Without a browser dialog the native path holds the decision in its own modal.
+            assert_eq!(
+                matches!(page.dialog, Some(Dialog::Danger(_))),
+                answer.is_none(),
+                "native fallback must show the in-page dialog"
+            );
+        }
     }
 
     #[test]
