@@ -3,6 +3,7 @@
 //! スプライトのタイルと、コスチューム / サウンドのアセットタイルは同じ見た目
 //! （番号、サムネイル、名前、詳細行、選択ハイライト、削除ボタン）を使う。
 
+use egui::emath::GuiRounding;
 use egui::{
     Align2, Color32, CornerRadius, ImageSource, Pos2, Rect, Response, Sense, Stroke, StrokeKind,
     Ui, Vec2,
