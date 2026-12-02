@@ -73,6 +73,11 @@ pub(crate) struct PlacedBlock {
     /// Fallback SVG icons for this block inside [`Layout::fallback_images`].
     pub image_range: Range<usize>,
     pub measure: Arc<Measure>,
+    /// `Blockly.Block.prototype.getColourTertiary()` for this block (scratch-blocks
+    /// core/block.js:799-806): its category's tertiary colour, or the parent's tertiary when the
+    /// block renders shadowed (`core/block_svg.js:338-346`). An attached comment strokes its bubble
+    /// and connector line with this (`core/scratch_block_comment.js:286-294`).
+    pub tertiary: Color32,
 }
 
 /// A contiguous run of placed blocks with their union bounds.
@@ -499,7 +504,7 @@ impl Layout {
             type PlaceEntry<'a> = (&'a str, Pos2, Option<Color32>, Option<(Color32, usize)>);
             let mut place_stack: Vec<PlaceEntry<'_>> =
                 vec![(root.as_str(), block.at, None, None)];
-            while let Some((id, at, parent_stroke, surround)) = place_stack.pop() {
+            while let Some((id, at, parent_tertiary, surround)) = place_stack.pop() {
                 if !placed_ids.insert(id) {
                     continue;
                 }
@@ -541,13 +546,23 @@ impl Layout {
                 let stroke = if block.opcode == "colour_picker" {
                     palette.get("colourPickerStroke")
                 } else if renders_as_shadow(block) {
-                    parent_stroke.unwrap_or(visual.colors[2])
+                    parent_tertiary.unwrap_or(visual.colors[2])
                 } else {
                     visual.colors[2]
                 };
                 if visual.colors[2] != stroke {
                     Arc::make_mut(&mut visual).colors[2] = stroke;
                 }
+                // `Block.getColourTertiary()` (scratch-blocks core/block.js:799-806). A shadow block's
+                // tertiary is overwritten with its parent's when it connects
+                // (`core/block_svg.js:338-346`), which is what `updateColour` then strokes it with
+                // (`core/block_render_svg_vertical.js:503-511`); a shadow colour picker still keeps
+                // that tertiary even though it paints with `colourPickerStroke` (`:512-519`).
+                let tertiary = if renders_as_shadow(block) {
+                    parent_tertiary.unwrap_or(measure.colors[2])
+                } else {
+                    measure.colors[2]
+                };
                 let bounds = measure.outline.bounds().translate(at.to_vec2());
                 let block_i_start = solid.indices.len() as u32;
                 let block_t_start = text_scene.runs.len();
@@ -561,6 +576,7 @@ impl Layout {
                     run_range: block_t_start..block_t_start,
                     image_range: block_img_start..block_img_start,
                     measure: visual,
+                    tertiary,
                 };
                 script.bounds = script.bounds.union(item.bounds);
                 let visual = &item.measure;
@@ -696,7 +712,7 @@ impl Layout {
                     } else {
                         Some((original, depth))
                     };
-                    (child.as_str(), at + *offset, Some(stroke), surround)
+                    (child.as_str(), at + *offset, Some(tertiary), surround)
                 }));
                 item.index_range = block_i_start..solid.indices.len() as u32;
                 item.run_range = block_t_start..text_scene.runs.len();
@@ -2338,6 +2354,53 @@ mod tests {
                 def.at.y + def.measure.outline.size.y
             );
         }
+    }
+
+    /// An attached comment is stroked with its block's `getColourTertiary()`
+    /// (scratch-blocks core/scratch_block_comment.js:286-294, core/scratch_bubble.js:641-649), so the
+    /// layout has to expose that per block.
+    #[test]
+    fn placed_blocks_report_the_tertiary_colour_attached_comments_stroke_with() {
+        let xml = r#"<xml>
+            <block id="motion" type="motion_movesteps" x="0" y="0">
+                <value name="STEPS"><shadow id="shadow_num" type="math_number"><field name="NUM">10</field></shadow></value>
+            </block>
+            <block id="looks" type="looks_nextcostume" x="0" y="120"/>
+            <block id="events" type="event_whenflagclicked" x="0" y="240">
+                <next><block id="control" type="control_wait">
+                    <value name="DURATION"><shadow id="control_num" type="math_number"><field name="NUM">1</field></shadow></value>
+                </block></next>
+            </block>
+        </xml>"#;
+        let layout = build_layout(xml, Mode::Light, BlockTheme::Three);
+
+        // scratch-blocks/core/colours.js:26-30,36-40,66-70 (motion / looks / events tertiary).
+        for (id, tertiary) in [
+            ("motion", Color32::from_rgb(0x33, 0x73, 0xCC)),
+            ("looks", Color32::from_rgb(0x77, 0x4D, 0xCB)),
+            ("events", Color32::from_rgb(0xCC, 0x99, 0x00)),
+            ("control", Color32::from_rgb(0xCF, 0x8B, 0x17)),
+        ] {
+            let block = layout.block(id).unwrap();
+            assert_eq!(block.tertiary, tertiary, "{id} tertiary");
+            assert_eq!(
+                block.measure.colors[2], tertiary,
+                "{id} paints that same tertiary as its outline stroke"
+            );
+        }
+
+        // A shadow inherits its *parent's* tertiary when it connects
+        // (scratch-blocks core/block_svg.js:338-346), which is what an attached comment on it uses.
+        assert_eq!(
+            layout.block("shadow_num").unwrap().tertiary,
+            Color32::from_rgb(0x33, 0x73, 0xCC),
+            "shadow in a motion block takes the motion tertiary"
+        );
+        assert_eq!(
+            layout.block("control_num").unwrap().tertiary,
+            Color32::from_rgb(0xCF, 0x8B, 0x17),
+            "shadow in a control block takes the control tertiary"
+        );
     }
 
     /// A linear `next` chain is the shape of the `#700594743` payload: many statements stacked in

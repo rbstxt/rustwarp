@@ -265,9 +265,33 @@ impl Editor {
             },
         );
         let preview = self.drag.as_ref().and_then(|drag| drag.preview.as_ref());
-        let skip_script = preview
-            .and_then(|p| p.hidden_script)
-            .or_else(|| self.drag.as_ref().and_then(|d| d.hidden_script));
+        // Scratch moves the dragged stack to its own surface even while an insertion marker
+        // is connected to a stationary script (core/block_dragger.js:177–180).
+        let dragged_script = self.drag.as_ref().and_then(|drag| drag.hidden_script);
+        let replaced_script = preview.and_then(|preview| preview.hidden_script);
+        let skipped_scripts: Vec<_> = dragged_script.into_iter().chain(replaced_script).collect();
+        let now = ui.input(|i| i.time);
+        if let Some(id) = self.flash_pending.take() {
+            self.flash = Some((id, now));
+        }
+        // find-bar/blockly/BlockFlasher.js:17–39 alternates the SVG fill every 200ms.
+        let flashing = if let Some((_, started)) = &self.flash {
+            let phase = ((now - *started) / 0.2) as u32;
+            if phase >= 3 {
+                self.flash = None;
+                None
+            } else {
+                let remaining = 0.2 * f64::from(phase + 1) - (now - *started);
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_secs_f64(remaining.max(0.0)));
+                self.flash
+                    .as_ref()
+                    .filter(|_| phase.is_multiple_of(2))
+                    .map(|(id, _)| id)
+            }
+        } else {
+            None
+        };
         self.stack_glow_textures
             .retain(|id, _| self.script_glows.contains(id));
         let stack_glows: Vec<_> = self
@@ -310,20 +334,28 @@ impl Editor {
                     self.format,
                     WidgetId::unique((&self.instance_key, "workspace-glow-grid")),
                     workspace_grid,
-                    None,
+                    &[],
                     None,
                 );
             }
             wp.extend(stack_glows);
             None
         };
-        // Build transient BlockGlow `colourSecondary` fill overlay (drawn under Pass 3 text).
-        let glow_solid = if self.block_glows.is_empty() {
+        // Draw transient fill changes below the block labels.
+        let glow_solid = if self.block_glows.is_empty() && flashing.is_none() {
             None
         } else {
             let mut batch = layout::SolidBatch::default();
             let mut scratch = geometry::TriangulateScratch::default();
-            for id in &self.block_glows {
+            for id in self
+                .block_glows
+                .iter()
+                .filter(|id| Some(*id) != flashing)
+                .chain(flashing)
+            {
+                let Some(model_block) = self.workspace.blocks.get(id) else {
+                    continue;
+                };
                 let Some(b) = preview
                     .and_then(|p| p.overlay.block(id))
                     .or_else(|| self.layout.block(id))
@@ -333,7 +365,11 @@ impl Editor {
                 geometry::triangulate_outline(
                     &b.measure.outline,
                     b.at.to_vec2(),
-                    b.measure.colors[1],
+                    if flashing == Some(id) {
+                        Color32::from_rgb(0xFF, 0xFF, 0x80) // BlockFlasher.js:27
+                    } else {
+                        b.measure.colors[1]
+                    },
                     Stroke::new(1.0, b.measure.colors[2]),
                     &mut batch.vertices,
                     &mut batch.indices,
@@ -396,24 +432,22 @@ impl Editor {
                     }
                 }
                 // Re-emit value-input children (e.g. shadow pills) so they stay visible on top.
-                if let Some(model_block) = self.workspace.blocks.get(id) {
-                    for input in model_block.inputs.values() {
-                        if input.statement {
-                            continue;
-                        }
-                        let Some(cid) = input.visible() else { continue };
-                        for desc_id in self.workspace.descendants(cid) {
-                            if let Some(cb) = self.layout.block(desc_id) {
-                                geometry::triangulate_outline(
-                                    &cb.measure.outline,
-                                    cb.at.to_vec2(),
-                                    cb.measure.colors[0],
-                                    Stroke::new(1.0, cb.measure.colors[2]),
-                                    &mut batch.vertices,
-                                    &mut batch.indices,
-                                    &mut scratch,
-                                );
-                            }
+                for input in model_block.inputs.values() {
+                    if input.statement {
+                        continue;
+                    }
+                    let Some(cid) = input.visible() else { continue };
+                    for desc_id in self.workspace.descendants(cid) {
+                        if let Some(cb) = self.layout.block(desc_id) {
+                            geometry::triangulate_outline(
+                                &cb.measure.outline,
+                                cb.at.to_vec2(),
+                                cb.measure.colors[0],
+                                Stroke::new(1.0, cb.measure.colors[2]),
+                                &mut batch.vertices,
+                                &mut batch.indices,
+                                &mut scratch,
+                            );
                         }
                     }
                 }
@@ -428,7 +462,7 @@ impl Editor {
             self.format,
             WidgetId::unique((&self.instance_key, "workspace")),
             workspace_grid,
-            skip_script,
+            &skipped_scripts,
             glow_solid,
         );
         if let Some(preview) = preview {
@@ -440,13 +474,9 @@ impl Editor {
                 self.format,
                 WidgetId::unique((&self.instance_key, "preview")),
                 None,
-                None,
+                &[],
                 None,
             );
-        }
-        let now = ui.input(|i| i.time);
-        if let Some(pending_id) = self.flash_pending.take() {
-            self.flash = Some((pending_id, now));
         }
         if let Some(color) = self
             .addon_settings
@@ -475,36 +505,7 @@ impl Editor {
                 }
             }
         }
-        if let Some((flash_id, started)) = self.flash.clone() {
-            let elapsed = now - started;
-            if elapsed < 0.9 {
-                let pulse = (((elapsed * std::f64::consts::TAU * 2.0).sin() * 0.5 + 0.5) as f32)
-                    .max(0.25)
-                    * (1.0 - (elapsed / 0.9) as f32);
-                if let Some(block) = self.layout.block(&flash_id) {
-                    let pts: Vec<Pos2> = block
-                        .measure
-                        .outline
-                        .points()
-                        .into_iter()
-                        .map(|point| view.point(block.at + point.to_vec2()))
-                        .collect();
-                    let flash_color = Color32::from_rgb(0xFF, 0xCC, 0x00).gamma_multiply(pulse);
-                    wp.add(egui::Shape::closed_line(
-                        pts.clone(),
-                        Stroke::new(10.0 * view.zoom, flash_color.gamma_multiply(0.45)),
-                    ));
-                    wp.add(egui::Shape::closed_line(
-                        pts,
-                        Stroke::new(4.0 * view.zoom, flash_color),
-                    ));
-                }
-                ui.ctx().request_repaint();
-            } else {
-                self.flash = None;
-            }
-        }
-        self.draw_cat_faces(ui, &wp, view, workspace);
+        self.draw_cat_faces(ui, &wp, view, workspace, dragged_script);
         self.draw_comments(ui, &wp, view, rt);
         self.draw_comment_preview(ui, workspace, view);
         if let Some(hooks) = &self.hooks {
@@ -572,7 +573,7 @@ impl Editor {
                     self.format,
                     WidgetId::unique((&self.instance_key, "flyout-grid")),
                     flyout_grid,
-                    None,
+                    &[],
                     None,
                 );
             }
@@ -585,7 +586,7 @@ impl Editor {
                 self.format,
                 WidgetId::unique((&self.instance_key, "flyout")),
                 None,
-                None,
+                &[],
                 None,
             );
             let pointer = ui.ctx().pointer_hover_pos();
@@ -839,7 +840,8 @@ impl Editor {
                 let inner_w = (measured.size.x + copy_extra)
                     .clamp(VALUE_REPORT_MIN_W, VALUE_REPORT_MAX_W);
                 let inner_h = measured.size.y.min(VALUE_REPORT_MAX_H);
-                let size = vec2(inner_w, inner_h) + Vec2::splat(VALUE_REPORT_INSETS);
+                // The DropDownDiv has a 15px minimum content height (core/css.js:239–251).
+                let size = vec2(inner_w, inner_h.max(15.0)) + Vec2::splat(VALUE_REPORT_INSETS);
                 // The box starts at its initial origin and transitions `transform: translate()` to the
                 // final origin over `ANIMATION_TIME` 0.25s with the CSS default `ease` timing function
                 // (scratch-blocks core/dropdowndiv.js:96,127-129,254-256,330-342).
@@ -869,7 +871,6 @@ impl Editor {
                     palette.get("dropDownShadow"),
                     1.0,
                 ));
-                dropdown_ui::paint_arrow(&rp, rect, anchor_rect.center().x, above, bg, border);
                 rp.rect(
                     rect,
                     VALUE_REPORT_RADIUS,
@@ -877,6 +878,7 @@ impl Editor {
                     Stroke::new(1.0, border),
                     StrokeKind::Inside,
                 );
+                dropdown_ui::paint_arrow(&rp, rect, anchor_rect.center().x, above, bg, border);
                 let content_rect = if copy_enabled {
                     Rect::from_min_max(
                         rect.min + Vec2::splat(VALUE_REPORT_INSETS * 0.5),
@@ -923,7 +925,7 @@ impl Editor {
                         &clipped,
                         &measured,
                         content_rect.left(),
-                        content_rect.top(),
+                        content_rect.center().y - inner_h / 2.0,
                         content_rect.width(),
                         fg,
                     );
@@ -1055,9 +1057,22 @@ impl Editor {
                     self.format,
                     WidgetId::unique((&self.instance_key, "drag")),
                     None,
-                    None,
+                    &[],
                     None,
                 );
+            }
+        }
+        // The dragged stack's attached comments are drawn last, above the blocks on the drag
+        // surface, matching `.blocklyBubbleCanvas` sitting above `.blocklyBlockCanvas`
+        // (scratch-blocks core/workspace_svg.js:430-462).
+        if self.drag.is_some() {
+            let editor_rect = category_rect
+                .union(workspace)
+                .union(flyout)
+                .union(outer);
+            if editor_rect.is_positive() {
+                let dp = painter.with_clip_rect(painter.clip_rect().intersect(editor_rect));
+                self.draw_drag_comments(ui, &dp, view, rt);
             }
         }
     }
@@ -1200,7 +1215,14 @@ fn paint_category_bubble(
 }
 
 impl Editor {
-    fn draw_cat_faces(&mut self, ui: &egui::Ui, painter: &Painter, view: View, workspace: Rect) {
+    fn draw_cat_faces(
+        &mut self,
+        ui: &egui::Ui,
+        painter: &Painter,
+        view: View,
+        workspace: Rect,
+        dragged_script: Option<usize>,
+    ) {
         let Some(watch) = self
             .addon_settings
             .as_deref()
@@ -1211,7 +1233,10 @@ impl Editor {
         let now = ui.input(|i| i.time);
         let pointer = ui.ctx().pointer_hover_pos();
         let mut needs_repaint = false;
-        for script in &self.layout.scripts {
+        for (index, script) in self.layout.scripts.iter().enumerate() {
+            if dragged_script == Some(index) {
+                continue;
+            }
             let Some(block) = script.blocks.first() else {
                 continue;
             };
@@ -1603,49 +1628,110 @@ impl Editor {
     }
 
     fn draw_comments(&mut self, ui: &mut egui::Ui, painter: &Painter, view: View, rt: &mut dyn Runtime) {
+        let jobs: Vec<(Id, Comment, View, Option<(Rect, Color32)>, bool)> = self
+            .workspace
+            .comments
+            .iter()
+            .map(|(id, comment)| {
+                let anchor = Self::comment_anchor(comment, &self.layout);
+                (id.clone(), comment.clone(), view, anchor, false)
+            })
+            .collect();
+        self.paint_comments(ui, painter, view, rt, jobs);
+    }
+
+    /// Attached comments of a dragged stack ride along with it (scratch-blocks
+    /// core/block_dragger.js:135-152,203-204,418-424: `dragIcons_` moves every icon of the dragged
+    /// tree, and `ScratchBubble.moveDuringDrag` follows the icon). While a block drags its comments
+    /// live in `drag.workspace` and only `drag.layout` is painted, so they are drawn separately —
+    /// after the dragged stack, the way `.blocklyBubbleCanvas` sits above `.blocklyBlockCanvas`
+    /// (core/workspace_svg.js:430-462).
+    fn draw_drag_comments(&mut self, ui: &mut egui::Ui, painter: &Painter, view: View, rt: &mut dyn Runtime) {
+        let Some(drag) = self.drag.as_ref() else {
+            return;
+        };
+        // `drag.layout` places the dragged root at the origin while `drag.workspace` comments stay in
+        // absolute workspace coordinates, so shift them by `origin_at` into the layout's space and
+        // draw them through the same view the dragged stack uses (`render::draw` above passes
+        // `view.point(drag.at)` as that view's origin).
+        let drag_view = View {
+            origin: view.point(drag.at),
+            zoom: view.zoom,
+        };
+        let jobs: Vec<(Id, Comment, View, Option<(Rect, Color32)>, bool)> = drag
+            .workspace
+            .comments
+            .iter()
+            .map(|(id, comment)| {
+                let mut comment = comment.clone();
+                comment.at -= drag.origin_at.to_vec2();
+                let anchor = Self::comment_anchor(&comment, &drag.layout);
+                (id.clone(), comment, drag_view, anchor, true)
+            })
+            .collect();
+        self.paint_comments(ui, painter, drag_view, rt, jobs);
+    }
+
+    fn paint_comments(
+        &mut self,
+        ui: &mut egui::Ui,
+        painter: &Painter,
+        view: View,
+        rt: &mut dyn Runtime,
+        jobs: Vec<(Id, Comment, View, Option<(Rect, Color32)>, bool)>,
+    ) {
         let field_colors = self
             .addon_settings
             .as_deref()
             .and_then(rw_addons::SettingsStore::field_colors);
         let paper = field_colors.map_or(Color32::from_rgb(254, 244, 156), |fc| fc.comment);
-        let border = field_colors.map_or(Color32::from_rgb(188, 169, 3), |fc| fc.comment_border);
+        // `.scratchWorkspaceCommentBorder { stroke: #bcA903 }` (scratch-blocks core/css.js:681-684).
+        // Only a *workspace* comment uses this; an attached comment's bubble and connector take the
+        // parent block's tertiary (`core/scratch_block_comment.js:286-294`).
+        let detached_border =
+            field_colors.map_or(Color32::from_rgb(188, 169, 3), |fc| fc.comment_border);
         let comment_fg = field_colors.map_or(Color32::BLACK, |fc| fc.comment_text);
         let rtl = rw_i18n::is_rtl();
-        let ids: Vec<Id> = self.workspace.comments.keys().cloned().collect();
         let mut commit_edit = false;
-        for id in ids {
-            let Some(mut comment) = self.workspace.comments.get(&id).cloned() else {
-                continue;
-            };
+        for (id, mut comment, view, anchor, riding) in jobs {
             let pointer = painter.ctx().pointer_interact_pos();
-            match (&self.press, pointer) {
-                (Some(Press::Comment { id: moving, at, .. }), Some(pointer)) if moving == &id => {
-                    comment.at += view.world(pointer) - *at;
+            if !riding {
+                match (&self.press, pointer) {
+                    (Some(Press::Comment { id: moving, at, .. }), Some(pointer)) if moving == &id => {
+                        comment.at += view.world(pointer) - *at;
+                    }
+                    (
+                        Some(Press::ResizeComment {
+                            id: resized,
+                            at,
+                            size,
+                        }),
+                        Some(pointer),
+                    ) if resized == &id => {
+                        comment.size = (*size + (view.world(pointer) - *at)).max(vec2(64.0, 54.0));
+                    }
+                    _ => {}
                 }
-                (
-                    Some(Press::ResizeComment {
-                        id: resized,
-                        at,
-                        size,
-                    }),
-                    Some(pointer),
-                ) if resized == &id => {
-                    comment.size = (*size + (view.world(pointer) - *at)).max(vec2(64.0, 54.0));
-                }
-                _ => {}
             }
             let rect = view.rect(input::comment_rect(&comment));
             let header = view.rect(input::comment_header(&comment));
             if !rect.intersects(painter.clip_rect()) {
                 continue;
             }
-            if let Some(block) = comment.block.as_ref().and_then(|bid| self.layout.block(bid)) {
+            // An attached comment strokes its bubble and connector with the block's tertiary
+            // (`Blockly.ScratchBlockComment.prototype.updateColour`, core/scratch_block_comment.js:286-294
+            // -> `ScratchBubble.setColour`, core/scratch_bubble.js:641-649). A free workspace comment
+            // keeps the CSS `.scratchWorkspaceCommentBorder` colour.
+            let border = anchor.map_or(detached_border, |(_, tertiary)| tertiary);
+            if let Some((bounds, _)) = anchor {
                 let (from, to) = if rtl {
-                    (view.rect(block.bounds).left_center(), header.right_center())
+                    (view.rect(bounds).left_center(), header.right_center())
                 } else {
-                    (view.rect(block.bounds).right_center(), header.left_center())
+                    (view.rect(bounds).right_center(), header.left_center())
                 };
-                painter.line_segment([from, to], Stroke::new(2.0 * view.zoom, border));
+                // `ScratchBubble.LINE_THICKNESS = 1` (core/scratch_bubble.js:124-129), stroked along
+                // the bubble's top-bar centre to the icon anchor (core/scratch_bubble.js:610-638).
+                painter.line_segment([from, to], Stroke::new(view.zoom, border));
             }
             painter.rect(
                 rect,
@@ -1706,7 +1792,8 @@ impl Editor {
             if !comment.minimized {
                 let body = Rect::from_min_max(pos2(rect.left(), header.bottom()), rect.max)
                     .shrink(12.0 * view.zoom);
-                let is_editing = self.editing_comment.as_deref() == Some(id.as_str());
+                let is_editing =
+                    !riding && self.editing_comment.as_deref() == Some(id.as_str());
                 if is_editing
                     && body.is_positive()
                     && let Some(comment_mut) = self.workspace.comments.get_mut(&id)
@@ -1951,6 +2038,7 @@ impl Editor {
         {
             if !self.context_from_flyout
                 && block.attrs.get("deletable").is_none_or(|v| v != "false")
+                && block.attrs.get("movable").is_none_or(|v| v != "false")
             {
                 let attached = self
                     .workspace
@@ -1980,8 +2068,10 @@ impl Editor {
                 );
                 let is_proc_def = block.opcode == "procedures_definition";
                 let heal = !is_proc_def;
-                let del_count = self.workspace.delete_count(id, heal);
-                // scratch-blocks core/contextmenu.js:242: only a single descendant is "Delete Block".
+                // Scratch counts the delete label with the next stack excluded, then overrides
+                // the definition's callback to delete the whole stack
+                // (core/contextmenu.js:231–248, blocks_vertical/vertical_extensions.js:161–192).
+                let del_count = self.workspace.delete_count(id, true);
                 let delete_label = if del_count == 1 {
                     definitions::block_msg_or("DELETE_BLOCK", "Delete Block").into_owned()
                 } else {
@@ -2099,7 +2189,7 @@ impl Editor {
             {
                 push_entry(
                     true,
-                    definitions::block_msg_or("PROCEDURES_EDIT", "Edit").into_owned(),
+                    definitions::block_msg_or("EDIT_PROCEDURE", "Edit").into_owned(),
                     MenuAction::EditProcedure(id.clone()),
                     &mut next_separator,
                 );
@@ -2163,7 +2253,8 @@ impl Editor {
                     && s.bool_setting("editor-devtools", "enableCleanUpPlus")
             });
             let clean_label = if use_clean_plus {
-                "Clean up Blocks +".to_owned()
+                // addons/editor-devtools/DevTools.js:51 (blockly.Msg.CLEAN_UP = this.m("clean-plus"))
+                rw_i18n::addon_msg_or("editor-devtools/clean-plus", "Clean up Blocks +").to_owned()
             } else {
                 definitions::block_msg_or("CLEAN_UP", "Clean up Blocks").into_owned()
             };
@@ -2295,17 +2386,16 @@ impl Editor {
                 next_separator = true;
             }
             for action in addon_actions {
-                // Turboblocks sets `separator: true` on the first item of each addon group:
-                // block-switching inserts its own separator (userscript.js:1012), blocks2image on
-                // its first export item (userscript.js:97), devtools on Make Space, Copy All
-                // (DevTools.js:93,98) and Paste (DevTools.js:63).
+                // `addons/api.js:589-595` draws `item.separator` as a border above the item.
+                // Upstream separators: the first blocks2image export, editor-devtools' Make
+                // Space / Paste and Copy All (`DevTools.js:88,95,103`).
                 if matches!(
                     action,
-                    BlockAction::CopyAll
+                    BlockAction::ExportAllSvg
+                        | BlockAction::ExportSelectedSvg
                         | BlockAction::MakeSpace
                         | BlockAction::Paste
-                        | BlockAction::ExportAllSvg
-                        | BlockAction::ExportSelectedSvg
+                        | BlockAction::CopyAll
                 ) {
                     next_separator = true;
                 }
@@ -2334,9 +2424,32 @@ impl Editor {
             );
         }
         let text_style = TextStyle::gui(13.0);
-        let width = entries
+        // scratch-blocks core/css.js:1097-1104: `.goog-menuitem` is
+        // `padding: 4px 7em 4px 28px` around a `.goog-menuitem-content` line box
+        // (core/css.js:1144-1148), so a row is 8px plus that line box. The box is the font's
+        // `line-height: normal`, and a CJK fallback (Japanese etc.) is taller than Helvetica's
+        // 15px at 13px, so TurboWarp's Japanese menu rows are spaced further apart than English.
+        let layouts: Vec<_> = entries
             .iter()
-            .map(|e| rw_theme::text::measure(ui.ctx(), &e.label, text_style).x)
+            .map(|e| {
+                rw_theme::text::layout(
+                    ui.ctx(),
+                    &e.label,
+                    text_style,
+                    rw_theme::text::Overflow::Visible,
+                )
+            })
+            .collect();
+        // The English row is exactly 23px (8px padding + Helvetica's 15px line box at 13px), the
+        // pitch the canonical capture shows; keep that as a floor so measurement noise cannot move
+        // it, while a taller CJK fallback line box grows the row the way the reference does.
+        let row_heights: Vec<f32> = layouts
+            .iter()
+            .map(|l| (8.0 + l.size.y).max(23.0))
+            .collect();
+        let width = layouts
+            .iter()
+            .map(|l| l.size.x)
             .fold(0.0_f32, f32::max)
             + 28.0
             + 91.0;
@@ -2346,9 +2459,10 @@ impl Editor {
         // border box sits 2px lower than egui's border-box flip.
         let menu_height = 8.0
             + 2.0
-            + entries
+            + row_heights
                 .iter()
-                .map(|e| 23.0 + if e.separator_before { 9.0 } else { 0.0 })
+                .zip(&entries)
+                .map(|(height, e)| height + if e.separator_before { 9.0 } else { 0.0 })
                 .sum::<f32>();
         if !self.context_from_flyout
             && self.capture_context.is_none()
@@ -2401,7 +2515,9 @@ impl Editor {
         let lcd_text = self.context_block.is_none();
         popup.frame(frame).width(width).show(|ui| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for item in entries {
+            for (row_height, (item, text_layout)) in
+                row_heights.into_iter().zip(entries.into_iter().zip(layouts))
+            {
                 if item.separator_before {
                     let (sep_rect, _) = ui.allocate_exact_size(vec2(width, 9.0), Sense::hover());
                     ui.painter().hline(
@@ -2411,7 +2527,7 @@ impl Editor {
                     );
                 }
                 let (rect, response) = ui.allocate_exact_size(
-                    vec2(width, 23.0),
+                    vec2(width, row_height),
                     if item.enabled {
                         Sense::click()
                     } else {
@@ -2438,12 +2554,6 @@ impl Editor {
                 // paints it with LCD coverage over the opaque `.goog-menu` background. Paint it on an
                 // opaque tile so the browser rasterizer matches; the grayscale painter is the
                 // fallback on native and on translucent addon themes.
-                let text_layout = rw_theme::text::layout(
-                    ui.ctx(),
-                    &item.label,
-                    text_style,
-                    rw_theme::text::Overflow::Visible,
-                );
                 let text_left = if rtl {
                     rect.right() - 28.0 - text_layout.size.x
                 } else {
@@ -2520,6 +2630,11 @@ impl Editor {
                         if let Some(root) =
                             floating.import(&source, &id, Pos2::ZERO, true, || self.new_id())
                         {
+                            // Keep comments in absolute workspace coordinates, matching a stack
+                            // stolen from the workspace, so `draw_comments` shifts both the same way.
+                            for comment in floating.comments.values_mut() {
+                                comment.at += block_at.to_vec2();
+                            }
                             let drag_layout = Layout::build(
                                 ui.ctx(),
                                 &floating,
@@ -2901,6 +3016,19 @@ impl Editor {
         let fallback = Self::clean_switch_label(&raw);
         let key = format!("block-switching/{target_opcode}");
         rw_i18n::addon_msg_or(&key, &fallback).to_owned()
+    }
+
+    /// Where an attached comment's connector line ends and which colour it strokes with.
+    ///
+    /// `ScratchBlockComment.updateColour` gives the bubble the parent block's
+    /// `getColourTertiary()` (scratch-blocks core/scratch_block_comment.js:286-294,
+    /// core/scratch_bubble.js:641-649), and the line runs from the bubble's top-bar centre to the
+    /// comment icon on the block (core/scratch_bubble.js:610-638; core/scratch_block_comment.js:180-200
+    /// puts that icon at the block's right edge, centred in its first row). A comment with no block,
+    /// or whose block is not laid out, is a detached workspace comment: `None`.
+    pub(super) fn comment_anchor(comment: &Comment, layout: &Layout) -> Option<(Rect, Color32)> {
+        let block = comment.block.as_ref().and_then(|id| layout.block(id))?;
+        Some((block.bounds, block.tertiary))
     }
 
     fn clean_switch_label(raw: &str) -> String {
@@ -3415,7 +3543,8 @@ impl Editor {
             .show(ui.ctx(), |ui| {
                 let shadow_slot = dropdown.then(|| ui.painter().add(egui::Shape::Noop));
                 if dropdown {
-                    ui.multiply_opacity(progress);
+                    // DropDownDiv becomes visible at its initial position, then translates
+                    // (scratch-blocks core/dropdowndiv.js:245–256).
                     ui.visuals_mut().override_text_color = Some(dd_text);
                 }
                 let frame_resp = style.show(ui, |ui| {
@@ -3985,7 +4114,7 @@ impl Editor {
                             dropdown_ui::shadow_shape(
                                 box_rect,
                                 palette.get("dropDownShadow"),
-                                progress,
+                                1.0,
                             ),
                         );
                     }
@@ -5548,19 +5677,7 @@ fn show_inline_field_editor(
         size: (world_text_style.size * zoom).max(1.0),
         ..world_text_style
     };
-    let font_id = screen_text_style.egui_id();
-    let canvas_w = rw_theme::text::measure_width(ui.ctx(), value, screen_text_style);
-    let egui_w = if value.is_empty() {
-        0.0
-    } else {
-        ui.fonts_mut(|fonts| {
-            fonts
-                .layout_no_wrap(value.clone(), font_id.clone(), field_fg)
-                .size()
-                .x
-        })
-    };
-    let text_w = canvas_w.max(egui_w);
+    let text_w = rw_theme::text::measure_width(ui.ctx(), value, screen_text_style);
     let rtl = rw_i18n::is_rtl();
     let has_arrow = arg.kind == "field_numberdropdown";
     let pill_rect = inline_pill_rect(base_rect, text_w, zoom, bounds, rtl, is_shadow, has_arrow);
@@ -5653,17 +5770,14 @@ fn show_inline_field_editor(
             visuals.ime_composition.inactive_underline_stroke =
                 Stroke::new((1.0 * zoom).clamp(1.0, 2.0), field_fg.gamma_multiply(0.7));
 
+            // scratch-blocks core/css.js:468-473,721-734 uses weight 500 for
+            // both the SVG label and HTML input. Use the workspace style and
+            // transparent glyph coverage over both the pill and the selection.
             let resp = ui.add(
-                egui::TextEdit::singleline(value)
+                rw_theme::TextInput::unframed(value, pill_rect, screen_text_style, field_fg)
                     .id(edit_id)
-                    .frame(Frame::NONE.inner_margin(inner_margin))
-                    .background_color(Color32::TRANSPARENT)
-                    .font(font_id)
-                    .text_color(field_fg)
-                    .align(Align2::CENTER_CENTER)
-                    .min_size(pill_rect.size())
-                    .desired_width(pill_rect.width())
-                    .clip_text(true),
+                    .margin(inner_margin)
+                    .centered(true),
             );
             if has_arrow {
                 // scratch-blocks/core/field_textdropdown.js:99, field_dropdown.js:125,129
