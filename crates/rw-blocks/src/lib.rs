@@ -1478,7 +1478,11 @@ impl Editor {
     fn flyout_view(&self, flyout: Rect) -> View {
         // scratch-blocks/core/flyout_vertical.js:248,300-301 -> WorkspaceSvg.translate (Math.round)
         View {
-            origin: flyout.min + vec2(0.0, js_round(2.0 - self.flyout_scroll)),
+            origin: flyout.min
+                + vec2(
+                    0.0,
+                    js_round(toolbox::FLYOUT_SCROLLBAR_PADDING - self.flyout_scroll),
+                ),
             zoom: START_SCALE,
         }
     }
