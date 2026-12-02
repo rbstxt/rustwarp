@@ -3,6 +3,7 @@
 //! スプライトのタイルと、コスチューム / サウンドのアセットタイルは同じ見た目
 //! （番号、サムネイル、名前、詳細行、選択ハイライト、削除ボタン）を使う。
 
+use egui::emath::GuiRounding;
 use egui::{
     Align2, Color32, CornerRadius, ImageSource, Pos2, Rect, Response, Sense, Stroke, StrokeKind,
     Ui, Vec2,
@@ -144,13 +145,8 @@ fn paint_thumbnail(
             // shifted the ink by half a pixel against TurboWarp.
             // reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:57-62
             let size = texture.size * scale;
-            let dst = Rect::from_min_size(
-                Pos2::new(
-                    (rect.center().x - size.x / 2.0).round(),
-                    (rect.center().y - size.y / 2.0).round(),
-                ),
-                size,
-            );
+            let dst = Rect::from_center_size(rect.center(), size)
+                .round_to_pixels(painter.pixels_per_point());
             let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
             if let Some(tint) = shadow_tint {
                 for offset in [
@@ -210,16 +206,14 @@ pub(crate) fn draw_with_thumbnail_limit(
     // `padding: 0.25rem` top+bottom (sprite-selector-item.css:65) plus the text rows' CSS line
     // boxes: `.sprite-name` at `font-size: 0.625rem` (css:69,74-83) and, for asset tiles,
     // `.sprite-details` after `margin-top: 0.125rem` (css:86) at `font-size: 0.5rem` (css:87).
-    // Deriving them from the real font metrics (and rounding the box, as the browser snaps
-    // painted background boxes) reproduces TurboWarp on every host: a 20px/19px sprite footer,
-    // and a 32px asset footer with Helvetica Neue but 30px with the Linux Liberation Sans the
-    // Verify reference build measures (8 + 11 + 2 + 9), matching the DOM `.sprite-info` box.
+    // Measure the unclipped text: CSS ellipsis clips the paint without changing the line box
+    // or the height available to the thumbnail (sprite-selector-item.css:40-55,64-88).
     let pad = 4.0; // sprite-selector-item.css:65 `padding: 0.25rem`
     let name_line_h = text::cached_gui_layout(
         ui.ctx(),
         options.name,
         TextStyle::gui(10.0), // sprite-selector-item.css:69 `font-size: 0.625rem`
-        Overflow::Ellipsis(inner.width()),
+        Overflow::Visible,
     )
     .line_height;
     let detail_line_h = options.details.map(|details| {
@@ -227,21 +221,28 @@ pub(crate) fn draw_with_thumbnail_limit(
             ui.ctx(),
             details,
             TextStyle::gui(8.0), // sprite-selector-item.css:87 `font-size: 0.5rem`
-            Overflow::Ellipsis(inner.width()),
+            Overflow::Visible,
         )
         .line_height
     });
-    let info_h = match detail_line_h {
-        // sprite-selector-item.css:86 `margin-top: 0.125rem` between the name and details rows.
-        Some(detail_line_h) => (pad * 2.0 + name_line_h + 2.0 + detail_line_h).round(),
-        None => (pad * 2.0 + name_line_h).round(),
-    };
+    let detail_gap = 2.0; // sprite-selector-item.css:86 `margin-top: 0.125rem`
+    let info_h = pad * 2.0 + name_line_h + detail_line_h.map_or(0.0, |height| detail_gap + height);
     let detail_line_h = detail_line_h.unwrap_or(0.0);
-    let image_area = Rect::from_min_max(
-        inner.min,
-        Pos2::new(inner.right(), (inner.bottom() - info_h).max(inner.top())),
+    // Without a costume URL, there is no preview flex child (sprite-selector-item.jsx:33-46).
+    let has_preview = options.thumbnail.is_some()
+        || options.placeholder.is_some()
+        || options.collage.is_some();
+    let info_top = if has_preview {
+        (inner.bottom() - info_h).max(inner.top())
+    } else {
+        inner.top()
+    };
+    let image_area = Rect::from_min_max(inner.min, Pos2::new(inner.right(), info_top));
+    let info_bottom = (info_top + info_h).min(inner.bottom());
+    let info_area = Rect::from_min_max(
+        Pos2::new(inner.left(), info_top),
+        Pos2::new(inner.right(), info_bottom),
     );
-    let info_area = Rect::from_min_max(Pos2::new(inner.left(), image_area.bottom()), inner.max);
 
     // サムネイル（最大 32x32、中央）または折りたたみフォルダの 2x2 コラージュ
     let image_size = thumbnail_limit.map_or(image_area.size() * 0.95, |limit| {
@@ -266,20 +267,14 @@ pub(crate) fn draw_with_thumbnail_limit(
         paint_thumbnail(painter, image_rect, source, colors.thumbnail_shadow);
     } else if let Some(placeholder) = options.placeholder.clone() {
         paint_thumbnail(painter, image_rect, placeholder, colors.thumbnail_shadow);
-    } else {
-        // サムネイルが届くまでのプレースホルダー。
-        let ph = Rect::from_center_size(
-            image_area.center(),
-            Vec2::new(32.0, 32.0).min(image_area.size()),
-        );
-        painter.rect_filled(ph, 4.0, theme.ui_tertiary);
     }
 
     // 情報行（下部の角丸と 2px 外枠の間に白の AA 隙間が出ないよう 1px 重ねて塗る）
     if let Some(info_bg) = colors.info_bg {
+        let fill_bottom = if has_preview { info_bottom + 1.0 } else { info_bottom };
         let info_fill = Rect::from_min_max(
-            Pos2::new(rect.left() + 1.0, image_area.bottom()),
-            Pos2::new(rect.right() - 1.0, rect.bottom() - 1.0),
+            Pos2::new(rect.left() + 1.0, info_top),
+            Pos2::new(rect.right() - 1.0, fill_bottom),
         );
         painter.rect_filled(
             info_fill,
@@ -326,7 +321,7 @@ pub(crate) fn draw_with_thumbnail_limit(
             label_background,
         );
         // `.sprite-details { margin-top: 0.125rem; font-size: 0.5rem }` (sprite-selector-item.css:85-88).
-        let detail_top = name_line.bottom() + 2.0;
+        let detail_top = name_line.bottom() + detail_gap;
         let detail_line = Rect::from_min_max(
             Pos2::new(name_rect.left(), detail_top),
             Pos2::new(name_rect.right(), detail_top + detail_line_h),
@@ -385,12 +380,13 @@ pub(crate) fn draw_with_thumbnail_limit(
         let offset = if compact.active { 6.0 } else { 10.0 };
         let radius = button_size * 0.5;
         let icon_size = if compact.active { 12.0 } else { 20.0 };
+        // Preserve the padding-box anchor at fractional tile widths (sprite-selector-item.css:95-107).
         let del_x = if rtl {
-            (inner.left() - offset).floor()
+            inner.left() - offset
         } else {
-            (inner.right() + offset - button_size).floor()
+            inner.right() + offset - button_size
         };
-        let del_y = (inner.top() - offset).floor();
+        let del_y = inner.top() - offset;
         let visible = Rect::from_min_size(Pos2::new(del_x, del_y), Vec2::splat(button_size));
         let hit_rect = visible.intersect(painter.clip_rect());
         if hit_rect.is_positive() {
@@ -497,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn draw_selected_dark_card_paints_white_label_and_themed_card_fill() {
+    fn draw_selected_dark_card_without_thumbnail_paints_footer_at_top() {
         let ctx = egui::Context::default();
         let theme = Theme::new(Mode::Dark, Accent::Red, BlockTheme::Three);
         let card_rect = Rect::from_min_size(Pos2::new(16.0, 16.0), Vec2::new(70.0, 64.0));
@@ -536,7 +532,7 @@ mod tests {
                 if r.fill == Color32::from_rgb(0x11, 0x11, 0x11) && r.rect == card_rect {
                     saw_card_fill = true;
                 }
-                if r.fill == theme.looks_secondary && r.rect.bottom() > card_rect.center().y {
+                if r.fill == theme.looks_secondary && r.rect.top() == card_rect.top() + 2.0 {
                     saw_footer_fill = true;
                 }
             } else if let egui::Shape::Text(t) = &clipped.shape
