@@ -4224,6 +4224,11 @@ impl Editor {
             self.show_variable_dialog(dialog, state, rt);
             return;
         }
+        // Make a Block and the delete confirms are local egui::Modals, not
+        // `state.modals`, so they never set `#stage-overlays.modal-blocked`.
+        // The backdrop covers the viewport; registering it drops list and
+        // variable monitors behind the dialog (`popup-over-stage`).
+        rw_theme::register_foreground_popup(ui.ctx(), ui.ctx().content_rect());
         if let Dialog::Procedure(procedure) = &mut dialog {
             let (accepted, cancelled) = self.show_procedure_dialog(ui, theme, procedure);
             if !cancelled && (!accepted || !self.submit_dialog(&dialog, state, rt)) {
@@ -4429,7 +4434,10 @@ impl Editor {
                     *local = outcome.scope == VariableScope::Local;
                     *cloud = outcome.is_cloud;
                 }
-                if !self.submit_dialog(&dialog, state, rt) {
+                // scratch-gui containers/blocks.jsx:620-625 closes the creation prompt
+                // after scratch-blocks core/variables.js:444-459 handles invalid names.
+                let keep_on_error = id.is_some() || kind == "broadcast_msg";
+                if !self.submit_dialog(&dialog, state, rt) && keep_on_error {
                     self.dialog = Some(dialog);
                 }
             } else if state
@@ -4473,6 +4481,7 @@ impl Editor {
                 show_list_message: kind == "list",
                 show_cloud_option: kind.is_empty(),
                 can_add_cloud_variable: !disable_cloud,
+                // scratch-gui lib/tw-cloud-limits.js:5
                 is_adding_cloud_variable_scratch_safe: cloud_count < 10,
             };
             prompt
@@ -4538,7 +4547,8 @@ impl Editor {
                     return true;
                 }
                 // §6.1: Prepend cloud prefix BEFORE uniqueness check!
-                let name = if *cloud && !raw_name.starts_with('☁') {
+                // New cloud names always get the prefix (scratch-blocks core/variables.js:451-452).
+                let name = if *cloud && (id.is_none() || !raw_name.starts_with('☁')) {
                     format!("☁ {raw_name}")
                 } else {
                     raw_name.to_owned()
