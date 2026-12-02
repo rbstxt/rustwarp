@@ -265,15 +265,22 @@ impl Editor {
                 // custom-procedures.jsx:107-112 and custom-procedures.css:14-17 use a
                 // native input. Chromium native_theme_base.cc (0397ac4), GetControlColor
                 // and GetDarkModeControlColor supply its light and dark state colors.
-                let hovered = warp_response.hovered()
-                    && ui.rect_contains_pointer(checkbox);
+                let hovered = warp_response.hovered() && ui.rect_contains_pointer(checkbox);
                 let pressed = warp_response.is_pointer_button_down_on();
                 let dark = theme.mode == rw_theme::Mode::Dark;
                 let state = if pressed { 2 } else { usize::from(hovered) };
                 let (background, accents, borders) = if dark {
-                    (0x3B3B3B, [0x99C8FF, 0xD1E6FF, 0x61A9FF], [0x858585, 0xACACAC, 0x6E6E6E])
+                    (
+                        0x3B3B3B,
+                        [0x99C8FF, 0xD1E6FF, 0x61A9FF],
+                        [0x858585, 0xACACAC, 0x6E6E6E],
+                    )
                 } else {
-                    (0xFFFFFF, [0x0075FF, 0x005CC8, 0x3793FF], [0x767676, 0x4F4F4F, 0x8D8D8D])
+                    (
+                        0xFFFFFF,
+                        [0x0075FF, 0x005CC8, 0x3793FF],
+                        [0x767676, 0x4F4F4F, 0x8D8D8D],
+                    )
                 };
                 let rgb = |value: u32| {
                     Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8)
@@ -369,9 +376,8 @@ impl Editor {
         );
         let colors = palette.category("more");
         // Argument editors are shadow blocks with `colour = Blockly.Colours.textField`
-        // for primary/secondary/tertiary/quaternary; the declaration's label editor is a
-        // non-shadow text field whose pill is the block's tertiary colour.
-        // scratch-blocks blocks_vertical/procedures.js:879-890,998-1035
+        // for primary/secondary/tertiary/quaternary.
+        // scratch-blocks blocks_vertical/procedures.js:1001-1005,1022-1026
         let text_field_bg = palette.get("textField");
         let text_field_fg = palette.get("textFieldText");
         let field_shadow = match palette.get("fieldShadow") {
@@ -510,7 +516,7 @@ impl Editor {
             }
             if focused {
                 // The CSS input and its border have the same color for shadow
-                // reporters (procedures.js:879-890). One fill avoids a seam
+                // reporters (procedures.js:1001-1005,1022-1026). One fill avoids a seam
                 // between two separately antialiased edges.
                 // scratch-blocks core/css.js:167-178,721-735
                 if is_label {
@@ -528,7 +534,7 @@ impl Editor {
                 }
             } else if let Some(shape) = shape {
                 // The SVG reporter has a 1wu stroke centered on the outline.
-                // scratch-blocks core/css.js:412-415
+                // scratch-blocks core/css.js:384-386
                 paint_reporter(&painter, field.expand(0.5 * scale), shape, field_bg);
             } else {
                 painter.rect_filled(field, 0, field_bg);
