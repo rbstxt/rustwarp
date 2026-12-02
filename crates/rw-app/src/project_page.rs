@@ -550,32 +550,22 @@ pub(crate) fn project_input_id() -> egui::Id {
     egui::Id::unique("tw_player_project_input")
 }
 
-/// `<input>` の値。`${PROJECT_BASE}${projectId}` で、既定プロジェクト `'0'` は
-/// 空文字（project-input.jsx:93-95）。
-///
-/// 読み込みが失敗しても TurboWarp はルートの ID を出し続ける（`/1` の unshared
-/// 画面でも入力欄は `…/projects/1`）。RustWarp の `project_id` はメタデータ到着時に
-/// しか埋まらないので、`requested_project_id` を先に見る。
+const PROJECT_URL_PREFIX: &str = "https://scratch.mit.edu/projects/";
+
+/// Editable portion of the canonical project URL (project-input.jsx:50-67, 87-106).
+/// Keep the requested route ID visible even when the project fails to load.
 pub(crate) fn project_input_text(state: &AppState) -> String {
-    let id = state
+    state
         .project_id
         .as_deref()
         .or(state.requested_project_id.as_deref())
         .filter(|id| !id.is_empty() && *id != "0")
-        .unwrap_or("");
-    format!("https://scratch.mit.edu/projects/{id}")
+        .unwrap_or("")
+        .to_owned()
 }
 
-/// `ProjectInput` の入力欄。
-///
-/// `.input { border: none; width: 100%; font-size: 23px; line-height: 32px;
-/// opacity: 0.5; background-color: transparent; color: inherit }` と
-/// `.input:focus { opacity: 1 }`（project-input.css:4-15）。
-///
-/// 値は常に `${PROJECT_BASE}${projectId}`（project-input.jsx:28,95）で、フォーカス時に
-/// `e.target.select()`（project-input.jsx:80-84）、`Enter` で `blur()` → `setProjectId`
-/// （project-input.jsx:72-77, 84-90）。`extractProjectId` は最初の `\d+`
-/// （project-input.jsx:65-68）だが、RustWarp では TurboWarp URL / 自前 URL も受け付ける。
+/// Project URL input (project-input.css:4-15). The prefix is painted separately
+/// so the selection and deletion commands only affect the editable value.
 pub fn project_input(
     ui: &mut Ui,
     state: &mut AppState,
@@ -668,44 +658,36 @@ pub fn project_input(
     } else {
         document_foreground(theme).gamma_multiply(0.5)
     };
-    let text_rect = rect.shrink2(vec2(2.0, 1.0));
-    let resp = ui.add(
-        rw_theme::TextInput::unframed(&mut text_val, text_rect, input_style, text_color)
-            .width(text_rect.width())
-            .id(input_id),
-    );
-    // The focused input is transparent at full opacity (project-input.css:4-15)
-    // over the opaque page background (playground/interface.css:40-46). Chromium
-    // uses LCD text here. The prefilled URL fits with the caret at its end, so
-    // the tile can cover its glyphs while the shared editor keeps painting the caret.
+    let mut text_rect = rect.shrink2(vec2(2.0, 1.0));
+    let prefix_layout = text::layout(ui.ctx(), PROJECT_URL_PREFIX, input_style, Overflow::Visible);
+    let prefix_rect = Rect::from_min_size(text_rect.min, prefix_layout.size);
     #[cfg(target_arch = "wasm32")]
-    if focused_before
-        && resp.has_focus()
+    let painted_opaque = focused_before
         && crate::homepage::is_homepage(state)
-        && text_val == project_input_text(state)
-        && egui::TextEdit::load_state(ui.ctx(), input_id)
-            .and_then(|edit| edit.cursor.char_range()?.single())
-            .is_some_and(|cursor| cursor.index.0 == text_val.chars().count())
-    {
-        let layout = text::layout(ui.ctx(), &text_val, input_style, Overflow::Visible);
-        if layout.size.x <= text_rect.width() && layout.size.y <= text_rect.height() {
-            let top_left = pos2(text_rect.left(), resp.rect.center().y - layout.size.y / 2.0);
-            let line_box = Rect::from_min_size(top_left, layout.size);
-            let mut clip = text_rect;
-            // Leave the existing blinking caret (including its antialiased edge) visible.
-            clip.max.x = line_box.right() - ui.visuals().text_cursor.stroke.width;
-            if clip.is_positive() {
-                let _ = text::paint_opaque(
-                    ui.ctx(),
-                    &ui.painter_at(clip),
-                    line_box,
-                    &layout,
-                    text_color,
-                    theme.page_background,
-                );
-            }
-        }
+        && text::paint_opaque(
+            ui.ctx(),
+            &ui.painter_at(text_rect),
+            prefix_rect,
+            &prefix_layout,
+            text_color,
+            theme.page_background,
+        )
+        .is_some();
+    #[cfg(not(target_arch = "wasm32"))]
+    let painted_opaque = false;
+    if !painted_opaque {
+        text::paint_baseline(
+            &ui.painter_at(text_rect),
+            prefix_rect.min + vec2(0.0, prefix_layout.baseline),
+            PROJECT_URL_PREFIX,
+            input_style,
+            text_color,
+        );
     }
+    text_rect.min.x = prefix_rect.right().min(text_rect.right());
+    let resp = ui.add(
+        rw_theme::TextInput::unframed(&mut text_val, text_rect, input_style, text_color).id(input_id),
+    );
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Text);
     }
@@ -737,6 +719,12 @@ pub fn project_input(
         ui.ctx().request_repaint();
     }
     if resp.changed() {
+        if let Some(id) = text_val
+            .strip_prefix(PROJECT_URL_PREFIX)
+            .and_then(extract_scratch_id)
+        {
+            text_val = id;
+        }
         ui.ctx().data_mut(|d| d.insert_temp(dirty_key, true));
     }
     // `handleKeyDown`: Enter で blur → `handleBlur` が `setProjectId` を呼ぶ
@@ -770,7 +758,7 @@ pub fn project_input(
                 navigate_project_route(rt, &id);
             }
         } else if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
-            && !trimmed.starts_with("https://scratch.mit.edu/projects/")
+            && !trimmed.starts_with(PROJECT_URL_PREFIX)
         {
             rt.send(Command::LoadProjectUrl {
                 url: trimmed.to_owned(),
@@ -1945,7 +1933,9 @@ fn paint_project_card(
     // `normal` のまま（`height: 20px` は行ボックスではなく div の高さ）。Chromium の
     // 行ボックスは content の先頭に置かれ、baseline は ascent の位置になる。
     let title_style = TextStyle::gui(12.8).bold();
-    let title_layout = text::layout(ui.ctx(), &proj.title, title_style, Overflow::Ellipsis(CARD_W));
+    // CSS collapses whitespace before laying out the single line (studioview.css:52-56).
+    let title = proj.title.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
+    let title_layout = text::layout(ui.ctx(), &title, title_style, Overflow::Ellipsis(CARD_W));
     text::paint_baseline(
         ui.painter(),
         pos2(

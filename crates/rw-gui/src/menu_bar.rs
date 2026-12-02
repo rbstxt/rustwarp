@@ -549,7 +549,7 @@ fn show_mode(
                 0.0
             };
         trailing_width += w + GAP;
-    } else if !player && state.project_changed {
+    } else if state.project_changed {
         let save_label = if let Some(name) = &state.fs_handle_name {
             rw_i18n::t_args("tw.menuBar.saveAs", "Save as {file}", &[("file", name)])
         } else {
@@ -881,7 +881,7 @@ fn show_mode(
                 );
             }
         }
-    } else if !player && state.project_changed {
+    } else if state.project_changed {
         let save_label = if let Some(name) = &state.fs_handle_name {
             rw_i18n::t_args("tw.menuBar.saveAs", "Save as {file}", &[("file", name)])
         } else {
@@ -2400,14 +2400,14 @@ mod tests {
             rt.commands
         );
 
-        // Player mode hides TWSaveStatus even when dirty.
+        // menu-bar.jsx:1037-1041 renders TWSaveStatus in the player menu too.
         state.modals.alerts.clear();
         let player_out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, true);
         let player_texts = painted_texts(&player_out);
         player_out.drop_without_applying_deltas();
         assert!(
-            !player_texts.iter().any(|(t, _)| t == "Save to your computer"),
-            "TWSaveStatus should not render in player mode"
+            player_texts.iter().any(|(t, _)| t == "Save to your computer"),
+            "TWSaveStatus should render in player mode when dirty"
         );
     }
 
