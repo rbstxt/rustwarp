@@ -856,7 +856,7 @@ impl Editor {
             .as_ref()
             .and_then(|target| self.pending_binary.remove(target))
             && self.binary_hash != Some(hash)
-            && let Some((next, report)) = Workspace::from_binary_reported(&data)
+            && let Some((mut next, report)) = Workspace::from_binary_reported(&data)
         {
             if let Some(notice) = report.notice() {
                 // Same one-alert path as `WorkspaceUpdate`. The pending-alert vec is drained
@@ -864,6 +864,7 @@ impl Editor {
                 self.queue_ingest_notice(notice);
             }
             self.binary_hash = Some(hash);
+            next.restore_prototype_arguments();
             if self.workspace != next {
                 self.cancel_drag();
                 self.workspace = next;
@@ -988,6 +989,15 @@ impl Editor {
             self.layout =
                 Layout::build(ctx, &self.workspace, &self.definitions, palette, None, choices);
             self.layout_dirty = false;
+            if let Some(drag) = &mut self.drag {
+                // The rebuilt layout omits the dragged stack. A temporary marker produced
+                // against the previous layout also needs new script indices.
+                drag.hidden_script = None;
+                if drag.preview.take().is_some() {
+                    drag.snap = None;
+                    ctx.request_repaint();
+                }
+            }
         }
         if self.flyout_dirty {
             if let Some(defaults) = self.defaults.as_ref() {
@@ -1477,7 +1487,11 @@ impl Editor {
     fn flyout_view(&self, flyout: Rect) -> View {
         // scratch-blocks/core/flyout_vertical.js:248,300-301 -> WorkspaceSvg.translate (Math.round)
         View {
-            origin: flyout.min + vec2(0.0, js_round(2.0 - self.flyout_scroll)),
+            origin: flyout.min
+                + vec2(
+                    0.0,
+                    js_round(toolbox::FLYOUT_SCROLLBAR_PADDING - self.flyout_scroll),
+                ),
             zoom: START_SCALE,
         }
     }
@@ -2585,6 +2599,63 @@ mod tests {
         // Recursive definition must delete cleanly even if caller passed heal=true.
         editor.remove_block("def", true, &mut rt);
         assert!(editor.workspace.blocks.is_empty());
+    }
+
+    #[test]
+    fn loaded_prototype_arguments_are_restored_and_laid_out() {
+        let mut workspace = Workspace::parse(
+            r#"<xml>
+            <block id="def" type="procedures_definition">
+                <statement name="custom_block">
+                    <shadow id="proto" type="procedures_prototype">
+                        <mutation proccode="日本語のブロック %s %b %n" argumentids='["a","b","c"]' argumentnames='["ねこ","いぬ","数"]'/>
+                        <value name="c"><shadow id="existing" type="argument_reporter_string_number"><field name="VALUE">old</field></shadow></value>
+                    </shadow>
+                </statement>
+            </block>
+            </xml>"#,
+        )
+        .unwrap();
+        workspace.restore_prototype_arguments();
+        let restored = workspace.clone();
+        workspace.restore_prototype_arguments();
+        assert_eq!(workspace, restored);
+        assert_eq!(workspace.blocks.len(), 5);
+
+        let inputs = &workspace.blocks["proto"].inputs;
+        let mut reporters = Vec::new();
+        for (slot, opcode, name) in [
+            ("a", "argument_reporter_string_number", "ねこ"),
+            ("b", "argument_reporter_boolean", "いぬ"),
+            ("c", "argument_reporter_string_number", "数"),
+        ] {
+            assert!(inputs[slot].active.is_none());
+            let id = inputs[slot].shadow.as_ref().unwrap();
+            let block = &workspace.blocks[id];
+            assert!(block.shadow);
+            assert_eq!(block.opcode, opcode);
+            assert_eq!(block.fields["VALUE"].text, name);
+            reporters.push(id);
+        }
+        assert_eq!(reporters[2], "existing");
+
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let layout = Layout::build(
+                ui.ctx(),
+                &workspace,
+                &Definitions::new(),
+                Palette::new(&theme, false, false),
+                None,
+                |_, _| Vec::new(),
+            );
+            for id in &reporters {
+                assert!(layout.block(id).is_some(), "missing reporter {id}");
+            }
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]

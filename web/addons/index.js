@@ -7,6 +7,7 @@ import disableCompiler from "./upstream/addons/tw-disable-compiler/userscript.js
 import { installEditorRuntime } from "./runtime.js";
 import { startGamepad } from "./gamepad.js";
 import { installBackpack } from "./backpack.js";
+import { addonText } from "../i18n.js";
 
 const storageKey = "tw:addons";
 const upstreamScripts = new Map([
@@ -81,7 +82,8 @@ export function installAddons(vm, host) {
         const remove = vm.deleteSprite;
         vm.deleteSprite = function (...args) {
             if (!addon.self.disabled && addon.tab.editorMode === "editor"
-                && !globalThis.confirm("Do you want to delete the sprite?")) {
+                && !globalThis.confirm(addonText(
+                    "remove-sprite-confirm/confirm", "Do you want to delete the sprite?"))) {
                 return Promise.resolve();
             }
             return remove.apply(this, args);

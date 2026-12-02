@@ -366,8 +366,16 @@ fn gui_message(id: &str) -> Option<&'static str> {
 /// Translates a scratch-gui message id (`gui.menuBar.file`) and falls back to
 /// `default` (the English string from the JSX) when the id is unknown or the
 /// current locale has no translation.
-pub fn t(id: &str, default: &'static str) -> String {
-    let message = gui_message(id).unwrap_or(default);
+///
+/// `default` is not required to be `'static` because the wasm host passes the
+/// literal from the JS call site (`web/monitors.js` and friends).
+pub fn t(id: &str, default: &str) -> String {
+    // `gui_message` is `&'static str`; the `match` (rather than `unwrap_or`) lets
+    // it coerce to the shorter lifetime of `default`.
+    let message = match gui_message(id) {
+        Some(message) => message,
+        None => default,
+    };
     if message.contains("{APP_NAME}") {
         message.replace("{APP_NAME}", APP_NAME)
     } else {
@@ -377,8 +385,13 @@ pub fn t(id: &str, default: &'static str) -> String {
 
 /// Like [`t`], but also expands ICU placeholders:
 /// `{name}`, `{name, number}`, `{name, plural, …}` and `{name, select, …}`.
-pub fn t_args(id: &str, default: &'static str, args: &[(&str, &str)]) -> String {
-    let message = gui_message(id).unwrap_or(default);
+///
+/// `default` is not required to be `'static` for the same reason as [`t`].
+pub fn t_args(id: &str, default: &str, args: &[(&str, &str)]) -> String {
+    let message = match gui_message(id) {
+        Some(message) => message,
+        None => default,
+    };
     if !args.iter().any(|(k, _)| *k == "APP_NAME") && message.contains("{APP_NAME}") {
         let mut with_app = Vec::with_capacity(args.len() + 1);
         with_app.extend_from_slice(args);

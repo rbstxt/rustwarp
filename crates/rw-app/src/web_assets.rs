@@ -148,3 +148,34 @@ pub fn vm_locale_messages_json(lang: &str) -> String {
         .map(rw_i18n::vm_locale_messages_json)
         .unwrap_or_else(|| "{}".to_owned())
 }
+
+/// Translates a scratch-gui message id for the DOM parts of the host page
+/// (`web/monitors.js`, list import, painted costume names).
+///
+/// `default` is the English source string from the scratch-gui call site, which
+/// react-intl would use when the id is missing. Returns it unchanged in English
+/// and for unknown ids, so the JS side never has to special-case the locale.
+#[wasm_bindgen]
+pub fn gui_message(id: &str, default: &str) -> String {
+    rw_i18n::t(id, default)
+}
+
+/// Substitutes the `args_json` pairs (`[["length","3"]]`) into the translation
+/// of a scratch-gui message id, the way `react-intl`'s `formatMessage` does for
+/// the simple `{name}` placeholders the DOM parts use.
+#[wasm_bindgen]
+pub fn gui_message_args(id: &str, default: &str, args_json: &str) -> String {
+    let args: Vec<(String, String)> = serde_json::from_str(args_json).unwrap_or_default();
+    let borrowed: Vec<(&str, &str)> = args
+        .iter()
+        .map(|(key, value)| (key.as_str(), value.as_str()))
+        .collect();
+    rw_i18n::t_args(id, default, &borrowed)
+}
+
+/// Translates a Scratch Addons message id (`remove-sprite-confirm/confirm`) for
+/// the JS-side addon shims; falls back to `default` for unknown ids.
+#[wasm_bindgen]
+pub fn addon_message(id: &str, default: &str) -> String {
+    rw_i18n::addon_msg_or(id, default).to_owned()
+}

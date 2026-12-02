@@ -22,6 +22,7 @@ pub(crate) const CATEGORY_BUBBLE_MARGIN_BOTTOM: f32 = 2.0; // scratch-blocks/cor
 pub(crate) const CATEGORY_LABEL_FONT_SIZE: f32 = 10.4; // scratch-gui/src/components/blocks/blocks.css:93 (.scratchCategoryMenuItemLabel font-size: 0.65rem)
 pub(crate) const CATEGORY_LABEL_TOP_OFFSET: f32 =
     CATEGORY_ITEM_PADDING_Y + CATEGORY_BUBBLE_SIZE + CATEGORY_BUBBLE_MARGIN_BOTTOM; // 6 + 20 + 2 = 28px
+pub(crate) const FLYOUT_SCROLLBAR_PADDING: f32 = 2.0; // scratch-blocks/core/flyout_base.js:206
 pub(crate) const FLYOUT_WIDTH: f32 = 250.0; // scratch-blocks/core/flyout_vertical.js:82 (DEFAULT_WIDTH)
 pub(crate) const START_SCALE: f32 = 0.675; // scratch-gui/src/lib/layout-constants.js:39 (BLOCKS_DEFAULT_SCALE)
 pub(crate) const MARGIN: f32 = 12.0; // scratch-blocks/core/flyout_base.js:183 (MARGIN)
@@ -89,7 +90,7 @@ pub(crate) struct Flyout {
     pub categories: Vec<Category>,
     pub labels: Vec<Label>,
     pub checkboxes: Vec<Checkbox>,
-    pub scroll_height: f32,
+    content_height: f32,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -149,6 +150,21 @@ impl Defaults {
     }
 }
 
+pub(super) fn flyout_view_height(height: f32) -> f32 {
+    (height - 2.0 * FLYOUT_SCROLLBAR_PADDING).max(0.0)
+}
+
+pub(super) fn flyout_clip(rect: Rect) -> Rect {
+    // scratch-blocks/core/flyout_vertical.js:162-174,248-252,303-304.
+    Rect::from_min_size(
+        rect.min,
+        vec2(
+            (rect.width() - FLYOUT_SCROLLBAR_PADDING).max(0.0),
+            flyout_view_height(rect.height()),
+        ),
+    )
+}
+
 impl Flyout {
     #[allow(clippy::too_many_arguments)]
     pub fn build(
@@ -188,6 +204,7 @@ impl Flyout {
                 }
             })
             .collect();
+        let separate_lists = separate_list_category(ctx);
         let mut used = Vec::new();
         for node in builtins
             .root_element()
@@ -220,6 +237,11 @@ impl Flyout {
             .filter(|node| !used.contains(&node.attribute("id").unwrap_or_default()))
         {
             result.add_category(*ext, palette, project, true, defaults.procedure_returns);
+        }
+        // data-category-tweaks-v2/userscript.js:154-172 replaces the data
+        // category with Variables then Lists when `separateListCategory` is on.
+        if separate_lists {
+            result.split_list_category(palette);
         }
         if let Some(target) = state.editing().filter(|t| !t.is_stage) {
             result.set_motion_xy(target.x.round() as i32, target.y.round() as i32);
@@ -346,7 +368,23 @@ impl Flyout {
             }
         }
         layout.rebuild_spatial_index();
-        result.scroll_height = y;
+        // scratch-blocks/core/flyout_vertical.js:185-220 measures blocks and buttons,
+        // excluding the trailing layout gap.
+        let mut top = f32::INFINITY;
+        let mut bottom = f32::NEG_INFINITY;
+        for script in &layout.scripts {
+            top = top.min(script.bounds.top());
+            bottom = bottom.max(script.bounds.bottom());
+        }
+        if layout.scripts.is_empty() {
+            top = 0.0;
+            bottom = 0.0;
+        }
+        for label in &result.labels {
+            top = top.min(label.rect.top());
+            bottom = bottom.max(label.rect.bottom());
+        }
+        result.content_height = (bottom - top) * START_SCALE;
         result.layout = layout;
         result
     }
@@ -543,6 +581,59 @@ impl Flyout {
             entries,
         });
     }
+
+    /// Move the Make a List button and every list block into their own palette
+    /// category. The addon slices the generated data flyout at that button
+    /// (`callbackkey === "CREATE_LIST"`, userscript.js:13-20) and inserts the
+    /// Lists category immediately after Variables (make-toolbox-xml.js:802-822
+    /// places the replaced `data` XML between operators and myBlocks).
+    fn split_list_category(&mut self, palette: Palette) {
+        let Some(index) = self
+            .categories
+            .iter()
+            .position(|category| category.id == "variables")
+        else {
+            return;
+        };
+        let Some(split) = self.categories[index].entries.iter().position(|entry| {
+            matches!(
+                entry,
+                Entry::Button(_, FlyoutAction::Variable(kind), _) if kind == "list"
+            )
+        }) else {
+            return;
+        };
+        let entries = self.categories[index].entries.split_off(split);
+        // userscript.js:166-172. `secondaryColour` is the block tertiary color
+        // (make-toolbox-xml.js:724). `data_lists` primary/tertiary:
+        // scratch-blocks/core/colours.js:84-88 and
+        // scratch-gui/src/lib/themes/blocks/three.js:58-61.
+        let colors = palette.category("lists");
+        // userscript.js:167 `safeMsg("list-category")`; addons-l10n/en.json:34 "Lists".
+        let name =
+            rw_i18n::addon_msg_or("data-category-tweaks-v2/list-category", "Lists").to_owned();
+        self.categories.insert(
+            index + 1,
+            Category {
+                id: "lists".into(),
+                name,
+                color: [colors[0], colors[2]],
+                icon_uri: None,
+                show_status_button: false,
+                y: 0.0,
+                entries,
+            },
+        );
+    }
+}
+
+/// userscript.js:154-155: the addon is on and `separateListCategory` is true
+/// (manifest default `true`, `_manifest_entry.js:24`).
+fn separate_list_category(ctx: &Context) -> bool {
+    rw_addons::Addons::settings_for(ctx).is_some_and(|settings| {
+        settings.enabled("data-category-tweaks-v2")
+            && settings.bool_setting("data-category-tweaks-v2", "separateListCategory")
+    })
 }
 
 fn localize_toolbox_text_fields(workspace: &mut Workspace, root: &str) {
@@ -1337,6 +1428,20 @@ fn prepare_extension_category_chunks(safe_ext: &str) -> Vec<String> {
 }
 
 impl Flyout {
+    pub(crate) fn scroll_content_height(&self, view_height: f32) -> f32 {
+        // scratch-blocks/core/flyout_vertical.js:255-268 extends the scroll range
+        // so the final heading can always reach the top.
+        let padding = self.categories.last().map_or(MARGIN, |category| {
+            let final_category_height = self.content_height - category.y * START_SCALE;
+            if final_category_height < view_height {
+                view_height - final_category_height
+            } else {
+                MARGIN
+            }
+        });
+        self.content_height + padding
+    }
+
     /// Compute `(flyout_scroll, category_scroll)` to jump directly to `category_id` (`WP-7`).
     pub(crate) fn category_scroll_target(
         &self,
@@ -1352,14 +1457,9 @@ impl Flyout {
             .iter()
             .enumerate()
             .find(|(_, c)| c.id == category_id)?;
-        let last = self
-            .categories
-            .last()
-            .map_or(0.0, |c| c.y * START_SCALE);
-        let max_flyout = (self.scroll_height * START_SCALE - flyout_height)
-            .max(last)
-            .max(0.0);
-        let flyout_scroll = (cat.y * START_SCALE).clamp(0.0, max_flyout);
+        let view_height = flyout_view_height(flyout_height);
+        let limit = (self.scroll_content_height(view_height) - view_height).max(0.0);
+        let flyout_scroll = (cat.y * START_SCALE).min(limit);
         let category_scroll = ensure_category_visible_heights(
             idx,
             row_heights,
@@ -1826,6 +1926,133 @@ mod tests {
             let rail_h = 300.0;
             let scrolled = ensure_category_visible_heights(8, &heights, 46.0, rail_h, 0.0, 9);
             assert!((scrolled - (total_h - rail_h)).abs() < 1e-4);
+        })
+        .drop_without_applying_deltas();
+    }
+
+    fn install_addons(ctx: &Context, json: &str) {
+        let store = rw_addons::SettingsStore::from_local_storage(
+            json,
+            rw_addons::Capabilities::default(),
+        );
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("rw-active-addons"),
+                std::sync::Arc::new(store),
+            );
+        });
+    }
+
+    fn script_top(flyout: &Flyout, opcode: &str) -> f32 {
+        flyout
+            .layout
+            .scripts
+            .iter()
+            .find(|script| {
+                flyout
+                    .workspace
+                    .blocks
+                    .get(&script.root)
+                    .is_some_and(|block| block.opcode == opcode)
+            })
+            .map(|script| script.bounds.min.y)
+            .unwrap_or_else(|| panic!("missing flyout block {opcode}"))
+    }
+
+    #[test]
+    fn separate_list_category_inserts_a_lists_palette_after_variables() {
+        // userscript.js:13-20 and :154-172.
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let state = AppState::default();
+        let defs = Definitions::new();
+        let palette = Palette::new(&Theme::default(), false, false);
+        let mut project = Workspace::default();
+        project.variables.insert(
+            "score".into(),
+            Variable {
+                name: "score".into(),
+                ..Variable::default()
+            },
+        );
+        project.variables.insert(
+            "items".into(),
+            Variable {
+                name: "items".into(),
+                kind: "list".into(),
+                ..Variable::default()
+            },
+        );
+        let fields = BTreeMap::new();
+        let defaults = Defaults::new(&state);
+
+        ctx.run_ui(Default::default(), |ui| {
+            let off = Flyout::build(
+                ui.ctx(),
+                &defaults,
+                "",
+                &project,
+                &defs,
+                palette,
+                &state,
+                &fields,
+            );
+            assert!(off.categories.iter().all(|category| category.id != "lists"));
+
+            install_addons(
+                ui.ctx(),
+                r#"{"data-category-tweaks-v2":{"enabled":true,"separateListCategory":false}}"#,
+            );
+            let disabled = Flyout::build(
+                ui.ctx(),
+                &defaults,
+                "",
+                &project,
+                &defs,
+                palette,
+                &state,
+                &fields,
+            );
+            assert!(disabled.categories.iter().all(|category| category.id != "lists"));
+
+            install_addons(ui.ctx(), r#"{"data-category-tweaks-v2":{"enabled":true}}"#);
+            let flyout = Flyout::build(
+                ui.ctx(),
+                &defaults,
+                "",
+                &project,
+                &defs,
+                palette,
+                &state,
+                &fields,
+            );
+            let ids: Vec<&str> = flyout.categories.iter().map(|c| c.id.as_str()).collect();
+            let variables = ids.iter().position(|id| *id == "variables").unwrap();
+            let lists = ids.iter().position(|id| *id == "lists").unwrap();
+            let my_blocks = ids.iter().position(|id| *id == "myBlocks").unwrap();
+            assert_eq!(lists, variables + 1);
+            assert!(lists < my_blocks);
+
+            let category = flyout
+                .categories
+                .iter()
+                .find(|category| category.id == "lists")
+                .unwrap();
+            let [primary, _, tertiary] = palette.category("data_lists");
+            // colours.js:85,88 — primary `#FF661A`, tertiary `#E64D00`.
+            assert_eq!(category.color, [primary, tertiary]);
+            assert_eq!(category.color[0], Color32::from_rgb(0xFF, 0x66, 0x1A));
+            assert_eq!(category.color[1], Color32::from_rgb(0xE6, 0x4D, 0x00));
+            assert_eq!(
+                category.name,
+                rw_i18n::addon_msg_or("data-category-tweaks-v2/list-category", "Lists")
+            );
+
+            let lists_y = category.y;
+            assert!(script_top(&flyout, "data_setvariableto") < lists_y);
+            assert!(script_top(&flyout, "data_variable") < lists_y);
+            assert!(script_top(&flyout, "data_addtolist") >= lists_y);
+            assert!(script_top(&flyout, "data_listcontents") >= lists_y);
         })
         .drop_without_applying_deltas();
     }

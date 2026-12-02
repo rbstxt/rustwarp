@@ -20,6 +20,7 @@ use egui::{
     Align, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, Vec2, pos2,
     vec2,
 };
+use egui::emath::GuiRounding;
 use rw_bridge::Runtime;
 use rw_addons::blocks::Location;
 use rw_core::{AppState, EditorTab, StageSize, StageSizeMode};
@@ -1829,19 +1830,18 @@ fn show_player(
     scroll_style.floating = true;
     scroll_style.bar_width = 10.0;
     scroll_style.floating_allocated_width = 0.0;
+    // The player document follows normal browser scrolling (playground/interface.css:40-63).
+    scroll_style.kinetic.rubber_band = false;
     ui.spacing_mut().scroll = scroll_style;
     egui::ScrollArea::vertical()
         .id_salt("tw_player_document_scroll")
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-        .show_viewport(ui, |ui, view| {
+        .show(ui, |ui| {
             // この `ui` の座標系はスクロール後の画面座標で、`ui.max_rect().min` が
             // コンテンツ先頭（スクロールで上へ動く）。
             let origin = ui.max_rect().min;
             let visible = ui.clip_rect();
-            // `view` はコンテンツ座標での可視範囲。文書先頭（= `.container` の
-            // `top: 0`）は画面座標で `origin.y` になる。
-            let _ = view;
 
             // `.container { position: absolute; top: 0; left: 0; width: 100% }`
             // （interface.css:46-50）— ページ幅。上端はコンテンツの先頭、高さは
@@ -2129,6 +2129,8 @@ fn sound_editor_rect(detail: Rect, rtl: bool) -> Rect {
 /// `area` を `color` で塗る。`frame`（ステージの外枠）の内側は透明のまま残し、
 /// 下の scratch-render canvas を見せる。角丸の外側だけを塗る。
 fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32, radius: f32) {
+    // Align the mask with the stroke's device-pixel edges.
+    let frame = frame.round_to_pixels(ui.ctx().pixels_per_point());
     let painter = ui.painter();
     let strips = [
         // 上
@@ -2322,7 +2324,7 @@ fn paint_rounded_corner_masks(
 /// `.stage { border: 1px solid $ui-black-transparent; border-radius: $space }`
 fn draw_stage_frame(ui: &Ui, frame: Rect, theme: &Theme, radius: f32) {
     ui.painter().rect_stroke(
-        frame,
+        frame.round_to_pixels(ui.ctx().pixels_per_point()),
         CornerRadius::same(radius as u8),
         Stroke::new(STAGE_BORDER, theme.ui_black_transparent),
         StrokeKind::Inside,
