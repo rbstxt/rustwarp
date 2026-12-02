@@ -552,20 +552,19 @@ pub(crate) fn project_input_id() -> egui::Id {
 
 const PROJECT_URL_PREFIX: &str = "https://scratch.mit.edu/projects/";
 
-/// Editable portion of the canonical project URL (project-input.jsx:50-67, 87-106).
+/// Full controlled input value (project-input.jsx:93-106).
 /// Keep the requested route ID visible even when the project fails to load.
 pub(crate) fn project_input_text(state: &AppState) -> String {
-    state
+    let id = state
         .project_id
         .as_deref()
         .or(state.requested_project_id.as_deref())
         .filter(|id| !id.is_empty() && *id != "0")
-        .unwrap_or("")
-        .to_owned()
+        .unwrap_or("");
+    format!("{PROJECT_URL_PREFIX}{id}")
 }
 
-/// Project URL input (project-input.css:4-15). The prefix is painted separately
-/// so the selection and deletion commands only affect the editable value.
+/// Project URL input (project-input.css:4-15).
 pub fn project_input(
     ui: &mut Ui,
     state: &mut AppState,
@@ -658,36 +657,44 @@ pub fn project_input(
     } else {
         document_foreground(theme).gamma_multiply(0.5)
     };
-    let mut text_rect = rect.shrink2(vec2(2.0, 1.0));
-    let prefix_layout = text::layout(ui.ctx(), PROJECT_URL_PREFIX, input_style, Overflow::Visible);
-    let prefix_rect = Rect::from_min_size(text_rect.min, prefix_layout.size);
-    #[cfg(target_arch = "wasm32")]
-    let painted_opaque = focused_before
-        && crate::homepage::is_homepage(state)
-        && text::paint_opaque(
-            ui.ctx(),
-            &ui.painter_at(text_rect),
-            prefix_rect,
-            &prefix_layout,
-            text_color,
-            theme.page_background,
-        )
-        .is_some();
-    #[cfg(not(target_arch = "wasm32"))]
-    let painted_opaque = false;
-    if !painted_opaque {
-        text::paint_baseline(
-            &ui.painter_at(text_rect),
-            prefix_rect.min + vec2(0.0, prefix_layout.baseline),
-            PROJECT_URL_PREFIX,
-            input_style,
-            text_color,
-        );
-    }
-    text_rect.min.x = prefix_rect.right().min(text_rect.right());
+    let text_rect = rect.shrink2(vec2(2.0, 1.0));
     let resp = ui.add(
-        rw_theme::TextInput::unframed(&mut text_val, text_rect, input_style, text_color).id(input_id),
+        rw_theme::TextInput::unframed(&mut text_val, text_rect, input_style, text_color)
+            .width(text_rect.width())
+            .id(input_id),
     );
+    // The focused input is transparent at full opacity (project-input.css:4-15)
+    // over the opaque page background (playground/interface.css:40-46). Chromium
+    // uses LCD text here. The prefilled URL fits with the caret at its end, so
+    // the tile can cover its glyphs while the shared editor keeps painting the caret.
+    #[cfg(target_arch = "wasm32")]
+    if focused_before
+        && resp.has_focus()
+        && crate::homepage::is_homepage(state)
+        && text_val == project_input_text(state)
+        && egui::TextEdit::load_state(ui.ctx(), input_id)
+            .and_then(|edit| edit.cursor.char_range()?.single())
+            .is_some_and(|cursor| cursor.index.0 == text_val.chars().count())
+    {
+        let layout = text::layout(ui.ctx(), &text_val, input_style, Overflow::Visible);
+        if layout.size.x <= text_rect.width() && layout.size.y <= text_rect.height() {
+            let top_left = pos2(text_rect.left(), resp.rect.center().y - layout.size.y / 2.0);
+            let line_box = Rect::from_min_size(top_left, layout.size);
+            let mut clip = text_rect;
+            // Leave the existing blinking caret (including its antialiased edge) visible.
+            clip.max.x = line_box.right() - ui.visuals().text_cursor.stroke.width;
+            if clip.is_positive() {
+                let _ = text::paint_opaque(
+                    ui.ctx(),
+                    &ui.painter_at(clip),
+                    line_box,
+                    &layout,
+                    text_color,
+                    theme.page_background,
+                );
+            }
+        }
+    }
     if resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::Text);
     }
@@ -706,7 +713,9 @@ pub fn project_input(
         }
         ui.ctx()
             .data_mut(|d| d.insert_temp(pending_select_key, false));
-        if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), input_id) {
+        if text_val != PROJECT_URL_PREFIX
+            && let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), input_id)
+        {
             let len = text_val.chars().count();
             edit_state
                 .cursor
@@ -719,11 +728,25 @@ pub fn project_input(
         ui.ctx().request_repaint();
     }
     if resp.changed() {
-        if let Some(id) = text_val
-            .strip_prefix(PROJECT_URL_PREFIX)
-            .and_then(extract_scratch_id)
-        {
-            text_val = id;
+        // React's controlled input restores the prefix after every edit and keeps
+        // the first run of digits (project-input.jsx:65-79, 93-106).
+        let id = text_val
+            .split(|c: char| !c.is_ascii_digit())
+            .find(|part| !part.is_empty())
+            .filter(|id| *id != "0")
+            .unwrap_or_default();
+        let canonical = format!("{PROJECT_URL_PREFIX}{id}");
+        if text_val != canonical {
+            text_val = canonical;
+            if let Some(mut edit_state) = egui::TextEdit::load_state(ui.ctx(), input_id) {
+                edit_state
+                    .cursor
+                    .set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(
+                        text_val.len(),
+                    ))));
+                egui::TextEdit::store_state(ui.ctx(), input_id, edit_state);
+            }
+            ui.ctx().request_repaint();
         }
         ui.ctx().data_mut(|d| d.insert_temp(dirty_key, true));
     }
@@ -747,22 +770,13 @@ pub fn project_input(
         if pressed_enter {
             ui.memory_mut(|m| m.surrender_focus(input_id));
         }
-        let trimmed = text_val.trim();
-        if let Some(id) = extract_scratch_id(trimmed) {
-            if state.project_id.as_deref() != Some(id.as_str())
-                && state.requested_project_id.as_deref() != Some(id.as_str())
-            {
-                // `setProjectId` は wildcard ルーティングで `location.href = '/<id>'`
-                // （`lib/tw-navigation-utils.js:5-11`）。TurboWarp は新しい文書として
-                // 読み込む（履歴 `[/, /<id>]`、実測）ので、ページ側でも同じ遷移をする。
-                navigate_project_route(rt, &id);
-            }
-        } else if (trimmed.starts_with("http://") || trimmed.starts_with("https://"))
-            && !trimmed.starts_with(PROJECT_URL_PREFIX)
-        {
-            rt.send(Command::LoadProjectUrl {
-                url: trimmed.to_owned(),
-            });
+        let id = extract_scratch_id(&text_val).unwrap_or_else(|| "0".to_owned());
+        let effective_id = effective_id
+            .as_deref()
+            .filter(|id| !id.is_empty())
+            .unwrap_or("0");
+        if id != effective_id {
+            navigate_project_route(rt, &id);
         }
     }
     if resp.lost_focus() {
