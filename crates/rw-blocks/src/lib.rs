@@ -2530,7 +2530,11 @@ mod tests {
         );
 
         let drag = editor.drag.as_ref().expect("block is being dragged");
-        assert_eq!(drag.workspace.blocks.keys().cloned().collect::<Vec<_>>(), ["mv"]);
+        assert_eq!(
+            drag.workspace.blocks.keys().cloned().collect::<Vec<_>>(),
+            ["mv", "num"],
+            "the block and its shadow input are dragged"
+        );
         assert_eq!(
             drag.workspace.comments.keys().cloned().collect::<Vec<_>>(),
             ["note_mv"],
