@@ -2001,9 +2001,6 @@ fn procedures_changed(before: &Workspace, after: &Workspace) -> bool {
 }
 
 #[cfg(test)]
-pub(crate) static LOCALE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2026,10 +2023,7 @@ mod tests {
 
     #[test]
     fn dropping_a_workspace_block_on_the_palette_deletes_it() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2157,10 +2151,7 @@ mod tests {
 
     #[test]
     fn flyout_drag_creates_a_vm_block_and_undo_deletes_it() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2236,6 +2227,7 @@ mod tests {
 
     #[test]
     fn c_and_e_blocks_use_the_vertical_row_heights() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         Theme::default().install(&ctx);
         let mut result = None;
@@ -2357,10 +2349,7 @@ mod tests {
 
     #[test]
     fn wheel_during_drag_drops_block_instead_of_reverting() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2446,10 +2435,7 @@ mod tests {
     /// `draw_comments` must paint them from there while the drag is live.
     #[test]
     fn dragging_a_block_keeps_its_attached_comment_in_the_drag_workspace() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2570,10 +2556,7 @@ mod tests {
 
     #[test]
     fn wheel_over_flyout_or_workspace_does_not_scroll_the_page() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let wheel_event = || egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: vec2(0.0, -40.0),
@@ -2736,6 +2719,7 @@ mod tests {
 
     #[test]
     fn loaded_prototype_arguments_are_restored_and_laid_out() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let mut workspace = Workspace::parse(
             r#"<xml>
             <block id="def" type="procedures_definition">
@@ -2793,6 +2777,7 @@ mod tests {
 
     #[test]
     fn batch6_procedures_definition_inline_height_and_number_normalization() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ws = Workspace::parse(
             r#"<xml>
             <block id="def" type="procedures_definition">
@@ -2872,20 +2857,7 @@ mod tests {
 
     #[test]
     fn blocks_editor_full_i18n_and_live_locale_switching() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let prev_locale = rw_i18n::locale();
-
-        let _restore = {
-            struct Restore(rw_i18n::Locale);
-            impl Drop for Restore {
-                fn drop(&mut self) {
-                    rw_i18n::set_locale(self.0);
-                }
-            }
-            Restore(prev_locale)
-        };
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         let ctx = Context::default();
         let theme = Theme::default();
@@ -3019,7 +2991,6 @@ mod tests {
         };
 
         // 1. English baseline
-        assert!(rw_i18n::set_locale_code("en"));
         run_frame(&mut editor, &mut state);
         assert_eq!(block_texts(&editor, "move"), vec!["move", "steps"]);
         assert_eq!(block_texts(&editor, "def"), vec!["define"]);
@@ -3167,24 +3138,11 @@ mod tests {
         assert_eq!(category_name(&editor, "myBlocks"), "My Blocks");
         assert!(flyout_buttons(&editor).contains(&"Make a Variable".to_owned()));
         assert!(flyout_text_values(&editor).contains(&"Hello!".to_owned()));
-        rw_i18n::set_locale_code("en");
     }
 
     #[test]
     fn blocks_editor_rebuilds_when_locale_pack_arrives_without_locale_change() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let prev_locale = rw_i18n::locale();
-        let _restore = {
-            struct Restore(rw_i18n::Locale);
-            impl Drop for Restore {
-                fn drop(&mut self) {
-                    rw_i18n::set_locale(self.0);
-                }
-            }
-            Restore(prev_locale)
-        };
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         let ctx = Context::default();
         let theme = Theme::default();
@@ -3324,10 +3282,7 @@ mod tests {
 
     #[test]
     fn field_shapes_padding_dropdowns_high_contrast_and_dark_quaternary_match_upstream() {
-        let _locale_guard = LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         let ctx = Context::default();
         let theme = Theme::default();
@@ -3430,10 +3385,7 @@ mod tests {
 
     #[test]
     fn hover_and_drag_cursors_match_scratch_blocks() {
-        let _locale_guard = LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         let ctx = Context::default();
         let theme = Theme::default();
@@ -3525,10 +3477,7 @@ mod tests {
 
     #[test]
     fn wp7_pending_select_category_and_ja_category_row_height() {
-        let _locale_guard = LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         let ctx = Context::default();
         let theme = Theme::default();
@@ -3630,8 +3579,6 @@ mod tests {
             "preceding single-line Motion row must not expand when custom_ext wraps"
         );
         assert_eq!(cat_rects[custom_idx].height(), custom_row_h);
-
-        rw_i18n::set_locale_code("en");
     }
 
     fn install_test_addons(ctx: &Context, json: &str) {
@@ -3646,10 +3593,7 @@ mod tests {
 
     #[test]
     fn hide_flyout_keeps_workspace_block_screen_x_invariant_across_open_close_and_load() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -3766,10 +3710,7 @@ mod tests {
 
     #[test]
     fn hide_flyout_animates_the_margin_triggers_and_delays_from_the_reference() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -3839,10 +3780,7 @@ mod tests {
     /// `speed: none` must not animate (`getSpeedValue()` returns `"0"`, userscript.js:19).
     #[test]
     fn hide_flyout_instant_speed_has_no_intermediate_frames() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -3873,10 +3811,7 @@ mod tests {
     /// (`closeOnMouseUp`; userscript.js:84-87, 134-139).
     #[test]
     fn hide_flyout_keeps_the_palette_open_while_dragging_and_closes_on_release() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -3976,10 +3911,7 @@ mod tests {
     /// "category click" (`--hideFlyout-lockDisplay`, addon.json customCssVariables).
     #[test]
     fn hide_flyout_lock_button_pins_the_palette_in_the_hover_modes() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -4059,10 +3991,7 @@ mod tests {
     /// (userscript.js:181-202).
     #[test]
     fn hide_flyout_category_click_toggles_on_the_same_category() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -4105,10 +4034,7 @@ mod tests {
     /// (`ACTIVATE_TAB`, userscript.js:115-127).
     #[test]
     fn hide_flyout_closes_when_the_code_tab_is_activated() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -4152,10 +4078,7 @@ mod tests {
 
     #[test]
     fn columns_addon_places_operators_and_my_blocks_in_second_column_at_310px_width() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -4236,10 +4159,7 @@ mod tests {
 
     #[test]
     fn sensing_of_lists_and_commits_other_sprite_local_variables() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -4387,10 +4307,7 @@ mod tests {
 
     #[test]
     fn custom_extension_loop_repeat_icon_centered_and_dynamic_menu_shadow_commits() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         #[derive(Default)]
         struct DynMenuRuntime {
@@ -4657,10 +4574,7 @@ mod tests {
 
     #[test]
     fn block_text_anchor_includes_field_top_padding_and_middle_baseline_offset() {
-        let _locale_guard = LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         let xml = r#"<xml><block id="mv" type="motion_movesteps" x="24" y="20">
             <value name="STEPS"><shadow id="num" type="math_number"><field name="NUM">10</field></shadow></value>
@@ -4757,6 +4671,7 @@ mod tests {
 
     #[test]
     fn ingest_notice_is_shown_once_per_project_load() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let mut editor = Editor::new(None);
         let mut runtime = RecordingRuntime::default();
         let mut state = AppState {
