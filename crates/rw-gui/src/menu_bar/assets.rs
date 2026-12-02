@@ -146,46 +146,31 @@ impl Icon {
     }
 }
 
-/// `settings-menu.css` の `.accent-icon-outer` に相当する丸を描く。
-/// 24×24 のレイアウト枠に白い 3px リング、内側にアクセント色。全体を 90% に縮小する。
-///
-/// Rainbow は `<img src=tw-accent-rainbow.svg>`（tw-theme-accent.jsx:44-53）を
-/// 内容ボックス（24px - 3px × 2 = 18px、settings-menu.css:71-79 の
-/// `box-sizing: border-box` と scale(90%)）に貼る。
+/// Paint the swatch from scratch-gui components/menu-bar/settings-menu.css:71-79.
 fn paint_accent(ui: &Ui, rect: Rect, accent: Accent, tint: Option<Color32>) {
-    let painter = ui.painter();
-    let outer = rect.shrink(rect.width() * 0.05);
-    let radius = outer.width() / 2.0;
-    // settings-menu.css:74 `border: 3px solid` を scale(90%) した太さ。
-    let ring = 3.0 * 0.9;
-    let alpha = tint.map_or(255, |t| t.a());
-    let white = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
-    painter.circle_filled(outer.center(), radius, white);
-    match accent {
-        Accent::Rainbow => {
-            // 内容ボックス = 24px - 3px × 2 = 18px（同 76 行の box-sizing）、scale(90%)。
-            let inner = Rect::from_center_size(
-                outer.center(),
-                egui::vec2((radius - ring) * 2.0, (radius - ring) * 2.0),
-            );
-            let mut image = egui::Image::new(rw_theme::gui_asset!(
-                "components/menu-bar/tw-accent-rainbow.svg"
-            ));
-            if let Some(tint) = tint {
-                image = image.tint(tint);
-            }
-            image.paint_at(ui, inner);
+    // settings-menu.css:74,78: 3px border and scale(90%) around the center.
+    let outer = Rect::from_center_size(rect.center(), rect.size() * 0.9);
+    if accent == Accent::Rainbow {
+        // tw-theme-accent.jsx:44-52 applies the round border to the rainbow image.
+        // The derived SVG includes the border and clips the stripes to its inner edge.
+        let (key, svg) = icon_svg!("components/menu-bar/tw-accent-rainbow-swatch.svg");
+        if !super::browser_icon::paint(ui, key, svg, outer, tint) {
+            egui::Image::new(rw_theme::gui_asset!("components/menu-bar/tw-accent-rainbow-swatch.svg"))
+                .tint(tint.unwrap_or(Color32::WHITE))
+                .paint_at(ui, outer);
         }
-        _ => {
-            let color = accent_color(accent);
-            let color = if alpha < 255 {
-                Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
-            } else {
-                color
-            };
-            painter.circle_filled(outer.center(), radius - ring, color);
-        }
+        return;
     }
+
+    let radius = outer.width() / 2.0;
+    let alpha = tint.map_or(255, |t| t.a());
+    // scratch-gui lib/themes/gui/light.js:60 ($menu-bar-foreground).
+    let white = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
+    let color = accent_color(accent);
+    let color = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
+    ui.painter().circle_filled(outer.center(), radius, white);
+    ui.painter()
+        .circle_filled(outer.center(), radius - 3.0 * 0.9, color);
 }
 
 /// `lib/themes/accent/*.js` の `looks-secondary`。
