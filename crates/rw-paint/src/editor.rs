@@ -426,10 +426,11 @@ pub struct Editor {
     pub(crate) vector_eraser: f64,
     pub(crate) bitmap_brush: f64,
     pub(crate) bitmap_eraser: f64,
+    pub(crate) dark: Option<bool>,
+    gui_mode: Option<rw_theme::Mode>,
     pub(crate) filled: bool,
     pub(crate) font: String,
     pub(crate) project_fonts: fonts::ProjectFonts,
-    pub(crate) dark: Option<bool>,
     pub(crate) eyedropper: Option<(ColorField, usize)>,
     pub(crate) stage_rect: Option<egui::Rect>,
     pub(crate) pick_stage_enabled: bool,
@@ -490,10 +491,11 @@ impl Default for Editor {
             vector_eraser: 40.0, // scratch-paint reducers/eraser-mode.js:4 (brushSize: 40)
             bitmap_brush: 10.0, // scratch-paint reducers/bit-brush-size.js:8 (initialState = 10)
             bitmap_eraser: 40.0, // scratch-paint reducers/bit-eraser-size.js:4 (initialState = 40)
+            dark: None,
+            gui_mode: None,
             filled: true,
             font: fonts::FAMILIES[0].into(),
             project_fonts: fonts::ProjectFonts::default(),
-            dark: None,
             eyedropper: None,
             stage_rect: None,
             pick_stage_enabled: false,
@@ -749,6 +751,12 @@ impl Editor {
             _ => Vec::new(),
         };
         self.onions.update(state.editing(), layers, runtime);
+        // scratch-paint containers/paint-editor.jsx:122-124 resets the local
+        // canvas override when the theme from the GUI changes.
+        if self.gui_mode != Some(theme.mode) {
+            self.dark = None;
+            self.gui_mode = Some(theme.mode);
+        }
         toolbar::show(self, ui, theme, paint_addons);
         let folders_enabled = self
             .addon_settings

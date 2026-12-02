@@ -327,10 +327,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         canvas: rect,
         view: editor.view,
     };
-    painter.rect_filled(rect, 0.0, theme.ui_white);
     let checker = Checkerboard::new(editor.board, editor.document.is_bitmap(), dark);
     checker.show(ui, &painter, mapping);
-    crosshair(&painter, mapping.to_screen(editor.board.center()), CROSSHAIR_IDLE_ALPHA);
+    crosshair(
+        &painter,
+        mapping.to_screen(editor.board.center()),
+        CROSSHAIR_IDLE_ALPHA,
+    );
     editor.onions.paint(
         ui,
         &painter,
@@ -376,7 +379,13 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         ),
         StrokeKind::Middle,
     );
-    guides(editor, &painter, mapping, hovered.then_some(position).flatten());
+    let guide_pointer = ui.input(|input| input.pointer.hover_pos());
+    guides(
+        editor,
+        &painter,
+        mapping,
+        guide_pointer.filter(|_| hovered && !space && !middle_down),
+    );
     let [sr, sg, sb, sa] = SCROLLBAR_COLOR_RGBA;
     let scrollbar_color = Color32::from_rgba_unmultiplied(sr, sg, sb, sa);
     for thumb in thumbs.into_iter().flatten() {
@@ -1053,9 +1062,17 @@ impl Checkerboard {
         }
     }
 
-    fn color(self, point: Point, extent: f64, outside: Color32) -> Color32 {
+    fn outside_color(self) -> Color32 {
+        if self.dark {
+            PAPER_CANVAS_BG_DARK
+        } else {
+            PAPER_CANVAS_BG_LIGHT
+        }
+    }
+
+    fn color(self, point: Point, extent: f64) -> Color32 {
         if !self.workspace.contains(point) {
-            return outside;
+            return self.outside_color();
         }
         let on_board = self.board.contains(point);
         // scratch-paint helper/layer.js:183-186,304-305,320,333
@@ -1125,11 +1142,7 @@ impl Checkerboard {
         }
 
         // scratch-paint containers/paper-canvas.css:8,11 (#D9E3F2 light, #222 dark)
-        let outside = if self.dark {
-            PAPER_CANVAS_BG_DARK
-        } else {
-            PAPER_CANVAS_BG_LIGHT
-        };
+        let outside = self.outside_color();
         let board_center = self.board.center();
         let zoom = map.view.zoom;
         // Screen points per device pixel, and the same in world units.
@@ -1233,7 +1246,7 @@ fn loupe(editor: &Editor, ui: &Ui, map: Mapping, checker: Checkerboard, position
                 continue;
             }
             let point = center + Vec2::new(f64::from(dx), f64::from(dy)) / scale;
-            let background = checker.color(point, 1.0 / scale, Color32::WHITE);
+            let background = checker.color(point, 1.0 / scale);
             let color = match &editor.document {
                 Document::Vector(_) => artwork
                     .as_ref()
@@ -1599,17 +1612,41 @@ fn drag_crosshair_alpha(editor: &Editor) -> Option<u8> {
 }
 
 fn crosshair(painter: &egui::Painter, point: Pos2, alpha: u8) {
-    // scratch-paint helper/layer.js:8,238-274 (CROSSHAIR_SIZE = 16 / raw width 20 = 0.8 scale:
-    // outer strokeWidth 6*0.8=4.8, inner 2*0.8=1.6, line half-len 7*0.8=5.6, circle r 5.5*0.8=4.4)
-    for (color, width) in [(255, 4.8), (0, 1.6)] {
-        let stroke = Stroke::new(
-            width,
-            Color32::from_rgba_unmultiplied(color, color, color, alpha),
-        );
-        painter.line_segment([point - vec2(5.6, 0.0), point + vec2(5.6, 0.0)], stroke);
-        painter.line_segment([point - vec2(0.0, 5.6), point + vec2(0.0, 5.6)], stroke);
-        painter.circle_stroke(point, 4.4, stroke);
-    }
+    // scratch-paint helper/layer.js:8,231-274. Paper draws two sets of round-capped
+    // lines and circles, scales their 20-unit bounds to 16 CSS px, and fades the group.
+    const SIZE: f32 = 16.0;
+    const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="-10 -10 20 20">
+        <g fill="none" stroke-linecap="round">
+            <g stroke="#ffffff" stroke-width="6">
+                <path d="M0 -7V7 M-7 0H7"/>
+                <circle r="5.5"/>
+            </g>
+            <g stroke="#000000" stroke-width="2">
+                <path d="M0 -7V7 M-7 0H7"/>
+                <circle r="5.5"/>
+            </g>
+        </g>
+    </svg>"##;
+    let ctx = painter.ctx();
+    let id = egui::Id::new("paint-crosshair-texture");
+    let cached = ctx.data(|data| data.get_temp::<TextureHandle>(id));
+    let handle = if let Some(handle) = cached {
+        handle
+    } else {
+        // Supersample for subpixel placement, as for the selection rotation arrow.
+        let Some(image) = vector::rasterize_svg(SVG, 128, 128) else {
+            return;
+        };
+        let handle = ctx.load_texture("Costume center", image, TextureOptions::LINEAR);
+        ctx.data_mut(|data| data.insert_temp(id, handle.clone()));
+        handle
+    };
+    painter.image(
+        handle.id(),
+        egui::Rect::from_center_size(point, ScreenVec::splat(SIZE)),
+        egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+        Color32::from_white_alpha(alpha),
+    );
 }
 
 fn handles(rect: egui::Rect) -> [(Handle, Pos2); 9] {
@@ -1739,7 +1776,8 @@ fn rotate_arrow_texture(ctx: &egui::Context) -> Option<TextureHandle> {
 fn brush_cursor(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Pos2) {
     let (diameter, erase) = match (editor.mode, editor.document.is_bitmap()) {
         (Mode::Brush, false) => (editor.vector_brush, false),
-        (Mode::Brush, true) => (editor.bitmap_brush, false),
+        // scratch-paint helper/bit-tools/line-tool.js:64-75 uses the same brush stamp.
+        (Mode::Brush | Mode::Line, true) => (editor.bitmap_brush, false),
         (Mode::Eraser, false) => (editor.vector_eraser, true),
         (Mode::Eraser, true) => (editor.bitmap_eraser, true),
         _ => return,
@@ -1769,7 +1807,7 @@ fn brush_cursor(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer:
         return;
     }
     // Bitmap marks are integer-aligned rasters: `~~event.point` (brush-tool.js:91).
-    let center = Point::new(world.x.floor(), world.y.floor());
+    let center = Point::new(world.x.trunc(), world.y.trunc());
     let size = diameter.trunc().max(1.0); // brush-tool.js:44 `Math.max(1, ~~size)`
     let half = (size / 2.0).ceil(); // bitmap.js:242 `roundedUpRadius`
     let offset = if (size as u32) & 1 == 1 { 1.0 } else { 0.0 }; // bitmap.js:249-250
@@ -1782,7 +1820,9 @@ fn brush_cursor(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer:
         );
         if erase {
             painter.rect_filled(rect, 0.0, GUIDE);
-            painter.rect_filled(rect.shrink(zoom as f32), 0.0, Color32::WHITE);
+            if size > 2.0 {
+                painter.rect_filled(rect.shrink(zoom as f32), 0.0, Color32::WHITE);
+            }
         } else {
             painter.rect_filled(rect, 0.0, color);
         }
@@ -1918,9 +1958,7 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                 }
             }
         }
-        if matches!(editor.mode, Mode::Brush | Mode::Eraser) {
-            brush_cursor(editor, painter, map, pointer);
-        }
+        brush_cursor(editor, painter, map, pointer);
         if editor.mode == Mode::Line
             && let Document::Vector(vector) = &editor.document
             && let Some(snap) =
