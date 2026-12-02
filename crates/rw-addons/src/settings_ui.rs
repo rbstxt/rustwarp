@@ -798,8 +798,10 @@ impl SettingsPage {
                     // settings.css:242-250 (`.inline-description { opacity: 0.7 }`). Chromium drops
                     // the text to grayscale coverage inside a transparent layer, so the reference's
                     // description has no coloured fringes and stays on the grayscale painter.
-                    layout.paint(
-                        ui.painter(),
+                    paint_selectable_description(
+                        ui,
+                        ui.scope_id().with("inline-description"),
+                        layout,
                         pos2(desc_left, cy - layout.size.y * 0.5),
                         colors.text.gamma_multiply(0.7),
                     );
@@ -1018,7 +1020,14 @@ impl SettingsPage {
             TextStyle::gui(14.0),
             Overflow::Wrap(content_width),
         );
-        layout.paint(ui.painter(), pos2(content_left, y), colors.text);
+        let details_id = ui.scope_id().with(("details-text", addon.id.as_str()));
+        paint_selectable_description(
+            ui,
+            details_id.with("description"),
+            &layout,
+            pos2(content_left, y),
+            colors.text,
+        );
         y += layout.size.y;
 
         if !addon.credits.is_empty() {
@@ -1042,11 +1051,23 @@ impl SettingsPage {
             let baseline = y + ascent;
             let mut x = content_left;
             text::paint_baseline(ui.painter(), pos2(x, baseline), title, style, colors.text);
-            x += text::measure_width(ui.ctx(), title, style) + 5.0;
+            select_text_run(
+                ui,
+                details_id.with("credits-title"),
+                Rect::from_min_size(pos2(x, y), vec2(title_layout.size.x, line_height)),
+                title,
+            );
+            x += title_layout.size.x + 5.0;
             let count = addon.credits.len();
             for (index, (credit, name)) in addon.credits.iter().zip(&names).enumerate() {
                 let name_width = name.size.x;
                 let name_rect = Rect::from_min_size(pos2(x, y), vec2(name_width, line_height));
+                let response = select_text_run(
+                    ui,
+                    details_id.with(("credit", index)),
+                    name_rect,
+                    &credit.name,
+                );
                 if let Some(link) = &credit.link {
                     text::paint_baseline(
                         ui.painter(),
@@ -1060,13 +1081,7 @@ impl SettingsPage {
                         baseline + 1.0,
                         Stroke::new(1.0, colors.theme.link_color),
                     );
-                    let response = ui
-                        .interact(
-                            name_rect,
-                            ui.scope_id().with(("credit", addon.id.as_str(), index)),
-                            Sense::click(),
-                        )
-                        .on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if response.clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(link.as_str()));
                     }
@@ -1089,7 +1104,14 @@ impl SettingsPage {
                         style,
                         colors.text,
                     );
-                    x += text::measure_width(ui.ctx(), comma, style);
+                    let width = text::measure_width(ui.ctx(), comma, style);
+                    select_text_run(
+                        ui,
+                        details_id.with(("comma", index)),
+                        Rect::from_min_size(pos2(x, y), vec2(width, line_height)),
+                        comma,
+                    );
+                    x += width;
                 }
             }
             y += line_height;
@@ -1550,23 +1572,71 @@ impl SettingsPage {
                     .entry(id)
                     .or_insert_with(|| display_value(value).into_owned());
                 let input = Rect::from_min_size(pos2(x, cy - 17.5), vec2(75.0, 35.0));
+                let numeric = matches!(
+                    setting.kind,
+                    SettingKind::Integer | SettingKind::PositiveInteger
+                );
+                let focused = ui.memory(|memory| memory.has_focus(id));
+                let corners = CornerRadius {
+                    nw: 20,
+                    sw: 20,
+                    ..CornerRadius::ZERO
+                };
+                // settings.css:431-435 (3px focus halo and accent border).
+                if numeric && focused {
+                    ui.painter().rect_filled(
+                        input.expand(3.0),
+                        CornerRadius {
+                            nw: 23,
+                            sw: 23,
+                            ne: 3,
+                            se: 3,
+                        },
+                        colors.theme.looks_transparent,
+                    );
+                }
                 ui.painter().rect(
                     input,
-                    CornerRadius {
-                        nw: 20,
-                        sw: 20,
-                        ..CornerRadius::ZERO
-                    },
+                    corners,
                     colors.input,
-                    colors.border(),
+                    if numeric && focused {
+                        Stroke::new(1.0, colors.theme.looks_secondary)
+                    } else {
+                        colors.border()
+                    },
                     StrokeKind::Inside,
                 );
-                // `padding: 8px 12px` inside the 1px border; text via Canvas2D so it uses the
-                // page font stack (settings.css:23).
+                // settings.css:423-448 (12px horizontal padding inside a 1px border).
+                let content_right = input.right() - 13.0;
+                // Match the Chromium spin-button geometry used by rw-paint toolbar.rs.
+                let spinner_width = 14.0;
                 let text_rect = Rect::from_min_max(
-                    pos2(input.left() + 12.0, input.top() + 1.0),
-                    pos2(input.right() - 1.0, input.bottom() - 1.0),
+                    pos2(
+                        input.left() + if numeric { 13.0 } else { 12.0 },
+                        input.top() + 1.0,
+                    ),
+                    pos2(
+                        if numeric {
+                            content_right - spinner_width
+                        } else {
+                            input.right() - 1.0
+                        },
+                        input.bottom() - 1.0,
+                    ),
                 );
+                let key_step = if numeric && focused {
+                    ui.input_mut(|input| {
+                        if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp) {
+                            Some(true)
+                        } else if input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown) {
+                            Some(false)
+                        } else {
+                            None
+                        }
+                    })
+                } else {
+                    None
+                };
                 let response = ui.add(
                     rw_theme::TextInput::unframed(
                         &mut *draft,
@@ -1577,30 +1647,58 @@ impl SettingsPage {
                     .id(id),
                 );
                 let escape_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                if response.lost_focus() {
-                    if escape_pressed {
-                        self.escape_consumed = true;
-                        self.drafts.remove(&id);
-                    } else if matches!(
-                        setting.kind,
-                        SettingKind::Integer | SettingKind::PositiveInteger
-                    ) {
-                        let min = if setting.kind == SettingKind::PositiveInteger {
-                            0.0
+                if numeric {
+                    let spinner = Rect::from_center_size(
+                        pos2(content_right - spinner_width * 0.5, cy),
+                        vec2(spinner_width, 14.0),
+                    );
+                    let visible = ui.rect_contains_pointer(input) || response.has_focus();
+                    let step = number_spinner(ui, id, spinner, visible, colors.text).or(key_step);
+                    // settings.jsx:408-418 supplies step=1 for both manifest kinds.
+                    let min = if setting.kind == SettingKind::PositiveInteger {
+                        Some(0.0)
+                    } else {
+                        setting.min
+                    };
+                    let clamp = |number: f64| {
+                        number
+                            .max(min.unwrap_or(f64::MIN))
+                            .min(setting.max.unwrap_or(f64::MAX))
+                    };
+                    if let Some(up) = step {
+                        let current = draft
+                            .trim()
+                            .parse::<f64>()
+                            .ok()
+                            .filter(|number| number.is_finite())
+                            .unwrap_or(0.0);
+                        let base = min.unwrap_or(0.0);
+                        let offset = current - base;
+                        let next = if up {
+                            offset.floor() + 1.0
                         } else {
-                            setting.min.unwrap_or(f64::MIN)
+                            offset.ceil() - 1.0
                         };
-                        let draft = draft.trim();
-                        if let Ok(number) =
-                            (if draft.is_empty() { "0" } else { draft }).parse::<f64>()
+                        let number = clamp(base + next);
+                        *draft = number.to_string();
+                        if !response.has_focus() {
+                            update = Some(json!((number + 0.5).floor() as i64));
+                        }
+                    }
+                    if response.lost_focus() && !escape_pressed && step.is_none() {
+                        let candidate = draft.trim();
+                        if let Ok(number) = (if candidate.is_empty() { "0" } else { candidate })
+                            .parse::<f64>()
                             && number.is_finite()
                         {
-                            let max = setting.max.unwrap_or(f64::MAX);
-                            update = Some(json!((number.clamp(min, max) + 0.5).floor() as i64));
+                            update = Some(json!((clamp(number) + 0.5).floor() as i64));
                         }
-                    } else {
-                        update = Some(json!(draft));
                     }
+                } else if response.lost_focus() && !escape_pressed {
+                    update = Some(json!(draft));
+                }
+                if response.lost_focus() && escape_pressed {
+                    self.escape_consumed = true;
                 }
                 if !response.has_focus() {
                     self.drafts.remove(&id);
@@ -2127,6 +2225,90 @@ fn paint_expand(ui: &Ui, rect: Rect, color: Color32, expanded: bool, size: f32) 
         icon
     };
     paint_icon(ui, icon, Rect::from_center_size(rect.center(), vec2(size, size)));
+}
+
+fn number_spinner(ui: &Ui, id: Id, rect: Rect, visible: bool, color: Color32) -> Option<bool> {
+    if !visible {
+        return None;
+    }
+    // Chromium's stacked arrows from rw-paint/src/toolbar.rs (number_spinner).
+    let middle = rect.center().y;
+    let upper = Rect::from_min_max(rect.min, pos2(rect.right(), middle));
+    let lower = Rect::from_min_max(pos2(rect.left(), middle), rect.max);
+    let mut direction = None;
+    for (half, up) in [(upper, true), (lower, false)] {
+        let response = ui.interact(half, id.with(up), Sense::click() - Sense::FOCUSABLE);
+        let color = if response.hovered() {
+            color
+        } else {
+            color.gamma_multiply(0.65)
+        };
+        let dy = if up { 1.0 } else { -1.0 };
+        let tip = half.center() - vec2(0.0, dy);
+        ui.painter().add(egui::Shape::convex_polygon(
+            vec![tip, tip + vec2(2.0, dy), tip + vec2(-2.0, dy)],
+            color,
+            Stroke::NONE,
+        ));
+        if response.clicked() {
+            direction = Some(up);
+        }
+    }
+    direction
+}
+
+fn paint_selectable_description(
+    ui: &Ui,
+    id: Id,
+    layout: &text::TextLayout,
+    position: Pos2,
+    color: Color32,
+) {
+    let mut top = position.y;
+    for (index, line) in layout.lines.iter().enumerate() {
+        let rect = Rect::from_min_size(pos2(position.x, top), vec2(line.width, line.height));
+        select_text_run(ui, id.with(index), rect, &line.text);
+        top += line.height;
+    }
+    layout.paint(ui.painter(), position, color);
+}
+
+fn select_text_run(ui: &Ui, id: Id, rect: Rect, value: &str) -> Response {
+    let response = ui.interact(rect, id, Sense::click_and_drag() - Sense::FOCUSABLE);
+    if ui.is_rect_visible(rect) && !value.is_empty() {
+        // Keep the Canvas2D text and its line boxes. egui handles the cursor,
+        // highlight and copy using a galley fitted to the painted run.
+        let mut galley = ui.painter().layout_no_wrap(
+            value.to_owned(),
+            FontId::proportional(14.0),
+            Color32::TRANSPARENT,
+        );
+        let geometry = Arc::make_mut(&mut galley);
+        let scale = rect.width() / geometry.size().x.max(f32::EPSILON);
+        geometry.rect = Rect::from_min_size(Pos2::ZERO, rect.size());
+        geometry.mesh_bounds = Rect::NOTHING;
+        geometry.num_indices = 0;
+        geometry.num_vertices = 0;
+        for placed in &mut geometry.rows {
+            let row = Arc::make_mut(&mut placed.row);
+            row.size = rect.size();
+            row.visuals = Default::default();
+            for glyph in &mut row.glyphs {
+                glyph.pos.x *= scale;
+                glyph.advance_width *= scale;
+                glyph.first_vertex = 0;
+            }
+        }
+        egui::text_selection::LabelSelectionState::label_text_selection(
+            ui,
+            &response,
+            rect.min,
+            galley,
+            Color32::TRANSPARENT,
+            Stroke::NONE,
+        );
+    }
+    response
 }
 
 /// Paint a text run with the browser's LCD (subpixel) rasterizer when it sits on an opaque surface.
