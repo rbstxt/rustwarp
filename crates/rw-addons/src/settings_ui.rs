@@ -95,6 +95,7 @@ pub struct SettingsPage {
     open_danger: bool,
     debug: bool,
     first_frame: bool,
+    dirty_notice_started: Option<f64>,
     /// TurboWarp focuses the search input on mount (`addons/settings/settings.jsx:1057-1063`),
     /// which shows the 3px `:focus-within` halo. Paint that halo until the first pointer press so
     /// the page matches the reference without a blinking canvas caret.
@@ -310,6 +311,7 @@ impl SettingsPage {
         let reload = if state.reload_required {
             self.dirty_notice(ui, header, &colors, modal_open_before)
         } else {
+            self.dirty_notice_started = None;
             false
         };
         self.dialogs(ui, state.store, &colors);
@@ -1766,7 +1768,7 @@ impl SettingsPage {
     }
 
     fn dirty_notice(
-        &self,
+        &mut self,
         ui: &mut Ui,
         header: Rect,
         colors: &Colors<'_>,
@@ -1777,13 +1779,21 @@ impl SettingsPage {
         let button = self.locale.label("dirtyButton");
         let width = (width_of(ui, message, 16.0) + width_of(ui, button, 14.0) + 22.0)
             .min((header.width() - 20.0).max(200.0));
-        let top = header.bottom() - 8.0;
+        // settings.css:565,583-589 (translateY(-100%) to zero over 0.2s, ease).
+        const HEIGHT: f32 = 48.0; // settings.css:569,74-77 (8px padding around a 32px button)
+        let now = ui.input(|input| input.time);
+        let start = *self.dirty_notice_started.get_or_insert(now);
+        let progress = ((now - start) / 0.2).clamp(0.0, 1.0) as f32;
+        if progress < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let top = header.bottom() - 8.0 - HEIGHT * (1.0 - rw_theme::css_ease(progress));
         let area = Rect::from_min_size(
             pos2(
                 (header.center().x - width * 0.5).max(header.left() + 10.0),
                 top,
             ),
-            vec2(width, 48.0),
+            vec2(width, HEIGHT),
         );
         ui.scope_builder(
             UiBuilder::new().max_rect(area).layer_id(egui::LayerId::new(
