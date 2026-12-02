@@ -1449,7 +1449,7 @@ impl Editor {
                         .and_then(|settings| settings.palette_icon(&category.id))
                     {
                         // block-palette-icons/userstyle.css:5-14 covers the bubble inside its 1px border.
-                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)));
+                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)), false);
                     }
                 }
                 let label_offset =
@@ -1505,7 +1505,7 @@ impl Editor {
                         .and_then(|settings| settings.palette_icon(&category.id))
                     {
                         // block-palette-icons/userstyle.css:5-14 covers the bubble inside its 1px border.
-                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)));
+                        image(&inner, icon, Rect::from_center_size(center, Vec2::splat(bubble - 2.0)), false);
                     }
                 }
                 let label_style = if compact.active {
@@ -1643,6 +1643,8 @@ impl Editor {
                 &chrome,
                 rw_theme::gui_asset!("components/gui/icon--extensions.svg"),
                 Rect::from_center_size(icon_center, Vec2::splat(ext_icon)),
+                // scratch-gui/src/components/gui/gui.css:278-280 (scaleX(-1)).
+                rtl,
             );
             button
         };
@@ -5629,16 +5631,16 @@ pub(crate) fn tab_fields(
     out
 }
 
-fn image(painter: &Painter, asset: egui::ImageSource<'static>, rect: Rect) {
+fn image(painter: &Painter, asset: egui::ImageSource<'static>, rect: Rect, flip_x: bool) {
+    let uv = if flip_x {
+        Rect::from_min_max(pos2(1.0, 0.0), pos2(0.0, 1.0))
+    } else {
+        Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))
+    };
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
         egui::Image::new(asset).load_for_size(painter.ctx(), rect.size())
     {
-        painter.image(
-            texture.id,
-            rect,
-            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-            Color32::WHITE,
-        );
+        painter.image(texture.id, rect, uv, Color32::WHITE);
     }
 }
 
@@ -6484,23 +6486,10 @@ mod tests {
 
     #[test]
     fn variable_dialog_titles_relocalize_on_a_live_locale_switch() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let prev_locale = rw_i18n::locale();
-        let _restore = {
-            struct Restore(rw_i18n::Locale);
-            impl Drop for Restore {
-                fn drop(&mut self) {
-                    rw_i18n::set_locale(self.0);
-                }
-            }
-            Restore(prev_locale)
-        };
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         // English baseline: the exact strings captured in the `modal-variable` /
         // `modal-list` reference layouts.
-        assert!(rw_i18n::set_locale_code("en"));
         assert_eq!(
             variable_dialog_title("", false, false, ""),
             ("New Variable".into(), "New variable name:".into())
@@ -6573,19 +6562,7 @@ mod tests {
 
     #[test]
     fn new_procedure_default_name_follows_the_active_locale() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let prev_locale = rw_i18n::locale();
-        let _restore = {
-            struct Restore(rw_i18n::Locale);
-            impl Drop for Restore {
-                fn drop(&mut self) {
-                    rw_i18n::set_locale(self.0);
-                }
-            }
-            Restore(prev_locale)
-        };
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let first_label = |procedure: &Procedure| -> String {
             match &procedure.parts[0] {
                 Part::Label(text) => text.clone(),
@@ -6594,7 +6571,6 @@ mod tests {
         };
 
         // `Blockly.Msg.PROCEDURE_DEFAULT_NAME` (scratch-blocks core/procedures.js:411-419).
-        assert!(rw_i18n::set_locale_code("en"));
         assert_eq!(first_label(&Procedure::default()), "block name");
 
         // Opening the dialog after a live switch uses the new locale.
@@ -6721,10 +6697,7 @@ mod tests {
 
     #[test]
     fn inline_field_editing_commit_escape_tab_and_cjk_ime() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme {
             mode: rw_theme::Mode::Dark,
@@ -6948,19 +6921,7 @@ mod tests {
     /// row text (`もし なら`), matching `block-switching/userscript.js:1009`.
     #[test]
     fn block_switch_labels_use_the_addon_l10n_strings() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let prev_locale = rw_i18n::locale();
-        let _restore = {
-            struct Restore(rw_i18n::Locale);
-            impl Drop for Restore {
-                fn drop(&mut self) {
-                    rw_i18n::set_locale(self.0);
-                }
-            }
-            Restore(prev_locale)
-        };
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let editor = Editor::new(None);
 
         // `control_if` -> `control_if_else` is the rule the report shows.

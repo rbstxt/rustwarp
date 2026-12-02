@@ -798,7 +798,7 @@ mod tests {
 
     #[test]
     fn scope_options_keep_both_labels_on_one_line() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -837,7 +837,7 @@ mod tests {
 
     #[test]
     fn scope_options_fall_back_to_wrapped_half_columns_when_too_long() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);

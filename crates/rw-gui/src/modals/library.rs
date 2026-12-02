@@ -716,26 +716,16 @@ fn filter_bar(
     // dashed border (divider.css:3). Use butt-ended quads and keep fractional
     // endpoints after scaling so the last dash ends at the bottom edge.
     const DIVIDER_SCALE: f32 = 1.39;
-    // Blink styled_stroke_data.cc:36-67. Choose the dash count whose fitted
-    // gap is closest to 2px, counting only the gaps between dashes.
-    const DASH: f32 = 3.0 * DIVIDER_WIDTH;
-    const PREFERRED_GAP: f32 = 2.0 * DIVIDER_WIDTH;
-    let fewer_dashes = ((FILTER_HEIGHT + PREFERRED_GAP) / (DASH + PREFERRED_GAP)).floor();
-    let more_dashes = fewer_dashes + 1.0;
-    let wider_gap = (FILTER_HEIGHT - fewer_dashes * DASH) / (fewer_dashes - 1.0);
-    let narrower_gap = (FILTER_HEIGHT - more_dashes * DASH) / (more_dashes - 1.0);
-    let (count, gap) = if (wider_gap - PREFERRED_GAP).abs() < (narrower_gap - PREFERRED_GAP).abs() {
-        (fewer_dashes, wider_gap)
-    } else {
-        (more_dashes, narrower_gap)
-    };
+    use crate::border::{DASH_LENGTH, fit_dash_gap};
+
+    let (count, gap) = fit_dash_gap(FILTER_HEIGHT, false);
     let divider_height = FILTER_HEIGHT * DIVIDER_SCALE;
     let divider_top = bar.center().y - divider_height / 2.0;
     let mut dashes = egui::Mesh::default();
-    for index in 0..count as usize {
-        let y = divider_top + index as f32 * (DASH + gap) * DIVIDER_SCALE;
+    for index in 0..count {
+        let y = divider_top + index as f32 * (DASH_LENGTH + gap) * DIVIDER_SCALE;
         dashes.add_colored_rect(
-            Rect::from_min_size(pos2(divider_x, y), vec2(DIVIDER_WIDTH, DASH * DIVIDER_SCALE)),
+            Rect::from_min_size(pos2(divider_x, y), vec2(DIVIDER_WIDTH, DASH_LENGTH * DIVIDER_SCALE)),
             pal.ui_black_transparent,
         );
     }
@@ -2510,7 +2500,7 @@ mod tests {
     /// Run one library session, driving the pointer (and optionally a click) at `pos`, then return
     /// the `Raw` methods sent and the interactive rects of the last frame.
     fn run_sound_library(pos: egui::Pos2, click: bool) -> (Vec<String>, Vec<Rect>) {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);

@@ -1625,6 +1625,7 @@ mod tests {
 
     #[test]
     fn sep_after_label_overrides_the_labels_own_gap() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         // scratch-blocks/core/flyout_base.js:508-517 applies `<sep gap>` to the gap of
         // whichever item precedes it, labels included; the label itself still advances
         // by its 40px height (core/flyout_button.js:82) plus that gap.
@@ -1671,6 +1672,7 @@ mod tests {
 
     #[test]
     fn new_ext_1_malformed_extension_xml_does_not_wipe_valid_extensions() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         Theme::default().install(&ctx);
         let state = AppState::default();
@@ -1723,6 +1725,7 @@ mod tests {
 
     #[test]
     fn new_ext_2_extension_monitors_use_canonical_global_opcode_ids() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         Theme::default().install(&ctx);
         let palette = Palette::new(&Theme::default(), false, false);
@@ -1791,6 +1794,7 @@ mod tests {
 
     #[test]
     fn new_ext_3_color1_only_category_dot_auto_darkens_border() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         Theme::default().install(&ctx);
         let state = AppState::default();
@@ -1961,6 +1965,7 @@ mod tests {
 
     #[test]
     fn separate_list_category_inserts_a_lists_palette_after_variables() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         // userscript.js:13-20 and :154-172.
         let ctx = Context::default();
         Theme::default().install(&ctx);

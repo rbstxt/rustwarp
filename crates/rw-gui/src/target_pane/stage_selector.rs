@@ -758,7 +758,7 @@ mod tests {
 
     #[test]
     fn stage_selector_places_header_thumbnail_and_backdrops_labels() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -850,7 +850,7 @@ mod tests {
 
     #[test]
     fn backdrop_thumbnail_preserves_aspect_ratio_inside_content_box() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         // 62x46 content box = the 64x48 `.costume-canvas` box minus its 1px border
         // (scratch-gui components/stage-selector/stage-selector.css:85-95).
         let content = Rect::from_min_size(Pos2::new(0.0, 0.0), Vec2::new(62.0, 46.0));
