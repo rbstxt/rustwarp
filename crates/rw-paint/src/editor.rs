@@ -3440,8 +3440,8 @@ mod tests {
     #[test]
     fn outline_width_refreshes_only_for_a_changed_selection() {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360">
-            <rect x="10" y="10" width="20" height="20" stroke="#000" stroke-width="4"/>
-            <rect x="50" y="50" width="20" height="20" stroke="#000" stroke-width="8"/>
+            <rect x="10" y="10" width="20" height="20" stroke="#000" stroke-width="2"/>
+            <rect x="50" y="50" width="20" height="20" stroke="#000" stroke-width="4"/>
         </svg>"##;
         let vector = Vector::import(svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
         let mut editor = Editor {
