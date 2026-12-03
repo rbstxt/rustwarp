@@ -733,18 +733,38 @@ fn preview_scrollbars(
             max[axis] - pan[axis],
         );
         let handle = ui.interact(bar.handle, id.with(("scroll-handle", axis)), Sense::drag());
-        if handle.dragged() {
-            let travel = (bar.track.size()[axis] - bar.handle.size()[axis]).max(1.0);
-            pan[axis] = (pan[axis]
-                - ui.input(|input| input.pointer.delta()[axis]) * limit / travel)
-                .clamp(min[axis], max[axis]);
+        // scratch-blocks core/scrollbar.js:753-785 computes the handle position
+        // from the original grab, even when the pointer goes beyond the track.
+        let drag_id = handle.id.with("start-pan");
+        if handle.drag_started() {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(drag_id, pan[axis]));
         }
-        let color = palette.get(if handle.hovered() {
+        if handle.dragged()
+            && let Some(start_pan) = ui.ctx().data(|data| data.get_temp::<f32>(drag_id))
+        {
+            let travel = bar.track.size()[axis] - bar.handle.size()[axis];
+            if travel > 0.0 {
+                // egui's drag_delta is per frame. total_drag_delta is measured from the press.
+                pan[axis] = (start_pan
+                    - handle.total_drag_delta().unwrap_or_default()[axis] * limit / travel)
+                    .clamp(min[axis], max[axis]);
+            }
+        }
+        let color = palette.get(if handle.hovered() || handle.dragged() {
             "scrollbarHover"
         } else {
             "scrollbar"
         });
-        ui.painter().rect_filled(bar.handle, 3.0, color);
+        let updated = input::Scrollbar::new(
+            track,
+            horizontal,
+            false,
+            limit,
+            preview.size()[axis],
+            max[axis] - pan[axis],
+        );
+        ui.painter().rect_filled(updated.handle, 3.0, color);
     }
     pan
 }
