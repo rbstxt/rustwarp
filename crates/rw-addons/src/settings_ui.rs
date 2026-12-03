@@ -570,15 +570,16 @@ impl SettingsPage {
         colors: &Colors<'_>,
     ) {
         if !self.search.is_empty() {
+            // settings.jsx:755-760,859-889 unmounts the groups while search is active.
+            self.open_danger = false;
+            self.closed_groups.clear();
             let matches = self.search_cache.results(&self.search, &self.locale, store);
             if matches.is_empty() {
                 // settings.css:551-554 (`.no-results { text-align: center; font-style: italic; }`).
-                // `rw_theme::text` has no italic face for this stack, so only the centring and the
-                // page font apply; the reference's synthetic oblique is the only difference.
                 ui.with_layout(Layout::top_down(Align::Center), |ui| {
                     ui.add(
                         text::Label::new(self.locale.label("noResults"))
-                            .style(TextStyle::gui(16.0))
+                            .style(TextStyle::gui(16.0).italic())
                             .color(colors.text),
                     );
                 });

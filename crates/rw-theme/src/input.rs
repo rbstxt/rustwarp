@@ -936,6 +936,11 @@ impl Widget for TextInput<'_> {
             && !self.hint.is_empty()
             && (!focused || self.hint_when_focused)
         {
+            // The empty TextEdit atom's ink rect can collapse around the caret.
+            // CSS placeholders use the full padded input box (filter.css:117-137),
+            // independently of the editable run's dimensions.
+            let hint_rect = self.rect.map_or(clip_rect, |rect| rect - self.margin);
+            let hint_ink = ui.painter_at(hint_rect);
             let hint_style = self
                 .hint_style
                 .unwrap_or_else(|| style.weight(text::Weight::Regular));
@@ -952,13 +957,13 @@ impl Widget for TextInput<'_> {
             let (strut_height, strut_baseline) = text::line_metrics(ui.ctx(), "", style);
             let position = pos2(
                 if self.centered {
-                    clip_rect.center().x - layout.size.x / 2.0
+                    hint_rect.center().x - layout.size.x / 2.0
                 } else if self.right_aligned {
-                    clip_rect.right() - self.hint_inset - layout.size.x
+                    hint_rect.right() - self.hint_inset - layout.size.x
                 } else {
-                    clip_rect.left() + self.hint_inset
+                    hint_rect.left() + self.hint_inset
                 },
-                response.rect.center().y - strut_height / 2.0 + strut_baseline - layout.baseline,
+                hint_rect.center().y - strut_height / 2.0 + strut_baseline - layout.baseline,
             );
             let color = self
                 .hint_color
@@ -972,7 +977,7 @@ impl Widget for TextInput<'_> {
                 && !self.hint_translucent
                 && text::paint_opaque(
                     ui.ctx(),
-                    &ink,
+                    &hint_ink,
                     Rect::from_min_size(position, layout.size),
                     &layout,
                     color,
@@ -982,13 +987,13 @@ impl Widget for TextInput<'_> {
             {
                 // Already painted.
             } else {
-                layout.paint(&ink, position, color);
+                layout.paint(&hint_ink, position, color);
             }
             #[cfg(not(target_arch = "wasm32"))]
             {
                 // Native has no LCD rasterizer; the field only selects the web tile.
                 let _ = self.hint_translucent;
-                layout.paint(&ink, position, color);
+                layout.paint(&hint_ink, position, color);
             }
         } else if overlay && !self.multiline && !focused {
             let layout = text::layout(

@@ -564,6 +564,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn dark_gui_and_accent_override_block_theme_tokens() {
+        // scratch-gui lib/themes/index.js:116-122, gui/dark.js:50-72
+        let dark_gui =
+            Theme::new(Mode::Dark, Accent::Rainbow, BlockTheme::HighContrast).block_palette();
+        assert_eq!(dark_gui.insertion_marker, hex(0xCCCCCC));
+        assert_eq!(dark_gui.toolbox_text, hex(0xCCCCCC));
+        assert_eq!(dark_gui.context_menu_border, hexa(0xFFFFFF26));
+        assert_eq!(dark_gui.grid_color, hex(0x484848));
+        // scratch-gui lib/themes/blocks/high-contrast.js:10-13, 91-94
+        assert_eq!(dark_gui.motion.quaternary, hex(0xCCE1FF));
+        assert_eq!(dark_gui.field_shadow, hexa(0xFFFFFF4D));
+        assert_eq!(dark_gui.insertion_marker_opacity, 0.2);
+        // scratch-gui lib/themes/accent/rainbow.js:23-24
+        assert_eq!(dark_gui.checkbox_active_background, hex(0xFF4C4C));
+        assert_eq!(dark_gui.checkbox_active_border, hex(0xCC3333));
+    }
+
+    #[test]
     fn more_category_colors_match_turbowarp_themes() {
         // Three (default): reference/scratch-gui/src/lib/themes/blocks/three.js
         for mode in [Mode::Light, Mode::Dark] {

@@ -39,6 +39,12 @@ use unicode_segmentation::UnicodeSegmentation as _;
 
 pub use crate::fonts::{CostumeFont, Font, Weight};
 
+// The DOM correction in text/web.rs draws independent glyphs at the browser's caret positions.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn is_simple_hiragana_run(text: &str) -> bool {
+    text.len() >= 6 && text.chars().all(|ch| matches!(ch, '\u{3041}'..='\u{3096}'))
+}
+
 #[cfg(target_arch = "wasm32")]
 mod web;
 #[cfg(target_arch = "wasm32")]
@@ -143,6 +149,7 @@ pub struct TextStyle {
     pub font: Font,
     pub size: f32,
     pub weight: Weight,
+    pub italic: bool,
     /// Explicit CSS line-height in logical pixels. The default uses the font's metrics.
     pub line_height: Option<f32>,
     /// CSS `letter-spacing` in logical pixels, added after every glyph cluster (`0.0` = normal).
@@ -185,6 +192,7 @@ impl TextStyle {
             font,
             size,
             weight: Weight::Regular,
+            italic: false,
             line_height: None,
             letter_spacing: 0.0,
             direction: None,
@@ -219,6 +227,11 @@ impl TextStyle {
         self.weight(Weight::Bold)
     }
 
+    pub const fn italic(mut self) -> Self {
+        self.italic = true;
+        self
+    }
+
     pub const fn line_height(mut self, height: f32) -> Self {
         self.line_height = Some(height);
         self
@@ -246,16 +259,17 @@ impl TextStyle {
         let family = self.font.css_family();
         let weight = self.weight.css();
         let size = self.size;
+        let face = if self.italic { "italic " } else { "" };
         match self.font {
-            Font::Costume(_) => format!("{weight} {size}px \"{family}\", sans-serif"),
+            Font::Costume(_) => format!("{face}{weight} {size}px \"{family}\", sans-serif"),
             Font::Custom(_) => {
                 if family.contains(',') || family.contains('"') || family.contains('\'') {
-                    format!("{weight} {size}px {family}")
+                    format!("{face}{weight} {size}px {family}")
                 } else {
-                    format!("{weight} {size}px \"{family}\", sans-serif")
+                    format!("{face}{weight} {size}px \"{family}\", sans-serif")
                 }
             }
-            _ => format!("{weight} {size}px {family}"),
+            _ => format!("{face}{weight} {size}px {family}"),
         }
     }
 }
@@ -369,6 +383,7 @@ fn egui_run(
     // `letterSpacing`). egui's layout job carries CSS `letter-spacing` as extra advance.
     if let Some(section) = job.sections.first_mut() {
         section.format.extra_letter_spacing = style.letter_spacing;
+        section.format.italics = style.italic;
     }
     ctx.fonts_mut(|fonts| fonts.layout_job(job))
 }
@@ -881,6 +896,21 @@ impl Widget for Label<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn kana_caret_correction_preserves_complex_runs() {
+        assert!(is_simple_hiragana_run("ひょうじ"));
+        for text in [
+            "ひ",
+            "ひょ うじ",
+            "ひょうし\u{3099}",
+            "ひょうじ1",
+            "表示",
+            "AV",
+        ] {
+            assert!(!is_simple_hiragana_run(text), "{text}");
+        }
+    }
 
     #[test]
     fn center_aligned_text_rounds_y_for_dpr2_baseline_parity() {

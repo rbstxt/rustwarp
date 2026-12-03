@@ -650,6 +650,7 @@ fn filter_bar(
         .right_aligned(rtl)
         // `filter.css:125-134` (.filter-input::placeholder font-size: 0.875rem = 14px,
         // `opacity: .5`, `padding: 0 0 0 0.25rem` = 4px inset in LTR / `0 0.25rem 0 0` in RTL)
+        // scratch-gui components/library/library.jsx:20-22,274.
         .hint_text_styled(
             rw_i18n::t("gui.library.filterPlaceholder", "Search"),
             TextStyle::gui(14.0).letter_spacing(0.15), // filter.css:128-129
@@ -861,21 +862,21 @@ fn grid(
                 ui.allocate_exact_size(vec2(width, placed.height + note_height), Sense::hover());
             // library.css:14 puts grid padding inside the scroller. Add it to the
             // unrounded scroll origin before the painter snaps the card edges.
-            let origin = grid_rect.min - viewport.min.to_vec2();
+            // Keep the initial CSS layout phase as the scroller moves. The browser
+            // composites the overflow layer (library.css:4-16), and both the LCD text
+            // and SVG raster caches key on the device-pixel phase of their content.
+            let translation = if kind == LibraryKind::Extension {
+                library_scroll_translation(viewport.min, ui.pixels_per_point())
+            } else {
+                viewport.min.to_vec2()
+            };
+            let origin = grid_rect.min - translation;
             let clip = ui.clip_rect();
             let time = ui.input(|i| i.time);
             let mut any_hovered = false;
             let mut hovered_sound_now: Option<usize> = None;
 
-            // Cells are in row order. A regular card can be shorter than a featured
-            // card in the same row, so use the row bound to find the first visible row.
-            let top = clip.top() - origin.y;
-            let bottom = clip.bottom() - origin.y;
-            let from = placed.cells.partition_point(|cell| cell.row_bottom < top);
-            for cell in &placed.cells[from..] {
-                if cell.outer.top() > bottom {
-                    break;
-                }
+            for cell in placed.visible_cells(clip.translate(-origin.to_vec2())) {
                 let rect = cell.outer.translate(origin.to_vec2());
                 if !clip.intersects(rect) {
                     continue;
@@ -1104,6 +1105,27 @@ fn cached_grid(
 struct Placed {
     cells: Vec<Cell>,
     height: f32,
+}
+
+fn library_scroll_translation(offset: egui::Pos2, pixels_per_point: f32) -> egui::Vec2 {
+    (offset.to_vec2() * pixels_per_point).round() / pixels_per_point
+}
+
+impl Placed {
+    // Library rows use flex-wrap (scratch-gui components/library/library.css:4-12).
+    // A short card can share a row with a featured card, so use the shared row bottom.
+    fn visible_cells(&self, viewport: Rect) -> &[Cell] {
+        if !viewport.is_positive() {
+            return &[];
+        }
+        let start = self
+            .cells
+            .partition_point(|cell| cell.row_bottom < viewport.top());
+        let end = self
+            .cells
+            .partition_point(|cell| cell.outer.top() <= viewport.bottom());
+        &self.cells[start..end]
+    }
 }
 
 fn finish_row(placed: &mut [Cell], items: &[Item], row_start: usize, row_height: f32) {
@@ -1675,7 +1697,9 @@ fn layout_credits(ctx: &egui::Context, credits: &[Credit], max_width: f32) -> Cr
     let mut cursor: f32 = 0.0;
 
     let prefix = format!("{} ", rw_i18n::t("tw.createdBy", "Created by:"));
-    let prefix_w = text::measure(ctx, &prefix, style).x;
+    let prefix_w = text::cached_gui_layout(ctx, &prefix, style, Overflow::Visible)
+        .size
+        .x;
     tokens.push(PlacedCreditToken {
         line: 0,
         offset_x: 0.0,
@@ -1687,11 +1711,15 @@ fn layout_credits(ctx: &egui::Context, credits: &[Credit], max_width: f32) -> Cr
     cursor += prefix_w;
 
     for (idx, credit) in credits.iter().enumerate() {
-        let name_w = text::measure(ctx, &credit.name, style).x;
+        let name_w = text::cached_gui_layout(ctx, &credit.name, style, Overflow::Visible)
+            .size
+            .x;
         let has_sep = idx + 1 < credits.len();
         let sep = ", ";
         let sep_w = if has_sep {
-            text::measure(ctx, sep, style).x
+            text::cached_gui_layout(ctx, sep, style, Overflow::Visible)
+                .size
+                .x
         } else {
             0.0
         };
@@ -1921,7 +1949,11 @@ fn featured_item(
             .map(|_| rw_i18n::t("tw.documentation", "Documentation"));
         let docs_w = docs_label
             .as_deref()
-            .map(|l| text::measure(ui.ctx(), l, FEATURED_LINK_STYLE).x)
+            .map(|l| {
+                text::cached_gui_layout(ui.ctx(), l, FEATURED_LINK_STYLE, Overflow::Visible)
+                    .size
+                    .x
+            })
             .unwrap_or(0.0);
         let sample_label = item
             .samples
@@ -1929,7 +1961,11 @@ fn featured_item(
             .map(|_| rw_i18n::t("tw.sample", "Sample project"));
         let sample_w = sample_label
             .as_deref()
-            .map(|l| text::measure(ui.ctx(), l, FEATURED_LINK_STYLE).x)
+            .map(|l| {
+                text::cached_gui_layout(ui.ctx(), l, FEATURED_LINK_STYLE, Overflow::Visible)
+                    .size
+                    .x
+            })
             .unwrap_or(0.0);
 
         if let (Some(url), Some(label)) = (item.docs_uri.as_deref(), docs_label.as_deref()) {
@@ -2368,6 +2404,82 @@ mod tests {
     use super::*;
     use rw_core::Event;
     use rw_theme::{Accent, Mode, blocks::BlockTheme};
+
+    #[test]
+    fn library_search_paints_its_hint_while_focused() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let pal = frame::palette(&theme);
+        let mut lib = LibraryUiState::default();
+        for (query, visible) in [("", true), ("cat", false)] {
+            lib.filter_query = query.into();
+            let out = ctx.run_ui(Default::default(), |ui| {
+                ui.memory_mut(|memory| memory.request_focus(egui::Id::unique("library-search")));
+                let bounds = ui.max_rect();
+                filter_bar(ui, bounds, &[], &mut lib, &pal, &mut None);
+            });
+            let hint_is_visible = out.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(run)
+                    if run.galley.text() == "Search"
+                        && shape.clip_rect.intersects(run.visual_bounding_rect())
+                        && shape.clip_rect.is_positive())
+            });
+            out.drop_without_applying_deltas();
+            assert_eq!(hint_is_visible, visible);
+        }
+    }
+
+    #[test]
+    fn library_virtualizes_mixed_height_rows_and_separators() {
+        let rect = |top, bottom| Rect::from_min_max(pos2(0.0, top), pos2(30.0, bottom));
+        let cell = |top, bottom, row_bottom, kind| Cell {
+            kind,
+            outer: rect(top, bottom),
+            row_bottom,
+        };
+        let card = |data_index| CellKind::Item {
+            data_index,
+            favorite_copy: false,
+        };
+        let placed = Placed {
+            cells: vec![
+                cell(0.0, 20.0, 40.0, card(0)),
+                cell(0.0, 40.0, 40.0, card(1)),
+                cell(48.0, 52.0, 52.0, CellKind::Separator),
+                cell(60.0, 100.0, 100.0, card(2)),
+            ],
+            height: 100.0,
+        };
+        // Keep the whole first row available until the last card leaves view.
+        assert_eq!(placed.visible_cells(rect(30.0, 45.0)).len(), 2);
+        assert!(matches!(
+            placed.visible_cells(rect(45.0, 55.0)),
+            [Cell {
+                kind: CellKind::Separator,
+                ..
+            }]
+        ));
+        assert!(placed.visible_cells(rect(53.0, 59.0)).is_empty());
+        assert!(matches!(
+            placed.visible_cells(rect(62.0, 72.0)),
+            [Cell {
+                kind: CellKind::Item { data_index: 2, .. },
+                ..
+            }]
+        ));
+        assert!(placed.visible_cells(rect(101.0, 120.0)).is_empty());
+    }
+
+    #[test]
+    fn library_scroll_translation_preserves_texture_phase() {
+        for dpr in [1.0, 1.5, 2.0] {
+            let shift = library_scroll_translation(pos2(0.0, 13.125), dpr);
+            let pixels = shift.y * dpr;
+            assert_eq!(pixels, pixels.round());
+        }
+    }
 
     #[test]
     fn muted_text_adapts_to_dark_mode() {

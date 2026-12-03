@@ -376,7 +376,7 @@ impl Addons {
         state: &AppState,
         mode: ProjectMode,
     ) {
-        let small = state.stage_size == StageSizeMode::Small && !state.fullscreen;
+        let small = compact_stage_indicators(state.stage_size, state.fullscreen, mode);
         // Shared-space order: vol-slider/userscript.js:78, mouse-pos/userscript.js:57,
         // clones/userscript.js:87.
         let opacity = if self.active.enabled("vol-slider") {
@@ -1366,6 +1366,15 @@ impl Addons {
     }
 }
 
+fn compact_stage_indicators(
+    stage_size: StageSizeMode,
+    fullscreen: bool,
+    mode: ProjectMode,
+) -> bool {
+    // scratch-gui addons/api.js:173-178 applies sa-small-stage only in the editor.
+    stage_size == StageSizeMode::Small && !fullscreen && mode == ProjectMode::Editor
+}
+
 fn draw_perf_chart(
     ui: &mut Ui,
     title: &str,
@@ -1677,6 +1686,24 @@ fn stage_icon(
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn small_stage_hides_indicators_only_in_editor_mode() {
+        // addons/api.js:173-178 and addons/clones/style.css:40-42.
+        assert!(compact_stage_indicators(
+            StageSizeMode::Small,
+            false,
+            ProjectMode::Editor
+        ));
+        assert!(!compact_stage_indicators(
+            StageSizeMode::Small,
+            true,
+            ProjectMode::Editor
+        ));
+        for mode in [ProjectMode::Player, ProjectMode::Embedded] {
+            assert!(!compact_stage_indicators(StageSizeMode::Small, false, mode));
+        }
+    }
 
     #[test]
     fn debugger_and_gamepad_windows_do_not_overlap_by_default() {
