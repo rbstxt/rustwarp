@@ -9,7 +9,7 @@
 //! - `ProjectInput.componentDidUpdate` は `projectId === defaultProjectId` になると
 //!   入力欄へフォーカスし、キャレットを末尾へ置く（project-input.jsx:49-52）。
 //! - `FeaturedProjects.componentDidUpdate` は `null → '0'` の遷移で featured 一覧を開く
-//!   （featured-projects.jsx:28-36）。
+//!   （featured-projects.jsx:18-30）。
 //! - `Footer` は `{isHomepage && <Footer />}` で `.center` の外側・ページ幅に置く
 //!   （render-interface.jsx:302、interface.css:65-94）。
 //!
@@ -53,7 +53,7 @@ const FOOTER_LINK_MARGIN_BOTTOM: f32 = 10.0;
 /// ホームページ（既定プロジェクトを表示しているプレイヤー画面）かどうか。
 ///
 /// プロジェクトページ `/<id>` も同じ `isHomepage` ブロックを描くが、featured 一覧は
-/// 既定プロジェクトのときだけ自動で開き（featured-projects.jsx:28-36）、入力欄の
+/// 既定プロジェクトのときだけ自動で開き（featured-projects.jsx:18-30）、入力欄の
 /// フォーカスも既定プロジェクトのときだけ（project-input.jsx:49-52）。
 /// TurboWarp の `/1`（unshared）は featured を開かず入力欄にもフォーカスしないので、
 /// ルートが要求した ID（`requested_project_id`）があるときはホームページ扱いにしない。
@@ -75,14 +75,13 @@ pub fn is_homepage(state: &AppState) -> bool {
 /// 同じ `isHomepage`（render-interface.jsx:216）にならず、入力欄のフォーカスも
 /// featured 一覧の自動オープンも起きない。プロジェクトページ `/<id>` は
 /// `requested_project_id` が入るので `is_homepage` 側で除外できる。
-fn is_player_document(state: &AppState) -> bool {
+pub(crate) fn is_player_document(state: &AppState) -> bool {
     state.player_only && !state.fullscreen && !state.embedded
 }
 
 /// ステージ下の `.section` 群（入力欄 → description → 説明 → featured）を描く。
 ///
-/// ホームページでは既定プロジェクトの読み込みに合わせて
-/// 入力欄のフォーカスと featured 一覧の自動オープンを行う。
+/// ホームページでは既定プロジェクトの入力欄にフォーカスする。
 #[allow(clippy::too_many_arguments)]
 pub fn sections(
     ui: &mut Ui,
@@ -92,20 +91,12 @@ pub fn sections(
     col_x: f32,
     y: f32,
     col_w: f32,
+    featured: &mut project_page::FeaturedProjects,
 ) -> f32 {
     if is_homepage(state) {
-        homepage_initial_state(ui, state);
+        focus_project_input(ui, state);
     }
-    project_page::sections(ui, state, rt, theme, col_x, y, col_w)
-}
-
-/// `null → '0'` の 1 回だけの初期化（project-input.jsx:49-52、
-/// featured-projects.jsx:28-36）。状態は egui の temp data に持つ。
-fn homepage_initial_state(ui: &mut Ui, state: &AppState) {
-    // `FeaturedProjects.componentDidUpdate`: 既定プロジェクトになったら開く。
-    // 開いたあとは `state.opened` と同じく閉じない（featured-projects.jsx:19-37）。
-    project_page::open_featured_projects(ui);
-    focus_project_input(ui, state);
+    project_page::sections(ui, state, rt, theme, col_x, y, col_w, featured)
 }
 
 /// `ProjectInput.componentDidUpdate` → `this.input.focus();

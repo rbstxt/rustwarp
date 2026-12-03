@@ -126,6 +126,7 @@ export function createHost(editorCanvas) {
     let operations = Promise.resolve();
     let title = 'Project';
     let projectId = null;
+    let usingDefaultProject = false;
     let projectMeta = null;
 
     function normalizeProjectMeta(rawMeta) {
@@ -149,7 +150,7 @@ export function createHost(editorCanvas) {
         const hasScratchId = Boolean(projectId && projectId !== '0');
         const payload = {
             title,
-            project_id: projectId,
+            project_id: usingDefaultProject ? '0' : projectId,
             author_username: hasScratchId ? (projectMeta?.authorUsername ?? null) : null,
             author_id: hasScratchId ? (projectMeta?.authorId ?? null) : null,
             author_thumbnail: hasScratchId ? (projectMeta?.authorThumbnail ?? null) : null,
@@ -811,6 +812,7 @@ export function createHost(editorCanvas) {
         loads.restore(null);
         title = 'Project';
         projectId = null;
+        usingDefaultProject = false;
         projectMeta = null;
         projectChanged = false;
         editor.projectLoaded();
@@ -898,6 +900,9 @@ export function createHost(editorCanvas) {
         projectMeta = normalizedMeta;
         title = resolvedTitle;
         projectId = nextId;
+        // scratch-gui reducers/project-state.js:26,110,247-253 distinguishes
+        // the initial null id from the built-in project's '0' id.
+        usingDefaultProject = creating;
         projectChanged = false;
         loads.install(load);
         if (opts.fromRoute && !nextId) setIndexable(true);
