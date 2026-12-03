@@ -52,6 +52,7 @@ pub(crate) struct StackGlow {
     rect: Rect,
     uv: Rect,
     translation: Vec2,
+    whole_drag_surface: bool,
 }
 
 impl StackGlow {
@@ -101,6 +102,7 @@ impl StackGlow {
         };
         let mut clip = screen_clip;
         let mut translation = Vec2::ZERO;
+        let mut whole_drag_surface = false;
         let mut view = view;
         if local {
             let raster_size = bounds.expand(kernel_margin).size() * pixels_per_point;
@@ -111,6 +113,7 @@ impl StackGlow {
                 && raster_size.y.ceil() + 1.0 <= texture_limit
                 && raster_size.x * raster_size.y <= screen_clip.area() * pixels_per_point.powi(2)
             {
+                whole_drag_surface = true;
                 translation = view.origin.to_vec2();
                 view = local_view;
                 clip = Rect::EVERYTHING;
@@ -148,6 +151,7 @@ impl StackGlow {
             .collect();
         let previous = cached.as_mut().filter(|prev| {
             prev.clip == visible_bounds
+                && prev.whole_drag_surface == whole_drag_surface
                 && prev.color == color
                 && prev.filter == filter
                 && prev.origin == view.origin
@@ -209,10 +213,30 @@ impl StackGlow {
             rect,
             uv,
             translation,
+            whole_drag_surface,
         };
         let shape = glow.as_shape();
         *cached = Some(glow);
         Some(shape)
+    }
+
+    /// The drag layout is immutable until the drop. A complete local shadow follows the
+    /// pointer by translation and can skip the block walk and raster cache lookup.
+    pub(crate) fn translated_drag_shape(
+        &mut self,
+        painter: &Painter,
+        view: View,
+        color: Color32,
+    ) -> Option<Shape> {
+        if !self.whole_drag_surface
+            || self.color != color
+            || self.zoom != view.zoom
+            || self.pixels_per_point != painter.pixels_per_point()
+        {
+            return None;
+        }
+        self.translation = view.origin.to_vec2();
+        Some(self.as_shape())
     }
 
     pub(crate) fn group_image(&self) -> crate::render::group_opacity::Image {
@@ -490,24 +514,41 @@ mod tests {
                 .painter()
                 .with_clip_rect(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
             let mut cache = None;
-            let mut shadow_at = |origin| {
-                let shape = StackGlow::shape(
-                    &mut cache,
-                    &painter,
-                    View { origin, zoom: 1.0 },
-                    color,
-                    StackFilter::DragShadow,
-                    std::iter::once(&block),
-                    &[],
-                )
-                .unwrap();
-                let texture = cache.as_ref().unwrap().texture.id();
-                (texture, shape.visual_bounding_rect())
-            };
-            let (before, rect) = shadow_at(pos2(720.0, 140.0));
-            let (after, moved) = shadow_at(pos2(780.0, 160.0));
-            assert_eq!(before, after);
-            assert_eq!(moved, rect.translate(vec2(60.0, 20.0)));
+            let origin = pos2(720.0, 140.0);
+            let view = View { origin, zoom: 1.0 };
+            let shape = StackGlow::shape(
+                &mut cache,
+                &painter,
+                view,
+                color,
+                StackFilter::DragShadow,
+                std::iter::once(&block),
+                &[],
+            )
+            .unwrap();
+            let rect = shape.visual_bounding_rect();
+            let cached = cache.as_mut().unwrap();
+            let texture = cached.texture.id();
+            for frame in 1..=100 {
+                let delta = vec2(frame as f32, frame as f32);
+                let moved = cached
+                    .translated_drag_shape(
+                        &painter,
+                        View {
+                            origin: origin + delta,
+                            ..view
+                        },
+                        color,
+                    )
+                    .unwrap();
+                assert_eq!(texture, cached.texture.id());
+                assert_eq!(moved.visual_bounding_rect(), rect.translate(delta));
+            }
+            assert!(
+                cached
+                    .translated_drag_shape(&painter, View { zoom: 2.0, ..view }, color)
+                    .is_none()
+            );
         })
         .drop_without_applying_deltas();
     }

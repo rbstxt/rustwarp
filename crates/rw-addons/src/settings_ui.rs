@@ -4,7 +4,7 @@
 //! SPDX-License-Identifier: GPL-3.0-only
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use egui::{
     Align, Align2, Color32, CornerRadius, FontId, Frame, Id, Layout, Margin, Painter, Pos2, Rect,
@@ -591,21 +591,19 @@ impl SettingsPage {
             return;
         }
 
-        for category in ["new", "others", "danger"] {
-            let group: Vec<_> = CATALOG
-                .addons
-                .iter()
-                .filter(|addon| store.supported(addon) && category_for(addon) == category)
-                .collect();
-            if group.is_empty() {
+        for (category, group) in &*CATEGORY_GROUPS {
+            let supported = |addon: &&Manifest| store.supported(addon);
+            let count = group.iter().copied().filter(supported).count();
+            if count == 0 {
                 continue;
             }
+            let category = *category;
             let open = if category == "danger" {
                 self.open_danger
             } else {
                 !self.closed_groups.contains(category)
             };
-            if self.group_header(ui, category, group.len(), open, colors) {
+            if self.group_header(ui, category, count, open, colors) {
                 if category == "danger" {
                     self.open_danger = !open;
                 } else if open {
@@ -616,7 +614,7 @@ impl SettingsPage {
             }
             ui.add_space(CARD_GAP);
             if open {
-                self.visible_cards(ui, group, store, dirty, platform, colors);
+                self.visible_cards(ui, group.iter().copied(), store, dirty, platform, colors);
             }
         }
     }
@@ -692,6 +690,9 @@ impl SettingsPage {
         let clip = ui.clip_rect();
         let mut skipped = 0.0;
         for addon in addons {
+            if !store.supported(addon) {
+                continue;
+            }
             let enabled = store.enabled_manifest(addon);
             // settings.jsx:624-669 renders details only for enabled addons.
             let height = if enabled {
@@ -2996,6 +2997,20 @@ fn width_of(ui: &Ui, label: &str, size: f32) -> f32 {
     text::measure_width(ui.ctx(), label, TextStyle::gui(size))
 }
 
+type CategoryGroup = (&'static str, Vec<&'static Manifest>);
+static CATEGORY_GROUPS: LazyLock<[CategoryGroup; 3]> = LazyLock::new(|| {
+    ["new", "others", "danger"].map(|category| {
+        (
+            category,
+            CATALOG
+                .addons
+                .iter()
+                .filter(|addon| category_for(addon) == category)
+                .collect(),
+        )
+    })
+});
+
 fn category_for(addon: &Manifest) -> &'static str {
     if addon.tags.iter().any(|tag| tag == "new") {
         "new"
@@ -3169,6 +3184,43 @@ mod tests {
             );
             output.textures_delta.clear();
             assert!(output.shapes.len() > 20);
+        }
+    }
+
+    #[test]
+    fn settled_settings_without_input_schedule_no_repaint() {
+        let mut addons = crate::Addons::default();
+        let theme = Theme::default();
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
+        for frame in 0..24 {
+            if frame == 2 {
+                // Release the initial search-box autofocus so caret blink does not wake the frame.
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+            }
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(f64::from(frame) / 60.0),
+                    ..Default::default()
+                },
+                |ui| addons.show_settings(ui, &theme, "en"),
+            );
+            // Allow egui's 200ms (`style.animation_time = 0.2`, 12 frames at 60 Hz) built-in
+            // ScrollArea `show_bars_factor` transition (started on frame 1) to finish.
+            if frame >= 15 {
+                assert_eq!(
+                    output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
+                    std::time::Duration::MAX,
+                    "frame {frame} repaint causes: {:?}",
+                    ctx.repaint_causes(),
+                );
+            }
+            output.drop_without_applying_deltas();
         }
     }
 

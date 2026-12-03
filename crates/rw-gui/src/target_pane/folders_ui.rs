@@ -57,11 +57,11 @@ pub(crate) fn load_pane_state(
     ui: &Ui,
     pane_id: Id,
     project_gen: u64,
-    selected_key: Option<String>,
+    selected_key: Option<&str>,
     selected_folder: Option<&str>,
 ) -> FolderPaneState {
     let mut pane = ui
-        .data(|d| d.get_temp::<FolderPaneState>(pane_id))
+        .data_mut(|d| d.remove_temp::<FolderPaneState>(pane_id))
         .unwrap_or_default();
     if pane.project_gen != project_gen {
         pane.project_gen = project_gen;
@@ -72,8 +72,8 @@ pub(crate) fn load_pane_state(
     }
     // Auto-open the selected item's folder on initial mount or when selection changes
     // (matches upstream folders/userscript.js:588-650).
-    if selected_key != pane.prev_selected {
-        pane.prev_selected = selected_key;
+    if selected_key != pane.prev_selected.as_deref() {
+        pane.prev_selected = selected_key.map(ToOwned::to_owned);
         if let Some(folder) = selected_folder {
             pane.open_folders.insert(folder.to_owned());
         }
@@ -230,16 +230,14 @@ pub(crate) fn handle_folder_menu_action(
     target_id: Option<String>,
     selected_item_key: Option<&str>,
     default_item_name: impl FnOnce(&str) -> String,
-    state: &mut AppState,
+    modals: &mut rw_core::Modals,
     pane: &mut FolderPaneState,
     rt: &mut dyn Runtime,
 ) {
     if let Some(old_folder) = action.strip_prefix("folder:rename:") {
         let title = rw_i18n::addon_msg_or("folders/rename-folder-prompt-title", "Rename Folder");
         let label = rw_i18n::addon_msg_or("folders/rename-folder-prompt", "Rename folder to:");
-        let req_id = state
-            .modals
-            .request_prompt(PromptRequest::text(0, title, label, old_folder));
+        let req_id = modals.request_prompt(PromptRequest::text(0, title, label, old_folder));
         pane.pending_prompt = Some(PendingFolderPrompt::Rename {
             request_id: req_id,
             kind,
@@ -256,9 +254,7 @@ pub(crate) fn handle_folder_menu_action(
         let title = rw_i18n::addon_msg_or("folders/name-prompt-title", "Create Folder");
         let label = rw_i18n::addon_msg_or("folders/name-prompt", "Name of folder:");
         let default_name = default_item_name(item_key);
-        let req_id = state
-            .modals
-            .request_prompt(PromptRequest::text(0, title, label, default_name));
+        let req_id = modals.request_prompt(PromptRequest::text(0, title, label, default_name));
         let key_json = match kind {
             FolderTargetKind::Sprite => json!(item_key),
             FolderTargetKind::Costume | FolderTargetKind::Sound => {

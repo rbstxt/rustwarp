@@ -1246,11 +1246,7 @@ fn load_texture(
     let image = egui::Image::new(source);
     match image.load_for_size(ui.ctx(), Vec2::splat(size)) {
         Ok(egui::load::TexturePoll::Ready { texture }) => Some(texture),
-        Ok(egui::load::TexturePoll::Pending { .. }) => {
-            ui.ctx().request_repaint();
-            None
-        }
-        Err(_) => None,
+        Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => None,
     }
 }
 

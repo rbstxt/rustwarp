@@ -280,7 +280,13 @@ impl Editor {
         // is connected to a stationary script (core/block_dragger.js:177–180).
         let dragged_script = self.drag.as_ref().and_then(|drag| drag.hidden_script);
         let replaced_script = preview.and_then(|preview| preview.hidden_script);
-        let skipped_scripts: Vec<_> = dragged_script.into_iter().chain(replaced_script).collect();
+        let mut skipped = [0; 2];
+        let mut skip_count = 0;
+        for script in dragged_script.into_iter().chain(replaced_script) {
+            skipped[skip_count] = script;
+            skip_count += 1;
+        }
+        let skipped_scripts = &skipped[..skip_count];
         let now = ui.input(|i| i.time);
         if let Some(id) = self.flash_pending.take() {
             self.flash = Some((id, now));
@@ -382,7 +388,7 @@ impl Editor {
             self.format,
             WidgetId::unique((&self.instance_key, "workspace")),
             workspace_grid,
-            &skipped_scripts,
+            skipped_scripts,
             tinted_solid,
             Some(&self.script_glows),
             grouped_glows,
@@ -971,15 +977,21 @@ impl Editor {
                         .scripts
                         .iter()
                         .any(|script| script.opacity < 1.0);
-                if let Some(shadow) = stack_glow::StackGlow::shape(
-                    &mut self.drag_shadow_texture,
-                    &shadow_painter,
-                    drag_view,
-                    Color32::from_black_alpha(palette.drag_shadow_alpha()),
-                    stack_glow::StackFilter::DragShadow,
-                    drag.layout.scripts.iter().flat_map(|s| &s.blocks),
-                    &[],
-                ) && !grouped
+                let color = Color32::from_black_alpha(palette.drag_shadow_alpha());
+                let cached_shadow = self.drag_shadow_texture.as_mut().and_then(|shadow| {
+                    shadow.translated_drag_shape(&shadow_painter, drag_view, color)
+                });
+                if let Some(shadow) = cached_shadow.or_else(|| {
+                    stack_glow::StackGlow::shape(
+                        &mut self.drag_shadow_texture,
+                        &shadow_painter,
+                        drag_view,
+                        color,
+                        stack_glow::StackFilter::DragShadow,
+                        drag.layout.scripts.iter().flat_map(|s| &s.blocks),
+                        &[],
+                    )
+                }) && !grouped
                 {
                     shadow_painter.add(shadow);
                 }

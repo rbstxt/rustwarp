@@ -3,6 +3,8 @@
 //! 5 列のスプライトタイル。ドラッグで並べ替え（`reorderTarget` / `folders`）、
 //! 右クリックで複製 / 書き出し / 削除 / フォルダ操作。
 
+use std::{collections::HashSet, ops::Range, sync::Arc};
+
 use egui::{Color32, DragAndDrop, PointerButton, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use rw_addons::folders::{self, DisplayItem};
 use rw_bridge::Runtime;
@@ -70,27 +72,10 @@ pub fn show(
             (list_rect, String::new())
         };
 
-    // Snapshot minimal sprite metadata so `state` can be mutated cleanly for modals.
-    struct SpriteEntry {
-        id: String,
-        name: String,
-        current_costume: usize,
-    }
-    let sprites: Vec<SpriteEntry> = sprite_indices
-        .iter()
-        .filter_map(|&idx| state.targets.get(idx))
-        .map(|t| SpriteEntry {
-            id: t.id.clone(),
-            name: t.name.clone(),
-            current_costume: t.current_costume,
-        })
-        .collect();
-
-    let selected = state.editing_target.clone();
-    let selected_folder = selected
-        .as_deref()
-        .and_then(|sel| sprites.iter().find(|s| s.id == sel))
-        .and_then(|s| folders::split_name(&s.name).0)
+    let selected_folder = state
+        .editing()
+        .filter(|target| !target.is_stage)
+        .and_then(|target| folders::split_name(&target.name).0)
         .map(ToOwned::to_owned);
 
     let pane_id = ui.make_persistent_id("rw_folders_sprites");
@@ -98,7 +83,7 @@ pub fn show(
         ui,
         pane_id,
         state.thumbnail_project_gen,
-        selected.clone(),
+        state.editing_target.as_deref(),
         selected_folder.as_deref(),
     );
     folders_ui::poll_folder_prompt(state, &mut pane, rt);
@@ -144,40 +129,25 @@ pub fn show(
         }
     }
 
-    let names: Vec<&str> = sprites.iter().map(|s| s.name.as_str()).collect();
-    let display_items = if let Some(settings) = settings.as_deref() {
-        settings.folder_display_items(&names, &pane.open_folders)
-    } else {
-        names
-            .iter()
-            .enumerate()
-            .map(|(real_index, &name)| DisplayItem::Item {
-                real_index,
-                label: name.to_owned(),
-                in_folder: None,
-            })
-            .collect()
+    let selected = state.editing_target.as_deref();
+    let sprite_at = |index: usize| {
+        sprite_indices
+            .get(index)
+            .and_then(|&i| state.targets.get(i))
     };
-    let all_folders = folders::all_folder_names(&display_items);
-
-    let visible: Vec<(usize, &DisplayItem)> = display_items
-        .iter()
-        .enumerate()
-        .filter(|(_, item)| {
-            if query.is_empty() {
-                return true;
-            }
-            match item {
-                DisplayItem::Item { label, .. } => label.to_lowercase().contains(&query),
-                DisplayItem::Folder { name, open, .. } => {
-                    name.to_lowercase().contains(&query)
-                        || folders_ui::folder_details(*open)
-                            .to_lowercase()
-                            .contains(&query)
-                }
-            }
-        })
-        .collect();
+    let layout = display_layout(
+        ui,
+        sprite_indices,
+        state,
+        settings.as_deref(),
+        &pane.open_folders,
+        query,
+    );
+    let display_items = &layout.items;
+    let all_folders = &layout.folders;
+    let visible = &layout.filtered;
+    let display_index = |index| visible.get(index);
+    let count = visible.len(display_items.len());
 
     let scroll_id = ui.make_persistent_id("sprite_list_scroll");
     let drag_id = ui.make_persistent_id("sprite_list_drag");
@@ -195,7 +165,7 @@ pub fn show(
     // tile occupies `tile_w` plus the 4px margins on both sides.
     let columns = ((content_w / (tile_w + MARGIN * 2.0)).floor() as usize).max(1);
     let step_x = tile_w + MARGIN * 2.0;
-    let rows = visible.len().div_ceil(columns);
+    let rows = count.div_ceil(columns);
     // `sprite-selector.css:67-70`: padding-top 4px, padding-bottom 8px.
     let content_h = MARGIN + rows as f32 * ROW_HEIGHT + 8.0;
 
@@ -213,48 +183,45 @@ pub fn show(
     scroll.offset = scroll.offset.clamp(0.0, max_scroll).round();
     ui.data_mut(|d| d.insert_temp(scroll_id, scroll.clone()));
 
-    // Request thumbnails only for visible rows + 1-row prefetch window (avoids 100-sprite bursts).
-    if !visible.is_empty() {
-        let first_row = ((scroll.offset - MARGIN) / ROW_HEIGHT).floor().max(0.0) as usize;
-        let last_row =
-            (((scroll.offset + list_rect.height()) / ROW_HEIGHT).ceil().max(0.0) as usize)
-                .min(rows);
-        let prefetch_start = first_row.saturating_sub(1) * columns;
-        let prefetch_end = ((last_row + 1).min(rows) * columns).min(visible.len());
-        let first_visible = first_row * columns;
-        let end_visible = (last_row * columns).min(visible.len());
-        // The host pops the newest queued job first. Submit prefetch work before
-        // visible tiles and submit the visible tiles from bottom to top.
-        let requests = visible
-            .get(prefetch_start..first_visible)
-            .unwrap_or(&[])
-            .iter()
-            .chain(visible.get(end_visible..prefetch_end).unwrap_or(&[]))
-            .chain(visible.get(first_visible..end_visible).unwrap_or(&[]).iter().rev());
-        for &(_, display_item) in requests {
-            match display_item {
-                DisplayItem::Item { real_index, .. } => {
-                    if let Some(&target_idx) = sprite_indices.get(*real_index)
+    let visible_slots = visible_slots(count, columns, scroll.offset, list_rect.height());
+    // The host pops the newest queued job first. Submit prefetch work before
+    // visible tiles and submit the visible tiles from bottom to top.
+    let first_row = ((scroll.offset - MARGIN) / ROW_HEIGHT).floor().max(0.0) as usize;
+    let last_row = (((scroll.offset + list_rect.height()) / ROW_HEIGHT)
+        .ceil()
+        .max(0.0) as usize)
+        .min(rows);
+    let first_visible = (first_row * columns).min(count);
+    let end_visible = (last_row * columns).min(count);
+    let prefetch_start = first_visible.saturating_sub(columns);
+    let prefetch_end = ((last_row + 1) * columns).min(count);
+    let requests = (prefetch_start..first_visible)
+        .chain(end_visible..prefetch_end)
+        .chain((first_visible..end_visible).rev());
+    for index in requests {
+        let display_item = &display_items[display_index(index)];
+        match display_item {
+            DisplayItem::Item { real_index, .. } => {
+                if let Some(&target_idx) = sprite_indices.get(*real_index)
+                    && let Some(target) = state.targets.get(target_idx)
+                {
+                    thumbnails::request_target_current(ui.ctx(), target, state, rt);
+                }
+            }
+            DisplayItem::Folder {
+                open: false,
+                members,
+                ..
+            } => {
+                for &member_idx in members.iter().take(4) {
+                    if let Some(&target_idx) = sprite_indices.get(member_idx)
                         && let Some(target) = state.targets.get(target_idx)
                     {
                         thumbnails::request_target_current(ui.ctx(), target, state, rt);
                     }
                 }
-                DisplayItem::Folder {
-                    open: false,
-                    members,
-                    ..
-                } => {
-                    for &member_idx in members.iter().take(4) {
-                        if let Some(&target_idx) = sprite_indices.get(member_idx)
-                            && let Some(target) = state.targets.get(target_idx)
-                        {
-                            thumbnails::request_target_current(ui.ctx(), target, state, rt);
-                        }
-                    }
-                }
-                DisplayItem::Folder { open: true, .. } => {}
             }
+            DisplayItem::Folder { open: true, .. } => {}
         }
     }
 
@@ -302,7 +269,6 @@ pub fn show(
     // `getBoundingClientRect()` when a drag starts and keeps using that snapshot until the drop,
     // so the slot under the pointer is always computed against the pre-drag grid.
     // (`sprite-list.jsx:86-95` maps the dragged item with flexbox `order: ordering.indexOf(index)`.)
-    let count = visible.len();
     let tile_rect = |pos: usize| -> Rect {
         let col = pos % columns;
         let row = pos / columns;
@@ -314,18 +280,15 @@ pub fn show(
         let y = list_rect.top() + 2.0 * MARGIN + row as f32 * ROW_HEIGHT - scroll.offset;
         Rect::from_min_size(Pos2::new(x, y), Vec2::new(tile_w, TILE_HEIGHT))
     };
-    let boxes: Vec<Rect> = (0..count).map(tile_rect).collect();
-    // `sortable-hoc.jsx:151-168`: outside the container, or over no box, `getMouseOverIndex`
-    // returns null and the ordering stays identity (the dragged tile darkens in place).
-    let mouse_over = |pos: Pos2| -> Option<usize> {
-        if !list_rect.contains(pos) || boxes.is_empty() {
-            return None;
-        }
-        index_for_position(pos, &boxes, rtl)
+    let mouse_over = |pos: Pos2| {
+        list_rect
+            .contains(pos)
+            .then(|| grid_index_for_position(pos, count, columns, rtl, tile_rect))
+            .flatten()
     };
     let drag_source_vis = drag
         .active
-        .then(|| visible.iter().position(|&(disp, _)| disp == drag.from_display))
+        .then(|| visible.position(drag.from_display, count))
         .flatten();
     let preview_drag = drag.active
         && drag_source_vis.is_some()
@@ -338,20 +301,23 @@ pub fn show(
             display_items.get(drag.from_display),
             Some(DisplayItem::Folder { .. })
         );
-    let mut order: Vec<usize> = (0..count).collect();
-    if preview_drag
-        && let (Some(source), Some(p)) = (drag_source_vis, drag_pointer)
-        && let Some(target) = mouse_over(p)
-    {
-        // `sortable-hoc.jsx:117-133`: remove the dragged index, `splice` it in at the hovered one.
-        order.remove(source);
-        order.insert(target.min(order.len()), source);
-    }
-
-    for pos in 0..count {
-        let vis_idx = order[pos];
-        let (disp_idx, display_item) = visible[vis_idx];
-        let rect = boxes[pos];
+    let hover_slot = drag
+        .active
+        .then(|| drag_pointer.and_then(mouse_over))
+        .flatten();
+    let moved = preview_drag
+        .then(|| drag_source_vis.zip(hover_slot))
+        .flatten();
+    let source_slot = moved.map(|(_, target)| target).or(drag_source_vis);
+    // The dragged tile continues receiving pointer input if its slot scrolls out of view.
+    let extra = source_slot.filter(|pos| preview_drag && !visible_slots.contains(pos));
+    let before = extra.filter(|pos| *pos < visible_slots.start);
+    let after = extra.filter(|pos| *pos >= visible_slots.end);
+    for pos in before.into_iter().chain(visible_slots).chain(after) {
+        let vis_idx = reordered_index(pos, moved);
+        let disp_idx = display_index(vis_idx);
+        let display_item = &display_items[disp_idx];
+        let rect = tile_rect(pos);
         let is_drag_source = preview_drag && drag_source_vis == Some(vis_idx);
         if !is_drag_source
             && (rect.bottom() < list_rect.top() || rect.top() > list_rect.bottom())
@@ -373,7 +339,7 @@ pub fn show(
                 } else {
                     let mut slots = [None, None, None, None];
                     for (slot, &member_idx) in slots.iter_mut().zip(members.iter().take(4)) {
-                        if let Some(sp) = sprites.get(member_idx) {
+                        if let Some(sp) = sprite_at(member_idx) {
                             *slot = thumbnails::source(state, &sp.id, sp.current_costume);
                         }
                     }
@@ -402,7 +368,7 @@ pub fn show(
                 if item.response.drag_started_by(PointerButton::Primary) {
                     let ids: Vec<String> = members
                         .iter()
-                        .filter_map(|&idx| sprites.get(idx).map(|s| s.id.clone()))
+                        .filter_map(|&idx| sprite_at(idx).map(|s| s.id.clone()))
                         .collect();
                     crate::backpack::drag_sprite_folder(ui.ctx(), name, ids);
                     drag = DragState {
@@ -424,11 +390,11 @@ pub fn show(
                     if !crate::backpack::is_drop_area(ui.ctx(), p)
                         && let Some(target_vis) = mouse_over(p)
                     {
-                        let target_disp = visible[target_vis].0;
+                        let target_disp = display_index(target_vis);
                         if target_disp != drag.from_display
                             && let Some(plan) = folders::plan_reorder(
-                                &display_items,
-                                sprites.len(),
+                                display_items,
+                                sprite_indices.len(),
                                 drag.from_display,
                                 target_disp,
                             )
@@ -474,7 +440,7 @@ pub fn show(
                 label,
                 in_folder,
             } => {
-                let Some(sprite) = sprites.get(*real_index) else {
+                let Some(sprite) = sprite_at(*real_index) else {
                     continue;
                 };
                 let item_id = ui.make_persistent_id(("sprite_tile", &sprite.id));
@@ -500,12 +466,12 @@ pub fn show(
                             && !crate::backpack::is_drop_area(ui.ctx(), p)
                             && let Some(target_vis) = mouse_over(p)
                         {
-                            let target_disp = visible[target_vis].0;
+                            let target_disp = display_index(target_vis);
                             if target_disp != drag.from_display {
                                 if folders_enabled {
                                     if let Some(plan) = folders::plan_reorder(
-                                        &display_items,
-                                        sprites.len(),
+                                        display_items,
+                                        sprite_indices.len(),
                                         drag.from_display,
                                         target_disp,
                                     ) {
@@ -544,7 +510,7 @@ pub fn show(
                     }
                     continue;
                 }
-                let is_selected = selected.as_deref() == Some(sprite.id.as_str());
+                let is_selected = selected == Some(sprite.id.as_str());
                 // reference/scratch-gui/src/components/sprite-selector/sprite-list.jsx:51–67.
                 let received_glow = widgets::received_blocks_glow_alpha(ui.ctx(), &sprite.id);
                 let is_raised = raise_for_asset
@@ -676,7 +642,7 @@ pub fn show(
                         folders_ui::append_asset_folder_menu_items(
                             &mut items,
                             in_folder.as_deref(),
-                            &all_folders,
+                            all_folders,
                             &id,
                         );
                     }
@@ -815,7 +781,7 @@ pub fn show(
                 );
             }
             Some(DisplayItem::Item { real_index, .. }) => {
-                if let Some(sprite) = sprites.get(*real_index)
+                if let Some(sprite) = sprite_at(*real_index)
                     && let Some(source) =
                         thumbnails::source(state, &sprite.id, sprite.current_costume)
                 {
@@ -835,15 +801,16 @@ pub fn show(
             &action,
             FolderTargetKind::Sprite,
             None,
-            selected.as_deref(),
+            selected,
             |sprite_id| {
-                sprites
+                state
+                    .targets
                     .iter()
                     .find(|s| s.id == sprite_id)
                     .map(|s| folders::split_name(&s.name).1.to_owned())
                     .unwrap_or_default()
             },
-            state,
+            &mut state.modals,
             &mut pane,
             rt,
         );
@@ -969,6 +936,181 @@ fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, S
     (Rect::from_min_max(field.left_bottom(), list.max), matching)
 }
 
+struct DisplayLayout {
+    names: Vec<String>,
+    items: Vec<DisplayItem>,
+    folders: Vec<String>,
+    folders_enabled: bool,
+    open_folders: HashSet<String>,
+    query: String,
+    locale_revision: usize,
+    filtered: FilteredIndices,
+}
+
+enum FilteredIndices {
+    All,
+    Matches(Vec<usize>),
+}
+
+impl FilteredIndices {
+    fn len(&self, count: usize) -> usize {
+        match self {
+            Self::All => count,
+            Self::Matches(indices) => indices.len(),
+        }
+    }
+
+    fn get(&self, index: usize) -> usize {
+        match self {
+            Self::All => index,
+            Self::Matches(indices) => indices[index],
+        }
+    }
+
+    fn position(&self, index: usize, count: usize) -> Option<usize> {
+        match self {
+            Self::All => (index < count).then_some(index),
+            Self::Matches(indices) => indices.binary_search(&index).ok(),
+        }
+    }
+}
+
+fn display_layout(
+    ui: &Ui,
+    sprite_indices: &[usize],
+    state: &AppState,
+    settings: Option<&rw_addons::SettingsStore>,
+    open_folders: &HashSet<String>,
+    query: String,
+) -> Arc<DisplayLayout> {
+    let id = ui.make_persistent_id("sprite-display-layout");
+    let folders_enabled = settings.is_some_and(|settings| settings.enabled("folders"));
+    let locale_revision = rw_i18n::revision();
+    let names = || {
+        sprite_indices
+            .iter()
+            .map(|&index| state.targets[index].name.as_str())
+    };
+    if let Some(layout) = ui.data(|data| data.get_temp::<Arc<DisplayLayout>>(id))
+        && layout.folders_enabled == folders_enabled
+        && (!folders_enabled || &layout.open_folders == open_folders)
+        && layout.query == query
+        && (query.is_empty() || layout.locale_revision == locale_revision)
+        && layout.names.iter().map(String::as_str).eq(names())
+    {
+        return layout;
+    }
+    let names: Vec<_> = names().collect();
+    let items = if let Some(settings) = settings {
+        settings.folder_display_items(&names, open_folders)
+    } else {
+        names
+            .iter()
+            .enumerate()
+            .map(|(real_index, name)| DisplayItem::Item {
+                real_index,
+                label: (*name).to_owned(),
+                in_folder: None,
+            })
+            .collect()
+    };
+    let filtered = if query.is_empty() {
+        FilteredIndices::All
+    } else {
+        FilteredIndices::Matches(
+            items
+                .iter()
+                .enumerate()
+                .filter_map(|(index, item)| {
+                    let matches = match item {
+                        DisplayItem::Item { label, .. } => label.to_lowercase().contains(&query),
+                        DisplayItem::Folder { name, open, .. } => {
+                            name.to_lowercase().contains(&query)
+                                || folders_ui::folder_details(*open)
+                                    .to_lowercase()
+                                    .contains(&query)
+                        }
+                    };
+                    matches.then_some(index)
+                })
+                .collect(),
+        )
+    };
+    let layout = Arc::new(DisplayLayout {
+        names: names.into_iter().map(ToOwned::to_owned).collect(),
+        folders: folders::all_folder_names(&items),
+        items,
+        folders_enabled,
+        open_folders: open_folders.clone(),
+        query,
+        locale_revision,
+        filtered,
+    });
+    ui.data_mut(|data| data.insert_temp(id, Arc::clone(&layout)));
+    layout
+}
+
+/// A conservative row range including tiles touching the viewport edges.
+fn visible_slots(count: usize, columns: usize, offset: f32, height: f32) -> Range<usize> {
+    let start = ((offset - 2.0 * MARGIN - TILE_HEIGHT) / ROW_HEIGHT)
+        .ceil()
+        .max(0.0) as usize;
+    let end = ((offset + height - 2.0 * MARGIN) / ROW_HEIGHT)
+        .floor()
+        .max(0.0) as usize
+        + 1;
+    (start * columns).min(count)..(end * columns).min(count)
+}
+
+fn reordered_index(pos: usize, moved: Option<(usize, usize)>) -> usize {
+    match moved {
+        Some((source, target)) if pos == target => source,
+        Some((source, target)) if (source..target).contains(&pos) => pos + 1,
+        Some((source, target)) if (target < pos && pos <= source) => pos - 1,
+        _ => pos,
+    }
+}
+
+/// The grid has disjoint row intervals. Only the row under the pointer can match, even
+/// when the first/last row is extended to the outer edge by drag-utils.js.
+fn grid_index_for_position(
+    pos: Pos2,
+    count: usize,
+    columns: usize,
+    rtl: bool,
+    tile_rect: impl Fn(usize) -> Rect,
+) -> Option<usize> {
+    let last = count.checked_sub(1)?;
+    let first_rect = tile_rect(0);
+    let row =
+        (((pos.y - first_rect.top()) / ROW_HEIGHT).floor().max(0.0) as usize).min(last / columns);
+    let start = row * columns;
+    let end = (start + columns).min(count);
+    let first_row_end = tile_rect(last.min(columns - 1));
+    let bottom_edge = tile_rect(last).bottom();
+    (start..end).find(|&index| {
+        let rect = tile_rect(index);
+        let min_x = if rect.left() == first_rect.left().min(first_row_end.left())
+            || (rtl && index == last)
+        {
+            f32::NEG_INFINITY
+        } else {
+            rect.left()
+        };
+        let max_x = if rect.right() == first_rect.right().max(first_row_end.right())
+            || (!rtl && index == last)
+        {
+            f32::INFINITY
+        } else {
+            rect.right()
+        };
+        (pos.y >= rect.top() || row == 0)
+            && (pos.y <= rect.bottom() || rect.bottom() == bottom_edge)
+            && (min_x..=max_x).contains(&pos.x)
+    })
+}
+
+#[cfg(test)]
 /// Port of `lib/drag-utils.js:indexForPositionOnList`: returns the index of the box under `pos`.
 ///
 /// Boxes flush against an outer edge (of the whole list) are extended to infinity, and the last
@@ -1040,11 +1182,7 @@ fn paint_drag_image(
     let image = egui::Image::new(source);
     let texture = match image.load_for_size(ctx, Vec2::splat(MAX)) {
         Ok(egui::load::TexturePoll::Ready { texture }) => texture,
-        Ok(egui::load::TexturePoll::Pending { .. }) => {
-            ctx.request_repaint();
-            return;
-        }
-        Err(_) => return,
+        Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => return,
     };
     if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
         return;
@@ -1227,23 +1365,59 @@ mod tests {
         out.drop_without_applying_deltas();
     }
 
-    /// `sortable-hoc.jsx:117-133` `getOrdering`: the dragged item is removed and spliced in at the
-    /// hovered index; the pointer slot comes from the boxes snapshotted at drag start.
     #[test]
     fn ordering_moves_the_dragged_item_to_the_hovered_slot() {
-        let mut order: Vec<usize> = (0..4).collect();
-        let source = 0;
-        let target = 2;
-        order.remove(source);
-        order.insert(target.min(order.len()), source);
-        assert_eq!(order, vec![1, 2, 0, 3]);
+        for source in 0..12 {
+            for target in 0..12 {
+                let mut expected: Vec<_> = (0..12).collect();
+                expected.remove(source);
+                expected.insert(target, source);
+                let actual = (0..12).map(|pos| reordered_index(pos, Some((source, target))));
+                assert!(actual.eq(expected));
+            }
+        }
+    }
 
-        let mut order: Vec<usize> = (0..4).collect();
-        let source = 3;
-        let target = 1;
-        order.remove(source);
-        order.insert(target.min(order.len()), source);
-        assert_eq!(order, vec![0, 3, 1, 2]);
+    #[test]
+    fn large_grid_visits_only_viewport_slots() {
+        let columns = 5;
+        let offset = 19.0 * ROW_HEIGHT + 22.0;
+        let height = 288.0;
+        let count = 2_000;
+        let visible = visible_slots(count, columns, offset, height);
+        let reference = (0..count).filter(|index| {
+            let top = 2.0 * MARGIN + (index / columns) as f32 * ROW_HEIGHT - offset;
+            top <= height && top + TILE_HEIGHT >= 0.0
+        });
+        assert_eq!(visible.len(), 25);
+        assert!(visible.eq(reference));
+    }
+
+    #[test]
+    fn grid_hit_test_matches_sortable_edge_and_gutter_behavior() {
+        for rtl in [false, true] {
+            for count in [0, 1, 4, 12, 203] {
+                let columns = 5;
+                let tile_rect = |index: usize| {
+                    let x = (index % columns) as f32 * ROW_HEIGHT;
+                    let x = if rtl { 350.0 - x } else { x };
+                    let y = (index / columns) as f32 * ROW_HEIGHT - 45.0;
+                    Rect::from_min_size(Pos2::new(x, y), Vec2::splat(TILE_HEIGHT))
+                };
+                let expected: Vec<_> = (0..count).map(tile_rect).collect();
+                let last_y = tile_rect(count.saturating_sub(1)).bottom() as i32;
+                for y in (-52..last_y + 16).step_by(4) {
+                    for x in (-8..425).step_by(4) {
+                        let pos = Pos2::new(x as f32, y as f32);
+                        assert_eq!(
+                            grid_index_for_position(pos, count, columns, rtl, tile_rect),
+                            index_for_position(pos, &expected, rtl),
+                            "{rtl} {count} {pos:?}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// `.placeholder > .sprite { filter: opacity(15%) brightness(0%) }`.

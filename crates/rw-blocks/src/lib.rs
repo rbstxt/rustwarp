@@ -1759,6 +1759,7 @@ impl Editor {
             Some(rw_addons::theme::StackAppearance::Dragging),
             |b, a| toolbox::menu_options(&self.workspace, state, b, a),
         );
+        self.drag_shadow_texture = None;
         self.drag = Some(Drag {
             root,
             workspace: floating,

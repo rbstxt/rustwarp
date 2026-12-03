@@ -324,24 +324,6 @@ impl SpatialGrid {
         let cy = (at.y / SPATIAL_CELL_SIZE).floor() as i32;
         self.cells.get(&(cx, cy)).map(Vec::as_slice)
     }
-
-    fn query_rect(&self, bounds: Rect) -> Vec<(usize, usize)> {
-        let (x0, x1, y0, y1) = Self::cell_range(bounds);
-        let mut out = Vec::new();
-        let mut seen = FxHashSet::default();
-        for cy in y0..=y1 {
-            for cx in x0..=x1 {
-                if let Some(entries) = self.cells.get(&(cx, cy)) {
-                    for &(si, bi) in entries {
-                        if seen.insert((si, bi)) {
-                            out.push((si as usize, bi as usize));
-                        }
-                    }
-                }
-            }
-        }
-        out
-    }
 }
 
 #[derive(Default)]
@@ -902,18 +884,29 @@ impl Layout {
         None
     }
 
-    /// O(1) spatial query returning `(root_id, &PlacedBlock)` for all blocks intersecting `bounds`.
-    pub fn query_rect(&self, bounds: Rect) -> Vec<(&Id, &PlacedBlock)> {
+    /// Visit intersecting blocks in cell traversal order. Each block belongs to the
+    /// first cell shared by its bounds and the query, so multi-cell entries need no seen set.
+    pub fn query_rect(&self, bounds: Rect) -> impl Iterator<Item = (&Id, &PlacedBlock)> {
         let bounds = bounds.expand(CULL_MARGIN);
-        let mut out = Vec::new();
-        for (si, bi) in self.spatial.query_rect(bounds) {
-            let script = &self.scripts[si];
-            let block = &script.blocks[bi];
-            if block.bounds.intersects(bounds) {
-                out.push((&script.root, block));
-            }
-        }
-        out
+        let (x0, x1, y0, y1) = SpatialGrid::cell_range(bounds);
+        (y0..=y1).flat_map(move |y| {
+            (x0..=x1).flat_map(move |x| {
+                self.spatial
+                    .cells
+                    .get(&(x, y))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(move |&(si, bi)| {
+                        let script = &self.scripts[si as usize];
+                        let block = &script.blocks[bi as usize];
+                        if !block.bounds.intersects(bounds) {
+                            return None;
+                        }
+                        let (bx, _, by, _) = SpatialGrid::cell_range(block.bounds);
+                        (x == x0.max(bx) && y == y0.max(by)).then_some((&script.root, block))
+                    })
+            })
+        })
     }
 
     /// Chunks whose ink intersects `viewport`, in painting order.
@@ -2704,6 +2697,45 @@ mod tests {
             .sum();
         let total_runs: usize = layout.text.script_run_ranges[0].len();
         assert!(visible_runs * 2 < total_runs);
+    }
+
+    #[test]
+    fn spatial_drag_query_yields_each_nearby_block_once() {
+        let mut xml = linear_chain_xml(CHAIN);
+        let tail = xml.len() - "</xml>".len();
+        let second = linear_chain_xml(CHAIN)
+            .replace("id=\"b", "id=\"other")
+            .replace("x=\"0\"", "x=\"1000\"");
+        xml.insert_str(
+            tail,
+            second
+                .trim_start_matches("<xml>")
+                .trim_end_matches("</xml>"),
+        );
+        let layout = build_layout(&xml, Mode::Light, BlockTheme::Three);
+        assert_eq!(
+            layout
+                .scripts
+                .iter()
+                .map(|script| script.blocks.len())
+                .sum::<usize>(),
+            240
+        );
+        let viewport = Rect::from_min_max(pos2(-100.0, 250.0), pos2(600.0, 550.0));
+        let results: Vec<_> = layout
+            .query_rect(viewport)
+            .map(|(_, block)| &block.id)
+            .collect();
+        let expected: FxHashSet<_> = layout
+            .scripts
+            .iter()
+            .flat_map(|script| &script.blocks)
+            .filter(|block| block.bounds.intersects(viewport.expand(CULL_MARGIN)))
+            .map(|block| &block.id)
+            .collect();
+        assert_eq!(results.len(), expected.len());
+        assert!(results.into_iter().all(|id| expected.contains(id)));
+        assert!(!expected.is_empty() && expected.len() < 24);
     }
 
     #[test]

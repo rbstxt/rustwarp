@@ -7,7 +7,10 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::fmt::Write as _;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use egui::{Color32, Pos2, Rect, Vec2, load::Bytes};
 
@@ -27,7 +30,7 @@ struct CachedSvg {
     phys_size: (u32, u32),
     rect_bits: (u32, u32),
     ppp_bits: u32,
-    uri: String,
+    uri: Arc<str>,
     bytes: Bytes,
 }
 
@@ -93,6 +96,10 @@ impl Waveform {
     /// 1:1 でラスタライズさせ、描画は `rect` にクリップすることで HiDPI 環境でも
     /// にじみ・枠線はみ出しの両方を防ぐ。
     pub fn paint(&self, ui: &mut egui::Ui, rect: Rect) -> Option<String> {
+        self.paint_cached(ui, rect).map(|uri| uri.to_string())
+    }
+
+    pub(crate) fn paint_cached(&self, ui: &mut egui::Ui, rect: Rect) -> Option<Arc<str>> {
         if self.points.len() < 3
             || self.path_d.is_empty()
             || rect.width() <= 0.0
@@ -125,7 +132,7 @@ impl Waveform {
                     self.viewbox_h,
                 );
                 let id = NEXT_WAVEFORM_ID.fetch_add(1, Ordering::Relaxed);
-                let uri = format!("bytes://rw-sound/waveform-{id}.svg");
+                let uri: Arc<str> = format!("bytes://rw-sound/waveform-{id}.svg").into();
                 let bytes = Bytes::from(svg.into_bytes());
                 *cached = Some(CachedSvg {
                     phys_size: (phys_w, phys_h),
@@ -144,10 +151,12 @@ impl Waveform {
             rect.min,
             Vec2::new(phys_w as f32 / ppp, phys_h as f32 / ppp),
         );
-        let source = egui::ImageSource::Bytes {
-            uri: Cow::Owned(uri.clone()),
-            bytes,
-        };
+        // Reuse the URI without allocating an owned key for egui on every paint.
+        // A waveform may be painted in a new context or after the loader was cleared.
+        if ui.ctx().try_load_bytes(&uri).is_err() {
+            ui.ctx().include_bytes(uri.to_string(), bytes);
+        }
+        let source = egui::ImageSource::Uri(Cow::Borrowed(&uri));
         let mut clipped = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect)
@@ -270,6 +279,32 @@ fn transform_y(y: f32, height: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn warm_waveform_frames_reuse_the_same_svg() {
+        let ctx = egui::Context::default();
+        let waveform = Waveform::from_levels(&[0.2, 0.5, 0.2], VIEWBOX_WIDTH, VIEWBOX_HEIGHT);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 80.0));
+        let mut initial = None;
+        for frame in 0..100 {
+            ctx.run_ui(egui::RawInput::default(), |ui| {
+                let current = waveform
+                    .paint_cached(ui, rect.translate(Vec2::splat(frame as f32)))
+                    .unwrap();
+                if let Some(initial) = &initial {
+                    assert!(Arc::ptr_eq(initial, &current));
+                } else {
+                    initial = Some(current);
+                }
+            })
+            .drop_without_applying_deltas();
+        }
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let resized = waveform.paint_cached(ui, rect.expand(1.0)).unwrap();
+            assert!(!Arc::ptr_eq(initial.as_ref().unwrap(), &resized));
+        })
+        .drop_without_applying_deltas();
+    }
 
     #[test]
     fn filters_levels_like_waveform_jsx() {

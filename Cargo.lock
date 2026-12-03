@@ -3531,6 +3531,7 @@ dependencies = [
  "serde_json",
  "svgtypes",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
  "web-sys",
  "woff2-patched",
 ]
