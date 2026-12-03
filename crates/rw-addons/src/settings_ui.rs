@@ -210,6 +210,7 @@ impl SettingsPage {
         }
         if locale_changed || self.text_scale != ui.pixels_per_point() {
             self.card_text.clear();
+            self.card_heights.clear();
             self.text_scale = ui.pixels_per_point();
         }
         self.escape_consumed = false;
@@ -319,7 +320,7 @@ impl SettingsPage {
             self.dirty_notice_started = None;
             false
         };
-        self.dialogs(ui, state.store, &colors);
+        self.dialogs(ui, state.store, state.platform, &colors);
         ui.advance_cursor_after_rect(area);
         self.first_frame = true;
         let close = close_clicked
@@ -584,9 +585,7 @@ impl SettingsPage {
             } else {
                 // `.addon { margin: 10px 0 }`; the first card's margin collapses to the section top.
                 ui.add_space(CARD_GAP);
-                for &addon in matches.iter() {
-                    self.visible_card(ui, addon, store, dirty, platform, colors);
-                }
+                self.visible_cards(ui, matches.iter().copied(), store, dirty, platform, colors);
             }
             return;
         }
@@ -616,9 +615,7 @@ impl SettingsPage {
             }
             ui.add_space(CARD_GAP);
             if open {
-                for addon in group {
-                    self.visible_card(ui, addon, store, dirty, platform, colors);
-                }
+                self.visible_cards(ui, group, store, dirty, platform, colors);
             }
         }
     }
@@ -680,38 +677,50 @@ impl SettingsPage {
         response.clicked()
     }
 
-    fn visible_card(
+    fn visible_cards(
         &mut self,
         ui: &mut Ui,
-        addon: &'static Manifest,
+        addons: impl IntoIterator<Item = &'static Manifest>,
         store: &mut SettingsStore,
         dirty: &BTreeSet<String>,
         platform: &Platform,
         colors: &Colors<'_>,
     ) {
         const CLOSED_HEIGHT: f32 = CARD_HEADER + 2.0 * CARD_BORDER;
-        let enabled = store.enabled_manifest(addon);
-        // Measure newly expanded cards even when clipped. The notice and settings
-        // rows in settings.jsx:624-669 still take up space in the browser's layout.
-        let height = if enabled {
-            self.card_heights.get(addon.id.as_str()).copied()
-        } else {
-            Some(CLOSED_HEIGHT)
-        };
-        let top = ui.cursor().top();
         let shadow = f32::from(colors.shadow.blur) + f32::from(colors.shadow.offset[1].abs());
         let clip = ui.clip_rect();
-        if let Some(height) = height
-            && (top > clip.bottom() + shadow || top + height < clip.top() - shadow)
-        {
-            ui.add_space(height);
-        } else {
+        let mut skipped = 0.0;
+        for addon in addons {
+            let enabled = store.enabled_manifest(addon);
+            // settings.jsx:624-669 renders details only for enabled addons.
+            let height = if enabled {
+                self.card_heights.get(addon.id.as_str()).copied()
+            } else {
+                Some(CLOSED_HEIGHT)
+            };
+            let top = ui.cursor().top() + skipped;
+            if let Some(height) = height
+                && (top > clip.bottom() + shadow || top + height < clip.top() - shadow)
+            {
+                skipped += height + CARD_GAP;
+                continue;
+            }
+            // One layout advance for consecutive clipped cards. Keep their exact CSS
+            // margins so the scroll range and the footer position stay stable.
+            if skipped > 0.0 {
+                ui.add_space(skipped);
+                skipped = 0.0;
+            }
+            let top = ui.cursor().top();
             self.card(ui, addon, enabled, store, dirty, platform, colors);
             if enabled {
                 self.card_heights.insert(&addon.id, ui.cursor().top() - top);
             }
+            ui.add_space(CARD_GAP);
         }
-        ui.add_space(CARD_GAP);
+        if skipped > 0.0 {
+            ui.add_space(skipped);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1809,7 +1818,7 @@ impl SettingsPage {
     fn footer(
         &mut self,
         ui: &mut Ui,
-        store: &SettingsStore,
+        store: &mut SettingsStore,
         colors: &Colors<'_>,
         platform: &Platform,
     ) {
@@ -1839,7 +1848,7 @@ impl SettingsPage {
         ui.add_space(10.0);
 
         if clicked[0] {
-            self.dialog = Some(Dialog::ResetAll);
+            self.confirm_reset_all(store, platform);
         }
         if clicked[1] {
             let data = store.export(colors.theme.mode != Mode::Dark).to_string();
@@ -1985,7 +1994,34 @@ impl SettingsPage {
         store.import(&data).map_err(|error| error.to_string())
     }
 
-    fn dialogs(&mut self, ui: &Ui, store: &mut SettingsStore, colors: &Colors<'_>) {
+    fn confirm_reset_all(&mut self, store: &mut SettingsStore, platform: &Platform) {
+        // scratch-gui addons/settings/settings.jsx:1001-1007 uses window.confirm.
+        match platform.confirm(self.locale.label("confirmResetAll")) {
+            Some(true) => self.reset_all(store, platform),
+            Some(false) => {}
+            None => self.dialog = Some(Dialog::ResetAll),
+        }
+    }
+
+    fn reset_all(&mut self, store: &mut SettingsStore, platform: &Platform) {
+        store.reset_all();
+        // settings.jsx:937-940 clears the hash when the search changes.
+        if !self.search.is_empty() {
+            platform.clear_search();
+        }
+        self.search.clear();
+        self.drafts.clear();
+        self.card_heights.clear();
+        self.open_color_popup = None;
+    }
+
+    fn dialogs(
+        &mut self,
+        ui: &Ui,
+        store: &mut SettingsStore,
+        platform: &Platform,
+        colors: &Colors<'_>,
+    ) {
         let modal_frame = Frame::popup(ui.style())
             .fill(colors.page)
             .stroke(colors.border())
@@ -2072,7 +2108,7 @@ impl SettingsPage {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 0.0);
                     let accept_label = match dialog {
-                        Dialog::ResetAll => self.locale.label("resetAll").to_owned(),
+                        Dialog::ResetAll => rw_i18n::t("gui.prompt.ok", "OK"),
                         Dialog::Danger(_) => rw_i18n::t("tw.addons.enable", "Enable"),
                         Dialog::Import => self.locale.label("import").to_owned(),
                         Dialog::Export => rw_i18n::t("tw.addons.copy", "Copy"),
@@ -2081,11 +2117,10 @@ impl SettingsPage {
                     // `Layout::right_to_left` paints the first widget at the right edge, so the
                     // accept button goes first to match TurboWarp's Cancel | OK order.
                     let accept = {
-                        let rect = Rect::from_min_size(
-                            ui.cursor().min,
+                        let (rect, _) = ui.allocate_exact_size(
                             vec2(width_of(ui, &accept_label, 14.0) + 26.0, 32.0),
+                            Sense::hover(),
                         );
-                        ui.advance_cursor_after_rect(rect);
                         let response =
                             ui.interact(rect, ui.scope_id().with("dialog-accept"), Sense::click());
                         ui.painter().rect_filled(
@@ -2108,11 +2143,10 @@ impl SettingsPage {
                         response.clicked()
                     };
                     let cancel = {
-                        let rect = Rect::from_min_size(
-                            ui.cursor().min,
+                        let (rect, _) = ui.allocate_exact_size(
                             vec2(width_of(ui, &cancel_label, 14.0) + 26.0, 32.0),
+                            Sense::hover(),
                         );
-                        ui.advance_cursor_after_rect(rect);
                         css_button(
                             ui,
                             rect,
@@ -2129,11 +2163,7 @@ impl SettingsPage {
         let (cancel, accept) = outcome.inner;
         if accept {
             match dialog {
-                Dialog::ResetAll => {
-                    store.reset_all();
-                    self.search.clear();
-                    self.drafts.clear();
-                }
+                Dialog::ResetAll => self.reset_all(store, platform),
                 Dialog::Danger(id) => {
                     let _ = store.set_enabled(id, Some(true));
                 }
@@ -3336,6 +3366,31 @@ mod tests {
             matches!(page.dialog, Some(Dialog::Import)),
             "Import button at {import_pos:?} (rects={footer_rects:?}) should trigger on the very first click while search was focused"
         );
+    }
+
+    #[test]
+    fn reset_all_requires_confirmation_and_restores_defaults() {
+        let id = "tw-remove-backpack";
+        for answer in [Some(false), Some(true), None] {
+            let mut store = SettingsStore::default();
+            store.set_enabled(id, Some(true)).unwrap();
+            let mut platform = Platform::new();
+            platform.set_confirm_answer(answer);
+            let mut page = SettingsPage {
+                search: id.to_owned(),
+                ..Default::default()
+            };
+
+            page.confirm_reset_all(&mut store, &platform);
+
+            let accepted = answer == Some(true);
+            assert_eq!(store.enabled(id), !accepted);
+            assert_eq!(page.search.is_empty(), accepted);
+            assert_eq!(
+                matches!(page.dialog, Some(Dialog::ResetAll)),
+                answer.is_none()
+            );
+        }
     }
 
     #[test]

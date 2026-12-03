@@ -33,13 +33,16 @@
          document directory and 404 on `/10128407/editor`. -->
     <link rel="apple-touch-icon" href="/images/apple-touch-icon.png">
     <link rel="manifest" href="/manifest.webmanifest">
+    <% if (!isAddons) { %>
     <link rel="preconnect" href="https://projects.scratch.mit.edu" crossorigin>
     <link rel="preconnect" href="https://assets.scratch.mit.edu" crossorigin>
     <link rel="preconnect" href="https://trampoline.turbowarp.org" crossorigin>
+    <% } %>
     <link rel="icon" href="/favicon.ico">
     <style>
         html[data-theme="dark"], html[data-theme="dark"] body { background: #111111; }
         #stage-canvas, #rustwarp-canvas { user-select: none; -webkit-user-select: none; }
+        <% if (!isAddons) { %>
         /* scratch-gui components/loader/loader.css:5-25 (.background, .fullscreen). */
         .splash-screen {
             position: fixed;
@@ -111,6 +114,7 @@
             background-color: hsla(0, 100%, 100%, 0.25);
             margin: auto;
         }
+        <% } %>
     </style>
     <script>
         (function(){try{
@@ -142,6 +146,10 @@
     </script>
 </head>
 <body>
+    <!-- scratch-gui playground/addon-settings.jsx:17-31 renders settings directly. -->
+    <% if (isAddons) { %>
+    <canvas id="rustwarp-canvas" aria-label="Addon Settings"></canvas>
+    <% } else { %>
     <div class="splash-screen" id="rustwarp-splash">
         <div>
             <div class="splash-blocks" aria-hidden="true">
@@ -210,6 +218,7 @@
     </div>
     <canvas id="drag-preview" hidden></canvas>
     <input id="project-file" type="file" accept=".sb,.sb2,.sb3" hidden>
+    <% } %>
     <p id="startup-error" role="alert" hidden></p>
 </body>
 </html>
