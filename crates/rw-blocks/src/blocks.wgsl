@@ -285,3 +285,25 @@ struct MipOutput {
 @fragment fn fs_mip(input: MipOutput) -> @location(0) vec4<f32> {
     return textureSample(mip_src, mip_sampler, input.uv);
 }
+
+// Stack opacity is applied to the flattened, premultiplied stack.
+@group(0) @binding(0) var group_color: texture_2d<f32>;
+@group(0) @binding(1) var<uniform> group_opacity: f32;
+
+@fragment fn fs_group(input: MipOutput) -> @location(0) vec4<f32> {
+    let pixel = vec2<i32>(input.uv * vec2<f32>(textureDimensions(group_color)));
+    return textureLoad(group_color, pixel, 0) * group_opacity;
+}
+
+@vertex fn vs_decoration(
+    @location(0) position: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+) -> TextOutput {
+    let xy = (position * view.zoom + view.pan) / view.size;
+    return TextOutput(vec4<f32>(2.0 * xy.x - 1.0, 1.0 - 2.0 * xy.y, 0.0, 1.0), uv, color);
+}
+
+@fragment fn fs_decoration(input: TextOutput) -> @location(0) vec4<f32> {
+    return to_target_color(textureSample(atlas_tex, atlas_sampler, input.uv) * input.color);
+}
