@@ -1633,29 +1633,31 @@ fn description(
 #[derive(Default)]
 pub(crate) struct FeaturedProjects {
     mounted: bool,
-    previous_id_was_null: bool,
+    has_project_id: bool,
     opened: bool,
     // Preserve the loaded feed across player remounts so reopening cannot append duplicate cards.
     feed_requested: bool,
 }
 
 impl FeaturedProjects {
-    pub(crate) fn sync(&mut self, state: &AppState) {
-        // scratch-gui playground/render-interface.jsx:224,260-301 mounts this section
-        // only in the player. featured-projects.jsx:18-30 opens it only on null -> '0'
-        // while mounted, including the initial home route set by tw-state-manager-hoc.jsx:205-210,368-376.
+    pub(crate) fn sync_mount(&mut self, state: &AppState) {
+        // scratch-gui playground/render-interface.jsx:224,260-301 mounts the component
+        // in the non-fullscreen player. featured-projects.jsx:18-21 starts it closed.
         let mounted = crate::homepage::is_player_document(state);
-        let id = state
-            .project_id
-            .as_deref()
-            .or(state.requested_project_id.as_deref());
-        if !mounted || !self.mounted {
+        if mounted != self.mounted {
             self.opened = false;
-        } else if self.previous_id_was_null && id == Some("0") {
-            self.opened = true;
         }
         self.mounted = mounted;
-        self.previous_id_was_null = id.is_none();
+    }
+
+    pub(crate) fn select_project(&mut self, state: &AppState, id: &str) {
+        let was_mounted = self.mounted;
+        self.sync_mount(state);
+        // featured-projects.jsx:23-30 runs only on an update of a mounted component.
+        if was_mounted && self.mounted && !self.has_project_id && id == "0" {
+            self.opened = true;
+        }
+        self.has_project_id = true;
     }
 
     #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
@@ -1672,34 +1674,30 @@ fn featured_grid_opens_only_for_a_mounted_null_to_default_transition() {
         player_only: true,
         ..Default::default()
     };
-    featured.sync(&state);
+    featured.sync_mount(&state);
     assert!(!featured.opened);
-    state.project_id = Some("0".into());
-    featured.sync(&state);
+    featured.select_project(&state, "0");
     assert!(featured.opened);
 
     state.player_only = false;
-    featured.sync(&state);
+    featured.sync_mount(&state);
     state.player_only = true;
-    featured.sync(&state);
+    featured.select_project(&state, "0");
     assert!(
         !featured.opened,
         "the existing default ID was present when the player mounted"
     );
-    featured.sync(&state);
-    assert!(!featured.opened);
 
-    state.player_only = false;
-    state.project_id = None;
-    state.requested_project_id = Some("104".into());
-    featured.sync(&state);
-    state.player_only = true;
-    featured.sync(&state);
-    assert!(!featured.opened, "a project route starts with the opener");
-    state.requested_project_id = None;
-    state.project_id = Some("0".into());
-    featured.sync(&state);
+    let mut featured = FeaturedProjects::default();
+    featured.sync_mount(&state);
+    featured.select_project(&state, "104");
+    assert!(!featured.opened, "a numbered project starts with the opener");
+    featured.select_project(&state, "0");
     assert!(!featured.opened, "a numbered project ID is not null");
+
+    let mut featured = FeaturedProjects::default();
+    featured.select_project(&state, "0");
+    assert!(!featured.opened, "the player can mount with an existing ID");
 }
 
 /// `FeaturedProjects` + `StudioView` (featured-projects.jsx:40-84).

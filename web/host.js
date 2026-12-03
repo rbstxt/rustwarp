@@ -1751,9 +1751,15 @@ export function createHost(editorCanvas) {
                     }
                 }
             }
+            const initialRoute = parseRouteFromLocation();
+            if (!isPixelTest && !isEmbedded) {
+                // scratch-gui lib/tw-state-manager-hoc.jsx:178-210,368-376 selects the
+                // route ID at mount, before project-fetcher-hoc.jsx:87-89 starts loading.
+                emitRouteChanged(initialRoute.projectId ?? '0');
+            }
             const initialProject = isPixelTest
                 ? {read: () => ({data: defaultProject}), opts: {}}
-                : browserProject(parseRouteFromLocation());
+                : browserProject(initialRoute);
             const initial = requestProject(initialProject.read, {
                 ...initialProject.opts,
                 autoplay: isEmbedded && truthyParam('autoplay'),
@@ -1781,7 +1787,7 @@ export function createHost(editorCanvas) {
                     editor.markEnteredEditor();
                     if (!wasEditor && !needsProject) emitWorkspaceForEditor();
                 }
-                emitRouteChanged(opts.id ?? null);
+                emitRouteChanged(route.projectId ?? '0');
             };
 
             window.addEventListener('popstate', applyBrowserRoute);

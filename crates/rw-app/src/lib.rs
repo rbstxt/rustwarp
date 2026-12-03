@@ -384,7 +384,7 @@ impl RustWarpApp {
 
     fn pump_events(&mut self) {
         self.dismiss_popups = false;
-        self.featured.sync(&self.state);
+        self.featured.sync_mount(&self.state);
         for ev in self.rt.poll() {
             if matches!(ev, rw_core::Event::DismissPopups) {
                 self.dismiss_popups = true;
@@ -417,11 +417,16 @@ impl RustWarpApp {
                 self.last_route_state = Some((player_only, fullscreen));
             }
             self.state.apply(&ev);
-            if matches!(
-                ev,
-                rw_core::Event::ProjectMetadata { .. } | rw_core::Event::RouteChanged { .. }
-            ) {
-                self.featured.sync(&self.state);
+            match &ev {
+                rw_core::Event::RouteChanged { project_id, .. }
+                | rw_core::Event::ProjectMetadata { project_id, .. } => {
+                    if let Some(id) = project_id {
+                        self.featured.select_project(&self.state, id);
+                    } else {
+                        self.featured.sync_mount(&self.state);
+                    }
+                }
+                _ => {}
             }
             if matches!(ev, rw_core::Event::TargetsUpdate { .. }) {
                 self.asset_selection[AssetKind::Costumes as usize] = self
