@@ -1371,7 +1371,7 @@ impl Editor {
                     ui.ctx(),
                     &category.name,
                     label_style,
-                    rw_theme::text::Overflow::Wrap(toolbox::CATEGORY_WIDTH),
+                    rw_theme::text::Overflow::WrapWord(toolbox::CATEGORY_WIDTH),
                 );
                 let label_y = if compact.active {
                     (row.top() + 26.0 - label_layout.size.y * 0.5).max(row.top() + 20.0)

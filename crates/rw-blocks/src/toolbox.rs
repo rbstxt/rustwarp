@@ -1571,7 +1571,7 @@ pub(crate) fn category_item_height(ctx: &Context, name: &str) -> f32 {
         ctx,
         name,
         category_label_style(),
-        rw_theme::text::Overflow::Wrap(CATEGORY_WIDTH),
+        rw_theme::text::Overflow::WrapWord(CATEGORY_WIDTH),
     );
     CATEGORY_LABEL_TOP_OFFSET + layout.size.y + CATEGORY_ITEM_PADDING_Y
 }
@@ -1920,7 +1920,7 @@ mod tests {
                 ui.ctx(),
                 "Motion",
                 style,
-                rw_theme::text::Overflow::Wrap(CATEGORY_WIDTH),
+                rw_theme::text::Overflow::WrapWord(CATEGORY_WIDTH),
             )
             .size
             .y;
@@ -1940,7 +1940,7 @@ mod tests {
                 ui.ctx(),
                 "Text to Speech",
                 style,
-                rw_theme::text::Overflow::Wrap(CATEGORY_WIDTH),
+                rw_theme::text::Overflow::WrapWord(CATEGORY_WIDTH),
             )
             .size
             .y;

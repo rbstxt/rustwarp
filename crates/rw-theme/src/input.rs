@@ -1149,7 +1149,7 @@ fn set_web_geometry(
         loop {
             let end = match wrap_width {
                 Some(width) if !remaining.is_empty() => {
-                    text::wrapped_prefix(remaining, width.max(0.0), width_of)
+                    text::wrapped_prefix(remaining, width.max(0.0), true, width_of)
                 }
                 _ => remaining.len(),
             };
