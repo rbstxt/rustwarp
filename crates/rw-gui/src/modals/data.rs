@@ -374,11 +374,27 @@ fn is_byte_index_boundary(s: &str, i: usize) -> bool {
 // 解析済みデータ（初回だけ）
 // ---------------------------------------------------------------------------
 
+const SPRITES_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/sprites.json"));
+const COSTUMES_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/costumes.json"));
+const BACKDROPS_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/backdrops.json"));
+const SOUNDS_JSON: &str = include_str!(concat!(env!("OUT_DIR"), "/sounds.json"));
+
+/// Share the library source with the web host's Surprise actions.
+#[cfg(target_arch = "wasm32")]
+pub fn library_catalog_json(kind: &str) -> Option<&'static str> {
+    match kind {
+        "sprites" => Some(SPRITES_JSON),
+        "costumes" => Some(COSTUMES_JSON),
+        "backdrops" => Some(BACKDROPS_JSON),
+        "sounds" => Some(SOUNDS_JSON),
+        _ => None,
+    }
+}
+
 pub fn sprites() -> &'static [Item] {
     static DATA: OnceLock<Vec<Item>> = OnceLock::new();
     DATA.get_or_init(|| {
-        let raw: Vec<serde_json::Value> =
-            serde_json::from_str(include_str!("data/sprites.json")).unwrap_or_default();
+        let raw: Vec<serde_json::Value> = serde_json::from_str(SPRITES_JSON).unwrap_or_default();
         raw.into_iter()
             .filter_map(|value| {
                 let sprite: RawSprite = serde_json::from_value(value.clone()).ok()?;
@@ -403,8 +419,7 @@ pub fn sprites() -> &'static [Item] {
 pub fn costumes() -> &'static [Item] {
     static DATA: OnceLock<Vec<Item>> = OnceLock::new();
     DATA.get_or_init(|| {
-        let raw: Vec<RawCostumeEntry> =
-            serde_json::from_str(include_str!("data/costumes.json")).unwrap_or_default();
+        let raw: Vec<RawCostumeEntry> = serde_json::from_str(COSTUMES_JSON).unwrap_or_default();
         raw.into_iter()
             .map(|c| Item {
                 name: c.name.clone(),
@@ -426,8 +441,7 @@ pub fn costumes() -> &'static [Item] {
 pub fn backdrops() -> &'static [Item] {
     static DATA: OnceLock<Vec<Item>> = OnceLock::new();
     DATA.get_or_init(|| {
-        let raw: Vec<RawCostumeEntry> =
-            serde_json::from_str(include_str!("data/backdrops.json")).unwrap_or_default();
+        let raw: Vec<RawCostumeEntry> = serde_json::from_str(BACKDROPS_JSON).unwrap_or_default();
         raw.into_iter()
             .map(|c| Item {
                 name: c.name.clone(),
@@ -449,8 +463,7 @@ pub fn backdrops() -> &'static [Item] {
 pub fn sounds() -> &'static [Item] {
     static DATA: OnceLock<Vec<Item>> = OnceLock::new();
     DATA.get_or_init(|| {
-        let raw: Vec<RawSound> =
-            serde_json::from_str(include_str!("data/sounds.json")).unwrap_or_default();
+        let raw: Vec<RawSound> = serde_json::from_str(SOUNDS_JSON).unwrap_or_default();
         raw.into_iter()
             .map(|s| Item {
                 name: s.name.clone(),
@@ -467,6 +480,21 @@ pub fn sounds() -> &'static [Item] {
             })
             .collect()
     })
+}
+
+#[cfg(test)]
+#[test]
+fn compact_library_catalogs_preserve_the_source_data() {
+    for (source, compact) in [
+        (include_str!("data/sprites.json"), SPRITES_JSON),
+        (include_str!("data/costumes.json"), COSTUMES_JSON),
+        (include_str!("data/backdrops.json"), BACKDROPS_JSON),
+        (include_str!("data/sounds.json"), SOUNDS_JSON),
+    ] {
+        let parse = |json| serde_json::from_str::<serde_json::Value>(json).unwrap();
+        assert_eq!(parse(compact), parse(source));
+        assert!(compact.len() < source.len());
+    }
 }
 
 // ---------------------------------------------------------------------------
