@@ -1485,23 +1485,13 @@ impl Editor {
     }
 
     fn flyout_view(&self, flyout: Rect) -> View {
-        let translate_y = toolbox::FLYOUT_SCROLLBAR_PADDING - self.flyout_scroll;
-        // scratch-blocks/core/flyout_base.js:603-613 and flyout_vertical.js:248,300-301,406-408:
-        // the category's scaled Y cancels the target scroll, leaving only absoluteTop. Keep
-        // that cancellation exact for category jumps so preceding blocks' fractional Rust
-        // measurements cannot round the selected heading up or down with the SVG translation.
-        let at_category = self
-            .flyout
-            .categories
-            .iter()
-            .any(|category| category.y * START_SCALE == self.flyout_scroll);
-        let translate_y = if at_category {
-            translate_y
-        } else {
-            js_round(translate_y)
-        };
+        // scratch-blocks/core/flyout_vertical.js:248,300-301 -> WorkspaceSvg.translate (Math.round)
         View {
-            origin: flyout.min + vec2(0.0, translate_y),
+            origin: flyout.min
+                + vec2(
+                    0.0,
+                    js_round(toolbox::FLYOUT_SCROLLBAR_PADDING - self.flyout_scroll),
+                ),
             zoom: START_SCALE,
         }
     }
