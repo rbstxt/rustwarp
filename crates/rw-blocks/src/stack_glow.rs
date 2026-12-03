@@ -51,6 +51,7 @@ pub(crate) struct StackGlow {
     image: Arc<ColorImage>,
     rect: Rect,
     uv: Rect,
+    translation: Vec2,
 }
 
 impl StackGlow {
@@ -64,18 +65,22 @@ impl StackGlow {
         blocks: impl Iterator<Item = &'a layout::PlacedBlock>,
         occluders: &[&layout::PlacedBlock],
     ) -> Option<Shape> {
-        let clip = painter.clip_rect();
+        let screen_clip = painter.clip_rect();
         let pixels_per_point = painter.pixels_per_point();
         let sigma = filter.sigma() * view.zoom * pixels_per_point;
         let radius = kernel_radius(sigma);
-        // Retain input just outside the viewport so clipping can't cut off the blur early.
-        let input_clip = clip.expand(radius as f32 / pixels_per_point);
+        let kernel_margin = radius as f32 / pixels_per_point;
+        // The drag group's filter is translated along with the SVG
+        // (reference/scratch-blocks/core/block_drag_surface.js:123–128, 143–169).
+        let local = filter == StackFilter::DragShadow;
+        let origin = if local { Pos2::ZERO } else { view.origin };
+        let local_view = View { origin, ..view };
         // The filter's `objectBoundingBox` region is derived from the whole stack, not only the
         // part that is scrolled into view (`x=-40% y=-30% width=180% height=160%`,
         // scratch-blocks core/inject.js:133-141), so measure every block before culling.
-        let placed: Vec<_> = blocks
+        let mut placed: Vec<_> = blocks
             .map(|block| {
-                let rect = view.rect(
+                let rect = local_view.rect(
                     block
                         .measure
                         .outline
@@ -86,7 +91,7 @@ impl StackGlow {
                 (rect, block)
             })
             .collect();
-        let Some(bounds) = placed
+        let Some(mut bounds) = placed
             .iter()
             .map(|(rect, _)| *rect)
             .reduce(|a, b| a.union(b))
@@ -94,6 +99,30 @@ impl StackGlow {
             *cached = None;
             return None;
         };
+        let mut clip = screen_clip;
+        let mut translation = Vec2::ZERO;
+        let mut view = view;
+        if local {
+            let raster_size = bounds.expand(kernel_margin).size() * pixels_per_point;
+            let texture_limit = painter.ctx().input(|i| i.max_texture_side) as f32;
+            // Bound memory for very large stacks. A viewport-sized shadow can be cached
+            // in full, while larger shadows keep the existing viewport-limited raster.
+            if raster_size.x.ceil() + 1.0 <= texture_limit
+                && raster_size.y.ceil() + 1.0 <= texture_limit
+                && raster_size.x * raster_size.y <= screen_clip.area() * pixels_per_point.powi(2)
+            {
+                translation = view.origin.to_vec2();
+                view = local_view;
+                clip = Rect::EVERYTHING;
+            } else {
+                bounds = bounds.translate(view.origin.to_vec2());
+                for (rect, _) in &mut placed {
+                    *rect = rect.translate(view.origin.to_vec2());
+                }
+            }
+        }
+        // Retain input just outside the viewport so clipping can't cut off the blur early.
+        let input_clip = clip.expand(kernel_margin);
         let visible: Vec<_> = placed
             .into_iter()
             .filter(|(rect, _)| rect.intersects(input_clip))
@@ -117,7 +146,7 @@ impl StackGlow {
                     .intersects(visible_bounds)
             })
             .collect();
-        let previous = cached.as_ref().filter(|prev| {
+        let previous = cached.as_mut().filter(|prev| {
             prev.clip == visible_bounds
                 && prev.color == color
                 && prev.filter == filter
@@ -138,12 +167,11 @@ impl StackGlow {
                 })
         });
         if let Some(prev) = previous {
+            prev.translation = translation;
             return Some(prev.as_shape());
         }
 
-        let raster_rect = bounds
-            .expand(radius as f32 / pixels_per_point)
-            .intersect(input_clip);
+        let raster_rect = bounds.expand(kernel_margin).intersect(input_clip);
         let (rect, uv, image) = rasterize(
             &visible,
             &occluders,
@@ -180,6 +208,7 @@ impl StackGlow {
             image,
             rect,
             uv,
+            translation,
         };
         let shape = glow.as_shape();
         *cached = Some(glow);
@@ -189,13 +218,18 @@ impl StackGlow {
     pub(crate) fn group_image(&self) -> crate::render::group_opacity::Image {
         crate::render::group_opacity::Image {
             pixels: Arc::clone(&self.image),
-            rect: self.rect,
+            rect: self.rect.translate(self.translation),
             uv: self.uv,
         }
     }
 
     fn as_shape(&self) -> Shape {
-        Shape::image(self.texture.id(), self.rect, self.uv, Color32::WHITE)
+        Shape::image(
+            self.texture.id(),
+            self.rect.translate(self.translation),
+            self.uv,
+            Color32::WHITE,
+        )
     }
 }
 
@@ -409,6 +443,73 @@ mod tests {
         assert_eq!(transfer_alpha(1.0 / (2.0 * TRANSFER_SCALE)), 0.5);
         assert_eq!(transfer_alpha(1.0 / TRANSFER_SCALE), 1.0);
         assert_eq!(transfer_alpha(1.0), FLOOD_OPACITY);
+    }
+
+    #[test]
+    fn moving_drag_overlay_reuses_shadow_texture_across_viewport_edges() {
+        let color = Color32::from_black_alpha(128);
+        let outline = geometry::Outline {
+            size: vec2(80.0, 40.0),
+            shape: crate::definitions::Shape::Stack,
+            mouths: Vec::new(),
+            define_hat: false,
+            rtl: false,
+            scale: rw_addons::theme::ShapeScale::DEFAULT,
+            cat_ears: false,
+        };
+        let bounds = outline.bounds();
+        let block = layout::PlacedBlock {
+            id: "block".into(),
+            at: Pos2::ZERO,
+            bounds,
+            ink: bounds,
+            index_range: 0..0,
+            path_vertices: 0..0,
+            run_range: 0..0,
+            image_range: 0..0,
+            measure: Arc::new(layout::Measure {
+                outline,
+                colors: [color; 3],
+                quaternary: color,
+                arrow_color: color,
+                empty_color: color,
+                decorations: Vec::new(),
+                fields: Vec::new(),
+                ports: Vec::new(),
+                children: Vec::new(),
+                empty: Vec::new(),
+                stack_height: 40.0,
+                stack_width: 80.0,
+                tail_has_next: true,
+            }),
+            tertiary: color,
+        };
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let painter = ui
+                .painter()
+                .with_clip_rect(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)));
+            let mut cache = None;
+            let mut shadow_at = |origin| {
+                let shape = StackGlow::shape(
+                    &mut cache,
+                    &painter,
+                    View { origin, zoom: 1.0 },
+                    color,
+                    StackFilter::DragShadow,
+                    std::iter::once(&block),
+                    &[],
+                )
+                .unwrap();
+                let texture = cache.as_ref().unwrap().texture.id();
+                (texture, shape.visual_bounding_rect())
+            };
+            let (before, rect) = shadow_at(pos2(720.0, 140.0));
+            let (after, moved) = shadow_at(pos2(780.0, 160.0));
+            assert_eq!(before, after);
+            assert_eq!(moved, rect.translate(vec2(60.0, 20.0)));
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]

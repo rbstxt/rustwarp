@@ -38,6 +38,7 @@ pub(super) fn show(
     theme: &Theme,
     list: Rect,
     variable_manager: bool,
+    find_bar_enabled: bool,
     compact: rw_addons::theme::CompactMetrics,
 ) -> f32 {
     let target_is_stage = state
@@ -95,7 +96,9 @@ pub(super) fn show(
         .map(|(width, margin)| width + margin)
         .sum();
     let free = list.width() - occupied;
-    let grow = if free > 0.0 {
+    // reference/scratch-gui/src/addons/addons/find-bar/userstyle.css:48–53
+    // expands the list to the editor width and sets each tab's flex-grow to zero.
+    let grow = if free > 0.0 && !find_bar_enabled {
         free / items.len() as f32
     } else {
         0.0

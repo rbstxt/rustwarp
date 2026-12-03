@@ -735,6 +735,78 @@ fn decimal(value: &str) -> Option<(i128, u32)> {
     Some((value.replacen('.', "", 1).parse().ok()?, decimal_places))
 }
 
+fn find_placeholder_color(_ctx: &Context, theme: &Theme) -> Color32 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let id = Id::new(("find-placeholder-color", theme.color_scheme == Mode::Dark));
+        if let Some(color) = _ctx.data(|data| data.get_temp(id)) {
+            return color;
+        }
+        if let Some(color) = browser_find_placeholder_color(theme) {
+            _ctx.data_mut(|data| data.insert_temp(id, color));
+            return color;
+        }
+    }
+    // Native fallback uses subdued text from reference/scratch-gui/src/lib/themes/gui/light.js:22.
+    theme.text_primary_transparent
+}
+
+#[cfg(target_arch = "wasm32")]
+fn browser_find_placeholder_color(theme: &Theme) -> Option<Color32> {
+    // The addon leaves ::placeholder to the user agent on an input[type=search]
+    // (reference/scratch-gui/src/addons/addons/find-bar/userscript.js:39–47).
+    // Theme inputs come from reference/scratch-gui/src/lib/themes/global-styles.css:6–8
+    // and reference/scratch-gui/src/components/forms/input.css:11.
+    let window = web_sys::window()?;
+    let document = window.document()?;
+    let input = document.create_element("input").ok()?;
+    input.set_attribute("type", "search").ok()?;
+    input
+        .set_attribute(
+            "placeholder",
+            rw_i18n::addon_msg_or("find-bar/find-placeholder", "Find (Ctrl+F)"),
+        )
+        .ok()?;
+    let scheme = if theme.color_scheme == Mode::Dark {
+        "dark"
+    } else {
+        "light"
+    };
+    let [r, g, b, _] = theme.text_primary.to_srgba_unmultiplied();
+    input.set_attribute(
+        "style",
+        &format!("position:absolute;visibility:hidden;pointer-events:none;color-scheme:{scheme};color:rgb({r},{g},{b})"),
+    ).ok()?;
+    document.body()?.append_child(&input).ok()?;
+    let style = window.get_computed_style_with_pseudo_elt(&input, "::placeholder");
+    let color = style.ok().flatten().and_then(|style| {
+        let color = style.get_property_value("color").ok()?;
+        let opacity = style.get_property_value("opacity").ok()?;
+        parse_placeholder_color(&color, &opacity)
+    });
+    input.remove();
+    color
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+fn parse_placeholder_color(color: &str, opacity: &str) -> Option<Color32> {
+    let color = color
+        .strip_prefix("rgb(")
+        .or_else(|| color.strip_prefix("rgba("))?;
+    let mut channels = color.strip_suffix(')')?.split(',').map(str::trim);
+    let r = channels.next()?.parse().ok()?;
+    let g = channels.next()?.parse().ok()?;
+    let b = channels.next()?.parse().ok()?;
+    let alpha = channels.next().map_or(Some(1.0_f32), |a| a.parse().ok())?;
+    let opacity: f32 = opacity.parse().ok()?;
+    Some(Color32::from_rgba_unmultiplied(
+        r,
+        g,
+        b,
+        (alpha * opacity * 255.0).round() as u8,
+    ))
+}
+
 impl BlockAddons {
     pub(crate) fn reset_for_project(&mut self, generation: u32) {
         if self.generation != generation {
@@ -976,12 +1048,7 @@ impl BlockAddons {
 
         let placeholder = rw_i18n::addon_msg_or("find-bar/find-placeholder", "Find (Ctrl+F)");
         let input_style = TextStyle::gui(INPUT_FONT_SIZE).bold(); // scratch-gui addons/find-bar/userstyle.css:63
-        // The search input inherits .input-form typography. The placeholder uses
-        // Chromium html.css input::placeholder and the GUI theme's color-scheme.
-        let placeholder_color = Color32::from_gray(match theme.color_scheme {
-            Mode::Dark => 0xB3,
-            _ => 0x75,
-        });
+        let placeholder_color = find_placeholder_color(ui.ctx(), theme);
         let row_style = TextStyle::gui(INPUT_FONT_SIZE).bold(); // scratch-gui addons/find-bar/userstyle.css:76,96
         let carousel_style = TextStyle::gui(INPUT_FONT_SIZE).weight(Weight::Regular); // scratch-gui addons/find-bar/userstyle.css:136
         // scratch-gui addons/find-bar/userstyle.css:113-115
@@ -1074,17 +1141,16 @@ impl BlockAddons {
             search
         };
 
+        // reference/scratch-gui/src/addons/addons/find-bar/userstyle.css:25–35, 55–64.
+        // The label's top:-6px cancels margin-top:6px in both positions.
+        let input_rect = |label: Rect| {
+            Rect::from_min_size(
+                label.min + vec2(CARD_PAD, CARD_PAD),
+                vec2((label.width() - CARD_PAD * 2.0).max(0.0), INPUT_HEIGHT),
+            )
+        };
         if !self.show_find_results {
-            let input_rect = Rect::from_min_size(
-                pos2(
-                    wrapper_rect.left() + CARD_PAD,
-                    wrapper_rect.center().y - INPUT_HEIGHT * 0.5,
-                ),
-                vec2(
-                    (wrapper_rect.width() - CARD_PAD * 2.0).max(24.0),
-                    INPUT_HEIGHT,
-                ),
-            );
+            let input_rect = input_rect(wrapper_rect);
             let search = paint_find_input(ui, input_rect, &mut self.find_query, Some(wrapper_rect));
             let is_focused = search.has_focus() && escape_stage != 2;
             self.find_was_focused = is_focused;
@@ -1177,11 +1243,8 @@ impl BlockAddons {
                     StrokeKind::Outside,
                 );
 
-                let inner_w = (card_w - CARD_PAD * 2.0).max(24.0);
-                let input_rect = Rect::from_min_size(
-                    pos2(card_rect.left() + CARD_PAD, card_rect.top() + CARD_PAD),
-                    vec2(inner_w, INPUT_HEIGHT),
-                );
+                let inner_w = card_w - CARD_PAD * 2.0;
+                let input_rect = input_rect(card_rect);
                 let search = paint_find_input(ui, input_rect, &mut self.find_query, None);
                 search_response = Some(search);
 
@@ -2666,6 +2729,18 @@ mod tests {
             location: loc.clone(),
             instances: vec![loc],
         }
+    }
+
+    #[test]
+    fn find_placeholder_uses_the_browser_color_and_opacity() {
+        assert_eq!(
+            parse_placeholder_color("rgb(9, 15, 21)", "1"),
+            Some(Color32::from_rgb(9, 15, 21))
+        );
+        assert_eq!(
+            parse_placeholder_color("rgba(9, 15, 21, 0.8)", "0.5"),
+            Some(Color32::from_rgba_unmultiplied(9, 15, 21, 102)),
+        );
     }
 
     #[test]

@@ -1174,24 +1174,8 @@ const WIGGLE_DURATION_SECS: f64 = 0.50;
 #[derive(Clone, Debug)]
 struct ReceivedGlow {
     target_id: String,
-    elapsed: f64,
-    last_time: f64,
-    last_pass: u64,
+    started_at: f64,
 }
-
-#[derive(Clone, Default)]
-struct TargetDropFeedback {
-    received_glow: Option<ReceivedGlow>,
-    wiggle_target: Option<(String, f64)>,
-    was_dragging_block: bool,
-    last_drag_pointer: Option<Pos2>,
-}
-
-/// Cap per-frame time step when advancing the 250ms `receivedBlocks` glow so a single slow
-/// software-rendered frame (e.g. SwiftShader screenshot capture) cannot skip past the entire
-/// animation window before it is painted. At 60fps (`dt ≈ 0.0167s < 0.05s`) wall-clock duration
-/// matches `animation: glowing 250ms` (`sprite-selector.css:115`) exactly.
-const RECEIVED_BLOCKS_MAX_DT_SECS: f64 = 0.05;
 
 fn drop_feedback_id() -> egui::Id {
     egui::Id::unique("rw_target_drop_feedback")
@@ -1199,129 +1183,39 @@ fn drop_feedback_id() -> egui::Id {
 
 /// Trigger the 250ms `#7fff1e` `receivedBlocks` glow on `target_id`.
 pub fn trigger_received_blocks_glow(ctx: &egui::Context, target_id: &str) {
-    let now = ctx.input(|i| i.time);
-    let pass = ctx.cumulative_pass_nr();
+    let started_at = ctx.input(|i| i.time);
     ctx.data_mut(|d| {
-        let mut fb = d
-            .get_temp::<TargetDropFeedback>(drop_feedback_id())
-            .unwrap_or_default();
-        fb.received_glow = Some(ReceivedGlow {
-            target_id: target_id.to_owned(),
-            elapsed: 0.0,
-            last_time: now,
-            last_pass: pass,
-        });
-        d.insert_temp(drop_feedback_id(), fb);
-    });
-    ctx.request_repaint();
-}
-
-/// Detect a block drop onto a target tile from the transition `dragging_block: true -> false`
-/// using the target hit rects registered on the previous frame (matching `rw-blocks/src/input.rs:654-670`),
-/// so the `#7fff1e` glow starts immediately on the drop frame with zero round-trip latency.
-pub fn track_block_drag_drop(ctx: &egui::Context, state: &rw_core::AppState) {
-    let now = ctx.input(|i| i.time);
-    let pass = ctx.cumulative_pass_nr();
-    let (pointer, released) = ctx.input(|i| {
-        (
-            i.pointer
-                .interact_pos()
-                .or_else(|| i.pointer.hover_pos())
-                .or_else(|| i.pointer.latest_pos()),
-            i.pointer.button_released(egui::PointerButton::Primary),
+        d.insert_temp(
+            drop_feedback_id(),
+            ReceivedGlow {
+                target_id: target_id.to_owned(),
+                started_at,
+            },
         )
     });
-    let mut triggered = false;
-    ctx.data_mut(|d| {
-        let mut fb = d
-            .get_temp::<TargetDropFeedback>(drop_feedback_id())
-            .unwrap_or_default();
-        // The drop ends either when `rw-blocks` has already cancelled the drag (`dragging_block`
-        // false) or, on the release frame, while the drag flag is still set. Accept both so the
-        // `receivedBlocks` glow can never be lost to widget ordering.
-        let mut drop_at = None;
-        if state.dragging_block {
-            fb.was_dragging_block = true;
-            if pointer.is_some() {
-                fb.last_drag_pointer = pointer;
-            }
-            if released {
-                drop_at = pointer.or(fb.last_drag_pointer);
-            }
-        } else if fb.was_dragging_block {
-            drop_at = pointer.or(fb.last_drag_pointer);
-        }
-        if drop_at.is_some() {
-            fb.was_dragging_block = false;
-            fb.last_drag_pointer = None;
-            fb.wiggle_target = None;
-        }
-        if let Some(p) = drop_at
-            && let Some((dest_id, _)) = state.block_drop_targets.iter().find(|(id, rect)| {
-                Some(id.as_str()) != state.editing_target.as_deref()
-                    && Rect::from_min_max(
-                        Pos2::new(rect[0], rect[1]),
-                        Pos2::new(rect[2], rect[3]),
-                    )
-                    .contains(p)
-            })
-        {
-            fb.received_glow = Some(ReceivedGlow {
-                target_id: dest_id.clone(),
-                elapsed: 0.0,
-                last_time: now,
-                last_pass: pass,
-            });
-            triggered = true;
-        }
-        d.insert_temp(drop_feedback_id(), fb);
-    });
-    if triggered {
-        ctx.request_repaint();
-    }
+    ctx.request_repaint();
 }
 
-/// Returns the current `[0.0, 1.0]` glow opacity for `target_id` during the 250ms `glowing` animation
-/// (`sprite-selector.css:114-122`, `stage-selector.css:111-119`).
+/// reference/scratch-gui/src/components/sprite-selector/sprite-selector.css:114–122 and
+/// reference/scratch-gui/src/components/stage-selector/stage-selector.css:111–119.
 pub fn received_blocks_glow_alpha(ctx: &egui::Context, target_id: &str) -> Option<f32> {
     let now = ctx.input(|i| i.time);
-    let pass = ctx.cumulative_pass_nr();
-    let mut active_elapsed: Option<f64> = None;
-    ctx.data_mut(|d| {
-        let Some(mut fb) = d.get_temp::<TargetDropFeedback>(drop_feedback_id()) else {
-            return;
-        };
-        let Some(glow) = fb.received_glow.as_mut() else {
-            return;
-        };
-        if glow.target_id != target_id {
-            return;
-        }
-        if pass != glow.last_pass {
-            let dt = (now - glow.last_time).clamp(0.0, RECEIVED_BLOCKS_MAX_DT_SECS);
-            glow.elapsed += dt;
-            glow.last_time = now;
-            glow.last_pass = pass;
-        }
-        if glow.elapsed >= RECEIVED_BLOCKS_GLOW_SECS {
-            fb.received_glow = None;
-            d.insert_temp(drop_feedback_id(), fb);
-            return;
-        }
-        active_elapsed = Some(glow.elapsed);
-        d.insert_temp(drop_feedback_id(), fb);
-    });
-    let elapsed = active_elapsed?;
+    let glow = ctx.data(|d| d.get_temp::<ReceivedGlow>(drop_feedback_id()))?;
+    if glow.target_id != target_id {
+        return None;
+    }
+    let progress = ((now - glow.started_at) / RECEIVED_BLOCKS_GLOW_SECS) as f32;
+    if progress >= 1.0 {
+        return None;
+    }
     ctx.request_repaint();
-    // `@keyframes glowing { 10% { box-shadow: 0 0 10px #7fff1e; } 90% { ... } 100% { none; } }`
-    // (`sprite-selector.css:118-122`, `stage-selector.css:115-119`).
-    let frac = (elapsed / RECEIVED_BLOCKS_GLOW_SECS) as f32;
-    let alpha = if frac <= 0.90 {
+    Some(if progress < 0.10 {
+        rw_theme::css_ease(progress / 0.10)
+    } else if progress <= 0.90 {
         1.0
     } else {
-        ((1.0 - frac) / 0.10).clamp(0.0, 1.0)
-    };
-    Some(alpha)
+        1.0 - rw_theme::css_ease((progress - 0.90) / 0.10)
+    })
 }
 
 /// Paints `box-shadow: 0 0 10px #7fff1e` (`sprite-selector.css:119-120`, `stage-selector.css:116-117`).
@@ -1335,59 +1229,88 @@ pub fn paint_received_blocks_glow(
     let shadow = egui::epaint::Shadow {
         offset: [0, 0],
         blur: 10,
-        spread: 2,
+        spread: 0,
         color,
     };
     painter.add(shadow.as_shape(rect, corner_radius));
-    painter.rect_stroke(
-        rect.expand(1.5),
-        corner_radius,
-        Stroke::new(2.5, color),
-        StrokeKind::Outside,
-    );
 }
 
-/// Computes the hovered `raised` tile rect (`transform: scale(1.05)` + 500ms `wiggle`,
-/// `sprite-selector.css:93-112`, `stage-selector.css:107-109`).
-pub fn raised_hover_rect(ctx: &egui::Context, target_id: &str, rect: Rect, hovered: bool) -> Rect {
+/// Hover is determined by the pointer over the visible tile. The drag SVG
+/// itself ignores pointer events (reference/scratch-gui/src/components/blocks/blocks.css:78–85).
+pub(super) fn target_hovered(pointer: Option<Pos2>, rect: Rect) -> bool {
+    pointer.is_some_and(|p| {
+        rect.left() <= p.x && p.x < rect.right() && rect.top() <= p.y && p.y < rect.bottom()
+    })
+}
+
+/// reference/scratch-gui/src/components/sprite-selector/sprite-selector.css:98–111.
+pub(super) fn sprite_wiggle_angle(ctx: &egui::Context, id: egui::Id, hovered: bool) -> f32 {
+    let key = id.with("raised-hover-start");
     if !hovered {
-        return rect;
+        ctx.data_mut(|d| d.remove_temp::<f64>(key));
+        return 0.0;
     }
     let now = ctx.input(|i| i.time);
-    let mut started_at = now;
-    ctx.data_mut(|d| {
-        let mut fb = d
-            .get_temp::<TargetDropFeedback>(drop_feedback_id())
-            .unwrap_or_default();
-        match &fb.wiggle_target {
-            Some((id, t)) if id == target_id => started_at = *t,
-            _ => {
-                fb.wiggle_target = Some((target_id.to_owned(), now));
-                started_at = now;
-                d.insert_temp(drop_feedback_id(), fb);
-            }
+    let start = ctx.data_mut(|d| *d.get_temp_mut_or_insert_with(key, || now));
+    let progress = ((now - start) / WIGGLE_DURATION_SECS) as f32;
+    if progress >= 1.0 {
+        return 0.0;
+    }
+    ctx.request_repaint();
+    let angles = [3.0_f32, -3.0, 5.0, -2.0, 0.0];
+    let segment = progress * (angles.len() - 1) as f32;
+    let index = (segment as usize).min(angles.len() - 2);
+    // CSS ease-in-out (reference/scratch-gui/src/components/sprite-selector/sprite-selector.css:102).
+    let t = super::action_menu::cubic_bezier(0.42, 0.0, 0.58, 1.0, segment - index as f32);
+    egui::lerp(angles[index]..=angles[index + 1], t).to_radians()
+}
+
+/// `transform: scale(1.05)` on hovered raised targets
+/// (reference/scratch-gui/src/components/stage-selector/stage-selector.css:107–109
+/// and reference/scratch-gui/src/components/sprite-selector/sprite-selector.css:93–112).
+pub(super) const RAISED_HOVER_SCALE: f32 = 1.05;
+
+pub(super) fn target_paint_start(painter: &Painter) -> egui::layers::ShapeIdx {
+    painter
+        .ctx()
+        .graphics_mut(|graphics| graphics.entry(painter.layer_id()).next_idx())
+}
+
+/// Transform the card and its contents together around the center of the CSS border box.
+pub(super) fn transform_target_paint(
+    painter: &Painter,
+    start: egui::layers::ShapeIdx,
+    center: Pos2,
+    scale: f32,
+    angle: f32,
+) {
+    painter.ctx().graphics_mut(|graphics| {
+        let list = graphics.entry(painter.layer_id());
+        let end = list.next_idx();
+        let rotation = egui::emath::Rot2::from_angle(angle);
+        let transform = egui::emath::TSTransform::new(center.to_vec2() * (1.0 - scale), scale);
+        for i in start.0..end.0 {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |entry| {
+                if angle != 0.0 {
+                    match &mut entry.shape {
+                        egui::Shape::Rect(rect) => {
+                            *rect = rect.clone().with_angle_and_pivot(angle, center)
+                        }
+                        egui::Shape::Mesh(mesh) => {
+                            std::sync::Arc::make_mut(mesh).rotate(rotation, center)
+                        }
+                        egui::Shape::Text(text) => {
+                            text.pos = center + rotation * (text.pos - center);
+                            text.angle += angle;
+                        }
+                        _ => {}
+                    }
+                }
+                entry.transform(transform);
+                entry.clip_rect = entry.clip_rect.intersect(painter.clip_rect());
+            });
         }
     });
-    let elapsed = (now - started_at).max(0.0);
-    let scaled = Rect::from_center_size(rect.center(), rect.size() * 1.05);
-    if elapsed < WIGGLE_DURATION_SECS {
-        ctx.request_repaint();
-        // `@keyframes wiggle`: 0%: +3deg, 25%: -3deg, 50%: +5deg, 75%: -2deg, 100%: 0deg
-        let t = (elapsed / WIGGLE_DURATION_SECS) as f32;
-        let deg = if t < 0.25 {
-            3.0 + (-3.0 - 3.0) * (t / 0.25)
-        } else if t < 0.50 {
-            -3.0 + (5.0 - (-3.0)) * ((t - 0.25) / 0.25)
-        } else if t < 0.75 {
-            5.0 + (-2.0 - 5.0) * ((t - 0.50) / 0.25)
-        } else {
-            -2.0 * (1.0 - (t - 0.75) / 0.25)
-        };
-        let dx = (deg / 5.0) * 2.0;
-        scaled.translate(Vec2::new(dx, 0.0))
-    } else {
-        scaled
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1649,129 +1572,54 @@ mod tests {
     }
 
     #[test]
-    fn received_blocks_glow_triggers_when_release_arrives_before_drag_flag_clears() {
+    fn block_share_feedback_targets_only_the_recipient_for_the_css_duration() {
         let ctx = egui::Context::default();
-        let state = rw_core::AppState {
-            editing_target: Some("sprite1".into()),
-            dragging_block: true,
-            block_drop_targets: vec![
-                ("sprite1".into(), [799.0, 572.0, 869.0, 636.0]),
-                ("sprite2".into(), [877.0, 572.0, 947.0, 636.0]),
-            ],
-            ..Default::default()
-        };
-        // Frame 1: hovering the target tile with the block drag active.
-        ctx.run_ui(
-            egui::RawInput {
-                time: Some(2.0),
-                events: vec![egui::Event::PointerMoved(Pos2::new(912.0, 604.0))],
-                ..Default::default()
-            },
-            |ui| track_block_drag_drop(ui.ctx(), &state),
-        )
-        .drop_without_applying_deltas();
-
-        // Frame 2: primary released while `rw-blocks` still reports the drag as active.
-        let mut release = egui::RawInput {
-            time: Some(2.02),
-            ..Default::default()
-        };
-        release.events.push(egui::Event::PointerButton {
-            pos: Pos2::new(912.0, 604.0),
-            button: egui::PointerButton::Primary,
-            pressed: false,
-            modifiers: egui::Modifiers::NONE,
-        });
-        let mut alpha = None;
-        ctx.run_ui(release, |ui| {
-            track_block_drag_drop(ui.ctx(), &state);
-            alpha = received_blocks_glow_alpha(ui.ctx(), "sprite2");
-        })
-        .drop_without_applying_deltas();
-        assert!(
-            alpha.is_some_and(|a| a > 0.9),
-            "release frame must start the #7fff1e glow even if dragging_block lags, got {alpha:?}"
-        );
-    }
-
-    #[test]
-    fn received_blocks_glow_triggers_on_block_drop_and_fades_after_250ms() {
-        let ctx = egui::Context::default();
-        let mut state = rw_core::AppState {
-            editing_target: Some("sprite1".into()),
-            dragging_block: true,
-            block_drop_targets: vec![
-                ("sprite1".into(), [799.0, 572.0, 869.0, 636.0]),
-                ("sprite2".into(), [877.0, 572.0, 947.0, 636.0]),
-            ],
-            ..Default::default()
-        };
-        let mut drag_in = egui::RawInput {
-            time: Some(1.0),
-            ..Default::default()
-        };
-        drag_in
-            .events
-            .push(egui::Event::PointerMoved(Pos2::new(912.0, 604.0)));
-        ctx.run_ui(drag_in, |ui| {
-            track_block_drag_drop(ui.ctx(), &state);
-        })
-        .drop_without_applying_deltas();
-
-        // Release drag over sprite2.
-        state.dragging_block = false;
-        let mut drop_in = egui::RawInput {
-            time: Some(1.05),
-            ..Default::default()
-        };
-        drop_in
-            .events
-            .push(egui::Event::PointerMoved(Pos2::new(912.0, 604.0)));
-        let mut alpha_on_drop = None;
-        ctx.run_ui(drop_in, |ui| {
-            track_block_drag_drop(ui.ctx(), &state);
-            alpha_on_drop = received_blocks_glow_alpha(ui.ctx(), "sprite2");
-        })
-        .drop_without_applying_deltas();
-        assert!(
-            alpha_on_drop.is_some_and(|a| a > 0.9),
-            "expected vivid #7fff1e glow on drop frame, got {alpha_on_drop:?}"
-        );
-
-        // Even if the very next frame stalls for 350ms (e.g. SwiftShader screenshot capture),
-        // clamping per-frame dt to 50ms keeps the glow visible for that frame.
-        let mut alpha_after_stall = None;
-        ctx.run_ui(
-            egui::RawInput {
-                time: Some(1.40),
-                ..Default::default()
-            },
-            |ui| {
-                alpha_after_stall = received_blocks_glow_alpha(ui.ctx(), "sprite2");
-            },
-        )
-        .drop_without_applying_deltas();
-        assert!(
-            alpha_after_stall.is_some_and(|a| a > 0.9),
-            "glow must survive a single stalled software-rendered frame, got {alpha_after_stall:?}"
-        );
-
-        // Stepping normal 50ms frames completes the 250ms animation cleanly.
-        let mut t = 1.40;
-        let mut alpha_after = Some(1.0);
-        for _ in 0..6 {
-            t += 0.05;
+        for (time, expected) in [
+            (0.0, None),
+            (1.0, Some(0.0)),
+            (1.1, Some(1.0)),
+            (1.25, None),
+        ] {
             ctx.run_ui(
                 egui::RawInput {
-                    time: Some(t),
+                    time: Some(time),
                     ..Default::default()
                 },
                 |ui| {
-                    alpha_after = received_blocks_glow_alpha(ui.ctx(), "sprite2");
+                    if time == 1.0 {
+                        trigger_received_blocks_glow(ui.ctx(), "sprite");
+                    }
+                    assert_eq!(received_blocks_glow_alpha(ui.ctx(), "stage"), None);
+                    assert_eq!(received_blocks_glow_alpha(ui.ctx(), "sprite"), expected);
                 },
             )
             .drop_without_applying_deltas();
         }
-        assert_eq!(alpha_after, None, "glow must finish after 250ms of animation time");
+    }
+
+    #[test]
+    fn block_drop_hit_excludes_source_and_gaps_between_tiles() {
+        let state = rw_core::AppState {
+            editing_target: Some("source".into()),
+            block_drop_targets: vec![
+                ("source".into(), [0.0, 0.0, 60.0, 60.0]),
+                ("sprite".into(), [68.0, 0.0, 128.0, 60.0]),
+                ("stage".into(), [136.0, 0.0, 200.0, 140.0]),
+            ],
+            ..Default::default()
+        };
+        for (pointer, target) in [
+            ([30.0, 30.0], None),
+            ([70.0, 30.0], Some("sprite")),
+            ([128.0, 30.0], None),
+            ([160.0, 80.0], Some("stage")),
+            ([200.0, 80.0], None),
+        ] {
+            assert_eq!(
+                state.block_drop_target_at(pointer).map(String::as_str),
+                target
+            );
+        }
+        assert!(!target_hovered(None, Rect::EVERYTHING));
     }
 }

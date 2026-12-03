@@ -559,6 +559,8 @@ pub struct AppState {
     pub dragging_block: bool,
     /// 今フレームのスプライト / ステージタイルの矩形（`rw-gui` が登録し、`rw-blocks` がドロップ判定する）。
     pub block_drop_targets: Vec<(TargetId, [f32; 4])>,
+    /// The destination of this frame's block share, consumed by the target pane.
+    pub block_drop_feedback: Option<TargetId>,
     /// HTTP 404 (Unshared) / 451 (Legal) プロジェクト読込エラー状態。
     pub project_load_error: Option<(ProjectLoadErrorKind, Option<String>)>,
     /// プレイヤー文書（`isHomepage`）でプロジェクト読み込みが失敗したときのメッセージ。
@@ -633,6 +635,7 @@ impl Default for AppState {
             modals: Modals::default(),
             dragging_block: false,
             block_drop_targets: Vec::new(),
+            block_drop_feedback: None,
             project_load_error: None,
             player_document_error: None,
             requested_project_id: None,
@@ -652,6 +655,21 @@ impl AppState {
     pub fn editing(&self) -> Option<&Target> {
         let id = self.editing_target.as_ref()?;
         self.targets.iter().find(|t| &t.id == id)
+    }
+
+    /// Drop on the other target under the pointer, as in
+    /// reference/scratch-gui/src/containers/target-pane.jsx:163–166.
+    pub fn block_drop_target_at(&self, [x, y]: [f32; 2]) -> Option<&TargetId> {
+        self.block_drop_targets
+            .iter()
+            .find(|(id, [left, top, right, bottom])| {
+                Some(id) != self.editing_target.as_ref()
+                    && *left <= x
+                    && x < *right
+                    && *top <= y
+                    && y < *bottom
+            })
+            .map(|(id, _)| id)
     }
 
     /// ランタイムからの通知を状態に反映する。UI 固有の処理は各モジュールで行う。
