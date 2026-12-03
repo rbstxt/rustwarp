@@ -62,7 +62,6 @@ struct VectorCache {
     world_rect: Rect,
     zoom: f64,
     dpr: f32,
-    draft: bool,
     #[cfg(target_arch = "wasm32")]
     font_state: (usize, usize),
 }
@@ -1446,12 +1445,8 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                 );
             }
         }
-        Document::Vector(vector) => {
+        Document::Vector(_vector) => {
             let visible = map.visible();
-            let draft = editor
-                .text
-                .as_ref()
-                .filter(|entry| entry.item.is_none() && !entry.text.is_empty());
             #[cfg(target_arch = "wasm32")]
             let font_state = crate::text_raster::font_state();
             #[cfg(target_arch = "wasm32")]
@@ -1468,7 +1463,6 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                         }
                         let origin = map.to_screen(cache.world_rect.origin()) * dpr;
                         origin.distance(origin.round()) < 1e-3
-                            && cache.draft == draft.is_some()
                             && cache.zoom == map.view.zoom
                             && cache.dpr == dpr
                             && cache.world_rect.contains_rect(visible)
@@ -1502,26 +1496,17 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                     world_origin,
                     (f64::from(px_w) / scale, f64::from(px_h) / scale),
                 );
-                let draft_vector = draft.map(|entry| {
-                    let mut draft_vector = vector.clone();
-                    let mut node = vector::Element::text(entry.point, &entry.text, &editor.font);
-                    let (fill, opacity) = draft_vector.paint_parts(editor.fill);
-                    node.set_paint_attr("fill", &fill, opacity.as_deref());
-                    draft_vector.items.push(vector::Item::new(node));
-                    draft_vector
-                });
                 #[cfg(target_arch = "wasm32")]
-                let viewport_tree = draft_vector.as_ref().unwrap_or(vector).viewport_tree(
+                let viewport_tree = _vector.viewport_tree(
                     &editor.project_fonts,
                     kurbo::Affine::scale(scale) * kurbo::Affine::translate(-world_origin.to_vec2()),
                     px_w,
                     px_h,
                 );
-                #[cfg(not(target_arch = "wasm32"))]
-                let viewport_tree = draft_vector
-                    .and_then(|draft| draft.tree_with_fonts(&editor.project_fonts).ok());
+                #[cfg(target_arch = "wasm32")]
+                let tree = viewport_tree.as_ref().unwrap_or(tree);
                 if let Some(pixmap) = vector::render(
-                    viewport_tree.as_ref().unwrap_or(tree),
+                    tree,
                     px_w,
                     px_h,
                     scale as f32,
@@ -1535,7 +1520,6 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                         world_rect,
                         zoom: map.view.zoom,
                         dpr,
-                        draft: draft.is_some(),
                         #[cfg(target_arch = "wasm32")]
                         font_state,
                     });
@@ -2165,11 +2149,7 @@ fn text(editor: &mut Editor, ui: &mut Ui, map: Mapping) {
         .find(|font| font.name() == editor.font)
         .unwrap_or(CostumeFont::SansSerif);
     let style = TextStyle::new(Font::Costume(font), entry.size * editor.view.zoom as f32);
-    let color = if matches!(editor.document, Document::Vector(_)) {
-        Color32::TRANSPARENT
-    } else {
-        editor.fill.colors[0].unwrap_or(Color32::BLACK)
-    };
+    let color = Color32::TRANSPARENT;
     let mut layout = |ui: &Ui, buffer: &dyn egui::TextBuffer, _: f32| {
         let mut job = egui::text::LayoutJob::simple(
             buffer.as_str().to_owned(),
@@ -2202,7 +2182,8 @@ fn text(editor: &mut Editor, ui: &mut Ui, map: Mapping) {
         }
     }
     if response.changed() {
-        editor.preview_text();
+        editor.update_text(ui.input(|input| input.time));
+        ui.ctx().request_repaint();
     }
     // Keep TextEdit alive while interacting with the Font dropdown or previewing fonts.
     let in_font_dropdown = editor.font_dropdown_active
