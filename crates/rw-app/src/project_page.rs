@@ -1895,7 +1895,7 @@ fn featured_projects(
                     clip.top() - rect.top(),
                     rect.bottom() - clip.bottom(),
                     _output.content_size.y,
-                    _output.state.offset.y,
+                    _output.state.offset().y,
                 ]
                 .map(|value| value * zoom);
                 ui.ctx().data_mut(|data| data.insert_temp(featured_scrollbar_id(), geometry));
