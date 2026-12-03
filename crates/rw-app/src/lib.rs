@@ -1112,6 +1112,11 @@ impl eframe::App for RustWarpApp {
                     tools.pre_handle_find_escape(&ctx, settings, allow_find);
                 }
 
+                if state.tab != EditorTab::Code {
+                    state.dragging_block = false;
+                    state.block_drop_feedback = None;
+                }
+
                 // タブパネル（ブロック / コスチューム / 音）
                 let strip = self.backpack.layout(&ctx, layout.tab_panel, self.addons.active(), self.addons.show_backpack());
                 let tab_panel = tab_panel_above_backpack(layout.tab_panel, strip);
@@ -1209,19 +1214,27 @@ impl eframe::App for RustWarpApp {
 
                 // タブ（パネルの上に 1px 重なる）
                 let tabs_start = perf_start.map(|_| perf_now());
-                let tabs_end =
-                    tabs_bar::show(ui, state, &theme, layout.tab_list, variable_manager, compact);
+                let (settings, tools) = self.addons.blocks();
+                let find_bar_enabled = settings.enabled("find-bar");
+                // reference/scratch-gui/src/addons/addons/find-bar/userstyle.css:48–53.
+                let tab_list = if find_bar_enabled {
+                    Rect::from_min_max(
+                        pos2(layout.tab_panel.left(), layout.tab_list.top()),
+                        pos2(layout.tab_panel.right(), layout.tab_list.bottom()),
+                    )
+                } else {
+                    layout.tab_list
+                };
+                let tabs_end = tabs_bar::show(
+                    ui, state, &theme, tab_list, variable_manager, find_bar_enabled, compact,
+                );
                 if let Some(start) = tabs_start {
                     perf_measure("first-pass-tabs", start, perf_now());
                 }
-                let (settings, tools) = self.addons.blocks();
-                if settings.enabled("find-bar")
-                    && matches!(
-                        state.tab,
-                        EditorTab::Code | EditorTab::Costumes | EditorTab::Sounds | EditorTab::Variables
-                    )
-                    && let Some(area) =
-                        find_bar_rect(tabs_end, layout.tab_list, layout.tab_panel, rtl)
+                // reference/scratch-gui/src/addons/addons/find-bar/userscript.js:62–69.
+                if find_bar_enabled
+                    && matches!(state.tab, EditorTab::Code | EditorTab::Costumes | EditorTab::Sounds)
+                    && let Some(area) = find_bar_rect(tabs_end, tab_list, rtl)
                 {
                     let allow_find = !state.modals.blocks_input();
                     let items = if tools.find_is_open() {
@@ -2379,37 +2392,26 @@ fn draw_stage_frame(ui: &Ui, frame: Rect, theme: &Theme, radius: f32) {
     );
 }
 
-/// `.sa-find-bar` / `.sa-find-wrapper` placement next to the editor tabs.
-/// Matches `find-bar/userstyle.css` (`margin-left: 1em`, `height: 2rem`, `max-width: 16em`
-/// relative to `.tab-list`'s `font-size: 0.80rem` = 12.8px) while shrinking cleanly on
-/// narrow viewports (e.g. 4-tab `variable-manager` layouts at 1024px) so it never overlaps
-/// the stage column.
-fn find_bar_rect(tabs_end: f32, tab_list: Rect, tab_panel: Rect, rtl: bool) -> Option<Rect> {
-    const TAB_LIST_EM: f32 = 12.8; // 0.80rem in gui.css `.tab-list`
-    const MARGIN: f32 = TAB_LIST_EM; // `margin-left: 1em`
-    const EDGE_PAD: f32 = 4.0;
-    const MIN_WIDTH: f32 = 48.0;
-    const MAX_WIDTH: f32 = 16.0 * TAB_LIST_EM; // `max-width: 16em` = 204.8px
-    const WRAPPER_HEIGHT: f32 = 32.0; // `height: 2rem`
+/// reference/scratch-gui/src/addons/addons/find-bar/userstyle.css:3–22, 48–53.
+fn find_bar_rect(tabs_end: f32, tab_list: Rect, rtl: bool) -> Option<Rect> {
+    // reference/scratch-gui/src/components/gui/gui.css:68 sets the inherited em.
+    const EM: f32 = 0.80 * rw_theme::REM;
+    const MARGIN_LEFT: f32 = EM;
+    const MAX_WIDTH: f32 = 16.0 * EM;
+    const WRAPPER_HEIGHT: f32 = 2.0 * rw_theme::REM;
 
-    let top = tab_list.top() + (tab_list.height() - WRAPPER_HEIGHT) * 0.5;
-    if rtl {
-        let right = tabs_end - MARGIN;
-        let left_limit = tab_panel.left() + EDGE_PAD;
-        let available = right - left_limit;
-        (available >= MIN_WIDTH).then(|| {
-            let width = available.min(MAX_WIDTH);
-            Rect::from_min_size(pos2(right - width, top), vec2(width, WRAPPER_HEIGHT))
-        })
+    let top = tab_list.center().y - WRAPPER_HEIGHT * 0.5;
+    // The stylesheet uses physical margin-left in both writing directions.
+    let (left, right) = if rtl {
+        (tab_list.left() + MARGIN_LEFT, tabs_end)
     } else {
-        let left = tabs_end + MARGIN;
-        let right_limit = tab_panel.right() - EDGE_PAD;
-        let available = right_limit - left;
-        (available >= MIN_WIDTH).then(|| {
-            let width = available.min(MAX_WIDTH);
-            Rect::from_min_size(pos2(left, top), vec2(width, WRAPPER_HEIGHT))
-        })
-    }
+        (tabs_end + MARGIN_LEFT, tab_list.right())
+    };
+    let width = (right - left).min(MAX_WIDTH);
+    (width > 0.0).then(|| {
+        let x = if rtl { right - width } else { left };
+        Rect::from_min_size(pos2(x, top), vec2(width, WRAPPER_HEIGHT))
+    })
 }
 
 #[cfg(test)]
@@ -2517,48 +2519,26 @@ mod tests {
     }
 
     #[test]
-    fn find_bar_rect_fits_standard_and_narrow_four_tab_viewports() {
-        // 1280x720 LTR (3 tabs ending at ~308px): full 16em (204.8px) width, vertically centered.
-        let layout = Layout::new(viewport(1280.0, 720.0), StageSize::default(), StageSizeMode::Full);
-        let rect = find_bar_rect(308.0, layout.tab_list, layout.tab_panel, false)
-            .expect("find bar should fit on 1280px LTR");
-        assert_close(rect.left(), 308.0 + 12.8);
-        assert_close(rect.width(), 204.8);
-        assert_close(rect.top(), 48.0 + 6.0);
-        assert_close(rect.height(), 32.0);
-        assert!(rect.right() < layout.tab_panel.right());
+    fn find_bar_uses_the_tab_row_center_and_physical_left_margin() {
+        let row = Rect::from_min_max(pos2(0.0, 48.0), pos2(790.0, 92.0));
+        let ltr = find_bar_rect(308.0, row, false).unwrap();
+        assert_close(ltr.left(), 308.0 + 12.8);
+        assert_close(ltr.width(), 204.8);
+        assert_close(ltr.top(), 54.0);
+        assert_close(ltr.height(), 32.0);
 
-        // 1280x720 RTL (3 tabs ending at ~972px): mirrored to the left of tabs_end.
-        let rtl_layout = Layout::new_with_rtl(
-            viewport(1280.0, 720.0),
-            StageSize::default(),
-            StageSizeMode::Full,
-            true,
-        );
-        let rtl_rect = find_bar_rect(972.0, rtl_layout.tab_list, rtl_layout.tab_panel, true)
-            .expect("find bar should fit on 1280px RTL");
-        assert_close(rtl_rect.right(), 972.0 - 12.8);
-        assert_close(rtl_rect.width(), 204.8);
-        assert!(rtl_rect.left() > rtl_layout.tab_panel.left());
+        let rtl = find_bar_rect(482.0, row, true).unwrap();
+        assert_close(rtl.right(), 482.0);
+        assert_close(rtl.width(), 204.8);
+        assert_eq!(rtl.y_range(), ltr.y_range());
 
-        // LV-12 narrow 1024px viewport with 4 tabs (e.g. variable-manager tab ending at ~420px,
-        // tab_panel.right() = 598px): shrinks cleanly within remaining width without overflowing
-        // into the stage column.
-        let narrow = Layout::new(viewport(1024.0, 640.0), StageSize::default(), StageSizeMode::Full);
-        let narrow_rect = find_bar_rect(420.0, narrow.tab_list, narrow.tab_panel, false)
-            .expect("find bar should still fit next to 4 tabs on 1024px viewport");
-        assert!(narrow_rect.left() >= 420.0 + 12.8 - 0.01);
-        assert!(narrow_rect.right() <= narrow.tab_panel.right() - 4.0 + 0.01);
-        assert!(narrow_rect.width() < 204.8 && narrow_rect.width() >= 48.0);
-
-        // Extremely narrow remaining space (< 48px) hides gracefully instead of clipping/overlapping.
-        let clipped = find_bar_rect(
-            narrow.tab_panel.right() - 30.0,
-            narrow.tab_list,
-            narrow.tab_panel,
-            false,
-        );
-        assert!(clipped.is_none());
+        let narrow_ltr = find_bar_rect(740.0, row, false).unwrap();
+        assert_close(narrow_ltr.right(), row.right());
+        assert_close(narrow_ltr.width(), 50.0 - 12.8);
+        let narrow_rtl = find_bar_rect(50.0, row, true).unwrap();
+        assert_close(narrow_rtl.left(), 12.8);
+        assert_close(narrow_rtl.width(), narrow_ltr.width());
+        assert!(find_bar_rect(row.right(), row, false).is_none());
     }
 
     fn wheel(delta: egui::Vec2) -> egui::Event {
