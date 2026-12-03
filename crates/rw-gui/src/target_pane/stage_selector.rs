@@ -162,7 +162,6 @@ pub fn show(
             color: title_color,
             background: header_bg,
             bold: true,
-            truncate: true,
         },
     );
 
@@ -244,27 +243,31 @@ pub fn show(
     // scratch-gui components/stage-selector/stage-selector.css:77-83 (margin: 0.75rem 0 0.25rem; font-size: 0.6rem = 9.6px)
     y = thumb_box.bottom() + 12.0;
     let backdrops_label = rw_i18n::t("gui.stageSelector.backdrops", "Backdrops");
-    let label_h = rw_theme::text::measure(
+    // `.label` sets only `text-align: center` (stage-selector.css:77-83), so the HTML label keeps
+    // the default `white-space: normal`: a long translation such as Odia
+    // `ପୃଷ୍ଠପଟ(ବେକଡ୍ରପ) ଗୁଡିକ` wraps onto a second line instead of being ellipsized.
+    let label_width = (rect.width() - 4.0).max(1.0);
+    let backdrops_layout = rw_theme::text::layout(
         ui.ctx(),
         &backdrops_label,
         rw_theme::text::TextStyle::gui(9.6),
-    )
-    .y;
+        rw_theme::text::Overflow::WrapWord(label_width),
+    );
     let backdrops_rect = Rect::from_min_size(
         Pos2::new(rect.left() + 2.0, y),
-        Vec2::new((rect.width() - 4.0).max(1.0), label_h),
+        Vec2::new(label_width, backdrops_layout.size.y),
     );
-    paint_label(
+    paint_label_layout(
         &painter,
         backdrops_rect,
-        &backdrops_label,
+        &backdrops_layout,
         LabelStyle {
             size: 9.6,
             color: theme.text_primary,
             background: card_bg,
             bold: false,
-            truncate: true,
         },
+        &backdrops_label,
     );
     // scratch-gui components/stage-selector/stage-selector.css:70-74,78 (label margin-bottom: 4px; count padding-top: 0.3rem = 4.8px; font-size: 0.625rem = 10px)
     let count_top = backdrops_rect.bottom() + 4.0 + 0.3 * 16.0;
@@ -419,7 +422,6 @@ struct LabelStyle {
     /// `.header` / `.label` / `.count` all sit on `$ui-white` or `$looks-secondary`).
     background: Color32,
     bold: bool,
-    truncate: bool,
 }
 
 /// Centre `text` in `rect`, preferring Chromium's LCD rasterizer over `background`.
@@ -429,12 +431,12 @@ struct LabelStyle {
 fn paint_label(painter: &egui::Painter, rect: Rect, text: &str, label: LabelStyle) {
     let style = rw_theme::text::TextStyle::gui(label.size);
     let style = if label.bold { style.bold() } else { style };
-    let overflow = if label.truncate {
-        rw_theme::text::Overflow::Ellipsis(rect.width())
-    } else {
-        rw_theme::text::Overflow::Visible
-    };
-    let layout = rw_theme::text::layout(painter.ctx(), text, style, overflow);
+    let layout = rw_theme::text::layout(
+        painter.ctx(),
+        text,
+        style,
+        rw_theme::text::Overflow::Ellipsis(rect.width()),
+    );
     let position = Pos2::new(
         (rect.center().x - layout.size.x / 2.0).max(rect.left()),
         rect.center().y - layout.size.y / 2.0,
@@ -444,6 +446,60 @@ fn paint_label(painter: &egui::Painter, rect: Rect, text: &str, label: LabelStyl
         return;
     }
     widgets::draw_text_truncated(painter, rect, text, label.size, label.color, label.bold);
+}
+
+/// Centre an already-laid-out (possibly multi-line) label in `rect`.
+///
+/// Same LCD-on-opaque fallback chain as [`paint_label`], but the caller owns the layout so it can
+/// pick the wrapping mode (`Overflow::WrapWord`) and size the rect to the resulting line count.
+/// `.label { text-align: center }` (`stage-selector.css:77-83`) centres each wrapped line on its
+/// own width, so every line gets its own tile rather than one left-aligned tile for the block.
+fn paint_label_layout(
+    painter: &egui::Painter,
+    rect: Rect,
+    layout: &rw_theme::text::TextLayout,
+    label: LabelStyle,
+    text: &str,
+) {
+    if layout.lines.len() <= 1 {
+        let position = Pos2::new(
+            (rect.center().x - layout.size.x / 2.0).max(rect.left()),
+            rect.center().y - layout.size.y / 2.0,
+        );
+        let line_box = Rect::from_min_size(position, layout.size);
+        if paint_label_tile(painter, line_box, layout, label.color, label.background) {
+            return;
+        }
+        widgets::draw_text_truncated(painter, rect, text, label.size, label.color, label.bold);
+        return;
+    }
+    let top = rect.center().y - layout.size.y / 2.0;
+    let mut line_top = top;
+    for line in &layout.lines {
+        let line_box = Rect::from_min_size(
+            Pos2::new(rect.center().x - line.width / 2.0, line_top),
+            Vec2::new(line.width, line.height),
+        );
+        let single = rw_theme::text::TextLayout {
+            lines: vec![line.clone()],
+            size: Vec2::new(line.width, line.height),
+            line_height: line.height,
+            baseline: line.baseline,
+            elided: false,
+            style: layout.style,
+        };
+        if !paint_label_tile(painter, line_box, &single, label.color, label.background) {
+            widgets::draw_text_truncated(
+                painter,
+                line_box,
+                &line.text,
+                label.size,
+                label.color,
+                label.bold,
+            );
+        }
+        line_top += line.height;
+    }
 }
 
 /// Rasterize one label line box with the antialiasing mode the reference HTML label gets at this

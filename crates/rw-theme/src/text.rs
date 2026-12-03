@@ -268,8 +268,14 @@ fn valid_length(value: f32) -> Option<f32> {
 pub enum Overflow {
     #[default]
     Visible,
-    /// Break on Unicode line boundaries. A word wider than the row breaks at grapheme boundaries.
+    /// Break on Unicode line boundaries. A word wider than the row breaks at grapheme boundaries
+    /// (CSS `overflow-wrap: break-word`).
     Wrap(f32),
+    /// Break on Unicode line boundaries only; a word wider than the row overflows instead of
+    /// breaking (CSS default `overflow-wrap: normal`). Chromium keeps `Променливи` on one line
+    /// in the 60px toolbox rail (`scratch-blocks/core/css.js:1300`) even though it measures
+    /// 61.9px at 10.4px Helvetica.
+    WrapWord(f32),
     /// A single line with a trailing U+2026 when needed.
     Ellipsis(f32),
     /// Same as [`Overflow::Ellipsis`], but the last retained character is not trimmed.
@@ -504,6 +510,7 @@ pub fn cached_gui_layout(
         let width = match overflow {
             Overflow::Visible => (0, 0),
             Overflow::Wrap(px) => (1, px.to_bits()),
+            Overflow::WrapWord(px) => (4, px.to_bits()),
             Overflow::Ellipsis(px) => (2, px.to_bits()),
             Overflow::EllipsisKeepingSpace(px) => (3, px.to_bits()),
         };
@@ -542,7 +549,13 @@ pub fn layout(ctx: &Context, value: &str, style: TextStyle, overflow: Overflow) 
         Overflow::Wrap(limit) => {
             for paragraph in value.split('\n') {
                 let paragraph = paragraph.strip_suffix('\r').unwrap_or(paragraph);
-                wrap_lines(ctx, style, paragraph, limit.max(0.0), &mut lines);
+                wrap_lines(ctx, style, paragraph, limit.max(0.0), true, &mut lines);
+            }
+        }
+        Overflow::WrapWord(limit) => {
+            for paragraph in value.split('\n') {
+                let paragraph = paragraph.strip_suffix('\r').unwrap_or(paragraph);
+                wrap_lines(ctx, style, paragraph, limit.max(0.0), false, &mut lines);
             }
         }
         Overflow::Ellipsis(limit) | Overflow::EllipsisKeepingSpace(limit) => {
@@ -598,7 +611,14 @@ pub fn layout(ctx: &Context, value: &str, style: TextStyle, overflow: Overflow) 
     }
 }
 
-fn wrap_lines(ctx: &Context, style: TextStyle, mut text: &str, limit: f32, lines: &mut Vec<Line>) {
+fn wrap_lines(
+    ctx: &Context,
+    style: TextStyle,
+    mut text: &str,
+    limit: f32,
+    break_words: bool,
+    lines: &mut Vec<Line>,
+) {
     let width_of = |text: &str| width(ctx, text, style);
     // Only measure the full string once, before falling back to incremental breaks.
     let full_width = width_of(text);
@@ -608,19 +628,33 @@ fn wrap_lines(ctx: &Context, style: TextStyle, mut text: &str, limit: f32, lines
     }
 
     while !text.is_empty() {
-        let end = wrapped_prefix(text, limit, width_of);
+        let end = wrapped_prefix(text, limit, break_words, width_of);
         let line = text[..end].trim_end_matches([' ', '\t']);
         lines.push(Line::new(line.to_owned(), width_of(line)));
         text = text[end..].trim_start_matches([' ', '\t']);
     }
 }
 
-pub(crate) fn wrapped_prefix(text: &str, limit: f32, width_of: impl Fn(&str) -> f32) -> usize {
+/// The prefix of `text` that fits `limit`.
+///
+/// `break_words` mirrors CSS `overflow-wrap`: with `break-word` (`true`) a single word wider than
+/// the row advances by at least one grapheme so it always makes progress; with `normal` (`false`)
+/// the overlong word is emitted whole and overflows its row instead.
+pub(crate) fn wrapped_prefix(
+    text: &str,
+    limit: f32,
+    break_words: bool,
+    width_of: impl Fn(&str) -> f32,
+) -> usize {
     let mut end = 0;
     for (offset, opportunity) in linebreaks(text) {
         let candidate = text[..offset].trim_end_matches([' ', '\t']);
         if width_of(candidate) > limit {
             if end == 0 {
+                if !break_words {
+                    // `overflow-wrap: normal`: the unbreakable word stays on this line.
+                    return offset.max(candidate.len());
+                }
                 // An overlong word still advances by one complete grapheme.
                 let fitting = prefix_that_fits(candidate, |prefix| width_of(prefix) <= limit);
                 return fitting.max(candidate.graphemes(true).next().map_or(offset, str::len));
@@ -805,6 +839,13 @@ impl<'a> Label<'a> {
         self
     }
 
+    /// CSS default wrapping (`overflow-wrap: normal`): break at line boundaries only, letting a
+    /// single overlong word overflow the row instead of mid-word.
+    pub fn wrap_word(mut self) -> Self {
+        self.overflow = Overflow::WrapWord(0.0);
+        self
+    }
+
     pub fn ellipsis(mut self) -> Self {
         self.overflow = Overflow::Ellipsis(0.0);
         self
@@ -816,6 +857,7 @@ impl Widget for Label<'_> {
         let limit = ui.available_width();
         let overflow = match self.overflow {
             Overflow::Wrap(_) => Overflow::Wrap(limit),
+            Overflow::WrapWord(_) => Overflow::WrapWord(limit),
             Overflow::Ellipsis(_) => Overflow::Ellipsis(limit),
             Overflow::EllipsisKeepingSpace(_) => Overflow::EllipsisKeepingSpace(limit),
             other => other,

@@ -155,6 +155,55 @@ fn wrapping_and_ellipsis_keep_graphemes_together() {
     });
 }
 
+/// CSS `overflow-wrap: normal` (the HTML default) vs `break-word`.
+///
+/// The toolbox rail labels are plain `<div class="scratchCategoryMenuItemLabel">` inside the 60px
+/// `.scratchCategoryMenu` (`scratch-blocks/core/css.js:1299-1302,1330-1349`), so Chromium never
+/// breaks Bulgarian `Променливи` (61.9px at the 10.4px `.scratchCategoryMenuItemLabel` font,
+/// `scratch-gui/src/components/blocks/blocks.css:92-94`) and paints it on one line. `Overflow::Wrap`
+/// must break at graphemes instead (the editor's own soft-wrap), while `Overflow::WrapWord` keeps
+/// the whole word and lets it overflow.
+#[test]
+fn word_wrap_keeps_an_overlong_word_on_one_line() {
+    with_fonts(|ctx| {
+        let style = TextStyle::gui(16.0);
+        let word = "Променливи";
+        let natural = text::measure(ctx, word, style).x;
+        let limit = natural - 2.0;
+
+        let broken = text::layout(ctx, word, style, Overflow::Wrap(limit));
+        assert!(
+            broken.lines.len() > 1,
+            "break-word must split the overlong word: {:?}",
+            broken.lines
+        );
+
+        let kept = text::layout(ctx, word, style, Overflow::WrapWord(limit));
+        assert_eq!(
+            kept.lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            [word],
+            "overflow-wrap: normal must keep the word on one overflowing line"
+        );
+        assert!(kept.size.x > limit);
+
+        // Words still break at spaces: `WrapWord` only changes the mid-word fallback.
+        let narrow = text::measure(ctx, "alpha", style).x + 1.0;
+        let two = text::layout(ctx, "alpha beta", style, Overflow::WrapWord(narrow));
+        assert_eq!(
+            two.lines
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            ["alpha", "beta"],
+            "{:?}",
+            two.lines
+        );
+    });
+}
+
 #[test]
 fn all_costume_fonts_can_be_measured() {
     with_fonts(|ctx| {
