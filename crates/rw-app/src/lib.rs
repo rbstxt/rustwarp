@@ -1995,38 +1995,51 @@ fn show_fullscreen(
     addons: &mut rw_addons::Addons,
 ) {
     let custom = state.custom_stage_size;
-    let toolbar = if addons.active().enabled("fullscreen") {
+    let enhanced = addons.active().enabled("fullscreen");
+    let toolbar = if enhanced {
         addons.active().string_setting("fullscreen", "toolbar")
-    } else { "show" };
+    } else {
+        "show"
+    };
     let toolbar_in_layout = toolbar != "hide" && toolbar != "hover";
     let header_height = if toolbar_in_layout { HEADER_HEIGHT } else { 0.0 };
     let toolbar_visible = toolbar_in_layout || (toolbar == "hover"
         && ui.ctx().pointer_hover_pos().is_some_and(|pointer| pointer.y <= viewport.top() + HEADER_HEIGHT));
-    let stage_viewport = Rect::from_min_max(viewport.min, viewport.max + vec2(0.0, HEADER_HEIGHT - header_height));
-    let (stage_width, stage_height) = fullscreen_stage_dimensions(stage_viewport, custom);
+    let (stage_width, stage_height) = if enhanced {
+        // fullscreen/resizeWindow.css:1-18 and resizeWindow_noToolbar.css:1-18.
+        let custom = clamp_stage_size(custom);
+        let aspect = custom.width / custom.height;
+        let height = (viewport.height() - header_height).max(0.0)
+            .min(viewport.width() / aspect);
+        (height * aspect, height)
+    } else {
+        fullscreen_stage_dimensions(viewport, custom)
+    };
 
-    // `.stage-header-wrapper-overlay { position: fixed; top: 0; left: 0; right: 0 }`
+    // fullscreen/removeBorder.css:1-5 and resizeWindow.css:16-18.
+    let border = if enhanced { 0.0 } else { STAGE_BORDER };
+    let padding = if enhanced { 0.0 } else { FULLSCREEN_STAGE_PADDING };
+    let stage_radius = if enhanced {
+        0.0
+    } else {
+        addons.active().stage_radius(STAGE_RADIUS as f32)
+    };
     let header_rect = Rect::from_min_size(viewport.min, vec2(viewport.width(), HEADER_HEIGHT));
-    let frame_w = stage_width + STAGE_BORDER * 2.0;
-    let frame_x = ((viewport.width() - frame_w) / 2.0).floor();
-    // `.stage-menu-wrapper { width: stageDimensions.width; margin: auto }`
+    let frame_w = stage_width + border * 2.0;
+    let centered_x = (viewport.width() - frame_w) / 2.0;
+    let frame_x = viewport.left() + if enhanced { centered_x } else { centered_x.floor() };
     let menu_rect = Rect::from_min_size(
-        pos2(frame_x + STAGE_BORDER, viewport.min.y),
+        pos2(frame_x + border, viewport.min.y),
         vec2(stage_width, HEADER_HEIGHT),
     );
-
-    // `.stage-wrapper.full-screen { top: $stage-menu-height; left: 0; right: 0; bottom: 0;
-    //                              background-color: $fullscreen-background; padding: 3px }`
     let wrapper = Rect::from_min_max(
         pos2(viewport.min.x, viewport.min.y + header_height),
         viewport.max,
     );
     let frame = Rect::from_min_size(
-        pos2(frame_x, wrapper.min.y + FULLSCREEN_STAGE_PADDING),
-        vec2(frame_w, stage_height + STAGE_BORDER * 2.0),
+        pos2(frame_x, wrapper.min.y + padding),
+        vec2(frame_w, stage_height + border * 2.0),
     );
-    // ステージの矩形は透明のまま残す（下の canvas を見せる）。
-    let stage_radius = addons.active().stage_radius(STAGE_RADIUS as f32);
     if let Some(message) = rw_core::crash_message() {
         // Fullscreen keeps `height: 100%`, so `.crash-wrapper` is the whole viewport and the
         // toolbar and stage disappear with the editor (`containers/error-boundary.jsx:78-84`).
@@ -2038,7 +2051,7 @@ fn show_fullscreen(
         return;
     }
     let bg = effective_fullscreen_background(state, theme);
-    paint_stage_surround(ui, wrapper, frame, bg, stage_radius);
+    paint_stage_surround_with_border(ui, wrapper, frame, bg, stage_radius, border);
 
     let header_layout = StageHeaderLayout::overlay(menu_rect, false);
     if toolbar_visible {
@@ -2047,8 +2060,9 @@ fn show_fullscreen(
         });
     }
 
-    // `align-items: center` で横方向だけ中央寄せ。上は padding 3px。
-    draw_stage_frame(ui, frame, theme, stage_radius);
+    if !enhanced {
+        draw_stage_frame(ui, frame, theme, stage_radius);
+    }
     if let Some((err_kind, more_url)) = state.project_load_error.clone() {
         state.stage_rect = None;
         let _ = rw_gui::modals::project_load_error::show(
@@ -2061,8 +2075,8 @@ fn show_fullscreen(
             theme,
         );
     } else {
-        addons.paint_gamepad_cursor(ui, frame.shrink(STAGE_BORDER), custom.width, custom.height);
-        state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
+        addons.paint_gamepad_cursor(ui, frame.shrink(border), custom.width, custom.height);
+        state.stage_rect = Some(rect_to_array(frame.shrink(border)));
 
         if state.player_only {
             draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
@@ -2131,6 +2145,17 @@ fn sound_editor_rect(detail: Rect, rtl: bool) -> Rect {
 /// `area` を `color` で塗る。`frame`（ステージの外枠）の内側は透明のまま残し、
 /// 下の scratch-render canvas を見せる。角丸の外側だけを塗る。
 fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32, radius: f32) {
+    paint_stage_surround_with_border(ui, area, frame, color, radius, STAGE_BORDER);
+}
+
+fn paint_stage_surround_with_border(
+    ui: &Ui,
+    area: Rect,
+    frame: Rect,
+    color: Color32,
+    radius: f32,
+    border: f32,
+) {
     // Align the mask with the stroke's device-pixel edges.
     let frame = frame.round_to_pixels(ui.ctx().pixels_per_point());
     let painter = ui.painter();
@@ -2158,7 +2183,7 @@ fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32, radius
     }
 
     // ステージ枠の角（角丸の外側）を背景で埋める。
-    if frame.intersects(area) {
+    if border > 0.0 && frame.intersects(area) {
         let ppp = ui.ctx().pixels_per_point();
         let fractional = (ppp - ppp.round()).abs() > 1e-3;
         let outer_bleed = if fractional { 1.0 / ppp } else { 0.0 };
@@ -2171,7 +2196,7 @@ fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32, radius
             frame,
             area,
             radius,
-            STAGE_BORDER + inner_bleed,
+            border + inner_bleed,
             outer_bleed,
             color,
         );

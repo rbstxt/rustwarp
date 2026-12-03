@@ -420,24 +420,12 @@ pub(crate) fn edit_keypad(
             StrokeKind::Inside,
         );
         if label == "⌫" {
-            let c = rect.center();
-            let outline = vec![
-                pos2(c.x - 10.0, c.y),
-                pos2(c.x - 4.0, c.y - 6.0),
-                pos2(c.x + 9.0, c.y - 6.0),
-                pos2(c.x + 9.0, c.y + 6.0),
-                pos2(c.x - 4.0, c.y + 6.0),
-            ];
-            ui.painter()
-                .add(egui::Shape::closed_line(outline, Stroke::new(1.5, text_color)));
-            ui.painter().line_segment(
-                [pos2(c.x - 1.0, c.y - 3.0), pos2(c.x + 5.0, c.y + 3.0)],
-                Stroke::new(1.5, text_color),
-            );
-            ui.painter().line_segment(
-                [pos2(c.x + 5.0, c.y - 3.0), pos2(c.x - 1.0, c.y + 3.0)],
-                Stroke::new(1.5, text_color),
-            );
+            // scratch-blocks core/css.js:321-325 sizes the image to 80% of
+            // the button's content box (48px minus the two 1px borders).
+            let icon_size = (NUMPAD_BUTTON_SIZE - 2.0) * 0.8;
+            egui::Image::new(egui::include_image!("../assets/numpad-delete.svg"))
+                .tint(text_color)
+                .paint_at(ui, Rect::from_center_size(rect.center(), Vec2::splat(icon_size)));
         } else {
             crate::render::paint_text(
                 ui.painter(),

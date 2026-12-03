@@ -976,15 +976,21 @@ fn draw_status(ui: &Ui, rect: Rect, label: &str, color: Color32) {
 /// the opaque-canvas tile is unavailable.
 fn draw_header_label(ui: &Ui, rect: Rect, label: &str, color: Color32, background: Color32) {
     let style = TextStyle::gui(FONT_SIZE); // backpack.css:15 (font-size: 0.85rem = 13.6px)
+    // This is a padded block with an inline line box, rather than a flex row.
+    // scratch-gui components/backpack/backpack.css:9-16.
+    let layout = text::layout(ui.ctx(), label, style, text::Overflow::Visible);
+    let position = pos2(
+        rect.center().x - layout.size.x * 0.5,
+        rect.top() + HEADER_BORDER + HEADER_PADDING,
+    );
     #[cfg(target_arch = "wasm32")]
     {
         // `.backpack-header` draws its 1px border inside the box (backpack.css:11), so the
         // opaque label tile must stay within that border's inner edge.
         let header_interior = rect.shrink(HEADER_BORDER);
-        let layout = text::layout(ui.ctx(), label, style, text::Overflow::Visible);
-        if label_text::paint_opaque_centered(
+        if label_text::paint_opaque_at(
             ui.painter(),
-            rect.center(),
+            position,
             header_interior,
             &layout,
             style,
@@ -997,15 +1003,7 @@ fn draw_header_label(ui: &Ui, rect: Rect, label: &str, color: Color32, backgroun
         }
     }
     let _ = background;
-    // Keep the shared path (including its CSS-pixel rounding) on native and as a fallback.
-    text::paint_aligned(
-        ui.painter(),
-        rect.center(),
-        Align2::CENTER_CENTER,
-        label,
-        style,
-        color,
-    );
+    layout.paint(ui.painter(), position, color);
 }
 
 #[cfg(test)]

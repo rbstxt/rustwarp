@@ -1495,6 +1495,9 @@ fn draw_title(
         ),
         Vec2::new(item_rect.width().max(16.0), input_h),
     );
+    // Use one painted box for the border, padding-box fill and input content
+    // (scratch-gui components/menu-bar/project-title-input.css:11-20).
+    let input_rect = input_rect.round_to_pixels(ui.painter().pixels_per_point());
     let hovered = pointer.is_some_and(|p| input_rect.contains(p));
 
     // In browser <input>, pressing Escape does not blur or commit the title.
@@ -1537,18 +1540,17 @@ fn draw_title(
             StrokeKind::Inside,
         );
     } else {
-        let border_box = input_rect.round_to_pixels(ui.painter().pixels_per_point());
         dashed_rounded_rect(
             ui.painter(),
-            border_box,
+            input_rect,
             4.0,
             theme.ui_black_transparent,
         );
     }
 
-    // 1px border + 8px (`0.5rem`) horizontal padding (`project-title-input.css:12,20`).
+    // 1px border + 8px (`0.5rem`) padding (`project-title-input.css:12,20`).
     // Compact uses 4px padding plus the 1px border (editor-compact/userstyle.css:71-75).
-    let padding = if compact { Vec2::splat(5.0) } else { Vec2::new(9.0, 6.0) };
+    let padding = if compact { Vec2::splat(5.0) } else { Vec2::splat(9.0) };
     let content = input_rect.shrink2(padding);
     let text_color = if focused {
         theme.text_primary

@@ -32,6 +32,13 @@ pub use settings::{Capabilities, SettingChange, SettingsError, SettingsStore};
 use platform::Platform;
 use runtime::RuntimeState;
 
+/// Page heading used by the addon settings document.
+pub fn settings_title(locale: &str) -> &'static str {
+    let mut messages = locales::Locale::default();
+    messages.set(locale);
+    messages.label("title")
+}
+
 pub struct Addons {
     desired: SettingsStore,
     active: Arc<SettingsStore>,
