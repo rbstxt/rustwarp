@@ -1372,6 +1372,11 @@ impl Editor {
         // i.e. with the `margin` the previous frame's transition left in place.
         let hit_flyout =
             self.slid_flyout_frame(flyout_full, rtl, hide_flyout_enabled, self.flyout_progress);
+        let hit_flyout = if hide_flyout_enabled {
+            hit_flyout.intersect(toolbox::flyout_slide_clip(flyout_full, rtl))
+        } else {
+            hit_flyout
+        };
         self.refresh_addon_options(ui, categories, hit_flyout);
         let flyout =
             self.slid_flyout_frame(flyout_full, rtl, hide_flyout_enabled, self.flyout_progress);
@@ -1437,6 +1442,7 @@ impl Editor {
         self.rebuild(ui.ctx(), state, theme, palette);
         self.apply_pending_select_category(state, flyout, categories);
         self.apply_capture_state(workspace, flyout, rt);
+        state.block_drop_feedback = None;
         if !self.block_gesture(ui, &response, workspace) {
             self.input(
                 ui, &response, workspace, flyout, categories, state, rt, palette,
@@ -1496,6 +1502,17 @@ impl Editor {
             flyout.translate(vec2(slide, 0.0))
         } else {
             flyout.translate(vec2(-slide, 0.0))
+        }
+    }
+
+    fn visible_flyout(&self, rect: Rect) -> Rect {
+        if self.hide_flyout_active {
+            rect.intersect(toolbox::flyout_slide_clip(
+                self.hide_flyout_open_rect,
+                rw_i18n::is_rtl(),
+            ))
+        } else {
+            rect
         }
     }
 

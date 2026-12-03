@@ -40,12 +40,20 @@ pub fn show(
 
     let stage = stage_index.and_then(|idx| state.targets.get(idx));
     let stage_id = stage.map(|s| s.id.clone());
-    let raised_for_blocks = state.dragging_block && !selected;
-    let raised_hovered = raised_for_blocks
-        && ui
-            .ctx()
-            .input(|i| i.pointer.interact_pos().or_else(|| i.pointer.hover_pos()))
-            .is_some_and(|p| rect.contains(p));
+    let visible_rect = rect.intersect(ui.clip_rect());
+    // reference/scratch-gui/src/containers/stage-selector.jsx:127–132 and
+    // reference/scratch-gui/src/containers/target-pane.jsx:163–166.
+    let raised_hovered = state.dragging_block
+        && stage_id.is_some()
+        && !selected
+        && widgets::target_hovered(ui.ctx().pointer_hover_pos(), visible_rect);
+    let scale_progress = ui.ctx().animate_bool_with_time_and_easing(
+        id.with("raised-hover-scale"),
+        raised_hovered,
+        0.25, // reference/scratch-gui/src/components/stage-selector/stage-selector.css:102–109
+        rw_theme::css_ease,
+    );
+    let paint_start = (scale_progress > 0.0).then(|| widgets::target_paint_start(ui.painter()));
     let radius: f32 = if selected { 10.0 } else { 8.0 };
     let top_corners = CornerRadius {
         nw: radius as u8,
@@ -90,7 +98,7 @@ pub fn show(
     // drag-over. stage-selector.css:102-105 transitions the card and header.
     let raised_alpha = ui.ctx().animate_bool_with_time_and_easing(
         id.with("raised"),
-        raised_for_blocks || asset_drop_hover,
+        raised_hovered || asset_drop_hover,
         0.25,
         super::action_menu::css_ease,
     );
@@ -357,27 +365,25 @@ pub fn show(
     super::action_menu::apply_default(ui.ctx(), "backdrop", &mut spec);
     action_menu::show(ui, id.with("add"), main_rect, &spec, state, rt, theme);
 
-    if let Some(id) = stage_id.as_ref() {
+    if let Some(id) = stage_id.as_ref().filter(|_| visible_rect.is_positive()) {
         state.block_drop_targets.push((
             id.clone(),
-            [rect.min.x, rect.min.y, rect.max.x, rect.max.y],
+            [
+                visible_rect.min.x,
+                visible_rect.min.y,
+                visible_rect.max.x,
+                visible_rect.max.y,
+            ],
         ));
-        if state.dragging_block
-            && !selected
-            && ui.ctx().input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p))
-        {
-            ui.painter().rect_stroke(
-                rect.expand(2.0),
-                CornerRadius {
-                    nw: 10,
-                    ne: 10,
-                    sw: 0,
-                    se: 0,
-                },
-                Stroke::new(2.0, theme.looks_secondary),
-                StrokeKind::Outside,
-            );
-        }
+    }
+    if let Some(start) = paint_start {
+        widgets::transform_target_paint(
+            ui.painter(),
+            start,
+            rect.center(),
+            egui::lerp(1.0..=widgets::RAISED_HOVER_SCALE, scale_progress),
+            0.0,
+        );
     }
 
     if asset_drop_hover {

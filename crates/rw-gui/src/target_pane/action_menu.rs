@@ -155,7 +155,7 @@ pub(crate) fn css_ease(x: f32) -> f32 {
 
 /// Evaluate `cubic-bezier(x1, y1, x2, y2)` at `x` in `[0, 1]` (Newton iteration on the x curve,
 /// the same parameterisation Chrome uses for `transition-timing-function`).
-fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
+pub(super) fn cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, x: f32) -> f32 {
     let x = x.clamp(0.0, 1.0);
     let cx = 3.0 * x1;
     let bx = 3.0 * (x2 - x1) - cx;

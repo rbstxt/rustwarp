@@ -249,6 +249,11 @@ impl Editor {
         let rtl = rw_i18n::is_rtl();
         let painter = ui.painter().clone();
         painter.rect_filled(workspace, 0.0, palette.get("workspace"));
+        let flyout_painter = if self.hide_flyout_active {
+            painter.with_clip_rect(toolbox::flyout_slide_clip(self.hide_flyout_open_rect, rtl))
+        } else {
+            painter.clone()
+        };
         let view = self.view(workspace);
         let wp = painter.with_clip_rect(painter.clip_rect().intersect(workspace));
         let grid_size = self
@@ -264,7 +269,8 @@ impl Editor {
                 cover: None,
             },
         );
-        // scratch-blocks/core/css.js:214-223 puts the block drag surface above the toolbox.
+        // reference/scratch-blocks/core/css.js:214–223 allows overflow, and
+        // reference/scratch-gui/src/components/blocks/blocks.css:78–85 puts it on the GUI drag layer.
         let drag_layer = egui::LayerId::new(
             egui::Order::TOP,
             WidgetId::unique((&self.instance_key, "drag-overlay")),
@@ -457,14 +463,16 @@ impl Editor {
                 &wp,
             );
         }
-        if self.options.show_flyout && flyout.is_positive() {
-            let clip = toolbox::flyout_clip(flyout).intersect(painter.clip_rect());
-            let fp = painter.with_clip_rect(clip);
+        let show_flyout =
+            self.options.show_flyout && flyout.intersect(flyout_painter.clip_rect()).is_positive();
+        if show_flyout {
+            let fp = flyout_painter.with_clip_rect(toolbox::flyout_clip(flyout));
+            let clip = fp.clip_rect();
             let cover = render::GridCover {
                 workspace: palette.get("workspace"),
                 flyout: palette.get("flyout"),
             };
-            painter.rect_filled(flyout, 0.0, cover.background());
+            flyout_painter.rect_filled(flyout, 0.0, cover.background());
             let flyout_grid = self.options.show_grid.then_some(render::GridSpec {
                 color: palette.get("gridColor"),
                 size: grid_size,
@@ -631,32 +639,29 @@ impl Editor {
                 }
             }
         }
-        if self.options.show_flyout {
+        if show_flyout {
+            // reference/scratch-gui/src/components/blocks/blocks.css:44, 60, 68, 74.
             let stroke = Stroke::new(1.0, theme.ui_black_transparent);
-            if rtl {
-                painter.rect_filled(
-                    Rect::from_min_max(
-                        pos2(flyout.right() - 1.0, flyout.top()),
-                        flyout.right_bottom(),
-                    ),
-                    0.0,
-                    palette.get("toolbox"),
+            let side = if rtl { flyout.left() } else { flyout.right() };
+            flyout_painter.vline(
+                side + if rtl { -0.5 } else { 0.5 },
+                flyout.y_range(),
+                stroke,
+            );
+            if !self.hide_flyout_active {
+                let rail_side = if rtl {
+                    flyout.right() - 0.5
+                } else {
+                    flyout.left() + 0.5
+                };
+                let band = Rect::from_center_size(
+                    pos2(rail_side, flyout.center().y),
+                    vec2(1.0, flyout.height()),
                 );
-                painter.vline(flyout.right() - 0.5, flyout.y_range(), stroke);
-                painter.vline(flyout.left() - 0.5, flyout.y_range(), stroke);
-            } else {
-                painter.rect_filled(
-                    Rect::from_min_max(
-                        flyout.left_top(),
-                        pos2(flyout.left() + 1.0, flyout.bottom()),
-                    ),
-                    0.0,
-                    palette.get("toolbox"),
-                );
-                painter.vline(flyout.left() + 0.5, flyout.y_range(), stroke);
-                painter.vline(flyout.right() + 0.5, flyout.y_range(), stroke);
+                flyout_painter.rect_filled(band, 0.0, palette.get("toolbox"));
+                flyout_painter.vline(rail_side, flyout.y_range(), stroke);
             }
-            self.draw_flyout_lock(ui, flyout, theme);
+            self.draw_flyout_lock(ui, flyout, flyout_painter.clip_rect(), theme);
         }
         // `.injectionDiv` has no background, so its 1px `$ui-black-transparent` border
         // (scratch-gui/src/components/blocks/blocks.css:21-29) composites over the page behind
@@ -709,7 +714,12 @@ impl Editor {
             // so the ordinary themed fill applies (core/css.js:770-777).
             let color = palette.get(if hover { "scrollbarHover" } else { "scrollbar" });
             // scratch-blocks/core/scrollbar.js:619: floor((11 - 5) / 2).
-            painter.rect_filled(bar.handle, 3.0, color);
+            let bar_painter = if bar.flyout {
+                &flyout_painter
+            } else {
+                &painter
+            };
+            bar_painter.rect_filled(bar.handle, 3.0, color);
         }
         // hide-flyout/style.css:105-110 puts the toolbox above the flyout scrollbar.
         self.draw_categories(ui, outer, category_rect, state, palette, theme);
@@ -948,10 +958,7 @@ impl Editor {
                     ));
                 }
             }
-            let editor_rect = category_rect
-                .union(workspace)
-                .union(flyout)
-                .union(outer);
+            let editor_rect = ui.ctx().content_rect();
             if editor_rect.is_positive() {
                 let origin = view.point(drag.at);
                 let drag_painter = ui.ctx().layer_painter(drag_layer);
@@ -1005,10 +1012,7 @@ impl Editor {
         // surface, matching `.blocklyBubbleCanvas` sitting above `.blocklyBlockCanvas`
         // (scratch-blocks core/workspace_svg.js:430-462).
         if self.drag.is_some() {
-            let editor_rect = category_rect
-                .union(workspace)
-                .union(flyout)
-                .union(outer);
+            let editor_rect = ui.ctx().content_rect();
             if editor_rect.is_positive() {
                 let dp = ui.ctx().layer_painter(drag_layer).with_clip_rect(editor_rect);
                 self.draw_drag_comments(ui, &dp, view, rt);
@@ -1461,26 +1465,18 @@ impl Editor {
             );
             button
         };
+        if self.hide_flyout_active && !columns {
+            // reference/scratch-gui/src/components/blocks/blocks.css:43–47, 58–61.
+            // The vertical border lies outside the toolbox content and ends at the extension button.
+            let x = if rtl { rect.left() - 1.0 } else { rect.right() };
+            let band = Rect::from_min_max(pos2(x, rect.top()), pos2(x + 1.0, extension.top()));
+            let border = ui.painter().with_clip_rect(outer);
+            border.rect_filled(band, 0.0, palette.get("toolbox"));
+            border.rect_filled(band, 0.0, theme.ui_black_transparent);
+        }
         let hit = if columns { button } else { extension };
         if pointer.is_some_and(|p| hit.contains(p)) && self.drag.is_none() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-            // scratch-gui/src/components/gui/gui.jsx:404-413 — the button carries
-            // `title={intl.formatMessage(messages.addExtension)}`, so the browser paints its own
-            // plain tooltip after `TooltipDelayMs`, next to the arrow cursor. It is not the
-            // addon's `$extensions-primary` speech bubble.
-            if !columns
-                && self.field.is_none()
-                && let Some(since) =
-                    title_hover_since(ui.ctx(), ui.scope_id().with("extension-button-tooltip"), hit)
-            {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
-                paint_native_title_tooltip(
-                    ui.ctx(),
-                    pos2(button.right(), button.top()),
-                    &rw_i18n::t("gui.gui.addExtension", "Add Extension"),
-                    since,
-                );
-            }
             if ui.input(|input| input.pointer.button_clicked(PointerButton::Primary))
                 && ui.rect_contains_pointer(hit)
                 && self.field.is_none()
@@ -1753,7 +1749,7 @@ impl Editor {
                 return;
             };
             self.report = None;
-            if self.options.show_flyout && flyout.contains(pointer) {
+            if self.options.show_flyout && self.visible_flyout(flyout).contains(pointer) {
                 let world = self.flyout_view(flyout).world(pointer);
                 let flyout_viewport = self.viewport(flyout, self.flyout_view(flyout));
                 let hit_var = self
@@ -5117,94 +5113,6 @@ impl Editor {
             }
         }
     }
-}
-
-/// Tooltip for the toolbox "Add Extension" button
-/// (`scratch-gui/src/components/gui/gui.jsx:406-407`, `title={intl.formatMessage(messages.addExtension)}`).
-///
-/// Hover start time for the toolbox "Add Extension" button
-/// (`scratch-gui/src/components/gui/gui.jsx:406-407`,
-/// `title={intl.formatMessage(messages.addExtension)}`), or `None` while the pointer is away.
-///
-/// Chromium shows a `title` tooltip only after the pointer has rested `TooltipDelayMs`
-/// (~500 ms) on the element (`ui/views/corewm/tooltip_controller.cc`); moving within the
-/// element does not reset the timer, leaving and re-entering does.
-fn title_hover_since(ctx: &egui::Context, id: egui::Id, hit: Rect) -> Option<f64> {
-    let key = id.with("hover-start");
-    let hovered = ctx.pointer_hover_pos().is_some_and(|p| hit.contains(p));
-    if !hovered {
-        ctx.data_mut(|data| data.remove_temp::<f64>(key));
-        return None;
-    }
-    let now = ctx.input(|input| input.time);
-    Some(
-        ctx.data(|data| data.get_temp::<f64>(key))
-            .unwrap_or_else(|| {
-                ctx.data_mut(|data| data.insert_temp(key, now));
-                now
-            }),
-    )
-}
-
-/// The browser's own `title` tooltip: a plain rounded box next to the cursor, after the delay.
-///
-/// Chromium 3.15 / Views (macOS, `native_theme_mac`): a `tooltip-background-color` body with a
-/// 4px corner radius, 1px border and a soft shadow. The text is the document stack at the default
-/// `1rem` (`components/gui/gui.jsx:404-413` — `<button>` inherits `body`).
-fn paint_native_title_tooltip(ctx: &egui::Context, anchor: Pos2, text: &str, since: f64) {
-    const DELAY: f64 = 0.5; // Chromium `TooltipDelayMs`
-    if text.is_empty() || ctx.input(|input| input.time) - since < DELAY {
-        return;
-    }
-    let style = TextStyle::gui(16.0);
-    let layout = rw_theme::text::layout(ctx, text, style, rw_theme::text::Overflow::Visible);
-    // `kTooltipPaddingHorizontal = 4`, `kTooltipPaddingVertical = 1` (`native_theme_mac.mm`).
-    let padding = vec2(4.0, 1.0);
-    let size = layout.size + padding * 2.0;
-    let screen = ctx.content_rect();
-    // Appears just below the anchor, pulled back inside the viewport when it would leave it.
-    let mut rect = Rect::from_min_size(anchor + vec2(0.0, 4.0), size);
-    if rect.right() > screen.right() - 4.0 {
-        rect = rect.translate(vec2(screen.right() - 4.0 - rect.right(), 0.0));
-    }
-    if rect.bottom() > screen.bottom() - 4.0 {
-        rect = rect.translate(vec2(0.0, screen.bottom() - 4.0 - rect.bottom()));
-    }
-    let painter = ctx.layer_painter(egui::LayerId::new(
-        egui::Order::Tooltip,
-        egui::Id::unique("rw_native_title_tooltip"),
-    ));
-    painter.add(
-        egui::epaint::Shadow {
-            offset: [0, 2],
-            blur: 8,
-            spread: 0,
-            color: Color32::from_black_alpha(48),
-        }
-        .as_shape(rect, 4),
-    );
-    // `kTooltipBackgroundColor`: `0xE9E9E9` in native_theme_aura, `0x2B2B2B` under a dark
-    // `color-scheme` (the editor's TurboWarp dark theme).
-    let dark =
-        ctx.style_of(egui::Theme::Dark).visuals.panel_fill == Color32::from_rgb(0x11, 0x11, 0x11);
-    let fill = if dark {
-        Color32::from_gray(0x2B)
-    } else {
-        Color32::from_gray(0xE9)
-    };
-    painter.rect(
-        rect,
-        egui::CornerRadius::same(4),
-        fill,
-        Stroke::new(1.0, Color32::from_black_alpha(38)),
-        StrokeKind::Inside,
-    );
-    // `kTooltipForegroundColor`: black in light, white under `color-scheme: dark`.
-    layout.paint(
-        &painter,
-        rect.min + padding,
-        if dark { Color32::WHITE } else { Color32::BLACK },
-    );
 }
 
 const EXTENSION_FADE_HEIGHT: f32 = 15.0; // scratch-gui/src/components/gui/gui.css:250

@@ -182,7 +182,8 @@ pub(crate) fn draw_with_thumbnail_limit(
     // widget's Space/Enter into a click, `egui context.rs:1756-1765`); only the delete badge, a real
     // `role="button" tabIndex={0}` element, can be reached with Tab.
     let response = ui.interact(rect, id, Sense::CLICK | Sense::DRAG);
-    let hovered = response.hovered();
+    let hovered =
+        response.hovered() || (options.hover_fill.is_some() && response.contains_pointer());
     let selected = options.selected;
     if hovered {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);

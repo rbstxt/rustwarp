@@ -1550,7 +1550,13 @@ impl Editor {
 impl Editor {
     /// `.sa-lock-object` / `.sa-lock-button` — scratch-gui/src/addons/addons/hide-flyout/
     /// style.css:63-99.
-    pub(crate) fn draw_flyout_lock(&mut self, ui: &egui::Ui, flyout: Rect, theme: &Theme) {
+    pub(crate) fn draw_flyout_lock(
+        &mut self,
+        ui: &mut egui::Ui,
+        flyout: Rect,
+        clip: Rect,
+        theme: &Theme,
+    ) {
         let Some(settings) = self.addon_settings.as_deref() else {
             return;
         };
@@ -1575,8 +1581,13 @@ impl Editor {
         } else {
             Rect::from_min_size(flyout.right_top() + vec2(-47.0, 3.0), vec2(32.0, 32.0))
         };
+        let hit = rect.intersect(clip);
+        if !hit.is_positive() {
+            return;
+        }
+        let painter = ui.painter().with_clip_rect(clip);
         let button = ui
-            .interact(rect, ui.scope_id().with("flyout-lock"), Sense::click())
+            .interact(hit, ui.scope_id().with("flyout-lock"), Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(if *locked {
                 rw_i18n::addon_msg_or("hide-flyout/unlock", "Unlock Palette")
@@ -1593,7 +1604,7 @@ impl Editor {
         } else {
             (theme.editor_dark_mode.accent, theme.editor_dark_mode.border)
         };
-        ui.painter().rect(
+        painter.rect(
             rect,
             4.0,
             fill,
@@ -1601,8 +1612,12 @@ impl Editor {
             egui::StrokeKind::Inside,
         );
         // `.sa-lock-button img { width: 20px }` (style.css:92-94).
-        rw_addons::blocks::flyout_lock_icon(*locked)
-            .paint_at(ui, Rect::from_center_size(rect.center(), vec2(20.0, 20.0)));
+        let mut icon_ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        icon_ui.set_clip_rect(clip);
+        rw_addons::blocks::flyout_lock_icon(*locked).paint_at(
+            &icon_ui,
+            Rect::from_center_size(rect.center(), vec2(20.0, 20.0)),
+        );
         if button.clicked() {
             // `lockButton.onclick = () => { flyoutLock = !flyoutLock; updateLockDisplay(); }`
             // (userscript.js:267-270). Locking pins the palette open, so the pointer leaving the

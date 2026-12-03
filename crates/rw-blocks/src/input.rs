@@ -24,7 +24,7 @@ impl Editor {
         workspace: Rect,
         flyout: Rect,
         categories: Rect,
-        state: &AppState,
+        state: &mut AppState,
         rt: &mut dyn Runtime,
         palette: Palette,
     ) {
@@ -108,8 +108,10 @@ impl Editor {
             }
         }
         let inside = response.rect.contains(pointer) && ui.rect_contains_pointer(response.rect);
-        let in_flyout =
-            self.options.show_flyout && self.flyout_progress > 0.01 && flyout.contains(pointer);
+        let visible_flyout = self.visible_flyout(flyout);
+        let in_flyout = self.options.show_flyout
+            && visible_flyout.is_positive()
+            && visible_flyout.contains(pointer);
         if click_to_drop {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
             let drag_at = self.view(workspace).world(pointer);
@@ -305,11 +307,14 @@ impl Editor {
                     return;
                 }
             }
-            if let Some(bar) = self
-                .scrollbars(workspace, flyout)
-                .into_iter()
-                .find(|bar| bar.track.contains(pointer))
-            {
+            if let Some(bar) = self.scrollbars(workspace, flyout).into_iter().find(|bar| {
+                let track = if bar.flyout {
+                    self.visible_flyout(bar.track)
+                } else {
+                    bar.track
+                };
+                track.contains(pointer)
+            }) {
                 let position = if bar.horizontal {
                     pointer.x - bar.handle.left()
                 } else {
@@ -387,7 +392,9 @@ impl Editor {
             } else if in_flyout {
                 self.flyout_scroll_target = None;
                 let at = self.flyout_view(flyout).world(pointer);
-                let content_hit = toolbox::flyout_clip(flyout).contains(pointer);
+                let content_hit = self
+                    .visible_flyout(toolbox::flyout_clip(flyout))
+                    .contains(pointer);
                 // Check expanded checkbox hit-targets BEFORE block hit-testing (Scratch's 40x40 hitbox).
                 if let Some((id, source, displayed_id)) = self
                     .flyout
@@ -794,7 +801,10 @@ impl Editor {
             return None;
         }
         if in_flyout {
-            if !toolbox::flyout_clip(flyout).contains(pointer) {
+            if !self
+                .visible_flyout(toolbox::flyout_clip(flyout))
+                .contains(pointer)
+            {
                 return None;
             }
             let at = self.flyout_view(flyout).world(pointer);
@@ -913,20 +923,17 @@ impl Editor {
         workspace: Rect,
         flyout: Rect,
         categories: Rect,
-        state: &AppState,
+        state: &mut AppState,
         rt: &mut dyn Runtime,
         palette: Palette,
     ) {
-        // 1. Cross-sprite block sharing (drop onto another sprite/stage tile).
-        if let Some((dest_id, _)) = state.block_drop_targets.iter().find(|(id, rect)| {
-            Some(id.as_str()) != state.editing_target.as_deref()
-                && Rect::from_min_max(pos2(rect[0], rect[1]), pos2(rect[2], rect[3]))
-                    .contains(pointer)
-        }) && let Some(drag) = &self.drag
+        // reference/scratch-gui/src/containers/target-pane.jsx:163–166 shares
+        // with the hovered non-editing target, then marks it as having received blocks.
+        if let Some(dest_id) = state.block_drop_target_at([pointer.x, pointer.y]).cloned()
+            && let Some(drag) = &self.drag
             && drag.before.is_some()
         {
             let block_ids: Vec<String> = drag.workspace.blocks.keys().cloned().collect();
-            let dest_id = dest_id.clone();
             let source_id = state.editing_target.clone();
             self.cancel_drag();
             raw(
@@ -934,6 +941,7 @@ impl Editor {
                 "shareBlocksToTarget",
                 json!([block_ids, dest_id, source_id]),
             );
+            state.block_drop_feedback = Some(dest_id);
             return;
         }
         // 2. `WorkspaceSvg.isDeleteArea` wins over workspace containment: the toolbox delete
@@ -1273,7 +1281,10 @@ impl Editor {
     }
 
     fn click_flyout(&mut self, pointer: Pos2, flyout: Rect, rt: &mut dyn Runtime) {
-        if !toolbox::flyout_clip(flyout).contains(pointer) {
+        if !self
+            .visible_flyout(toolbox::flyout_clip(flyout))
+            .contains(pointer)
+        {
             return;
         }
         let point = self.flyout_view(flyout).world(pointer);

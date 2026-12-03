@@ -545,17 +545,22 @@ pub fn show(
                     continue;
                 }
                 let is_selected = selected.as_deref() == Some(sprite.id.as_str());
-                let is_raised = raise_for_asset || (state.dragging_block && !is_selected);
-                let visible_tile_pre = rect.intersect(list_rect);
-                let raised_hovered =
-                    is_raised && drag_pointer.is_some_and(|p| visible_tile_pre.contains(p));
-                // WP-3B: `.raised` / `.raised:hover` (`scale(1.05)` + 500ms wiggle)
-                // (scratch-gui components/sprite-selector/sprite-selector.css:88-112).
-                let draw_rect = if is_raised {
-                    widgets::raised_hover_rect(ui.ctx(), &sprite.id, rect, raised_hovered)
-                } else {
-                    rect
-                };
+                // reference/scratch-gui/src/components/sprite-selector/sprite-list.jsx:51–67.
+                let received_glow = widgets::received_blocks_glow_alpha(ui.ctx(), &sprite.id);
+                let is_raised = raise_for_asset
+                    || (state.dragging_block && !is_selected && received_glow.is_none());
+                let visible_rect = rect.intersect(painter.clip_rect());
+                let raised_hovered = is_raised
+                    && widgets::target_hovered(ui.ctx().pointer_hover_pos(), visible_rect);
+                let angle = widgets::sprite_wiggle_angle(ui.ctx(), item_id, raised_hovered);
+                let scale_progress = ui.ctx().animate_bool_with_time_and_easing(
+                    item_id.with("raised-hover-scale"),
+                    raised_hovered,
+                    0.25, // reference/scratch-gui/src/components/sprite-selector/sprite-selector.css:88–95
+                    rw_theme::css_ease,
+                );
+                let paint_start = (scale_progress > 0.0 || angle != 0.0)
+                    .then(|| widgets::target_paint_start(&painter));
                 // `.raised { transition: all 0.25s ease }` (sprite-selector.css:88-91) fades the
                 // `$drop-highlight` tile background in / out over 250ms.
                 let raised_alpha = ui.ctx().animate_bool_with_time_and_easing(
@@ -564,13 +569,13 @@ pub fn show(
                     0.25,
                     super::action_menu::css_ease,
                 );
-                if let Some(alpha) = widgets::received_blocks_glow_alpha(ui.ctx(), &sprite.id) {
+                if let Some(alpha) = received_glow {
                     // WP-3B: `.receivedBlocks` 250ms `0 0 10px #7fff1e` glow
                     // (scratch-gui components/sprite-selector/sprite-selector.css:114-122).
                     let glow_painter = ui.painter().with_clip_rect(list_rect.expand(12.0));
                     widgets::paint_received_blocks_glow(
                         &glow_painter,
-                        draw_rect,
+                        rect,
                         egui::CornerRadius::same(8),
                         alpha,
                     );
@@ -592,10 +597,23 @@ pub fn show(
                         in_folder.as_deref().map(folders::folder_color)
                     },
                     collage: None,
-                    hover_fill: None,
+                    hover_fill: raised_hovered.then_some(theme.drop_highlight),
                     pane_background,
                 };
-                let item = selector_item::draw(ui, &painter, draw_rect, item_id, &options, theme);
+                let item = selector_item::draw(ui, &painter, rect, item_id, &options, theme);
+                if let Some(start) = paint_start {
+                    widgets::transform_target_paint(
+                        &painter,
+                        start,
+                        rect.center(),
+                        if angle != 0.0 {
+                            widgets::RAISED_HOVER_SCALE
+                        } else {
+                            egui::lerp(1.0..=widgets::RAISED_HOVER_SCALE, scale_progress)
+                        },
+                        angle,
+                    );
+                }
 
                 let mut info_badge_clicked = false;
                 if options.selected
@@ -715,7 +733,6 @@ pub fn show(
                     });
                     rt.send(raw("highlightTarget", format!("[{}]", json_string(&sprite.id))));
                 }
-                let visible_rect = rect.intersect(list_rect);
                 if visible_rect.is_positive() {
                     drop_targets.push((
                         sprite.id.clone(),
@@ -726,20 +743,6 @@ pub fn show(
                             visible_rect.max.y,
                         ],
                     ));
-                    if state.dragging_block
-                        && state.editing_target.as_deref() != Some(sprite.id.as_str())
-                        && ui
-                            .ctx()
-                            .pointer_hover_pos()
-                            .is_some_and(|p| visible_rect.contains(p))
-                    {
-                        painter.rect_stroke(
-                            rect.expand(2.0),
-                            10.0,
-                            Stroke::new(2.0, theme.looks_secondary),
-                            StrokeKind::Outside,
-                        );
-                    }
                 }
                 crate::backpack::accept(
                     ui.ctx(),

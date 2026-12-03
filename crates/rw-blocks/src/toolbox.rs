@@ -155,6 +155,38 @@ pub(super) fn flyout_view_height(height: f32) -> f32 {
     (height - 2.0 * FLYOUT_SCROLLBAR_PADDING).max(0.0)
 }
 
+/// The sliding flyout and scrollbar are underneath the toolbox
+/// (reference/scratch-gui/src/addons/addons/hide-flyout/style.css:7–30, 102–110).
+pub(super) fn flyout_slide_clip(open: Rect, rtl: bool) -> Rect {
+    let mut clip = Rect::EVERYTHING;
+    if rtl {
+        clip.max.x = open.right();
+    } else {
+        clip.min.x = open.left();
+    }
+    clip
+}
+
+#[cfg(test)]
+#[test]
+fn sliding_flyout_is_masked_at_the_toolbox_edge_in_both_directions() {
+    let open = Rect::from_min_max(egui::pos2(60.0, 0.0), egui::pos2(310.0, 400.0));
+    for rtl in [false, true] {
+        let direction = if rtl { 1.0 } else { -1.0 };
+        let clip = flyout_slide_clip(open, rtl);
+        assert_eq!(open.intersect(clip), open);
+        let sliding = open.translate(vec2(direction * 120.0, 0.0)).intersect(clip);
+        assert!(open.contains_rect(sliding));
+        assert_eq!(sliding.width(), 130.0);
+        assert!(
+            !open
+                .translate(vec2(direction * 260.0, 0.0))
+                .intersect(clip)
+                .is_positive()
+        );
+    }
+}
+
 pub(super) fn flyout_clip(rect: Rect) -> Rect {
     // scratch-blocks/core/flyout_vertical.js:162-174,248-252,303-304.
     Rect::from_min_size(
