@@ -82,6 +82,12 @@ pub fn show(ctx: &egui::Context, state: &AppState, theme: &Theme) {
             let rtl = rw_i18n::is_rtl();
             for (index, (source, width, start, end)) in blocks.into_iter().enumerate() {
                 let t = ((phase - start) / (end - start)).clamp(0.0, 1.0);
+                // loader.css:42-50 applies CSS ease to each animated segment.
+                let t = if capture {
+                    t
+                } else {
+                    f64::from(rw_theme::css_ease(t as f32))
+                };
                 let dy = SLIDE_DISTANCE_Y * (1.0 - t);
                 let alpha = (t * 255.0) as u8;
                 let x = if rtl {
@@ -124,11 +130,17 @@ pub fn show(ctx: &egui::Context, state: &AppState, theme: &Theme) {
                 TextStyle::gui(TITLE_FONT_SIZE).bold(),
                 Color32::WHITE,
             );
+            // loader.jsx:75-80 displays project-data status before the first asset request.
+            let message = if loader.message.is_empty() {
+                rw_i18n::t("tw.loader.projectData", "Loading project …")
+            } else {
+                loader.message.clone()
+            };
             text::paint_aligned(
                 ui.painter(),
                 pos2(container.center().x, title_y + 51.0),
                 Align2::CENTER_TOP,
-                &loader.message,
+                &message,
                 TextStyle::gui(MESSAGE_FONT_SIZE),
                 Color32::WHITE,
             );
@@ -140,10 +152,18 @@ pub fn show(ctx: &egui::Context, state: &AppState, theme: &Theme) {
             );
             ui.painter()
                 .rect_filled(bar, egui::CornerRadius::same(BAR_RADIUS), bar_track_color());
-            let filled =
-                Rect::from_min_size(bar.min, vec2(bar.width() * loader.progress, bar.height()));
-            ui.painter()
-                .rect_filled(filled, egui::CornerRadius::same(BAR_RADIUS), Color32::WHITE);
+            if loader.progress > 0.0 {
+                // The straight edge of .bar-inner is clipped by the rounded .bar-outer.
+                let filled = Rect::from_min_size(
+                    bar.min,
+                    vec2(bar.width() * loader.progress, bar.height()),
+                );
+                ui.painter().with_clip_rect(filled).rect_filled(
+                    bar,
+                    egui::CornerRadius::same(BAR_RADIUS),
+                    Color32::WHITE,
+                );
+            }
         });
     if !capture {
         ctx.request_repaint();
