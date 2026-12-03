@@ -48,7 +48,6 @@ impl UrlConfig {
 
         let path_lower = pathname.trim_end_matches('/').to_ascii_lowercase();
         let hash_part = hash.trim_start_matches('#').split('?').next().unwrap_or("");
-        let hash_lower = hash_part.to_ascii_lowercase();
 
         let param_truthy = |name: &str| -> bool {
             params.iter().any(|(k, v)| {
@@ -57,33 +56,28 @@ impl UrlConfig {
             })
         };
 
-        let embedded_path = path_lower.ends_with("/embed") || path_lower.ends_with("/embed.html");
-        let embedded_hash = hash_lower == "embed"
-            || hash_lower.starts_with("embed/")
-            || hash_lower.ends_with("/embed");
-        config.embedded = embedded_path || embedded_hash || param_truthy("embed");
-
-        let player_path = path_lower.ends_with("/player") || path_lower.ends_with("/player.html");
-        let player_hash = hash_lower == "player"
-            || hash_lower.starts_with("player/")
-            || hash_lower.ends_with("/player");
-        let editor_path = path_lower.ends_with("/editor") || path_lower.ends_with("/editor.html");
-        let editor_hash = hash_lower == "editor"
-            || hash_lower.starts_with("editor/")
-            || hash_lower.ends_with("/editor");
         // Wildcard routing (`web/routing.js`, port of scratch-gui `WildcardRouter`):
         // a numeric first path segment is a project page, so `/10128407` is the player
         // and `/10128407/editor` / `/10128407/fullscreen` select their own modes.
         let (wildcard_id, wildcard_segment) = wildcard_route(&path_lower);
-        // Legacy `#<id>` URLs. Upstream serves the player from `index.html`, so
-        // `/#104` is the project page; `#104/editor` and `#embed/104` spell their own
-        // mode and are handled by the hash checks above. `location.hash.match(/#(\d+)/)`
-        // only requires leading digits, so `#104abc` is project 104 too.
-        let hash_has_bare_id = hash_lower
-            .trim_start_matches('/')
-            .bytes()
-            .next()
-            .is_some_and(|b| b.is_ascii_digit());
+        // The bare `/` document is the homepage (player-only, default project), like
+        // turbowarp.org's player document; `/editor` is the editor.
+        let root_home = path_lower.trim_matches('/').is_empty();
+        // `?embed` / `?player` / `?fullscreen` are a RustWarp-only extension; production
+        // ignores them (`/?embed` stays the homepage). Like `web/routing.js` they apply
+        // only to the bare `/` entry point.
+        let root_param = |name: &str| root_home && param_truthy(name);
+
+        // `hash-parser-hoc.jsx:56` / `WildcardRouter.onhashchange`: only a run of digits
+        // directly after `#` is a project id (`location.hash.match(/#(\d+)/)`). A hash
+        // that does not start with digits is inert: `#embed`, `#fullscreen` and
+        // `#embed/104` keep the current document (production keeps `/#embed` on the
+        // homepage).
+        let hash_bare_id = hash_part.bytes().next().is_some_and(|b| b.is_ascii_digit());
+
+        let embedded_path = path_lower.ends_with("/embed") || path_lower.ends_with("/embed.html");
+        config.embedded = embedded_path || root_param("embed");
+
         // `WildcardRouter.parseURL` ends `parsePageType` with a plain `else`, so an
         // unknown page type is the player page (`/foo`, `/104/foo`). `index.html`
         // is the player document upstream as well. `/addons` is a separate document
@@ -94,12 +88,8 @@ impl UrlConfig {
             wildcard_segment,
             "" | "editor" | "player" | "fullscreen" | "embed" | "addons"
         );
-        // The bare `/` document is the homepage (player-only, default project), like
-        // turbowarp.org's player document; `/editor` is the editor.
-        let root_home = path_lower.trim_matches('/').is_empty();
-        let player_path = player_path
-            || root_home
-            || hash_has_bare_id
+        let player_path = root_home
+            || hash_bare_id
             || (wildcard_id && wildcard_segment.is_empty())
             || wildcard_segment == "player"
             || unknown_page;
@@ -113,22 +103,30 @@ impl UrlConfig {
                 .next()
                 .filter(|id| !id.is_empty() && *id != "0")
                 .map(str::to_owned)
-        } else if hash_has_bare_id {
-            Some(hash_lower.trim_start_matches('/').to_owned())
+        } else if hash_bare_id {
+            // `#<digits>` only; trailing text (`#104abc`) is ignored like upstream's
+            // `match(/#(\d+)/)`, so keep just the digits.
+            Some(
+                hash_part
+                    .chars()
+                    .take_while(char::is_ascii_digit)
+                    .collect::<String>(),
+            )
         } else {
             None
         };
-        let editor_path = editor_path || wildcard_segment == "editor";
+        let editor_path =
+            path_lower.ends_with("/editor") || path_lower.ends_with("/editor.html");
+        let editor = editor_path || wildcard_segment == "editor";
         config.player_only = config.embedded
-            || (!editor_path && !editor_hash && (player_path || player_hash || param_truthy("player")));
+            || (!editor && (player_path || root_param("player")));
 
         let fullscreen_path = path_lower.ends_with("/fullscreen")
             || path_lower.ends_with("/fullscreen.html")
             || wildcard_segment == "fullscreen";
-        let fullscreen_hash = hash_lower == "fullscreen" || hash_lower.ends_with("/fullscreen");
-        if !config.embedded && (fullscreen_path || fullscreen_hash || param_truthy("fullscreen")) {
+        if !config.embedded && (fullscreen_path || root_param("fullscreen")) {
             config.fullscreen = true;
-            if fullscreen_path || fullscreen_hash {
+            if fullscreen_path {
                 config.player_only = true;
             }
         }
@@ -608,8 +606,11 @@ mod tests {
         assert!(cfg.embedded);
         assert!(cfg.player_only);
 
+        // `#embed` is inert on turbowarp.org: the homepage stays the homepage (a bare
+        // hash never selects a page type, `hash-parser-hoc.jsx:56`).
         let cfg = UrlConfig::parse("/", "", "#embed");
-        assert!(cfg.embedded);
+        assert!(!cfg.embedded);
+        assert!(cfg.player_only);
 
         let cfg = UrlConfig::parse("/", "?player", "");
         assert!(cfg.player_only);
@@ -640,11 +641,16 @@ mod tests {
         // document keeps its mode.
         let cfg = UrlConfig::parse("/editor", "", "#project10128407");
         assert!(!cfg.player_only);
-        // ...but an explicit hash mode wins.
+        // A hash id never selects a page type: `/#104/editor` is the player page for 104
+        // (production rewrites it to `/104`), and `#104abc` ignores the trailing text.
         let cfg = UrlConfig::parse("/", "", "#10128407/editor");
-        assert!(!cfg.player_only);
+        assert!(cfg.player_only);
+        assert_eq!(cfg.requested_project_id.as_deref(), Some("10128407"));
+        // `#embed/104` is not a project id and never embeds: inert like `#embed`.
         let cfg = UrlConfig::parse("/", "", "#embed/10128407");
-        assert!(cfg.embedded);
+        assert!(!cfg.embedded);
+        assert!(cfg.player_only);
+        assert_eq!(cfg.requested_project_id, None);
 
         let cfg = UrlConfig::parse("/10128407/", "", "");
         assert!(cfg.player_only);
@@ -696,6 +702,44 @@ mod tests {
         );
         // The default project id is not a project to display.
         assert_eq!(UrlConfig::parse("/0", "", "").requested_project_id, None);
+    }
+
+    /// `?embed` / `?player` / `?fullscreen` are a RustWarp-only extension; production
+    /// ignores them, so they apply only to the bare `/` and never move a pathname
+    /// document out of its mode (matching `web/routing.js`).
+    #[test]
+    fn mode_query_parameters_only_apply_to_the_root() {
+        for (q, embed, fs, player) in [
+            ("?embed", true, false, true),
+            ("?player", false, false, true),
+            ("?fullscreen", false, true, true),
+        ] {
+            let cfg = UrlConfig::parse("/", q, "");
+            assert_eq!(cfg.embedded, embed, "/{q}");
+            assert_eq!(cfg.fullscreen, fs, "/{q}");
+            assert_eq!(cfg.player_only, player, "/{q}");
+            // `/editor?embed` stays the editor (`inside` a path the param is inert).
+            let editor = UrlConfig::parse("/editor", q, "");
+            assert!(!editor.embedded, "/editor{q} must stay the editor");
+            assert!(!editor.fullscreen, "/editor{q}");
+            assert!(!editor.player_only, "/editor{q}");
+            // `/<id>` is the player either way and never becomes an embed.
+            let project = UrlConfig::parse("/10128407", q, "");
+            assert!(project.player_only, "/<id>{q}");
+            assert!(!project.embedded, "/<id>{q}");
+        }
+    }
+
+    /// A bare `#mode` hash is inert upstream; only `#<digits>` selects a project.
+    #[test]
+    fn bare_hash_modes_are_inert() {
+        for hash in ["#embed", "#fullscreen", "#player", "#embed/104", "#/104"] {
+            let cfg = UrlConfig::parse("/", "", hash);
+            assert!(!cfg.embedded, "{hash} must not embed");
+            assert!(!cfg.fullscreen, "{hash} must not fullscreen");
+            assert!(cfg.player_only, "{hash} stays the homepage");
+            assert_eq!(cfg.requested_project_id, None, "{hash} has no project id");
+        }
     }
 
     /// The bare `/` document is the homepage (player-only), like turbowarp.org.
