@@ -564,6 +564,43 @@ async function main() {
             return {loose, canonical};
         });
 
+    // A hash never selects a page type upstream: `#embed`, `#fullscreen`, `#embed/104`
+    // and `#/104` are inert on turbowarp.org (`hash-parser-hoc.jsx:56` only reads
+    // leading digits). `#104/editor` is project 104 on the player document, not the
+    // editor, which production rewrites to `/104`.
+    await add('Model', 'hash_never_selects_a_page_type',
+        'a bare `#mode` hash is inert and `#<id>/editor` is still the player page', async () => {
+            for (const hash of ['#embed', '#fullscreen', '#embed/104', '#/104', '#player']) {
+                expect('no hash id', readHashRoute(hash) === null, hash);
+                expect('not rewritten', canonicalizeHashRoute({pathname: '/', hash}) === null, hash);
+                const route = resolveRoute({pathname: '/', hash});
+                expect(`${hash} stays the homepage`, route.playerOnly === true &&
+                    route.embedded === false && route.fullscreen === false, JSON.stringify(route));
+            }
+            const idFirst = resolveRoute({pathname: '/', hash: '#104/editor'});
+            expect('#104/editor is project 104',
+                idFirst.projectId === '104' && idFirst.playerOnly === true, JSON.stringify(idFirst));
+            return {ok: true};
+        });
+
+    // The `?embed` / `?player` / `?fullscreen` query strings are a RustWarp-only
+    // extension for its static host; turbowarp.org ignores them, so they must not
+    // switch an editor or project document out of its pathname mode.
+    await add('Model', 'mode_query_only_on_root',
+        '`?embed` / `?player` / `?fullscreen` only apply to `/`, never to a path', async () => {
+            for (const search of ['?embed', '?player=1', '?fullscreen=1']) {
+                const home = resolveRoute({pathname: '/', search});
+                expect(`${search} switches /`, home.playerOnly === true, JSON.stringify(home));
+                const editor = resolveRoute({pathname: '/editor', search});
+                expect(`${search} keeps /editor`, editor.playerOnly === false, JSON.stringify(editor));
+                const project = resolveRoute({pathname: '/10128407', search});
+                expect(`${search} keeps /<id> player`,
+                    project.playerOnly === true && project.embedded === false &&
+                    project.fullscreen === false, JSON.stringify(project));
+            }
+            return {ok: true};
+        });
+
     await add('Model', 'addons_hash_is_not_a_project',
         '`/addons#123` keeps Addon Settings (the hash is an addon id)', async () => {
             // `render-interface.jsx` `handleClickAddonSettings` opens `addons#<addon id>`;

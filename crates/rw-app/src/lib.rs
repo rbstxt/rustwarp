@@ -207,6 +207,13 @@ impl RustWarpApp {
         let url_config = url_params::UrlConfig::from_browser();
         #[cfg(not(target_arch = "wasm32"))]
         let url_config = url_params::UrlConfig::default();
+        // `?scale=` (lib/screen-utils.js:8); only read on the web.
+        #[cfg(target_arch = "wasm32")]
+        let max_scale = web_sys::window()
+            .and_then(|w| w.location().search().ok())
+            .and_then(|search| url_params::parse_max_scale("", &search, ""));
+        #[cfg(not(target_arch = "wasm32"))]
+        let max_scale: Option<f32> = None;
 
         // Embedded players always use the light theme unless explicitly overridden.
         let theme = if url_config.embedded {
@@ -241,6 +248,7 @@ impl RustWarpApp {
             fullscreen_background: url_config.fullscreen_background,
             has_started: !url_config.player_only && !url_config.embedded,
             requested_project_id: url_config.requested_project_id.clone(),
+            max_scale,
             ..Default::default()
         };
 
@@ -758,13 +766,26 @@ fn min_stage_width(display: DisplaySize) -> f32 {
 }
 
 /// `getStageDimensions(..., isFullScreen = true)`。
-fn fullscreen_stage_dimensions(viewport: Rect, custom: StageSize) -> (f32, f32) {
+fn fullscreen_stage_dimensions(
+    viewport: Rect,
+    custom: StageSize,
+    max_scale: Option<f32>,
+) -> (f32, f32) {
     let custom = clamp_stage_size(custom);
     let mut height =
         (viewport.height() - HEADER_HEIGHT - FULLSCREEN_SPACING_ADJUSTMENT).max(0.0);
     let mut width = height * (custom.width / custom.height);
-    if width > viewport.width() {
-        width = viewport.width();
+    // `lib/screen-utils.js:57-62`: `maxWidth = min(innerWidth, scale * customStageSize.width)`
+    // (the JS expression is `maxScaleParam ? Math.min(...) : innerWidth`, so a falsy
+    // `0`/`NaN` falls back to the full viewport width).
+    let max_width = match max_scale {
+        Some(scale) if scale.is_finite() && scale != 0.0 => {
+            viewport.width().min(scale * custom.width)
+        }
+        _ => viewport.width(),
+    };
+    if width > max_width {
+        width = max_width;
         height = width * (custom.height / custom.width);
     }
     (width.round(), height.round())
@@ -1775,7 +1796,7 @@ fn show_embed(
         STAGE_RADIUS as f32
     };
     let custom = state.custom_stage_size;
-    let (stage_width, stage_height) = fullscreen_stage_dimensions(viewport, custom);
+    let (stage_width, stage_height) = fullscreen_stage_dimensions(viewport, custom, state.max_scale);
 
     let header_rect = Rect::from_min_size(viewport.min, vec2(viewport.width(), HEADER_HEIGHT));
     let frame_w = stage_width + STAGE_BORDER * 2.0;
@@ -2078,7 +2099,7 @@ fn show_fullscreen(
             .min(viewport.width() / aspect);
         (height * aspect, height)
     } else {
-        fullscreen_stage_dimensions(viewport, custom)
+        fullscreen_stage_dimensions(viewport, custom, state.max_scale)
     };
 
     // fullscreen/removeBorder.css:1-5 and resizeWindow.css:16-18.
@@ -2540,10 +2561,41 @@ mod tests {
 
     #[test]
     fn fullscreen_dimensions_match_screen_utils() {
-        let (width, height) = fullscreen_stage_dimensions(viewport(1280.0, 720.0), StageSize::default());
+        let (width, height) =
+            fullscreen_stage_dimensions(viewport(1280.0, 720.0), StageSize::default(), None);
         // (720 - 44 - 8) * 480 / 360 = 890.67 -> 891
         assert_close(width, 891.0);
         assert_close(height, 668.0);
+    }
+
+    /// `lib/screen-utils.js:57-62`: `?scale=` caps the fullscreen stage width at
+    /// `scale * customStageSize.width` when that is smaller than the viewport.
+    #[test]
+    fn fullscreen_scale_parameter_caps_the_width() {
+        let default = StageSize::default();
+        // scale 1 -> min(1280, 480) = 480 wide, 480 * 360/480 = 360 tall.
+        let (width, height) =
+            fullscreen_stage_dimensions(viewport(1280.0, 720.0), default, Some(1.0));
+        assert_close(width, 480.0);
+        assert_close(height, 360.0);
+        // 1.5 -> min(1280, 720) = 720 wide, 540 tall (production measured 722x542 with the
+        // 2px stage border on both sides).
+        let (width, height) =
+            fullscreen_stage_dimensions(viewport(1280.0, 720.0), default, Some(1.5));
+        assert_close(width, 720.0);
+        assert_close(height, 540.0);
+        // A cap larger than the height-limited width changes nothing (the stage is
+        // height-limited at 891 wide either way).
+        let (width, _) =
+            fullscreen_stage_dimensions(viewport(1280.0, 720.0), default, Some(10.0));
+        assert_close(width, 891.0);
+        // `0` and `NaN` are falsy in `screen-utils.js` (`maxScaleParam ?`), so they keep
+        // the full viewport width.
+        for scale in [Some(0.0), Some(f32::NAN)] {
+            let (width, _) =
+                fullscreen_stage_dimensions(viewport(1280.0, 720.0), default, scale);
+            assert_close(width, 891.0);
+        }
     }
 
     #[test]

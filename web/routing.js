@@ -65,27 +65,27 @@ const FILE_ROUTES = {
 
 /**
  * Legacy hash ids (`hash-parser-hoc.jsx:56`: `location.hash.match(/#(\d+)/)`).
- * Also accepts the `#<mode>/<id>` and `#<id>/<mode>` spellings this project
- * has always accepted via `early-preload.js`, so old links keep working.
+ *
+ * Upstream only ever reads a run of digits directly after `#`; everything after
+ * them is trailing text (`#104abc`, `#104/editor`, `#104/foo` are all project
+ * 104 on `index.html`, which production rewrites to `/104`). A hash that does
+ * not start with digits is not a project id at all: `#embed`, `#fullscreen`,
+ * `#embed/104` and `#/104` are inert on turbowarp.org (the page keeps its
+ * pathname document). `mode` is therefore always empty, kept only so callers
+ * that still destructure it do not change.
  */
 export function readHashRoute(hash = '') {
     const raw = (hash || '').replace(/^#/, '');
     if (!raw) return null;
     const queryIndex = raw.indexOf('?');
-    const path = (queryIndex >= 0 ? raw.slice(0, queryIndex) : raw)
-        .replace(/^\/+|\/+$/g, '');
+    const path = queryIndex >= 0 ? raw.slice(0, queryIndex) : raw;
     const query = queryIndex >= 0 ? raw.slice(queryIndex + 1) : '';
-    const modeFirst = /^(embed|player|editor|fullscreen|addons)\/(\d+)$/i.exec(path);
-    const idFirst = /^(\d+)(?:\/(embed|player|editor|fullscreen|addons))?$/i.exec(path);
-    // `hash-parser-hoc.jsx:56` / `tw-state-manager-hoc.jsx:44` use
-    // `location.hash.match(/#(\d+)/)`, which only requires the digits directly
-    // after `#`. So `#104abc` (or `#104/anything`) is project 104 with no page
-    // type of its own; the trailing text is ignored.
-    const looseId = /^\/?(\d+)/.exec(path);
-    if (!modeFirst && !idFirst && !looseId) return null;
+    // `location.hash.match(/#(\d+)/)`: digits must be the first thing after `#`.
+    const id = /^(\d+)/.exec(path);
+    if (!id) return null;
     return {
-        projectId: modeFirst ? modeFirst[2] : (idFirst ? idFirst[1] : looseId[1]),
-        mode: (modeFirst ? modeFirst[1] : (idFirst?.[2] || '')).toLowerCase(),
+        projectId: id[1],
+        mode: '',
         query,
         raw,
     };
@@ -127,11 +127,15 @@ const truthyParam = (params, name) => params.has(name) &&
 /**
  * Resolves the current location into a route.
  *
- * The pathname is authoritative whenever it names a page type, exactly like
- * `WildcardRouter.parseURL` (the URL, not a query parameter, decides the mode
- * on turbowarp.org). Query parameters only pick a mode for the bare `/`
- * entry point, which is how this project has always accepted the legacy
- * `?embed` / `?player` / `?fullscreen` forms.
+ * The pathname is authoritative, exactly like `WildcardRouter.parseURL` (the URL,
+ * not a query parameter, decides the mode on turbowarp.org). A legacy `#<digits>`
+ * hash only sets the project id; it never selects a page type (`/editor#104` stays
+ * in the editor, `/#104` is the player because the player is `index.html`).
+ *
+ * `?embed` / `?player` / `?fullscreen` are a RustWarp extension for its own
+ * static host: turbowarp.org ignores them (production leaves `/?embed` on the
+ * homepage and `/editor?embed` in the editor), so they only apply to the bare `/`
+ * entry point and are honoured with the same truthy rule RustWarp has always used.
  *
  * The bare `/` entry point is the homepage: `isPlayerOnly` with the default
  * project, `ProjectInput` / description / featured / footer, exactly like
@@ -152,19 +156,17 @@ export function resolveRoute({
     const hashRoute = readHashRoute(hash);
     const {projectId, hasId, segment} = splitWildcardPath(pathname);
 
-    // A HashRouter-style URL sets the project id; when `hashRoute` carries a mode
-    // (`#embed/104`, `#104/editor`) that mode applies unless the pathname already
-    // names one, so `#104` on `/editor` stays in the editor while `/#104` — the
-    // upstream player document — becomes the project page.
+    // `readHashRoute` only returns digits, so it sets the project id and nothing else.
     const pathMode = modeForSegment(segment);
-    const hashMode = hashRoute?.mode ? modeForSegment(hashRoute.mode) : null;
     const pathId = hashRoute?.projectId ?? projectId;
+    const bareRoot = !segment && !hasId;
 
-    let mode = pathMode ?? hashMode;
+    let mode = pathMode;
     if (!mode) {
-        if (truthyParam(params, 'fullscreen')) mode = MODE.fullscreen;
-        else if (truthyParam(params, 'embed')) mode = MODE.embed;
-        else if (truthyParam(params, 'player')) mode = MODE.player;
+        // The mode query params are a RustWarp-only extension and only make sense on `/`.
+        if (bareRoot && truthyParam(params, 'fullscreen')) mode = MODE.fullscreen;
+        else if (bareRoot && truthyParam(params, 'embed')) mode = MODE.embed;
+        else if (bareRoot && truthyParam(params, 'player')) mode = MODE.player;
         else if (hasId) mode = MODE.player; // turbowarp.org/<id> is the project page
         // A legacy `#<id>` inherits the page type of the document it is on. Upstream
         // serves the player from `index.html`, so `/#104` is the project page.
@@ -250,9 +252,10 @@ export function hashRouteHistory({pathname = '/', search = '', hash = '', protoc
     // `WildcardRouter.onhashchange` (`onSetProjectId(readHashProjectId())`); the
     // pathname id is only kept when the hash carries none.
     const nextId = hashRoute.projectId ?? projectId;
-    // The path's own mode wins; otherwise the hash mode (`#embed/104`) applies, and
-    // a bare `#104` keeps the player document it came from.
-    const mode = pathMode ?? modeForSegment(hashRoute.mode) ?? MODE.player;
+    // A hash id never selects a page type: `/#104` becomes `/104` (the player),
+    // `/editor#104` becomes `/104/editor`, `/embed#104` keeps `/embed`. The
+    // pathname's own mode wins and a bare hash inherits it.
+    const mode = pathMode ?? MODE.player;
     // Addon Settings is a separate document with `routingStyle="none"`; its hash
     // is an addon id to focus (`render-interface.jsx` `handleClickAddonSettings`
     // builds `addons#<id>`), not a project. Never rewrite `/addons#foo` to `/<id>`.

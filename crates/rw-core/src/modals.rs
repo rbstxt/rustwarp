@@ -550,6 +550,34 @@ impl Alert {
                 },
                 &[] as &[&str],
             ),
+            // `lib/tw-state-manager-hoc.jsx:288-300,341-350` (`alert(...)`) and
+            // `reducers/custom-stage-size.js:14-31` (`alert('Could not parse custom stage size')`).
+            // Upstream shows these as blocking `window.alert()` dialogs; the in-page alert
+            // keeps the same text and the warn styling.
+            "twInvalidFpsParameter" => (
+                Self {
+                    message: "\"fps\" URL parameter is invalid".into(),
+                    close_button: true,
+                    ..base(AlertLevel::Warn, AlertType::Standard)
+                },
+                &[] as &[&str],
+            ),
+            "twInvalidClonesParameter" => (
+                Self {
+                    message: "\"clone\" URL parameter is invalid".into(),
+                    close_button: true,
+                    ..base(AlertLevel::Warn, AlertType::Standard)
+                },
+                &[] as &[&str],
+            ),
+            "twInvalidStageSize" => (
+                Self {
+                    message: "Could not parse custom stage size".into(),
+                    close_button: true,
+                    ..base(AlertLevel::Warn, AlertType::Standard)
+                },
+                &[] as &[&str],
+            ),
             _ => return None,
         };
         alert.alert_id = Some(alert_id.to_owned());

@@ -604,18 +604,29 @@ export function createHost(editorCanvas) {
     stage.setEditorDragStyle(!isPlayerOnly && !isFullscreenInit);
 
     if (!isPixelTest) {
+        // `reducers/custom-stage-size.js:8-31` (`getDimensions`): the regex runs on the raw
+        // (untrimmed) value, so `?size=%20480x360` and `?size=480x360%20` alert instead of
+        // parsing, and a bad value falls back to the default 480x360. RustWarp applies the
+        // parsed size through the VM; the UI reads it back from `STAGE_SIZE_CHANGED`.
         if (urlParams.has('size')) {
-            const match = /^(\d+)[^\d]+(\d+)$/.exec((urlParams.get('size') || '').trim());
-            if (match) {
-                const w = Math.max(1, Math.min(4096, Number(match[1])));
-                const h = Math.max(1, Math.min(4096, Number(match[2])));
-                if (Number.isFinite(w) && Number.isFinite(h)) vm.setStageSize(w, h);
+            const match = /^(\d+)[^\d]+(\d+)$/.exec(urlParams.get('size') || '');
+            if (!match) {
+                emit('showAlert', {alert_id: 'twInvalidStageSize'});
+            } else {
+                const w = Math.max(0, Math.min(4096, +match[1]));
+                const h = Math.max(0, Math.min(4096, +match[2]));
+                vm.setStageSize(w, h);
             }
         }
+        // `tw-state-manager-hoc.jsx:288-300`: `+urlParams.get('fps')`. Unary `+` maps an
+        // empty value to `0`, so `?fps=` and `?fps=%20` both set 0 fps; `NaN` and negatives
+        // alert instead of being ignored. The VM itself caps the value at 250
+        // (`virtual-machine.js` `setFramerate`).
         if (urlParams.has('fps')) {
-            const rawFps = urlParams.get('fps');
-            const fps = Number(rawFps);
-            if (rawFps !== null && rawFps.trim() !== '' && Number.isFinite(fps) && fps >= 0) {
+            const fps = +urlParams.get('fps');
+            if (Number.isNaN(fps) || fps < 0) {
+                emit('showAlert', {alert_id: 'twInvalidFpsParameter'});
+            } else {
                 vm.setFramerate(fps);
             }
         } else if (urlParams.has('60fps')) {
@@ -626,13 +637,15 @@ export function createHost(editorCanvas) {
         if (urlParams.has('turbo')) vm.setTurboMode(true);
         if (urlParams.has('stuck') || urlParams.has('warp_timer')) vm.setCompilerOptions({warpTimer: true});
         if (urlParams.has('nocompile')) vm.setCompilerOptions({enabled: false});
+        // `tw-state-manager-hoc.jsx:341-350`: `+urlParams.get('clones')`. Only the exact
+        // spelling `Infinity` parses to `Infinity` (`Number('infinity')` is `NaN`), and
+        // it is accepted like upstream's `clones=Infinity`. Everything else is unary `+`.
         if (urlParams.has('clones')) {
-            const rawClones = (urlParams.get('clones') || '').trim();
-            if (rawClones.toLowerCase() === 'infinity') {
-                vm.setRuntimeOptions({maxClones: Infinity});
-            } else if (rawClones !== '') {
-                const clones = Number(rawClones);
-                if (Number.isFinite(clones) && clones >= 0) vm.setRuntimeOptions({maxClones: clones});
+            const clones = +urlParams.get('clones');
+            if (Number.isNaN(clones) || clones < 0) {
+                emit('showAlert', {alert_id: 'twInvalidClonesParameter'});
+            } else {
+                vm.setRuntimeOptions({maxClones: clones});
             }
         }
         if (urlParams.has('offscreen')) vm.setRuntimeOptions({fencing: false});
