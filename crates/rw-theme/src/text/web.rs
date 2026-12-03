@@ -60,6 +60,8 @@ struct RunKey {
     text: String,
     font: Font,
     weight: Weight,
+    italic: bool,
+    kana_language: Option<String>,
     size: u32,
     letter_spacing: u32,
     rtl: bool,
@@ -71,6 +73,8 @@ impl RunKey {
             text: text.to_owned(),
             font: style.font,
             weight: style.weight,
+            italic: style.italic,
+            kana_language: kana_language(text, style),
             size: style.size.to_bits(),
             letter_spacing: style.letter_spacing.to_bits(),
             rtl: style.resolved_direction().is_rtl(),
@@ -104,14 +108,14 @@ struct Measurements {
     ink_descent: f64,
 }
 
-struct PositionedWord {
+struct PositionedSpan {
     bytes: Range<usize>,
     x: f64,
 }
 
 struct DomRun {
     width: f32,
-    words: Vec<PositionedWord>,
+    spans: Vec<PositionedSpan>,
 }
 
 #[derive(Default)]
@@ -125,7 +129,7 @@ type LineMetricsCache = HashMap<(RunKey, Option<u32>), (f32, f32)>;
 struct Canvas {
     element: HtmlCanvasElement,
     ctx: CanvasRenderingContext2d,
-    last_font: Option<(Font, Weight, u32)>,
+    last_font: Option<(Font, Weight, u32, bool)>,
     last_letter_spacing: Option<u32>,
     last_rtl: Option<bool>,
 }
@@ -209,7 +213,7 @@ impl Canvas {
             }
             self.last_letter_spacing = Some(0);
         }
-        let key = (style.font, style.weight, style.size.to_bits());
+        let key = (style.font, style.weight, style.size.to_bits(), style.italic);
         if self.last_font != Some(key) {
             self.ctx.set_font(&style.canvas_font());
             self.last_font = Some(key);
@@ -387,7 +391,7 @@ pub(super) fn word_offsets(value: &str, style: TextStyle) -> Option<Vec<f32>> {
         return None;
     }
     let run = dom_run(&key, style)?;
-    (run.words.len() >= 2).then(|| run.words.iter().map(|word| word.x as f32).collect())
+    (run.spans.len() >= 2).then(|| run.spans.iter().map(|word| word.x as f32).collect())
 }
 
 /// Width of `value` as one line of DOM text, in CSS px.
@@ -416,15 +420,39 @@ fn can_position_words(key: &RunKey) -> bool {
         && !key.text.contains(['\t', '\n', '\r', '\x0c'])
 }
 
+pub(super) fn kana_language(text: &str, style: TextStyle) -> Option<String> {
+    if style.font != Font::Gui
+        || style.letter_spacing != 0.0
+        || style.resolved_direction().is_rtl()
+        || !super::is_simple_hiragana_run(text)
+    {
+        return None;
+    }
+    // scratch-gui containers/language-selector.jsx:16,22 sets the inherited shaping language.
+    let language = web_sys::window()?
+        .document()?
+        .document_element()?
+        .get_attribute("lang")?;
+    language
+        .split('-')
+        .next()?
+        .eq_ignore_ascii_case("ja")
+        .then_some(language)
+}
+
+fn can_position_spans(key: &RunKey) -> bool {
+    key.kana_language.is_some() || can_position_words(key)
+}
+
 fn corrected_dom_run(key: &RunKey, style: TextStyle, canvas_width: f32) -> Option<Rc<DomRun>> {
     // Explicit letter spacing already selects word-by-word shaping in Canvas and Blink.
-    if style.letter_spacing != 0.0 || !can_position_words(key) {
+    if style.letter_spacing != 0.0 || !can_position_spans(key) {
         return None;
     }
     let run = dom_run(key, style)?;
     // Blink rounds box widths to LayoutUnits. A difference within that rounding alone
     // does not indicate cross-space kerning, and splitting such a run can shift glyph phases.
-    (run.words.len() >= 2 && (run.width - canvas_width).abs() > X_PHASES.recip()).then_some(run)
+    (run.spans.len() >= 2 && (run.width - canvas_width).abs() > X_PHASES.recip()).then_some(run)
 }
 
 fn dom_run(key: &RunKey, style: TextStyle) -> Option<Rc<DomRun>> {
@@ -470,24 +498,45 @@ fn measure_dom_run(key: &RunKey, style: TextStyle) -> Option<DomRun> {
     document.body()?.append_child(&row).ok()?;
     let rect = row.get_bounding_client_rect();
     let width = rect.width() as f32;
-    let words = if can_position_words(key) {
-        measure_words(&document, &row, &key.text, rect.left()).unwrap_or_default()
+    let spans = if can_position_spans(key) {
+        measure_spans(&document, &row, key, rect.left()).unwrap_or_default()
     } else {
         Vec::new()
     };
     row.remove();
-    width.is_finite().then_some(DomRun { width, words })
+    width.is_finite().then_some(DomRun { width, spans })
 }
 
-fn measure_words(
+fn measure_spans(
     document: &web_sys::Document,
     row: &web_sys::HtmlElement,
-    value: &str,
+    key: &RunKey,
     left: f64,
-) -> Option<Vec<PositionedWord>> {
+) -> Option<Vec<PositionedSpan>> {
+    let value = &key.text;
     let node = row.first_child()?;
     let range = document.create_range().ok()?;
-    let mut words = Vec::<PositionedWord>::new();
+    // The GUI HTML uses the default kerning (scratch-gui css/typography.css:1-3 and
+    // components/menu/menu.css:23-30). On macOS at 12px its caret for "ょ" in "ひょうじ"
+    // lands before x=12; Canvas2D advances by 12px with every fontKerning setting.
+    // Plain Hiragana has one UTF-16 unit per glyph here. Keep joined, combining and mixed
+    // scripts on their existing whole-run path.
+    if key.kana_language.is_some() {
+        return value
+            .char_indices()
+            .enumerate()
+            .map(|(index, (start, ch))| {
+                range.set_start(&node, index as u32).ok()?;
+                range.set_end(&node, index as u32).ok()?;
+                let x = range.get_bounding_client_rect().left() - left;
+                x.is_finite().then_some(PositionedSpan {
+                    bytes: start..start + ch.len_utf8(),
+                    x,
+                })
+            })
+            .collect();
+    }
+    let mut words = Vec::<PositionedSpan>::new();
     // Range offsets count UTF-16 units. Split only at standalone ASCII space graphemes,
     // so (for example) a combining mark attached to a space stays in its original run.
     if !value.is_ascii()
@@ -514,7 +563,10 @@ fn measure_words(
                     return None;
                 }
             }
-            words.push(PositionedWord { bytes: byte..end, x });
+            words.push(PositionedSpan {
+                bytes: byte..end,
+                x,
+            });
         }
         byte = end + 1;
         offset = end_offset + 1;
@@ -529,22 +581,22 @@ pub(super) fn fill_run(
     y: f64,
 ) -> Option<()> {
     let key = RunKey::new(value, style);
-    let run = if style.letter_spacing == 0.0 && can_position_words(&key) {
+    let run = if style.letter_spacing == 0.0 && can_position_spans(&key) {
         measurements(&key, style).and_then(|ink| corrected_dom_run(&key, style, ink.metrics.width))
     } else {
         None
     };
-    fill_words(ctx, value, run.as_deref(), y)
+    fill_spans(ctx, value, run.as_deref(), y)
 }
 
-fn fill_words(
+fn fill_spans(
     ctx: &CanvasRenderingContext2d,
     value: &str,
     run: Option<&DomRun>,
     y: f64,
 ) -> Option<()> {
     if let Some(run) = run {
-        for word in &run.words {
+        for word in &run.spans {
             ctx.fill_text(&value[word.bytes.clone()], word.x, y).ok()?;
         }
     } else {
@@ -750,11 +802,11 @@ fn rasterize(
 ) -> Option<(ColorImage, [i32; 2])> {
     let run = corrected_dom_run(&key.run, style, ink.metrics.width);
     if let Some(run) = &run {
-        // A kern pair can move a word either way. Use each word's translated ink bounds to
-        // allocate the tile so a word moved past the original run's bounds won't be clipped.
+        // A kern pair can move a span past the original run's ink bounds.
+        // Use the positioned spans' ink bounds to size the tile.
         ink.ink_left = f64::NEG_INFINITY;
         ink.ink_right = f64::NEG_INFINITY;
-        for word in &run.words {
+        for word in &run.spans {
             let key = RunKey::new(&key.run.text[word.bytes.clone()], style);
             let word_ink = measurements(&key, style)?;
             ink.ink_left = ink.ink_left.max(word_ink.ink_left - word.x);
@@ -810,7 +862,7 @@ fn rasterize(
         ctx.set_text_baseline("alphabetic");
         let [r, g, b, a] = key.color.to_srgba_unmultiplied();
         ctx.set_fill_style_str(&format!("#{r:02x}{g:02x}{b:02x}{a:02x}"));
-        fill_words(ctx, &key.run.text, run.as_deref(), 0.0)?;
+        fill_spans(ctx, &key.run.text, run.as_deref(), 0.0)?;
         let pixels = ctx
             .get_image_data(0.0, 0.0, width as f64, height as f64)
             .ok()?
