@@ -3215,7 +3215,13 @@ impl Editor {
             && arg.kind != "field_numberdropdown"
             && let Some(placed) = placed
         {
-            let clip_rect = if edit.from_flyout { flyout } else { workspace };
+            // Scratch Blocks recolors the field or shadow inside the clipped flyout SVG
+            // (core/field_dropdown.js:250-256 and core/flyout_vertical.js:162-174).
+            let clip_rect = if edit.from_flyout {
+                toolbox::flyout_clip(flyout)
+            } else {
+                workspace
+            };
             let pill_painter = ui
                 .painter()
                 .with_clip_rect(ui.clip_rect().intersect(clip_rect));
