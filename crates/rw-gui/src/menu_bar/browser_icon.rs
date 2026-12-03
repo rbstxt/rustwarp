@@ -184,25 +184,22 @@ fn texture(
 fn ready_image(ctx: &Context, key: &'static str, svg: &'static [u8]) -> Option<JsValue> {
     let img = IMAGES.with(|images| {
         let mut images = images.borrow_mut();
-        images.entry(key).or_insert_with(|| start_load(svg)).clone()
+        images
+            .entry(key)
+            .or_insert_with(|| start_load(ctx, svg))
+            .clone()
     });
     let complete = get(&img, "complete")?.as_bool().unwrap_or(false);
     let natural_width = get(&img, "naturalWidth")?.as_f64().unwrap_or(0.0);
     if complete && natural_width > 0.0 {
         return Some(img);
     }
-    if !complete {
-        // 読み込みは非同期。次のフレームで撮り直す。読み込みに失敗した場合は
-        // `complete` かつ `naturalWidth == 0` になるので再描画は要求しない
-        // （呼び出し側が従来の `egui::Image` にフォールバックする）。
-        ctx.request_repaint();
-    }
     None
 }
 
 /// SVG を data URL にして `<img>` の読み込みを開始する。
 #[cfg(target_arch = "wasm32")]
-fn start_load(svg: &'static [u8]) -> JsValue {
+fn start_load(ctx: &Context, svg: &'static [u8]) -> JsValue {
     let Some(text) = std::str::from_utf8(svg).ok() else {
         return JsValue::UNDEFINED;
     };
@@ -215,6 +212,16 @@ fn start_load(svg: &'static [u8]) -> JsValue {
     };
     let url = format!("data:image/svg+xml;charset=utf-8,{encoded}");
     let _ = set(&img, "src", JsValue::from_str(&url));
+    if let Some(decoded) =
+        call(&img, "decode", []).and_then(|value| value.dyn_into::<js_sys::Promise>().ok())
+    {
+        let ctx = ctx.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            if wasm_bindgen_futures::JsFuture::from(decoded).await.is_ok() {
+                ctx.request_repaint();
+            }
+        });
+    }
     img
 }
 

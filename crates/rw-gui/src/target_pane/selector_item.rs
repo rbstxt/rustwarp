@@ -160,9 +160,6 @@ fn paint_thumbnail(
             }
             painter.image(texture.id, dst, uv, Color32::WHITE);
         }
-        Ok(egui::load::TexturePoll::Pending { .. }) if !project_thumbnail => {
-            painter.ctx().request_repaint();
-        }
         Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {}
     }
 }

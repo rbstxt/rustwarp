@@ -1182,11 +1182,7 @@ fn paint_drag_image(
     let image = egui::Image::new(source);
     let texture = match image.load_for_size(ctx, Vec2::splat(MAX)) {
         Ok(egui::load::TexturePoll::Ready { texture }) => texture,
-        Ok(egui::load::TexturePoll::Pending { .. }) => {
-            ctx.request_repaint();
-            return;
-        }
-        Err(_) => return,
+        Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => return,
     };
     if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
         return;
