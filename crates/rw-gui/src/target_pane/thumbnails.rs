@@ -840,8 +840,9 @@ mod deferred {
         if natural.x <= 0.0 || natural.y <= 0.0 {
             return None;
         }
-        let target = if let Some(baseline) = baseline {
-            let (canvas, offset, size) = library_raster_geometry(box_rect, natural, ppp, baseline);
+        let library_geometry =
+            baseline.map(|baseline| library_raster_geometry(box_rect, natural, ppp, baseline));
+        let target = if let Some((canvas, offset, size)) = library_geometry {
             SvgTarget {
                 width: canvas.x.round() as u32,
                 height: canvas.y.round() as u32,
@@ -864,6 +865,21 @@ mod deferred {
             ),
             &mut pixmap.as_mut(),
         );
+        if let Some((_, offset, size)) = library_geometry {
+            use resvg::tiny_skia::{FillRule, Mask, PathBuilder, Transform};
+
+            // library-item.jsx:224-235 renders an <img> whose SVG viewport clips the artwork.
+            // The full tile texture leaves room for SVG paths to spill outside that viewport.
+            let viewport = resvg::tiny_skia::Rect::from_xywh(offset.x, offset.y, size.x, size.y)?;
+            let mut mask = Mask::new(target.width, target.height)?;
+            mask.fill_path(
+                &PathBuilder::from_rect(viewport),
+                FillRule::Winding,
+                true,
+                Transform::identity(),
+            );
+            pixmap.apply_mask(&mask);
+        }
         // `source_size` is the texture's size in points: the caller paints it into exactly this
         // rect (`paint_sized_texture` fits it into the same box), so texels land on device pixels.
         let size = baseline.map_or_else(
