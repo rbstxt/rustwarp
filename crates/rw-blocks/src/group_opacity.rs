@@ -295,7 +295,7 @@ impl Scene {
                     clip.height_px as u32,
                 );
                 pass.set_pipeline(&pipelines.composite);
-                pass.set_bind_group(0, binding, &[]);
+                pass.set_bind_group(0, &*binding, &[]);
                 pass.draw(0..3, 0..1);
             }
         }
