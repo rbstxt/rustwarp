@@ -174,3 +174,69 @@ pub mod shadows {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_layout_matches_reference_css_pixels() {
+        use metrics::*;
+        // scratch-gui css/units.css:4-19
+        assert_eq!(SPRITES_PER_ROW, 5);
+        assert_eq!(
+            [
+                SPACE,
+                MENU_BAR_HEIGHT,
+                SPRITE_INFO_HEIGHT,
+                STAGE_MENU_HEIGHT
+            ],
+            [8.0, 48.0, 96.0, 44.0]
+        );
+        assert_eq!(
+            [LIBRARY_HEADER_HEIGHT, LIBRARY_FILTER_BAR_HEIGHT],
+            [50.0, 40.0]
+        );
+        assert_eq!(
+            [
+                STAGE_STANDARD_BORDER_WIDTH,
+                STAGE_FULL_SCREEN_BORDER_WIDTH,
+                STAGE_FULL_SCREEN_STAGE_PADDING,
+                FORM_RADIUS
+            ],
+            [1.0, 1.0, 3.0, 4.0],
+        );
+        // scratch-gui css/units.css:22-29
+        assert_eq!([FULL_SIZE, FULL_SIZE_PAINT], [1095.0, 1249.0]);
+        assert_eq!(
+            [
+                MENU_BAR_STANDARD_FONT_SIZE,
+                MENU_BAR_LARGE_FONT_SIZE,
+                MENU_BAR_BUTTON_SIZE,
+                MENU_BAR_ITEM_MAX_WIDTH
+            ],
+            [12.0, 14.0, 32.0, 192.0],
+        );
+        // scratch-gui reducers/custom-stage-size.js:33-36
+        assert_eq!([STAGE_WIDTH, STAGE_HEIGHT], [480.0, 360.0]);
+    }
+
+    #[test]
+    fn popover_and_focus_shadows_use_reference_dimensions_and_alpha() {
+        use crate::{Accent, Mode, Theme, blocks::BlockTheme, theme::hexa};
+        for mode in [Mode::Light, Mode::Dark] {
+            let theme = Theme::new(mode, Accent::Red, BlockTheme::Three);
+            // scratch-gui lib/themes/global-styles.css:19 and lib/themes/gui/light.js:68
+            let popover = theme.popover_shadow();
+            assert_eq!(
+                (popover.offset, popover.blur, popover.spread),
+                ([0, 0], 8, 1)
+            );
+            assert_eq!(popover.color, hexa(0x00000026));
+            // scratch-gui components/forms/input.css:41 and lib/themes/accent/red.js:7
+            let focus = theme.focus_shadow();
+            assert_eq!((focus.offset, focus.blur, focus.spread), ([0, 0], 0, 4));
+            assert_eq!(focus.color, hexa(0xFF4D4D59));
+        }
+    }
+}

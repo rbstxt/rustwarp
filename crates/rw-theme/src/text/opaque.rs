@@ -111,7 +111,12 @@ fn tile(
     id = id.with((offset.x.to_bits(), offset.y.to_bits()));
     // The text and font key also determine the DOM word offsets.
     for line in &layout.lines {
-        id = id.with((&line.text, line.baseline.to_bits(), line.height.to_bits()));
+        id = id.with((
+            &line.text,
+            line.baseline.to_bits(),
+            line.height.to_bits(),
+            super::web::kana_language(&line.text, layout.style),
+        ));
     }
     let ctx = painter.ctx();
     let cached = ctx.memory_mut(|mem| mem.caches.cache::<TileCache>().get(&id).cloned());

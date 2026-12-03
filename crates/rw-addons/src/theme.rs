@@ -254,12 +254,12 @@ impl SettingsStore {
         let [r, g, b, a] = color.to_srgba_unmultiplied();
         let rgb = [r, g, b];
         let normal = if mode == "black" {
-            // scratch-gui addons/editor-theme3/theme3.js:86-93 (text === "black")
+            // scratch-gui addons/editor-theme3/theme3.js:86-107 (text === "black")
             BlockColors {
                 primary: color,
-                secondary: toward_white(rgb, a, 0.6), // theme3.js:88 (multiply color with white 0.6)
-                tertiary: multiply(rgb, a, 0.65),     // theme3.js:89 (darken 0.65)
-                quaternary: toward_white(rgb, a, 0.4), // theme3.js:90 (brighten 0.4)
+                secondary: toward_white(rgb, a, 0.6), // theme3.js:94
+                tertiary: multiply(rgb, a, 0.65),     // theme3.js:100
+                quaternary: toward_white(rgb, a, 0.4), // theme3.js:106
                 text: Color32::BLACK,
                 icon_background: color,
                 icon_border: multiply(rgb, a, 0.65),
@@ -268,31 +268,33 @@ impl SettingsStore {
             // scratch-gui addons/editor-theme3/theme3.js:94-101 (text === "white")
             BlockColors {
                 primary: color,
-                secondary: multiply(rgb, a, 0.9),  // theme3.js:96
-                tertiary: multiply(rgb, a, 0.8),   // theme3.js:97
-                quaternary: multiply(rgb, a, 0.8), // theme3.js:98
+                secondary: multiply(rgb, a, 0.9),  // theme3.js:95
+                tertiary: multiply(rgb, a, 0.8),   // theme3.js:101
+                quaternary: multiply(rgb, a, 0.8), // theme3.js:107
                 text: Color32::WHITE,
                 icon_background: color,
                 icon_border: multiply(rgb, a, 0.8),
             }
         };
         let background = match mode {
-            // scratch-gui addons/editor-theme3/theme3.js:102-108
+            // scratch-gui addons/editor-theme3/theme3.js:86-90
             "colorOnWhite" => Color32::WHITE,       // #ffffff
             "colorOnBlack" => Color32::from_gray(40), // #282828 (rgb(40,40,40))
             _ => return Some(normal),
         };
-        let shade = |weight: f64| {
-            let bg = background.r() as f64;
-            let mix =
-                |channel: u8| ((1.0 - weight) * bg + weight * f64::from(channel)).round() as u8;
-            Color32::from_rgb(mix(r), mix(g), mix(b))
+        let shade = |opacity: f64| {
+            // theme3.js:93,105 passes the result of multiply() to alphaBlend().
+            // text-color.esm.js:10-21,84-91,107-114 round and reparse the alpha byte first.
+            let weight = (f64::from(a) * opacity).round() / 255.0;
+            let bg = f64::from(background.r());
+            let [r, g, b] = rgb
+                .map(|channel| ((1.0 - weight) * bg + weight * f64::from(channel)).round() as u8);
+            Color32::from_rgb(r, g, b)
         };
-        let alpha = f64::from(a) / 255.0;
-        let quaternary = shade(0.25 * alpha); // scratch-gui addons/editor-theme3/theme3.js:107
+        let quaternary = shade(0.25); // addons/editor-theme3/theme3.js:104-107
         Some(BlockColors {
             primary: background,
-            secondary: shade(0.15 * alpha), // scratch-gui addons/editor-theme3/theme3.js:105
+            secondary: shade(0.15), // addons/editor-theme3/theme3.js:92-95
             tertiary: color,
             quaternary,
             text: color,
@@ -319,17 +321,15 @@ impl SettingsStore {
         })
     }
 
-    /// Text color matching upstream `ScratchBlocks.Colours.text` under `editor-theme3`:
-    /// white for `"white"`, dark `#575E75` for `"black"` / `"colorOnWhite"`,
-    /// light `#CCCCCC` for `"colorOnBlack"`.
+    /// Text used by editor-colored-context-menus for a block using the custom palette.
     pub fn editor_theme3_uncolored_text(&self) -> Option<Color32> {
         if !self.enabled("editor-theme3") {
             return None;
         }
-        // scratch-gui addons/editor-theme3/theme3.js:136-138
+        // addons/editor-colored-context-menus/userscript.js:15-21 reads Colours.text.
+        // addons/editor-theme3/theme3.js:129-132,328 supplies the text color.
         Some(match self.string_setting("editor-theme3", "text") {
-            "black" | "colorOnWhite" => Color32::from_rgb(0x57, 0x5E, 0x75), // #575E75
-            "colorOnBlack" => Color32::from_rgb(0xCC, 0xCC, 0xCC),           // #CCCCCC
+            "black" | "colorOnWhite" => Color32::BLACK,
             _ => Color32::WHITE,
         })
     }
@@ -442,20 +442,41 @@ mod tests {
         assert_eq!(settings.editor_theme3_uncolored_text(), None);
 
         settings.set_enabled("editor-theme3", Some(true)).unwrap();
+        // addons/editor-theme3/theme3.js:129-132,328
+        for (mode, color) in [
+            ("white", Color32::WHITE),
+            ("black", Color32::BLACK),
+            ("colorOnWhite", Color32::BLACK),
+            ("colorOnBlack", Color32::WHITE),
+        ] {
+            settings
+                .set_setting("editor-theme3", "text", json!(mode))
+                .unwrap();
+            assert_eq!(settings.editor_theme3_uncolored_text(), Some(color));
+        }
+    }
+
+    #[test]
+    fn editor_theme3_blends_the_serialized_alpha() {
+        let mut settings = SettingsStore::default();
+        settings.set_enabled("editor-theme3", Some(true)).unwrap();
         settings
             .set_setting("editor-theme3", "text", json!("colorOnWhite"))
             .unwrap();
-        assert_eq!(
-            settings.editor_theme3_uncolored_text(),
-            Some(Color32::from_rgb(0x57, 0x5E, 0x75))
-        );
+        let colors = settings.block_colors("pen", Some(Color32::BLACK)).unwrap();
+        // addons/editor-theme3/theme3.js:93,105 and text-color.esm.js:16-21,84-91,107-114
+        assert_eq!(colors.secondary, Color32::from_gray(217)); // 255 - round(255 × 0.15)
+        assert_eq!(colors.quaternary, Color32::from_gray(191)); // 255 - round(255 × 0.25)
+
         settings
             .set_setting("editor-theme3", "text", json!("colorOnBlack"))
             .unwrap();
-        assert_eq!(
-            settings.editor_theme3_uncolored_text(),
-            Some(Color32::from_rgb(0xCC, 0xCC, 0xCC))
-        );
+        let colors = settings
+            .block_colors("pen", Some(Color32::from_rgb(70, 42, 43)))
+            .unwrap();
+        assert_eq!(colors.secondary, Color32::from_rgb(44, 40, 40));
+        assert_eq!(colors.quaternary, Color32::from_rgb(48, 41, 41));
+        assert_eq!(colors.icon_background, colors.quaternary); // theme3.js:147
     }
 
     #[test]
