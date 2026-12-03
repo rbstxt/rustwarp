@@ -1,4 +1,4 @@
-//! wasm-bindgen exports for externally delivered i18n locale packs and paint fonts.
+//! wasm-bindgen exports that share assets between the editor and its web host.
 
 use std::cell::{Cell, RefCell};
 
@@ -130,6 +130,12 @@ pub fn install_locale_pack(lang: &str, gui: Vec<u8>, blocks: Vec<u8>, addons: Ve
 #[wasm_bindgen]
 pub fn has_locale_pack(lang: &str) -> bool {
     rw_i18n::has_locale_pack(lang)
+}
+
+/// Returns the embedded library JSON used by a host Surprise action.
+#[wasm_bindgen]
+pub fn library_catalog_json(kind: &str) -> Option<String> {
+    rw_gui::modals::data::library_catalog_json(kind).map(str::to_owned)
 }
 
 /// Installs an externally fetched costume font and repaints the costume editor if visible.

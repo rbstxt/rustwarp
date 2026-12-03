@@ -1,8 +1,5 @@
 // Upload, drag-drop, and surprise actions follow TurboWarp scratch-gui's sprite, costume and sound tabs (GPL-3.0).
-import sprites from '../crates/rw-gui/src/modals/data/sprites.json';
-import costumes from '../crates/rw-gui/src/modals/data/costumes.json';
-import backdrops from '../crates/rw-gui/src/modals/data/backdrops.json';
-import sounds from '../crates/rw-gui/src/modals/data/sounds.json';
+import {library_catalog_json} from './pkg/rw_app.js';
 import {getAsset, getTarget} from './assets.js';
 import {download, withExtension} from './download.js';
 import {getEditorAudioContext} from './editor-audio.js';
@@ -12,6 +9,14 @@ const MP3_TYPES = new Set(['audio/mp3', 'audio/mpeg']);
 const WAV_TYPES = new Set(['audio/wav', 'audio/wave', 'audio/x-wav', 'audio/x-pn-wav']);
 
 const random = list => list[Math.floor(Math.random() * list.length)];
+const libraryItems = new Map();
+
+function library(kind) {
+    if (!libraryItems.has(kind)) {
+        libraryItems.set(kind, JSON.parse(library_catalog_json(kind)));
+    }
+    return libraryItems.get(kind);
+}
 const SVG = '<svg xmlns="http://www.w3.org/2000/svg" width="2" height="2" viewBox="0 0 2 2"></svg>';
 
 const IMAGE_EXTENSIONS = new Set(['svg', 'png', 'bmp', 'jpg', 'jpeg', 'jfif', 'webp', 'gif']);
@@ -422,19 +427,20 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
         }),
         uploadSound: () => picker('Sound', '.wav, .mp3, .ogg, .flac, .aac, .m4a', importSoundFile),
         surpriseSprite: () => {
+            const sprites = library('sprites');
             const filtered = sprites.filter(s => !s.tags?.includes('letters') && !s.tags?.includes('numbers'));
             return addSprite(random(filtered.length ? filtered : sprites));
         },
         surpriseCostume: () => {
-            const item = random(costumes);
+            const item = random(library('costumes'));
             return addImage('Costume', item.md5ext, item);
         },
         surpriseBackdrop: () => {
-            const item = random(backdrops);
+            const item = random(library('backdrops'));
             return addImage('Backdrop', item.md5ext, item);
         },
         surpriseSound: () => {
-            const item = random(sounds);
+            const item = random(library('sounds'));
             return assets.addSound({...item, md5: item.md5ext, dataFormat: item.dataFormat ?? item.format});
         },
         paintNewSprite: paintSprite,

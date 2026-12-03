@@ -149,6 +149,20 @@ try {
         tested.add(method);
         if (process.env.VERBOSE) console.log(method);
     }
+    async function surprise(kind) {
+        const count = () => page.evaluate(kind => {
+            const vm = window.vm;
+            switch (kind) {
+            case 'Sprite': return vm.runtime.targets.length;
+            case 'Costume': return vm.editingTarget.getCostumes().length;
+            case 'Backdrop': return vm.runtime.getTargetForStage().getCostumes().length;
+            case 'Sound': return vm.editingTarget.getSounds().length;
+            }
+        }, kind);
+        const before = await count();
+        await raw(`surprise${kind}`);
+        assert.equal(await count(), before + 1, `Surprise ${kind} should add a library asset`);
+    }
     async function download(method, extension, ...args) {
         const [result] = await Promise.all([page.waitForEvent('download'), raw(method, ...args)]);
         assert.ok(result.suggestedFilename().endsWith(extension), result.suggestedFilename());
@@ -278,7 +292,7 @@ try {
     await raw('tw.restoreDeleted');
     await raw('addSprite', JSON.stringify(sprite));
     await pickFile('uploadSprite', await spriteFile.path());
-    await raw('surpriseSprite');
+    await surprise('Sprite');
     await raw('paintNewSprite');
 
     await command('setEditingTarget', {id});
@@ -294,8 +308,8 @@ try {
     assert.ok((await event('costumeThumbnail')).png.length > 1000);
     await raw('paintNewCostume');
     await raw('paintNewBackdrop');
-    await raw('surpriseCostume');
-    await raw('surpriseBackdrop');
+    await surprise('Costume');
+    await surprise('Backdrop');
     await pickFile('uploadCostume', {name: 'upload.svg', mimeType: 'image/svg+xml', buffer: svg});
     await pickFile('uploadBackdrop', {name: 'upload.svg', mimeType: 'image/svg+xml', buffer: svg});
     await command('setEditingTarget', {id});
@@ -318,7 +332,7 @@ try {
         name: 'Sound PCM', samples: [0, .1, -.1, 0], sampleRate: 44100,
     })});
     await pickFile('uploadSound', {name: 'upload.wav', mimeType: 'audio/wav', buffer: wav});
-    await raw('surpriseSound');
+    await surprise('Sound');
     await raw('getSoundBuffer', 0, id);
     assert.ok((await event('soundData')).samples.length > 0);
     await raw('renameSound', 0, 'Renamed sound', id);
