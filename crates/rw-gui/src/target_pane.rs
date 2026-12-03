@@ -512,13 +512,14 @@ mod selector_box_model_tests {
 
     /// Chromium's 8-bit `src-over` for a translucent fill over an opaque one, i.e.
     /// `out = (src * a + dst * (255 - a) + 127) / 255` (`SkBlendARGB32` premultiplies then rounds
-    /// half away from zero). Used to predict the bytes the reference capture paints for a 1px
+    /// Composite premultiplied `egui::Color32` `src` over opaque `dst` (Skia's `SkDiv255Round`
+    /// rule). Used to predict the bytes the reference capture paints for a 1px
     /// `$ui-black-transparent` border sitting on `$ui-secondary` / `$ui-primary`.
     fn over(dst: egui::Color32, src: egui::Color32) -> [u8; 3] {
         let alpha = u32::from(src.a());
         let mix = |s: u8, d: u8| {
-            let product = u32::from(s) * alpha + u32::from(d) * (255 - alpha) + 127;
-            (product / 255) as u8
+            let dst_term = (u32::from(d) * (255 - alpha) + 127) / 255;
+            (u32::from(s) + dst_term).min(255) as u8
         };
         [mix(src.r(), dst.r()), mix(src.g(), dst.g()), mix(src.b(), dst.b())]
     }
