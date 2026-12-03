@@ -2,7 +2,7 @@ use egui::{
     Color32, ColorImage, CursorIcon, Pos2, Sense, Stroke, StrokeKind, TextureFilter,
     TextureHandle, TextureOptions, TextureWrapMode, Ui, Vec2 as ScreenVec, pos2, vec2,
 };
-use kurbo::{Point, Rect, Vec2};
+use kurbo::{Point, Rect, Shape as _, Vec2};
 use rw_addons::paint::{SnapGuide, StageColorPatch};
 use rw_theme::Theme;
 
@@ -1825,6 +1825,74 @@ fn brush_cursor(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer:
     }
 }
 
+// scratch-paint helper/style-path.js:595-597 fills one opaque white blob.
+fn paint_eraser_blob(painter: &egui::Painter, map: Mapping, points: &[Point], width: f64) {
+    use resvg::tiny_skia as skia;
+
+    let brush = geometry::brush(points, width);
+    let bounds = map
+        .rect(brush.bounding_box())
+        .intersect(painter.clip_rect());
+    if !bounds.is_positive() {
+        return;
+    }
+    let scale = painter.ctx().pixels_per_point();
+    let min = (bounds.min.to_vec2() * scale).floor();
+    let max = (bounds.max.to_vec2() * scale).ceil();
+    let size = max - min;
+    let mut path = skia::PathBuilder::new();
+    let local = |p| map.to_screen(p).to_vec2() * scale - min;
+    for element in brush.elements() {
+        match *element {
+            kurbo::PathEl::MoveTo(p) => {
+                let p = local(p);
+                path.move_to(p.x, p.y);
+            }
+            kurbo::PathEl::LineTo(p) => {
+                let p = local(p);
+                path.line_to(p.x, p.y);
+            }
+            kurbo::PathEl::QuadTo(c, p) => {
+                let (c, p) = (local(c), local(p));
+                path.quad_to(c.x, c.y, p.x, p.y);
+            }
+            kurbo::PathEl::CurveTo(a, b, p) => {
+                let (a, b, p) = (local(a), local(b), local(p));
+                path.cubic_to(a.x, a.y, b.x, b.y, p.x, p.y);
+            }
+            kurbo::PathEl::ClosePath => path.close(),
+        }
+    }
+    let (Some(path), Some(mut pixels)) = (
+        path.finish(),
+        skia::Pixmap::new(size.x as u32, size.y as u32),
+    ) else {
+        return;
+    };
+    let mut paint = skia::Paint::default();
+    paint.set_color(skia::Color::WHITE);
+    pixels.fill_path(
+        &path,
+        &paint,
+        skia::FillRule::Winding,
+        skia::Transform::identity(),
+        None,
+    );
+    let image = egui::ColorImage::from_rgba_premultiplied(
+        [pixels.width() as usize, pixels.height() as usize],
+        pixels.data(),
+    );
+    let texture = painter
+        .ctx()
+        .load_texture("Live vector eraser", image, TextureOptions::NEAREST);
+    painter.image(
+        texture.id(),
+        egui::Rect::from_min_max((min / scale).to_pos2(), (max / scale).to_pos2()),
+        egui::Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+}
+
 fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Option<Pos2>) {
     let stroke = Stroke::new(GUIDE_STROKE_WIDTH, GUIDE);
     if let Some(gesture) = &editor.gesture {
@@ -1857,20 +1925,9 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                     painter.circle_filled(map.to_screen(p), radius, color);
                 }
             } else if editor.mode == Mode::Eraser {
-                // scratch-paint helper/style-path.js:595-597 fills the entire
-                // live eraser blob white. blob-tools/blob.js:123 and :140-141
-                // keep the cursor above that blob and subtract it on release.
-                let width = (editor.vector_eraser * map.view.zoom) as f32;
-                let screen_points: Vec<_> = points.iter().map(|&p| map.to_screen(p)).collect();
-                if screen_points.len() > 1 {
-                    painter.add(egui::Shape::line(
-                        screen_points.clone(),
-                        Stroke::new(width, Color32::WHITE),
-                    ));
-                }
-                for point in screen_points {
-                    painter.circle_filled(point, width / 2.0, Color32::WHITE);
-                }
+                paint_eraser_blob(painter, map, points, editor.vector_eraser);
+                // scratch-paint helper/blob-tools/blob.js:123-124 keeps the cursor above the blob.
+                brush_cursor(editor, painter, map, map.to_screen(current));
             } else if editor.mode == Mode::Line
                 && let Document::Vector(vector) = &editor.document
                 && let Some(snap) =
@@ -1982,13 +2039,31 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
     }
 
     if editor.mode == Mode::Reshape {
+        // scratch-paint helper/selection-tools/reshape-tool.js:48,92 sets handleSize to 8.
+        // Its @turbowarp/paper dependency (package.json:27), paper-core.js:4775-4777,
+        // 9287-9327 and 9445-9450 draws a 2.5px selection stroke and half-size handles.
+        const HALF_HANDLE: f32 = (5.25 * 2.0 - 2.5) / 2.0;
+        let stroke = Stroke::new(2.5, GUIDE);
         if let Document::Vector(vector) = &editor.document {
             for path_id in reshape_paths(editor, vector) {
                 let Some((path, transform)) = vector.anchors_at(&path_id) else {
                     continue;
                 };
                 paint_path_outline(painter, map, &path, transform, stroke);
-                for anchor in editor.anchors.iter().filter(|a| a.path == path_id) {
+                let fully_selected =
+                    geometry::unique_anchors(&path)
+                        .into_iter()
+                        .all(|(index, _)| {
+                            editor
+                                .anchors
+                                .iter()
+                                .any(|a| a.path == path_id && a.index == index)
+                        });
+                for anchor in editor
+                    .anchors
+                    .iter()
+                    .filter(|a| !fully_selected && a.path == path_id)
+                {
                     if let Some(point) = path
                         .elements()
                         .get(anchor.index)
@@ -2002,14 +2077,13 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                             let control = map.to_screen(transform * control.point);
                             painter
                                 .line_segment([map.to_screen(transform * point), control], stroke);
-                            painter.add(egui::Shape::convex_polygon(
+                            painter.add(egui::Shape::closed_line(
                                 vec![
-                                    control + vec2(0.0, -3.5),
-                                    control + vec2(3.5, 0.0),
-                                    control + vec2(0.0, 3.5),
-                                    control + vec2(-3.5, 0.0),
+                                    control + vec2(0.0, -HALF_HANDLE),
+                                    control + vec2(HALF_HANDLE, 0.0),
+                                    control + vec2(0.0, HALF_HANDLE),
+                                    control + vec2(-HALF_HANDLE, 0.0),
                                 ],
-                                Color32::WHITE,
                                 stroke,
                             ));
                         }
@@ -2020,14 +2094,12 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                         .anchors
                         .iter()
                         .any(|a| a.path == path_id && a.index == anchor_idx);
-                    let color = if selected { GUIDE } else { Color32::WHITE };
-                    // scratch-paint helper/selection-tools/reshape-tool.js:48,92 (handleSize = 5.25*2 - 2.5 = 8 -> radius 4)
-                    painter.circle(
-                        map.to_screen(transform * point),
-                        SCALE_HANDLE_RADIUS,
-                        color,
-                        stroke,
-                    );
+                    let color = if selected {
+                        GUIDE
+                    } else {
+                        Color32::from_white_alpha(128)
+                    };
+                    painter.circle(map.to_screen(transform * point), HALF_HANDLE, color, stroke);
                 }
             }
         }
