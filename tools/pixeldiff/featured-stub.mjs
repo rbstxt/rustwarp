@@ -48,11 +48,12 @@ const STUDIO_API = new RegExp(
  * Hold the featured studio feed pending so the component stays in its placeholder state.
  *
  * `FeaturedProjects` mounts with `placeholder={!this.state.opened}` — `opened` starts
- * `false` (featured-projects.jsx:21-24), so `componentDidMount` calls
- * `StudioView.addPlaceholders()` (studioview.jsx:62-72) and no request is made yet.
- * `componentDidUpdate` sets `opened` when `projectId` becomes `'0'`
- * (featured-projects.jsx:28-36), which is what makes `loadNextPage()` run
- * (studioview.jsx:76-80).
+ * `false` (featured-projects.jsx:19-24), so `componentDidMount` calls
+ * `StudioView.addPlaceholders()` (studioview.jsx:62-72) and no request is made. The
+ * `componentDidUpdate` branch that would open the grid needs `prevProjectId === null`
+ * (featured-projects.jsx:28-36), which the homepage never sees because it already reports the
+ * default project `'0'`, so the homepage stays collapsed until the opener is clicked
+ * (`handleOpenProjects`, featured-projects.jsx:38-42).
  *
  * `loadNextPage()` reuses the nine existing wells (`if (this.unusedPlaceholders.length === 0)`,
  * studioview.js:231-233) and only removes them in `xhr.onload` / `xhr.onerror`

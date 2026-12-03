@@ -113,14 +113,11 @@ impl Driver {
                     let queue = Rc::clone(&queue);
                     let ctx = ctx.clone();
                     future_to_promise(async move {
-                        // ホームページは featured のネットワーク画像 6 枚を待つので、
-                        // ほかのシナリオより長めに取る（`capture-rustwarp.mjs` も
+                        // ホームページは featured 一覧をクリック待ちで折りたたんだまま撮るので
+                        // ネットワーク画像は要らないが、実プロジェクトの読み込みは残る。
+                        // ほかのシナリオより余裕を持って待つ（`capture-rustwarp.mjs` も
                         // ホームページだけ `goto` を 20 秒で待つ）。
-                        let budget = if is_homepage {
-                            18_000.0
-                        } else {
-                            9_000.0
-                        };
+                        let budget = if is_homepage { 18_000.0 } else { 9_000.0 };
                         let deadline = js_sys::Date::now() + budget;
                         loop {
                             {
@@ -420,27 +417,20 @@ pub(super) fn finish_frame(app: &mut RustWarpApp, ctx: &Context) {
     // project thumbnails from the target pane. Library tiles have their own wait in settle().
     let library_open = app.state.modals.library_kind.is_some();
     let needs_costume = !library_open && app.state.tab == EditorTab::Costumes;
-    // ホームページは featured 一覧（スタジオ 27205657）を自動で開くので、フィードが
-    // 届くまでキャプチャしない（`featuredProjectsLoaded`; rw-core lib.rs:660-676）。
-    let needs_featured = name.starts_with("homepage");
     // プレイヤー画面にはスプライトのサムネイルが無い（`targets` はステージだけ）。
     // それなのに `thumbnails_ready` を待つと、存在しないサムネイルを永遠に待って
     // `homepage` のキャプチャがタイムアウトする（2 回目のパスで実際に起きた）。
     let needs_thumbnails = !library_open
-        && !needs_featured
         && !matches!(
             name,
-            "stage-fullscreen" | "stage-player" | "addon-settings" | "loading-project" | "crash-message"
+            "stage-fullscreen"
+                | "stage-player"
+                | "addon-settings"
+                | "loading-project"
+                | "crash-message"
         );
-    // ホームページの featured サムネイルは egui のテクスチャローダーが読み込む
-    // ネットワーク画像で、`has_pending_images` が 9 秒の JS 期限まで落ち着かないこと
-    // があった（キャプチャ欠落の原因）。撮影側の `settle()` は
-    // `window.rustwarpTest.thumbnailsPending()` でローダーの queue を待つので、ここでは
-    // フィードの到着だけを見て、あとは `ready_frames` で安定を判断する。
-    let featured_ready = app.state.featured_projects_loaded
-        && (!app.state.featured_projects.is_empty() || app.state.featured_projects_done);
-    let images_settled = !needs_featured && !ctx.has_pending_images();
-    let ready = (!needs_featured || featured_ready) && images_settled
+    let images_settled = !ctx.has_pending_images();
+    let ready = images_settled
         && (!needs_costume || app.paint.test_ready())
         && app.sound.test_ready()
         && (!needs_thumbnails || thumbnails_ready(&app.state, needs_costume));
