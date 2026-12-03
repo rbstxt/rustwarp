@@ -1727,8 +1727,8 @@ async function check6_Dpr2CrispnessAndBaselineParity(baseUrl, browser) {
         //    - Fullscreen button right edge sits around CSS x=1272 -> device x=2544 (must be inside 2560 with clean background to right)
         //    - Backpack bar at bottom CSS y=694..720 -> device y=1388..1439 (white interior visible)
         const fsBtnWhite = scanRegion(png2x, { x: 2478, y: 108, w: 64, h: 64 }, (r, g, b) => r > 245 && g > 245 && b > 245);
-        const rightMarginBg = getPixel(png2x, 2556, 140); // CSS (1278, 70) should be #e5f0ff
-        const rightEdgeUnclipped = fsBtnWhite.matches >= 1200 && rgbDist(rightMarginBg, [229, 240, 255]) <= 10;
+        const rightMarginBg = getPixel(png2x, 2556, 140); // CSS (1278, 70) should be #e5f0ff (Blink: rgb(230, 240, 255))
+        const rightEdgeUnclipped = fsBtnWhite.matches >= 1200 && rgbDist(rightMarginBg, [230, 240, 255]) <= 10;
 
         const backpackWhite = scanRegion(png2x, { x: 100, y: 1394, w: 800, h: 40 }, (r, g, b) => r > 245 && g > 245 && b > 245);
         const bottomEdgeUnclipped = backpackWhite.matches >= 20000;

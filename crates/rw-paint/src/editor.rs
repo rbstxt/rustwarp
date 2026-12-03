@@ -1452,6 +1452,19 @@ impl Editor {
         }
     }
 
+    /// `changeToASelectMode()` from scratch-paint's keyboard shortcuts
+    /// (`hocs/keyboard-shortcuts-hoc.jsx:119-127`): bitmap artwork selects, vector artwork keeps
+    /// Reshape and otherwise switches to Select.
+    pub(crate) fn paste_mode(&mut self) {
+        if self.document.is_bitmap() {
+            if self.mode != Mode::Select {
+                self.set_mode(Mode::Select);
+            }
+        } else if !matches!(self.mode, Mode::Select | Mode::Reshape) {
+            self.set_mode(Mode::Select);
+        }
+    }
+
     pub(crate) fn set_mode(&mut self, mode: Mode) {
         if self.mode != mode {
             self.cancel_font_preview();
@@ -3326,6 +3339,13 @@ impl Editor {
                 action = Some(Action::Copy);
             }
             if consume_cmd(input, Key::V, false) {
+                // scratch-paint hocs/keyboard-shortcuts-hoc.jsx:88-90 calls
+                // `changeToASelectMode()` *before* pasting. `hocs/copy-paste-hoc.jsx:61-64`
+                // clears the selection and then returns early when the clipboard is empty, so
+                // the mode switch (and the selection clear) happen even with nothing to paste.
+                // RustWarp's `Action::Paste` cannot run then - `can()` needs a clipboard - so
+                // without this the shortcut did nothing at all.
+                self.paste_mode();
                 action = Some(Action::Paste);
             }
             if consume_cmd(input, Key::G, true) {
@@ -4126,6 +4146,70 @@ mod tests {
         };
         let (svg_after, _) = v.export(editor.scene.as_deref());
         assert!(svg_after.contains(r##"fill="#ff0000""##), "after={svg_after}");
+    }
+
+    /// `Cmd/Ctrl+V` must switch to a selection tool even when the clipboard is empty:
+    /// `scratch-paint hocs/keyboard-shortcuts-hoc.jsx:88-90` calls `changeToASelectMode()`
+    /// (":119-127") *before* `onPasteFromClipboard`, and `hocs/copy-paste-hoc.jsx:61-64` only
+    /// returns after clearing the selection when there is nothing to paste. RustWarp's
+    /// `Action::Paste` is gated on `clipboard.is_some()` (see `can`), so without the explicit
+    /// switch the shortcut was a complete no-op in that case.
+    #[test]
+    fn paste_shortcut_switches_to_a_selection_mode_first() {
+        let rect_svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360"><rect x="140" y="100" width="200" height="160" fill="#9966ff"/></svg>"##;
+
+        // Vector artwork: Brush/Line/Fill must all reach Select, and Reshape is kept.
+        for (mode, expected) in [
+            (Mode::Brush, Mode::Select),
+            (Mode::Line, Mode::Select),
+            (Mode::Fill, Mode::Select),
+            (Mode::Text, Mode::Select),
+            (Mode::Reshape, Mode::Reshape),
+            (Mode::Select, Mode::Select),
+        ] {
+            let vector = Vector::import(rect_svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
+            let mut editor = Editor {
+                document: Document::Vector(vector),
+                mode,
+                ..Default::default()
+            };
+            assert!(editor.clipboard.is_none(), "start from an empty clipboard");
+            editor.paste_mode();
+            assert_eq!(editor.mode, expected, "{mode:?} must reach {expected:?} for Cmd+V");
+        }
+
+        // Bitmap artwork always switches to the bitmap select tool.
+        for mode in [Mode::Brush, Mode::Eraser, Mode::Text, Mode::Line] {
+            let mut editor = Editor {
+                document: Document::Bitmap(Bitmap::new(ARTBOARD)),
+                mode,
+                ..Default::default()
+            };
+            editor.paste_mode();
+            assert_eq!(editor.mode, Mode::Select, "{mode:?} must switch to Select for a bitmap");
+        }
+
+        // With artwork on the clipboard the paste still inserts it in Select.
+        let vector = Vector::import(rect_svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let mut editor = Editor {
+            document: Document::Vector(vector),
+            view: View {
+                center: ARTBOARD.center(),
+                zoom: 0.5,
+            },
+            ..Default::default()
+        };
+        editor.invalidate();
+        editor.selection = Selection::Vector(vec![0]);
+        editor.action(Action::Copy);
+        assert!(editor.clipboard.is_some());
+        editor.selection = Selection::None;
+        editor.paste_mode();
+        editor.action(Action::Paste);
+        let Document::Vector(vector) = &editor.document else {
+            panic!("vector");
+        };
+        assert_eq!(vector.items.len(), 2, "paste must add the copied item");
     }
 
     #[test]

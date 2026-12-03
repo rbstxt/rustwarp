@@ -12,7 +12,10 @@ use rw_theme::{
 #[test]
 fn default_and_dark_palettes_resolve_css_aliases() {
     let light = Theme::default();
-    assert_eq!(light.ui_primary, Color32::from_rgb(229, 240, 255));
+    // `--ui-primary: hsla(215, 100%, 95%, 1)` (gui/light.js:4). Blink scales the f32 channel
+    // with `* 255.0f + 0.5f`, so the `229.5` red product rounds up to 230 (CSSOM and the
+    // canonical captures both show `rgb(230, 240, 255)`).
+    assert_eq!(light.ui_primary, Color32::from_rgb(230, 240, 255));
     assert_eq!(light.ui_secondary, Color32::from_rgb(233, 241, 252));
     assert_eq!(light.menu_bar_background, light.looks_secondary);
     assert_eq!(light.ui_modal_overlay, light.motion_primary_transparent);

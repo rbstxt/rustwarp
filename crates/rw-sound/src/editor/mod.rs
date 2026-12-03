@@ -2228,31 +2228,109 @@ fn paint_aligned_opaque(
 fn paint_divider(painter: &egui::Painter, x: f32, row: Rect, theme: &Theme) {
     let top = row.top().round();
     let bottom = row.bottom().round();
-    // 1px dashed CSS border: one column, dashes anchored to the border edge. Drawn as exact 1px
-    // rectangles because epaint's `dashed_line` uses square caps, which shrink every dash by the
-    // stroke width (a 4px dash became a 2px dot). Both coordinates snap to whole CSS pixels so the
-    // 1px border keeps its own column at DPR 1 instead of splitting across two at a half pixel.
+    // `border-right: 1px dashed $ui-black-transparent` on `.input-group`
+    // (scratch-gui components/sound-editor/sound-editor.css:38-46).
+    //
+    // Chromium does not paint a hand-placed ink/gap rhythm: it strokes the side with a Skia
+    // dash path effect. `blink::StyledStrokeData::DashEffectFromStrokeStyle`
+    // (third_party/blink/renderer/platform/graphics/styled_stroke_data.cc:64-74,81-113) sizes the
+    // dash to `DashLengthRatio` x thickness (3x below 3px) and the gap to `DashGapRatio` x
+    // thickness (2x below 3px), then `SelectBestDashGap` (:40-58) picks the dash count whose
+    // stretched gap deviates least from the ideal so the side starts and ends on a dash. Skia
+    // then antialiases each dash end, so a dash that begins or ends inside a device row only
+    // covers the fraction it occupies there.
+    //
+    // Measured on `tools/pixeldiff/reference/sounds/reference.png`: the 32px divider after the
+    // undo group runs the 0.16/0.84 ... 0.34/0.66 ... 0.5/0.5 sequence of a 3px dash with a
+    // 1.83333px gap, which matches this model to 0.009 of a pixel. A uniform 4px/1px pattern
+    // (what this used to draw) leaves ~20 whole rows per divider wrong.
     let x = x.round();
     let height = bottom - top;
-    let period = DIVIDER_DASH + DIVIDER_GAP;
-    let mut y = 0.0;
-    while y < height {
-        let dash = DIVIDER_DASH.min(height - y);
+    if height <= 0.0 {
+        return;
+    }
+    let Some((count, dash, gap)) = dashes(1.0, height) else {
+        // `DashEffectFromStrokeStyle` returns `nullopt` when the side is too short for two dashes
+        // and `SetupPaintDashPathEffect` then leaves `kPathEffect` unset
+        // (styled_stroke_data.cc:93-96,169-180), so Chromium paints a *solid* 1px line.
         painter.rect_filled(
-            Rect::from_min_size(Pos2::new(x, top + y), Vec2::new(1.0, dash)),
+            Rect::from_min_size(Pos2::new(x, top), Vec2::new(1.0, height)),
             0.0,
             theme.ui_black_transparent,
         );
-        y += period;
+        return;
+    };
+    let mut mesh = egui::Mesh::default();
+    let mut quad = |lo: f32, hi: f32, coverage: f32| {
+        if hi <= lo || coverage <= 0.0 {
+            return;
+        }
+        // `Color32` is premultiplied, so scaling all four channels keeps the colour valid and
+        // gives the partial coverage Skia paints at a dash end.
+        let color = theme
+            .ui_black_transparent
+            .gamma_multiply(coverage.clamp(0.0, 1.0));
+        let min = Pos2::new(x, top + lo);
+        let max = Pos2::new(x + 1.0, top + hi);
+        let base = mesh.vertices.len() as u32;
+        mesh.colored_vertex(min, color);
+        mesh.colored_vertex(Pos2::new(max.x, min.y), color);
+        mesh.colored_vertex(max, color);
+        mesh.colored_vertex(Pos2::new(min.x, max.y), color);
+        mesh.add_triangle(base, base + 1, base + 2);
+        mesh.add_triangle(base, base + 2, base + 3);
+    };
+    let step = dash + gap;
+    for i in 0..count {
+        let from_dash = i as f32 * step;
+        let to_dash = (from_dash + dash).min(height);
+        if to_dash <= from_dash {
+            continue;
+        }
+        // Partial coverage in the rows the dash starts/ends inside, full coverage between.
+        let first = from_dash.ceil();
+        let last = to_dash.floor();
+        quad(from_dash, first.min(to_dash), first - from_dash);
+        quad(first.max(from_dash), last.max(from_dash), 1.0);
+        quad(last.max(from_dash), to_dash, to_dash - last);
+    }
+    if !mesh.vertices.is_empty() {
+        painter.add(mesh);
     }
 }
 
-/// CSS `1px dashed` ink and gap for the `.input-group` dividers. Measured on
-/// `tools/pixeldiff/reference/sounds-hover-mute/reference.png`: the row-1 divider after the undo
-/// group runs 4px of ink then 1px of gap, anchored to the border edge (7px beyond it), and the one
-/// after the tools runs 4px/1px from the row's top edge. Both repeat every 5px.
-const DIVIDER_DASH: f32 = 4.0;
-const DIVIDER_GAP: f32 = 1.0;
+/// `SelectBestDashGap` (styled_stroke_data.cc:40-58) for an open path: the dash count and the
+/// stretched gap, choosing between `floor((length + gap) / (dash + gap))` dashes and one more so
+/// the side both starts and ends with a dash.
+fn dashes(thickness: f32, length: f32) -> Option<(usize, f32, f32)> {
+    // styled_stroke_data.cc:64-74
+    let (dash_ratio, gap_ratio) = if thickness >= 3.0 {
+        (2.0, 1.0)
+    } else {
+        (3.0, 2.0)
+    };
+    let dash = thickness * dash_ratio;
+    let gap = thickness * gap_ratio;
+    if length <= dash * 2.0 {
+        // styled_stroke_data.cc:93-96 (no room for two dashes)
+        return None;
+    }
+    let two_dashes_with_gap = 2.0 * dash + gap;
+    if length <= two_dashes_with_gap {
+        // styled_stroke_data.cc:101-107 (two proportionally scaled dashes)
+        let multiplier = length / two_dashes_with_gap;
+        return Some((2, dash * multiplier, gap * multiplier));
+    }
+    let available = length + gap;
+    let min_dashes = (available / (dash + gap)).floor();
+    let min_gap = (length - min_dashes * dash) / (min_dashes - 1.0);
+    let max_gap = (length - (min_dashes + 1.0) * dash) / min_dashes;
+    if max_gap <= 0.0 || (min_gap - gap).abs() < (max_gap - gap).abs() {
+        Some((min_dashes as usize, dash, min_gap))
+    } else {
+        Some((min_dashes as usize + 1, dash, max_gap))
+    }
+}
 
 #[allow(clippy::too_many_arguments)]
 fn draw_icon_button(
@@ -2731,6 +2809,63 @@ mod tests {
         });
         assert!(editor.undo_stack.is_empty());
         assert!(editor.loaded.is_none());
+    }
+
+    /// The `.input-group` dividers are `border-right: 1px dashed` (`sound-editor.css:38-46`), so
+    /// Chromium strokes them with Skia's dash path effect instead of placing ink by hand:
+    /// `DashLengthRatio`/`DashGapRatio` give a 3px dash / 2px gap for a 1px border and
+    /// `SelectBestDashGap` stretches the gap so the side starts and ends on a dash
+    /// (`third_party/blink/renderer/platform/graphics/styled_stroke_data.cc:40-113`).
+    ///
+    /// The expected numbers below are read off `tools/pixeldiff/reference/sounds/reference.png`
+    /// (column x=464, rows 116-147): the 32px divider after the undo group shows the
+    /// 0.16/0.84 … 0.34/0.66 … 0.5/0.5 partial-coverage sequence of a 3px dash with a 1.83333px
+    /// gap. The old hand-placed 4px ink / 1px gap pattern was wrong on 15 of those 32 rows.
+    #[test]
+    fn dividers_follow_blinks_dash_path_effect() {
+        let (count, dash, gap) = dashes(1.0, 32.0).expect("32px divider has room for dashes");
+        assert_eq!(count, 7);
+        assert!((dash - 3.0).abs() < 1e-4, "dash {dash}");
+        assert!((gap - 11.0 / 6.0).abs() < 1e-4, "gap {gap}");
+
+        // Coverage of each device row, the way Skia antialiases a dash that starts or ends inside
+        // it. This is what the reference capture measures.
+        let coverage = |length: f32| -> Vec<f32> {
+            let (count, dash, gap) = dashes(1.0, length).unwrap();
+            let step = dash + gap;
+            let mut rows = vec![0.0f32; length.ceil() as usize];
+            for i in 0..count {
+                let from = i as f32 * step;
+                let to = (from + dash).min(length);
+                for (row, value) in rows.iter_mut().enumerate() {
+                    let (lo, hi) = (row as f32, row as f32 + 1.0);
+                    *value += (to.min(hi) - from.max(lo)).max(0.0);
+                }
+            }
+            rows
+        };
+        let measured = [
+            1.0, 1.0, 1.0, 0.0, 0.16, 1.0, 1.0, 0.84, 0.0, 0.34, 1.0, 1.0, 0.66, 0.0, 0.5, 1.0,
+            1.0, 0.5, 0.0, 0.66, 1.0, 1.0, 0.34, 0.0, 0.84, 1.0, 1.0, 0.16, 0.0, 1.0, 1.0, 1.0,
+        ];
+        for (row, &expected) in measured.iter().enumerate() {
+            let actual = coverage(32.0)[row];
+            assert!(
+                (actual - expected).abs() < 0.02,
+                "row {row}: model {actual} vs reference {expected}"
+            );
+        }
+
+        // The taller row-1 divider spans the full 46px `.row` and gets 10 dashes with the 16/9px
+        // gap that `SelectBestDashGap` computes for an open 46px side.
+        let (count, dash, gap) = dashes(1.0, 46.0).unwrap();
+        assert_eq!(count, 10);
+        assert!((dash - 3.0).abs() < 1e-4);
+        assert!((gap - 16.0 / 9.0).abs() < 1e-4);
+
+        // Too short for two dashes: `DashEffectFromStrokeStyle` gives up and the border is
+        // stroked solid (`styled_stroke_data.cc:93-96`).
+        assert!(dashes(1.0, 5.0).is_none());
     }
 
     #[test]

@@ -347,7 +347,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing {name}"))
         };
 
-        assert_eq!(find("--ui-primary"), "#e5f0ff");
+        assert_eq!(find("--ui-primary"), "#e6f0ff");
         assert_eq!(find("--ui-secondary"), "#e9f1fc");
         assert_eq!(find("--ui-tertiary"), "#d9e3f2");
         assert_eq!(find("--ui-white"), "#ffffff");
