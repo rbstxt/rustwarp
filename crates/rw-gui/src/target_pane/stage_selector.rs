@@ -243,6 +243,14 @@ pub fn show(
     // scratch-gui components/stage-selector/stage-selector.css:77-83 (margin: 0.75rem 0 0.25rem; font-size: 0.6rem = 9.6px)
     y = thumb_box.bottom() + 12.0;
     let backdrops_label = rw_i18n::t("gui.stageSelector.backdrops", "Backdrops");
+    // The plain text node in scratch-gui components/stage-selector/stage-selector.jsx:90-96
+    // uses normal HTML whitespace (stage-selector.css:77-83). Haitian Creole's "Fon "
+    // must be measured without its trailing space before centering the label.
+    let backdrops_label = backdrops_label
+        .split(|c| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0C'))
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
     // `.label` sets only `text-align: center` (stage-selector.css:77-83), so the HTML label keeps
     // the default `white-space: normal`: a long translation such as Odia
     // `ପୃଷ୍ଠପଟ(ବେକଡ୍ରପ) ଗୁଡିକ` wraps onto a second line instead of being ellipsized.
