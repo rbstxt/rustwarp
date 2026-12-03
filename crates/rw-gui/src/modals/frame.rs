@@ -6,7 +6,8 @@
 //! - 左右のヘッダー項目は 20rem (320px) で、タイトルは画面中央
 
 use egui::{
-    Align2, Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2,
+    Align2, Color32, CornerRadius, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2,
+    emath::GuiRounding, pos2, vec2,
 };
 use rw_theme::{
     Theme,
@@ -238,9 +239,15 @@ pub fn modal<R>(
                 ui.set_min_height(screen.height());
             }
 
-            let header = ui
-                .allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::hover())
-                .0;
+            let header = if fullscreen {
+                // modal.css:32-48,61-71 puts the full-width header at the top of the overlay.
+                let rect = Rect::from_min_size(screen.min, vec2(screen.width(), HEADER_HEIGHT));
+                ui.advance_cursor_after_rect(rect);
+                rect
+            } else {
+                ui.allocate_exact_size(vec2(ui.available_width(), HEADER_HEIGHT), Sense::hover())
+                    .0
+            };
 
             // 上端だけ角を丸める（外枠の半径 8 - border 4 = 4）
             let radius = if fullscreen {
@@ -269,10 +276,12 @@ pub fn modal<R>(
             );
             let title_pos = pos2(
                 center.x - title_layout.size.x / 2.0,
-                // modal.css:78-82 centers the line box in the header. Keep its
-                // fractional position for fullscreen library titles.
+                // modal.css:78-82 centers the line box in the header. Blink pixel-snaps
+                // the baseline when painting the centered inline text.
                 if fullscreen {
-                    header.center().y - title_layout.size.y / 2.0
+                    let top = header.center().y - title_layout.size.y / 2.0;
+                    let baseline = title_layout.lines.first().map_or(0.0, |line| line.baseline);
+                    (top + baseline).round_to_pixels(ui.pixels_per_point()) - baseline
                 } else {
                     (center.y - title_layout.size.y / 2.0).round()
                 },
