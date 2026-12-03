@@ -1,4 +1,8 @@
-use std::{ops::Range, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    ops::Range,
+    sync::{Arc, Weak},
+};
 
 use egui::{Color32, Context, Pos2, Rect, Stroke, Vec2, pos2, vec2};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -70,6 +74,7 @@ pub(crate) struct PlacedBlock {
     pub ink: Rect,
     /// Solid index slice for this block inside [`SolidBatch`].
     pub index_range: Range<u32>,
+    pub path_vertices: Range<usize>,
     /// Text runs for this block inside [`TextScene`].
     pub run_range: Range<usize>,
     /// Fallback SVG icons for this block inside [`Layout::fallback_images`].
@@ -349,6 +354,65 @@ pub(crate) struct Layout {
     spatial: SpatialGrid,
 }
 
+/// Transient path fills, kept in the original draw order and reused while the scene is unchanged.
+pub(crate) struct TintedSolid {
+    source: Weak<SolidBatch>,
+    batch: Arc<SolidBatch>,
+    fills: Vec<(Range<usize>, Color32)>,
+}
+
+impl TintedSolid {
+    pub(crate) fn resolve(
+        cached: &mut Option<Self>,
+        layout: &Layout,
+        running: &BTreeSet<Id>,
+        flash: Option<&str>,
+    ) -> Option<Arc<SolidBatch>> {
+        let fills: Vec<_> = running
+            .iter()
+            .map(String::as_str)
+            .filter(|id| Some(*id) != flash)
+            .chain(flash)
+            .filter_map(|id| {
+                let block = layout.block(id)?;
+                let fill = if Some(id) == flash {
+                    Color32::from_rgb(0xff, 0xff, 0x80) // find-bar/blockly/BlockFlasher.js:27
+                } else {
+                    block.measure.colors[1] // scratch-blocks core/block_svg.js:225–228 and block_render_svg_vertical.js:525–531
+                };
+                Some((block.path_vertices.clone(), fill))
+            })
+            .collect();
+        if fills.is_empty() {
+            *cached = None;
+            return None;
+        }
+        let source = Arc::downgrade(&layout.solid);
+        if let Some(previous) = cached.as_ref()
+            && Weak::ptr_eq(&previous.source, &source)
+            && previous.batch.revision == layout.solid.revision
+            && previous.fills == fills
+        {
+            return Some(Arc::clone(&previous.batch));
+        }
+        let mut batch = (*layout.solid).clone();
+        for (range, fill) in &fills {
+            for vertex in &mut batch.vertices[range.clone()] {
+                if matches!(vertex.extrude[0], 0.0 | AA_FILL_INSET | AA_FILL_FRINGE) {
+                    vertex.color = fill.to_array();
+                }
+            }
+        }
+        let batch = Arc::new(batch);
+        *cached = Some(Self {
+            source,
+            batch: Arc::clone(&batch),
+            fills,
+        });
+        Some(batch)
+    }
+}
+
 impl Layout {
     pub fn build(
         ctx: &Context,
@@ -577,6 +641,7 @@ impl Layout {
                     bounds,
                     ink: bounds.expand(CULL_MARGIN).union(measure.ink_bounds(at)),
                     index_range: block_i_start..block_i_start,
+                    path_vertices: solid.vertices.len()..solid.vertices.len(),
                     run_range: block_t_start..block_t_start,
                     image_range: block_img_start..block_img_start,
                     measure: visual,
@@ -602,6 +667,7 @@ impl Layout {
                     &mut solid.indices,
                     &mut scratch,
                 );
+                item.path_vertices.end = solid.vertices.len();
                 for (empty, offset) in &visual.empty {
                     triangulate_outline(
                         empty,
@@ -1839,9 +1905,19 @@ impl Measure {
                 }
             }
             let row_end = x + padding(row.inline.last());
-            if row.align != RowAlign::Left {
+            // Single-label procedure reporters use the centered field position within
+            // MIN_BLOCK_X_OUTPUT (scratch-blocks core/block_render_svg_vertical.js:1014–1027,1691–1698).
+            let align = if matches!(
+                block.opcode.as_str(),
+                "argument_reporter_string_number" | "argument_reporter_boolean"
+            ) {
+                RowAlign::Centre
+            } else {
+                row.align
+            };
+            if align != RowAlign::Left {
                 aligned_rows.push(AlignedRow {
-                    align: row.align,
+                    align,
                     row_end,
                     decorations: dec_start..decorations.len(),
                     fields: field_start..fields.len(),
@@ -2096,6 +2172,56 @@ mod tests {
         })
         .drop_without_applying_deltas();
         out.expect("layout built")
+    }
+
+    #[test]
+    fn flashing_a_procedure_definition_preserves_prototype_and_argument_vertices() {
+        let xml = r#"<xml>
+            <block id="def" type="procedures_definition" x="0" y="0">
+                <statement name="custom_block">
+                    <shadow id="proto" type="procedures_prototype">
+                        <mutation proccode="demo %s" argumentids='["a"]' argumentnames='["t"]'
+                                  argumentdefaults='[""]' warp="false"/>
+                        <value name="a"><shadow id="arg" type="argument_reporter_string_number">
+                            <field name="VALUE">t</field>
+                        </shadow></value>
+                    </shadow>
+                </statement>
+            </block>
+        </xml>"#;
+        let layout = build_layout(xml, Mode::Light, BlockTheme::Three);
+        let def = layout.block("def").unwrap();
+        let arg = layout.block("arg").unwrap();
+        let mut cached = None;
+        let tinted =
+            TintedSolid::resolve(&mut cached, &layout, &BTreeSet::new(), Some("def")).unwrap();
+        assert_eq!(tinted.indices, layout.solid.indices);
+        assert!(
+            tinted.vertices[def.path_vertices.clone()]
+                .iter()
+                .any(|v| { v.color == Color32::from_rgb(0xff, 0xff, 0x80).to_array() })
+        );
+        for (index, (before, after)) in layout
+            .solid
+            .vertices
+            .iter()
+            .zip(&tinted.vertices)
+            .enumerate()
+        {
+            if !def.path_vertices.contains(&index) || before.extrude[0].abs() == 1.0 {
+                assert_eq!(before.color, after.color);
+            }
+        }
+        let label_x = arg
+            .measure
+            .decorations
+            .iter()
+            .find_map(|decoration| match decoration {
+                Visual::Text { text, at, .. } if text == "t" => Some(at.x),
+                _ => None,
+            })
+            .unwrap();
+        assert!(label_x > arg.measure.outline.size.x / 3.0);
     }
 
     /// Output blocks use `MIN_BLOCK_X_OUTPUT` / `MIN_BLOCK_X_SHADOW_OUTPUT`, not the row height.

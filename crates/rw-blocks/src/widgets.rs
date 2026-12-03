@@ -323,6 +323,7 @@ impl Editor {
                     palette.get("stackGlow"),
                     stack_glow::StackFilter::Glow,
                     blocks,
+                    &[],
                 )
             })
             .collect();
@@ -348,119 +349,12 @@ impl Editor {
             wp.extend(stack_glows);
             None
         };
-        // Draw transient fill changes below the block labels.
-        let glow_solid = if self.block_glows.is_empty() && flashing.is_none() {
-            None
-        } else {
-            let mut batch = layout::SolidBatch::default();
-            let mut scratch = geometry::TriangulateScratch::default();
-            for id in self
-                .block_glows
-                .iter()
-                .filter(|id| Some(*id) != flashing)
-                .chain(flashing)
-            {
-                let Some(model_block) = self.workspace.blocks.get(id) else {
-                    continue;
-                };
-                let Some(b) = preview
-                    .and_then(|p| p.overlay.block(id))
-                    .or_else(|| self.layout.block(id))
-                else {
-                    continue;
-                };
-                geometry::triangulate_outline(
-                    &b.measure.outline,
-                    b.at.to_vec2(),
-                    if flashing == Some(id) {
-                        Color32::from_rgb(0xFF, 0xFF, 0x80) // BlockFlasher.js:27
-                    } else {
-                        b.measure.colors[1]
-                    },
-                    Stroke::new(1.0, b.measure.colors[2]),
-                    &mut batch.vertices,
-                    &mut batch.indices,
-                    &mut scratch,
-                );
-                for (empty, offset) in &b.measure.empty {
-                    geometry::triangulate_outline(
-                        empty,
-                        b.at.to_vec2() + *offset,
-                        b.measure.colors[2],
-                        Stroke::NONE,
-                        &mut batch.vertices,
-                        &mut batch.indices,
-                        &mut scratch,
-                    );
-                }
-                for decoration in &b.measure.decorations {
-                    match decoration {
-                        layout::Visual::Separator { rect, color } => {
-                            geometry::push_rect(
-                                &mut batch.vertices,
-                                &mut batch.indices,
-                                rect.translate(b.at.to_vec2()),
-                                *color,
-                            );
-                        }
-                        layout::Visual::DropdownBox { rect, fill, border } => {
-                            geometry::push_rounded_rect(
-                                &mut batch.vertices,
-                                &mut batch.indices,
-                                rect.translate(b.at.to_vec2()),
-                                4.0,
-                                *fill,
-                                Stroke::new(1.0, *border),
-                                &mut scratch,
-                            );
-                        }
-                        layout::Visual::Matrix { at, cells, off } => {
-                            geometry::push_matrix(
-                                &mut batch.vertices,
-                                &mut batch.indices,
-                                *at + b.at.to_vec2(),
-                                cells,
-                                *off,
-                                1.0,
-                            );
-                        }
-                        layout::Visual::Image { source, rect, .. }
-                            if source == "dropdown-arrow.svg" =>
-                        {
-                            geometry::push_dropdown_arrow(
-                                &mut batch.vertices,
-                                &mut batch.indices,
-                                rect.translate(b.at.to_vec2()),
-                                1.0,
-                                b.measure.arrow_color,
-                            );
-                        }
-                        _ => {}
-                    }
-                }
-                // Re-emit value-input children (e.g. shadow pills) so they stay visible on top.
-                for input in model_block.inputs.values() {
-                    if input.statement {
-                        continue;
-                    }
-                    let Some(cid) = input.visible() else { continue };
-                    for desc_id in self.workspace.descendants(cid) {
-                        if let Some(cb) = self.layout.block(desc_id) {
-                            geometry::triangulate_outline(
-                                &cb.measure.outline,
-                                cb.at.to_vec2(),
-                                cb.measure.colors[0],
-                                Stroke::new(1.0, cb.measure.colors[2]),
-                                &mut batch.vertices,
-                                &mut batch.indices,
-                                &mut scratch,
-                            );
-                        }
-                    }
-                }
-            }
-            (!batch.indices.is_empty()).then(|| Arc::new(batch))
-        };
+        let tinted_solid = layout::TintedSolid::resolve(
+            &mut self.tinted_solid,
+            &self.layout,
+            &self.block_glows,
+            flashing.map(String::as_str),
+        );
         render::draw(
             &painter,
             &self.layout,
@@ -470,9 +364,58 @@ impl Editor {
             WidgetId::unique((&self.instance_key, "workspace")),
             workspace_grid,
             &skipped_scripts,
-            glow_solid,
+            tinted_solid,
             Some(&self.script_glows),
         );
+        // editor-stepping/highlighter.js:56–94,116–120 filters each active block's SVG
+        // path. Its glow can cover earlier paths, while its own path and later paths cover it.
+        if let Some(color) = self
+            .addon_settings
+            .as_deref()
+            .filter(|settings| settings.enabled("editor-stepping"))
+            .and_then(|settings| settings.color_setting("editor-stepping", "highlight-color"))
+        {
+            self.stepping_textures
+                .retain(|id, _| self.executing_blocks.contains(id));
+            let mut active: Vec<_> = self
+                .executing_blocks
+                .iter()
+                .filter_map(|id| self.layout.block_index.get(id).copied())
+                .filter(|(script, _)| !skipped_scripts.contains(script))
+                .collect();
+            active.sort_unstable();
+            active.dedup();
+            for (script, index) in active {
+                let block = &self.layout.scripts[script].blocks[index];
+                let occluders: Vec<_> = self
+                    .layout
+                    .scripts
+                    .iter()
+                    .enumerate()
+                    .skip(script)
+                    .filter(|(i, _)| !skipped_scripts.contains(i))
+                    .flat_map(|(i, script_blocks)| {
+                        script_blocks
+                            .blocks
+                            .iter()
+                            .skip(if i == script { index + 1 } else { 0 })
+                    })
+                    .collect();
+                if let Some(shape) = stack_glow::StackGlow::shape(
+                    self.stepping_textures.entry(block.id.clone()).or_default(),
+                    &wp,
+                    view,
+                    color,
+                    stack_glow::StackFilter::PathGlow,
+                    std::iter::once(block),
+                    &occluders,
+                ) {
+                    wp.add(shape);
+                }
+            }
+        } else {
+            self.stepping_textures.clear();
+        }
         if let Some(preview) = preview {
             render::draw(
                 &painter,
@@ -486,33 +429,6 @@ impl Editor {
                 None,
                 None,
             );
-        }
-        if let Some(color) = self
-            .addon_settings
-            .as_deref()
-            .filter(|settings| settings.enabled("editor-stepping"))
-            .and_then(|settings| settings.color_setting("editor-stepping", "highlight-color"))
-        {
-            let halo = color.gamma_multiply(0.45);
-            for id in &self.executing_blocks {
-                if let Some(block) = self.layout.block(id) {
-                    let pts: Vec<Pos2> = block
-                        .measure
-                        .outline
-                        .points()
-                        .into_iter()
-                        .map(|point| view.point(block.at + point.to_vec2()))
-                        .collect();
-                    wp.add(egui::Shape::closed_line(
-                        pts.clone(),
-                        Stroke::new(8.0 * view.zoom, halo),
-                    ));
-                    wp.add(egui::Shape::closed_line(
-                        pts,
-                        Stroke::new(3.5 * view.zoom, color),
-                    ));
-                }
-            }
         }
         self.draw_comments(ui, &wp, view, rt);
         self.draw_comment_preview(ui, workspace, view);
@@ -570,6 +486,7 @@ impl Editor {
                         palette.get("stackGlow"),
                         stack_glow::StackFilter::Glow,
                         blocks,
+                        &[],
                     )
                 })
                 .collect();
@@ -1022,6 +939,7 @@ impl Editor {
                     Color32::from_black_alpha(palette.drag_shadow_alpha()),
                     stack_glow::StackFilter::DragShadow,
                     drag.layout.scripts.iter().flat_map(|s| &s.blocks),
+                    &[],
                 ) {
                     shadow_painter.add(shadow);
                 }

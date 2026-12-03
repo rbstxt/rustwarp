@@ -7,6 +7,7 @@ use egui::{
 
 use crate::{geometry, layout, render::View};
 
+// editor-stepping/highlighter.js:58–90 uses the same filter for a single path.
 const SIGMA: f32 = 4.0; // scratch-blocks core/colours.js:112, core/inject.js:142–147
 const FLOOD_OPACITY: f32 = 1.0; // scratch-blocks core/colours.js:113, core/inject.js:157–163
 const TRANSFER_SCALE: f32 = 16.0; // scratch-blocks core/inject.js:148–155 (0 followed by 16 ones)
@@ -16,20 +17,21 @@ const PATH_STROKE: f32 = 1.0; // scratch-blocks core/css.js:384–386
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StackFilter {
     Glow,
+    PathGlow,
     DragShadow,
 }
 
 impl StackFilter {
     fn sigma(self) -> f32 {
         match self {
-            Self::Glow => SIGMA,
+            Self::Glow | Self::PathGlow => SIGMA,
             Self::DragShadow => 6.0, // scratch-blocks core/block_drag_surface.js:106
         }
     }
 
     fn margin(self) -> Vec2 {
         match self {
-            Self::Glow => FILTER_MARGIN,
+            Self::Glow | Self::PathGlow => FILTER_MARGIN,
             Self::DragShadow => Vec2::splat(0.20), // core/block_drag_surface.js:143–146
         }
     }
@@ -38,6 +40,7 @@ impl StackFilter {
 /// Cached per script. Both the Gaussian and the block outlines are sampled at zoom × DPR.
 pub(crate) struct StackGlow {
     blocks: Vec<(Pos2, Arc<layout::Measure>)>,
+    occluders: Vec<(Pos2, Arc<layout::Measure>)>,
     clip: Rect,
     color: Color32,
     filter: StackFilter,
@@ -50,6 +53,7 @@ pub(crate) struct StackGlow {
 }
 
 impl StackGlow {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn shape<'a>(
         cached: &mut Option<Self>,
         painter: &Painter,
@@ -57,6 +61,7 @@ impl StackGlow {
         color: Color32,
         filter: StackFilter,
         blocks: impl Iterator<Item = &'a layout::PlacedBlock>,
+        occluders: &[&layout::PlacedBlock],
     ) -> Option<Shape> {
         let clip = painter.clip_rect();
         let pixels_per_point = painter.pixels_per_point();
@@ -102,6 +107,15 @@ impl StackGlow {
             *cached = None;
             return None;
         }
+        let occluders: Vec<_> = occluders
+            .iter()
+            .copied()
+            .filter(|block| {
+                let outline = block.measure.outline.bounds().translate(block.at.to_vec2());
+                view.rect(outline.expand(PATH_STROKE))
+                    .intersects(visible_bounds)
+            })
+            .collect();
         let previous = cached.as_ref().filter(|prev| {
             prev.clip == visible_bounds
                 && prev.color == color
@@ -109,6 +123,14 @@ impl StackGlow {
                 && prev.origin == view.origin
                 && prev.zoom == view.zoom
                 && prev.pixels_per_point == pixels_per_point
+                && prev.occluders.len() == occluders.len()
+                && prev
+                    .occluders
+                    .iter()
+                    .zip(&occluders)
+                    .all(|((at, measure), block)| {
+                        *at == block.at && Arc::ptr_eq(measure, &block.measure)
+                    })
                 && prev.blocks.len() == visible.len()
                 && prev.blocks.iter().zip(&visible).all(|((at, measure), block)| {
                     *at == block.at && Arc::ptr_eq(measure, &block.measure)
@@ -123,6 +145,7 @@ impl StackGlow {
             .intersect(input_clip);
         let (rect, uv, image) = rasterize(
             &visible,
+            &occluders,
             view,
             pixels_per_point,
             raster_rect,
@@ -137,6 +160,10 @@ impl StackGlow {
         let glow = Self {
             blocks: visible
                 .into_iter()
+                .map(|block| (block.at, Arc::clone(&block.measure)))
+                .collect(),
+            occluders: occluders
+                .iter()
                 .map(|block| (block.at, Arc::clone(&block.measure)))
                 .collect(),
             clip: visible_bounds,
@@ -206,6 +233,7 @@ fn transfer_alpha(alpha: f32) -> f32 {
 #[allow(clippy::too_many_arguments)]
 fn rasterize(
     blocks: &[&layout::PlacedBlock],
+    occluders: &[&layout::PlacedBlock],
     view: View,
     pixels_per_point: f32,
     raster_rect: Rect,
@@ -231,6 +259,66 @@ fn rasterize(
         ((rect.max - full_rect.min) / full_rect.size()).to_pos2(),
     );
     let mut mask = vec![0.0; width * height];
+    rasterize_paths(
+        &mut mask,
+        width,
+        blocks.iter().copied(),
+        view,
+        pixels_per_point,
+        min,
+        filter != StackFilter::Glow,
+    );
+    // editor-stepping/highlighter.js:86–90 composites SourceGraphic over the glow.
+    // Paths later in SVG paint order likewise cover the filtered path.
+    let coverage = if filter == StackFilter::PathGlow {
+        let mut coverage = mask.clone();
+        rasterize_paths(
+            &mut coverage,
+            width,
+            occluders.iter().copied(),
+            view,
+            pixels_per_point,
+            min,
+            true,
+        );
+        coverage
+    } else {
+        Vec::new()
+    };
+
+    let mut horizontal = vec![0.0; mask.len()];
+    blur_axis(&mask, &mut horizontal, width, kernel, true);
+    blur_axis(&horizontal, &mut mask, width, kernel, false);
+    let pixels = mask
+        .into_iter()
+        .enumerate()
+        .map(|(index, alpha)| {
+            let alpha = match filter {
+                StackFilter::Glow => transfer_alpha(alpha),
+                StackFilter::PathGlow => transfer_alpha(alpha) * (1.0 - coverage[index]),
+                // SourceAlpha, followed by a linear feFuncA (core/block_drag_surface.js:149–164).
+                StackFilter::DragShadow => alpha,
+            };
+            Color32::from_rgba_unmultiplied(
+                color.r(),
+                color.g(),
+                color.b(),
+                (alpha * f32::from(color.a())).round() as u8,
+            )
+        })
+        .collect();
+    Some((rect, uv, ColorImage::new([width, height], pixels)))
+}
+
+fn rasterize_paths<'a>(
+    mask: &mut [f32],
+    width: usize,
+    blocks: impl Iterator<Item = &'a layout::PlacedBlock>,
+    view: View,
+    pixels_per_point: f32,
+    min: Vec2,
+    include_stroke: bool,
+) {
     let mut vertices = Vec::new();
     let mut indices = Vec::new();
     let mut scratch = geometry::TriangulateScratch::default();
@@ -253,13 +341,13 @@ fn rasterize(
                 let [role, aa] = vertex.extrude;
                 let fill = role == 0.0 || role == geometry::AA_FILL_INSET;
                 let stroke_core = role.abs() == PATH_STROKE && aa == 0.0;
-                !(fill || (filter == StackFilter::DragShadow && stroke_core))
+                !(fill || (include_stroke && stroke_core))
             };
             if vertices.iter().any(is_fringe) {
                 continue;
             }
             let points = vertices.map(|vertex| {
-                // Keep exact fill bounds and the centered SVG stroke for the drag silhouette.
+                // Keep exact fill bounds and the centered SVG stroke for filters that consume the full path.
                 let half_stroke = if vertex.extrude[0].abs() == PATH_STROKE {
                     vertex.extrude[0] * 0.5
                 } else {
@@ -271,30 +359,10 @@ fn rasterize(
                 ));
                 (at.to_vec2() * pixels_per_point - min).to_pos2()
             });
-            rasterize_triangle(&mut mask, width, points);
+            rasterize_triangle(mask, width, points);
         }
     }
 
-    let mut horizontal = vec![0.0; mask.len()];
-    blur_axis(&mask, &mut horizontal, width, kernel, true);
-    blur_axis(&horizontal, &mut mask, width, kernel, false);
-    let pixels = mask
-        .into_iter()
-        .map(|alpha| {
-            let alpha = match filter {
-                StackFilter::Glow => transfer_alpha(alpha),
-                // SourceAlpha, followed by a linear feFuncA (core/block_drag_surface.js:149–164).
-                StackFilter::DragShadow => alpha,
-            };
-            Color32::from_rgba_unmultiplied(
-                color.r(),
-                color.g(),
-                color.b(),
-                (alpha * f32::from(color.a())).round() as u8,
-            )
-        })
-        .collect();
-    Some((rect, uv, ColorImage::new([width, height], pixels)))
 }
 
 fn rasterize_triangle(mask: &mut [f32], width: usize, [a, b, c]: [Pos2; 3]) {
