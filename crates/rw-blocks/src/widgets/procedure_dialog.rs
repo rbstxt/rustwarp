@@ -295,10 +295,10 @@ impl Editor {
                         );
                     }
                     let title_top = card.top() + CARD_TEXT_TOP;
-                    paint_card_text(ui.painter(), card.center().x, title_top, &title, theme);
+                    paint_card_text(ui, card.center().x, title_top, &title, theme);
                     if let Some(detail) = detail {
                         paint_card_text(
-                            ui.painter(),
+                            ui,
                             card.center().x,
                             title_top + title.size.y,
                             &detail,
@@ -405,7 +405,7 @@ impl Editor {
                 // shared baseline (custom-procedures.css and modal-make-a-block/layout.json).
                 // Preserve the existing one-pixel bottom inset of the painted buttons.
                 let button_top = content.top() + card_height + ROW_GAP + checkbox_height + ROW_GAP;
-                let baseline = button_top + 13.0 + button_ascent;
+                let baseline = button_top + 14.0 + button_ascent;
                 let ok_rect = Rect::from_min_size(
                     pos2(
                         content.right() - ok_width,
@@ -865,16 +865,16 @@ fn dialog_text(ui: &egui::Ui, center: Pos2, value: &str, style: TextStyle, color
 }
 
 fn paint_card_text(
-    painter: &egui::Painter,
+    ui: &egui::Ui,
     center_x: f32,
     mut top: f32,
     text: &rw_theme::text::TextLayout,
     theme: &Theme,
 ) {
     for line in &text.lines {
-        rw_theme::text::paint_baseline(
-            painter,
-            pos2(center_x - line.width / 2.0, top + line.baseline),
+        dialog_text(
+            ui,
+            pos2(center_x, top + line.height * 0.5),
             &line.text,
             text.style,
             theme.ui_modal_foreground,
