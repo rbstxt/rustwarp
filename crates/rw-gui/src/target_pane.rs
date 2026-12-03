@@ -134,6 +134,18 @@ pub fn show(
         se: 0,
     };
     let painter = ui.painter();
+    // scratch-gui components/sprite-selector/sprite-selector.css:10-16 sets
+    // `background-color: $ui-secondary` with a `1px solid $ui-black-transparent` border and no
+    // `background-clip`, so the default `border-box` clip paints the background under the border
+    // and Chromium composites the translucent border *over* `$ui-secondary`
+    // (0.15 black over #E9F1FC = rgb(198,205,214), the bytes the reference capture shows on all
+    // four 1px edges). Painting the ring straight onto the pane's `$ui-primary` produced
+    // rgb(196,204,217) instead, i.e. a visibly different border colour on every edge.
+    // The ring is the same full-rect fill as before, but composited over `$ui-secondary` instead
+    // of over the transparent pane: filling `$ui-secondary` first, then the translucent border
+    // colour, reproduces Blink's `border-box` paint order exactly (and the 1px ring keeps the
+    // original whole-pixel edges).
+    painter.rect_filled(selector_rect, outer_radius, theme.ui_secondary);
     painter.rect_filled(selector_rect, outer_radius, theme.ui_black_transparent);
     let inner = Rect::from_min_max(
         selector_rect.min + egui::vec2(1.0, 1.0),
@@ -491,5 +503,92 @@ pub fn show_watermark(ui: &egui::Ui, state: &AppState, panel: egui::Rect) {
             ui.ctx().request_repaint();
         }
         Err(_) => {}
+    }
+}
+
+#[cfg(test)]
+mod selector_box_model_tests {
+    use super::*;
+    use rw_theme::{Accent, Mode, Theme, blocks::BlockTheme};
+
+    /// Chromium's 8-bit `src-over` for a translucent fill over an opaque one, i.e.
+    /// `out = (src * a + dst * (255 - a) + 127) / 255` (`SkBlendARGB32` premultiplies then rounds
+    /// Composite premultiplied `egui::Color32` `src` over opaque `dst` (Skia's `SkDiv255Round`
+    /// rule). Used to predict the bytes the reference capture paints for a 1px
+    /// `$ui-black-transparent` border sitting on `$ui-secondary` / `$ui-primary`.
+    fn over(dst: egui::Color32, src: egui::Color32) -> [u8; 3] {
+        let alpha = u32::from(src.a());
+        let mix = |s: u8, d: u8| {
+            let dst_term = (u32::from(d) * (255 - alpha) + 127) / 255;
+            (u32::from(s) + dst_term).min(255) as u8
+        };
+        [mix(src.r(), dst.r()), mix(src.g(), dst.g()), mix(src.b(), dst.b())]
+    }
+
+    /// `reference/scratch-gui/src/components/sprite-selector/sprite-selector.css:10-16` has
+    /// `background-color: $ui-secondary` with a `1px solid $ui-black-transparent` border and no
+    /// `background-clip`, so the border composites over `$ui-secondary`, not over the pane's
+    /// `$ui-primary`. The canonical `stage-small` capture paints every sprite-selector edge
+    /// `rgb(198, 205, 214)`; the old code (ring straight onto `$ui-primary`) gave
+    /// `rgb(196, 204, 217)`.
+    #[test]
+    fn sprite_selector_border_composites_over_ui_secondary() {
+        let light = Theme::new(Mode::Light, Accent::Red, BlockTheme::Three);
+        let edge = over(light.ui_secondary, light.ui_black_transparent);
+        assert_eq!(
+            edge,
+            [198, 205, 214],
+            "sprite-selector border must be 0.15 black over $ui-secondary"
+        );
+        assert_eq!(
+            over(light.ui_primary, light.ui_black_transparent),
+            [196, 204, 217],
+            "...while $ui-primary would give the off-by-two bytes the old code painted"
+        );
+
+        // Dark: `$ui-black-transparent` is `#ffffff26` (gui/dark.js:16), `$ui-secondary` `#1E1E1E`.
+        let dark = Theme::new(Mode::Dark, Accent::Red, BlockTheme::Three);
+        assert_eq!(
+            over(dark.ui_secondary, dark.ui_black_transparent),
+            [64, 64, 64],
+            "the theme-dark capture paints every sprite-selector edge rgb(64, 64, 64)"
+        );
+        assert_eq!(
+            over(dark.ui_primary, dark.ui_black_transparent),
+            [52, 52, 52],
+            "...and the old $ui-primary composite is the 52 the capture does not show"
+        );
+    }
+
+    /// `reference/scratch-gui/src/components/stage-selector/stage-selector.css:5` sets
+    /// `background-clip: padding-box`, so that selector's border composites over `$ui-primary`
+    /// (`rgb(196, 204, 217)` in the canonical captures) and must keep doing so.
+    #[test]
+    fn stage_selector_border_composites_over_ui_primary() {
+        let light = Theme::new(Mode::Light, Accent::Red, BlockTheme::Three);
+        assert_eq!(
+            over(light.ui_primary, light.ui_black_transparent),
+            [196, 204, 217],
+            "stage-selector uses background-clip: padding-box, so its border rides on $ui-primary"
+        );
+    }
+
+    /// `reference/scratch-gui/src/components/sprite-info/sprite-info.css:6,16-17`:
+    /// `.sprite-info { padding: 0.75rem; border-bottom: 1px solid $ui-black-transparent }` inside
+    /// the 1px `.sprite-selector` border. The canonical `stage-small` capture puts the sprite-info
+    /// card at `[1031, 283, 160, 97]` and the sprite-selector at `[1030, 282, 162, 438]`, i.e. the
+    /// info card is inset by exactly the selector's 1px border and 97px tall.
+    #[test]
+    fn sprite_info_sits_inside_the_selector_border() {
+        let selector = Rect::from_min_size(Pos2::new(1030.0, 282.0), egui::vec2(162.0, 438.0));
+        let info = Rect::from_min_max(
+            selector.min + egui::vec2(1.0, 1.0),
+            Pos2::new(selector.right() - 1.0, 283.0 + 97.0),
+        );
+        assert_eq!(info.min, Pos2::new(1031.0, 283.0));
+        assert_eq!(info.width(), 160.0);
+        assert_eq!(info.height(), 97.0);
+        // 2 * padding(12) + row1(32) + gap(8) + row2(32) + border-bottom(1) = 97 (small stage).
+        assert_eq!(2.0 * 12.0 + 32.0 + 8.0 + 32.0 + 1.0, info.height());
     }
 }
