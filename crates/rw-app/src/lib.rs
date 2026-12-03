@@ -983,6 +983,16 @@ impl eframe::App for RustWarpApp {
         // 矩形もここで引き継ぐ（`window.__rustwarpProjectPage()`、CI の
         // `web/tests/project-page.mjs` が読む）。
         project_page::probe_begin_frame(&ctx);
+        #[cfg(target_arch = "wasm32")]
+        {
+            project_page::reset_featured_scrollbar(&ctx);
+            let size = if state.player_only {
+                project_page::browser_root_font_size().unwrap_or(rw_theme::REM)
+            } else {
+                rw_theme::REM
+            };
+            rw_theme::set_player_root_font_size(&ctx, size);
+        }
 
         if capture.as_deref() == Some("addon-settings") || self.addons.settings_visible(&ctx) {
             self.addons
@@ -1374,6 +1384,8 @@ impl eframe::App for RustWarpApp {
             };
             rw_addons::Addons::open_settings(&ctx, addon);
         }
+        #[cfg(target_arch = "wasm32")]
+        project_page::sync_featured_scrollbar(&ctx, &theme, state.modals.any_modal_open());
         rt.set_stage_rect(state.stage_rect);
         let paint_eyedropper = self.paint.is_eyedropper_active();
         if paint_eyedropper != self.paint_eyedropper {
@@ -1611,11 +1623,15 @@ fn draw_green_flag_overlay(
     // `box-sizing: border-box` なので外径 80px・内側の塗りは半径 37px。
     // epaint の円ストロークは半径の**外側**へ描かれる（`PathStroke::outside()`）ため、
     // 外径 40px になる半径は 40 - 3 = 37px。
+    let rem = rw_theme::player_rem_scale(ui.ctx());
+    let diameter = 5.0 * rw_theme::REM * rem; // scratch-gui components/stage/stage.css:145-146
+    let border = 3.0; // scratch-gui components/stage/stage.css:140
+    let icon_width = diameter - 2.0 * (rw_theme::REM * rem + border); // stage.css:137,140,149-151
     ui.painter().circle(
         frame.center(),
-        37.0,
+        diameter / 2.0 - border,
         Color32::from_white_alpha(191),
-        Stroke::new(3.0, Color32::WHITE),
+        Stroke::new(border, Color32::WHITE),
     );
     // `.green-flag-overlay > img`（stage.css:149-152）: content box は
     // 80 - 2*16（padding）- 2*3（border）= 42px 幅、`width: 100%` + 自動高さで
@@ -1625,7 +1641,7 @@ fn draw_green_flag_overlay(
         Icon::GreenFlag,
         Filter::None,
         theme.looks_secondary,
-        Rect::from_center_size(frame.center(), vec2(42.0, 42.0 * 17.5 / 16.63)),
+        Rect::from_center_size(frame.center(), vec2(icon_width, icon_width * 17.5 / 16.63)),
     );
     if play.clicked() {
         state.has_started = true;
@@ -1811,7 +1827,9 @@ fn show_player(
     // 要素で、`position: fixed` / `sticky` は無い。components/menu-bar/menu-bar.css:1-36、
     // playground/interface.css:46-63）。ここでも内側に ScrollArea を入れ子にせず、
     // 文書全体を 1 つの `ScrollArea` にする。
-    let stage_radius = addons.active().stage_radius(STAGE_RADIUS as f32);
+    let rem = rw_theme::player_rem_scale(ui.ctx());
+    // scratch-gui components/stage/stage.css:13 and css/units.css:4 ($space).
+    let stage_radius = addons.active().stage_radius(STAGE_RADIUS as f32 * rem);
     let load_error = state.project_load_error.clone();
     let document_error = if load_error.is_some() {
         None
@@ -1854,13 +1872,16 @@ fn show_player(
             );
             // `.menu { margin-bottom: 8px }`（interface.css:56-58）。中身はメニューバー
             // （$menu-bar-height = 48px）だけ。
-            let menu_bar = Rect::from_min_size(page.min, vec2(page.width(), metrics::MENU_BAR_HEIGHT));
+            let menu_bar = Rect::from_min_size(
+                page.min,
+                vec2(page.width(), metrics::MENU_BAR_HEIGHT * rem),
+            );
             let menu = Rect::from_min_size(
                 pos2(
                     page.left() + ((page.width() - stage_col_w) / 2.0).floor(),
-                    menu_bar.bottom() + metrics::SPACE,
+                    menu_bar.bottom() + metrics::SPACE, // playground/interface.css:58-60 (8px)
                 ),
-                vec2(stage_col_w, HEADER_HEIGHT),
+                vec2(stage_col_w, HEADER_HEIGHT * rem),
             );
             let frame_x = (menu.min.x + (menu.width() - frame_w) / 2.0).floor();
             let frame = Rect::from_min_size(pos2(frame_x, menu.bottom()), vec2(frame_w, height + 2.0));
@@ -2811,7 +2832,13 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
                 Ok(Box::new(app))
             }),
         )
-        .await
+        .await?;
+    if let Some(window) = web_sys::window() {
+        runner.add_event_listener::<web_sys::Event>(&window, "rustwarp-player-chrome", |_, app| {
+            app.egui_ctx().request_repaint();
+        })?;
+    }
+    Ok(())
 }
 
 /// Destroy the existing egui runner (e.g. after WebGL context loss) and mount a fresh one.

@@ -138,6 +138,44 @@ fn paint_lcd_aligned(
     layout.paint(painter, position, color);
 }
 
+#[cfg(target_arch = "wasm32")]
+#[wasm_bindgen::prelude::wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(catch, js_name = rustwarpRootFontSize)]
+    fn root_font_size() -> Result<f32, wasm_bindgen::JsValue>;
+    #[wasm_bindgen(catch, js_name = rustwarpFeaturedScrollOffset)]
+    fn featured_scroll_offset() -> Result<f32, wasm_bindgen::JsValue>;
+    #[wasm_bindgen(catch, js_name = rustwarpSyncFeaturedScrollbar)]
+    fn present_featured_scrollbar(geometry: &[f32], dark: bool) -> Result<(), wasm_bindgen::JsValue>;
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn browser_root_font_size() -> Option<f32> {
+    root_font_size().ok()
+}
+
+#[cfg(target_arch = "wasm32")]
+fn featured_scrollbar_id() -> egui::Id {
+    egui::Id::new("rw_featured_scrollbar")
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn reset_featured_scrollbar(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<[f32; 8]>(featured_scrollbar_id()));
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn sync_featured_scrollbar(ctx: &egui::Context, theme: &Theme, modal_open: bool) {
+    let geometry = ctx.data(|data| data.get_temp::<[f32; 8]>(featured_scrollbar_id()));
+    let geometry = geometry
+        .as_ref()
+        .filter(|_| !modal_open && rw_theme::foreground_popups(ctx).is_empty());
+    let _ = present_featured_scrollbar(
+        geometry.map_or(&[], |v| v.as_slice()),
+        theme.color_scheme == rw_theme::Mode::Dark,
+    );
+}
+
 pub fn sections(
     ui: &mut Ui,
     state: &mut AppState,
@@ -174,7 +212,8 @@ pub fn sections(
         "{APP_NAME} is a Scratch mod that compiles projects to JavaScript to make them run really fast. Try it out by inputting a project ID or URL above or choosing a featured project below.",
         &[("APP_NAME", "RustWarp")],
     );
-    let intro_style = TextStyle::gui(16.0).line_height(24.0);
+    let size = rw_theme::typography::PARAGRAPH_FONT_SIZE * rw_theme::player_rem_scale(ui.ctx());
+    let intro_style = TextStyle::gui(size).line_height(size * 1.5); // css/typography.css:10-12
     let intro_layout = text::layout(ui.ctx(), &intro, intro_style, Overflow::Wrap(col_w));
     intro_layout.paint(ui.painter(), pos2(col_x, y), document_foreground(theme));
     probe(|p| {
@@ -1687,7 +1726,7 @@ fn featured_projects(
             )
             .on_hover_cursor(CursorIcon::PointingHand);
         let opener_label = rw_i18n::t("tw.viewFeaturedProjects", "Click to view featured projects.");
-        let opener_style = TextStyle::gui(16.0);
+        let opener_style = TextStyle::gui(rw_theme::REM * rw_theme::player_rem_scale(ui.ctx()));
         // `.opener-content { padding: 4px; border: 1px }`（featured-projects.css:24-30）
         let opener_size = text::measure(ui.ctx(), &opener_label, opener_style) + vec2(10.0, 10.0);
         let opener_rect = Rect::from_center_size(box_rect.center(), opener_size);
@@ -1762,72 +1801,106 @@ fn featured_projects(
                 .layout(egui::Layout::top_down(egui::Align::Min)),
         );
         child.set_clip_rect(box_rect.intersect(child.clip_rect()));
-        egui::ScrollArea::vertical()
+        let scroll = egui::ScrollArea::vertical()
             .id_salt("tw_featured_projects_scroll")
             .max_height(EXPANDED_H)
-            .auto_shrink([false, false])
-            .show(&mut child, |ui| {
-                let top = ui.cursor().top();
-                let left = ui.cursor().left();
-                if state.featured_projects.is_empty() {
-                    // `StudioView.addPlaceholders()`（studioview.js:205-212）: 9 枚の
-                    // `.studioview-placeholder`。310px の枠に見える行だけ描く。
-                    // `.studioview-placeholder .studioview-thumbnail,
-                    //  .studioview-placeholder .studioview-title,
-                    //  .studioview-placeholder .studioview-author
-                    //  { background-color: currentColor; opacity: 0.1 }`
-                    // （studioview.css:128-135）。title は 20px・radius 2px 2px 2px 0、
-                    // author は 18px・radius 0 0 2px 2px・幅 50%（同 137-148）。
-                    let placeholder_fill = document_foreground(theme).gamma_multiply(0.1);
-                    let rows = 2;
-                    for r in 0..rows {
-                        for c in 0..cols {
-                            let cx = left + c as f32 * CARD_OUTER_W + CARD_PAD;
-                            let cy = top + r as f32 * CARD_OUTER_H + CARD_PAD;
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(pos2(cx, cy), vec2(CARD_W, THUMB_H)),
-                                0.0,
-                                placeholder_fill,
-                            );
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(
-                                    pos2(cx, cy + THUMB_H + TITLE_GAP),
-                                    vec2(CARD_W, TITLE_H),
-                                ),
-                                2.0,
-                                placeholder_fill,
-                            );
-                            ui.painter().rect_filled(
-                                Rect::from_min_size(
-                                    pos2(cx, cy + THUMB_H + TITLE_GAP + TITLE_H),
-                                    vec2(CARD_W * 0.5, AUTHOR_H),
-                                ),
-                                2.0,
-                                placeholder_fill,
-                            );
-                        }
-                    }
-                    ui.allocate_exact_size(vec2(col_w, rows as f32 * CARD_OUTER_H), Sense::hover());
-                } else {
-                    let rows = state.featured_projects.len().div_ceil(cols);
-                    for (idx, proj) in state.featured_projects.iter().enumerate() {
-                        let r = idx / cols;
-                        let c = idx % cols;
-                        paint_project_card(
-                            ui,
-                            proj,
-                            idx,
+            .auto_shrink([false, false]);
+        #[cfg(target_arch = "wasm32")]
+        let scroll = if let Ok(offset) = featured_scroll_offset() {
+            let scroll = scroll.scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+            if offset.is_finite() {
+                scroll.vertical_scroll_offset(offset / ui.ctx().zoom_factor())
+            } else {
+                scroll
+            }
+        } else {
+            scroll
+        };
+        let _output = scroll.show(&mut child, |ui| {
+            let top = ui.cursor().top();
+            let left = ui.cursor().left();
+            if state.featured_projects.is_empty() {
+                // `StudioView.addPlaceholders()`（studioview.js:205-212）: 9 枚の
+                // `.studioview-placeholder`。310px の枠に見える行だけ描く。
+                // `.studioview-placeholder .studioview-thumbnail,
+                //  .studioview-placeholder .studioview-title,
+                //  .studioview-placeholder .studioview-author
+                //  { background-color: currentColor; opacity: 0.1 }`
+                // （studioview.css:128-135）。title は 20px・radius 2px 2px 2px 0、
+                // author は 18px・radius 0 0 2px 2px・幅 50%（同 137-148）。
+                let placeholder_fill = document_foreground(theme).gamma_multiply(0.1);
+                let rows = 2;
+                for r in 0..rows {
+                    for c in 0..cols {
+                        let cx = left + c as f32 * CARD_OUTER_W + CARD_PAD;
+                        let cy = top + r as f32 * CARD_OUTER_H + CARD_PAD;
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(pos2(cx, cy), vec2(CARD_W, THUMB_H)),
+                            0.0,
+                            placeholder_fill,
+                        );
+                        ui.painter().rect_filled(
                             Rect::from_min_size(
-                                pos2(left + c as f32 * CARD_OUTER_W, top + r as f32 * CARD_OUTER_H),
-                                vec2(CARD_W + CARD_PAD * 2.0, CARD_OUTER_H - 1.0),
+                                pos2(cx, cy + THUMB_H + TITLE_GAP),
+                                vec2(CARD_W, TITLE_H),
                             ),
-                            theme,
-                            rt,
+                            2.0,
+                            placeholder_fill,
+                        );
+                        ui.painter().rect_filled(
+                            Rect::from_min_size(
+                                pos2(cx, cy + THUMB_H + TITLE_GAP + TITLE_H),
+                                vec2(CARD_W * 0.5, AUTHOR_H),
+                            ),
+                            2.0,
+                            placeholder_fill,
                         );
                     }
-                    ui.allocate_exact_size(vec2(col_w, rows as f32 * CARD_OUTER_H), Sense::hover());
                 }
-            });
+                ui.allocate_exact_size(vec2(col_w, rows as f32 * CARD_OUTER_H), Sense::hover());
+            } else {
+                let rows = state.featured_projects.len().div_ceil(cols);
+                for (idx, proj) in state.featured_projects.iter().enumerate() {
+                    let r = idx / cols;
+                    let c = idx % cols;
+                    paint_project_card(
+                        ui,
+                        proj,
+                        idx,
+                        Rect::from_min_size(
+                            pos2(left + c as f32 * CARD_OUTER_W, top + r as f32 * CARD_OUTER_H),
+                            vec2(CARD_W + CARD_PAD * 2.0, CARD_OUTER_H - 1.0),
+                        ),
+                        theme,
+                        rt,
+                    );
+                }
+                ui.allocate_exact_size(vec2(col_w, rows as f32 * CARD_OUTER_H), Sense::hover());
+            }
+        });
+        #[cfg(target_arch = "wasm32")]
+        {
+            let rect = _output.inner_rect;
+            let clip = rect.intersect(child.clip_rect());
+            // Leave the card hit areas on the canvas. The unused fraction of
+            // the inline-block row hosts the browser scrollbar (studioview.css:25-31).
+            let left = rect.left() + cols as f32 * CARD_OUTER_W;
+            if clip.is_positive() && left < rect.right() && _output.content_size.y > rect.height() {
+                let zoom = ui.ctx().zoom_factor();
+                let geometry = [
+                    left,
+                    rect.top(),
+                    rect.right() - left,
+                    rect.height(),
+                    clip.top() - rect.top(),
+                    rect.bottom() - clip.bottom(),
+                    _output.content_size.y,
+                    _output.state.offset.y,
+                ]
+                .map(|value| value * zoom);
+                ui.ctx().data_mut(|data| data.insert_temp(featured_scrollbar_id(), geometry));
+            }
+        }
     }
 
     ui.ctx().data_mut(|d| {
@@ -1841,7 +1914,7 @@ fn featured_projects(
     // リスト（310px）の直下 y=902 から始まり、`.container { margin-bottom: 8px }`
     // （featured-projects.css:3-5）を含めた下端が 921px。
     let footer_label = rw_i18n::t("tw.featuredProjectsStudio", "View studio on Scratch.");
-    let footer_style = TextStyle::gui(16.0);
+    let footer_style = TextStyle::gui(rw_theme::REM * rw_theme::player_rem_scale(ui.ctx()));
     let footer_layout = text::layout(ui.ctx(), &footer_label, footer_style, Overflow::Visible);
     let footer_size = footer_layout.size;
     let footer_rect = Rect::from_min_size(
@@ -1958,7 +2031,7 @@ fn paint_project_card(
     // 0.8em は親の 16px 基準 → 12.8px（studioview.css:96-99,111-114）。`line-height` は
     // `normal` のまま（`height: 20px` は行ボックスではなく div の高さ）。Chromium の
     // 行ボックスは content の先頭に置かれ、baseline は ascent の位置になる。
-    let title_style = TextStyle::gui(12.8).bold();
+    let title_style = TextStyle::gui(12.8 * rw_theme::player_rem_scale(ui.ctx())).bold();
     // CSS collapses whitespace before laying out the single line (studioview.css:52-56).
     let title = proj.title.split_ascii_whitespace().collect::<Vec<_>>().join(" ");
     let title_layout = text::layout(ui.ctx(), &title, title_style, Overflow::Ellipsis(CARD_W));
@@ -1974,7 +2047,7 @@ fn paint_project_card(
     );
 
     // `.studioview-author { height: 18px; font-size: 0.75em }` → 12px。
-    let author_style = TextStyle::gui(12.0);
+    let author_style = TextStyle::gui(12.0 * rw_theme::player_rem_scale(ui.ctx()));
     let author_label = rw_i18n::t_args(
         "tw.studioview.authorAttribution",
         "by {author}",
