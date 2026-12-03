@@ -51,7 +51,6 @@ const UNDO_DISABLED_OPACITY: f32 = 0.25; // scratch-gui components/sound-editor/
 const ALERT_RADIUS: u8 = 5; // scratch-gui components/sound-editor/sound-editor.css:266 (border-radius: 5px)
 const ALERT_PADDING: f32 = SPACE; // scratch-gui components/sound-editor/sound-editor.css:267 (padding: $space = 8px)
 const ALERT_BORDER: f32 = 1.0; // scratch-gui components/sound-editor/sound-editor.css:270 (border-width: 1px)
-const ALERT_HEIGHT: f32 = 34.0; // scratch-gui components/sound-editor/sound-editor.css:267,270 (8px*2 padding + 1px*2 border + 16px line-height)
 const ALERT_TOO_LARGE_BG_RGBA: [u8; 4] = [0xFF, 0x77, 0x00, 77]; // scratch-gui components/sound-editor/sound-editor.css:280 (rgba(255, 119, 0, 0.3))
 const ALERT_TOO_LARGE_BORDER: Color32 = Color32::from_rgb(0xFF, 0x77, 0x00); // scratch-gui components/sound-editor/sound-editor.css:281 (rgb(255, 119, 0))
 const ALERT_STEREO_BG_RGBA: [u8; 4] = [0x91, 0x91, 0xFF, 77]; // scratch-gui components/sound-editor/sound-editor.css:275 (rgba(145, 145, 255, 0.3))
@@ -73,6 +72,12 @@ const UNDO_SECOND_WIDTH: f32 = 33.1875; // scratch-gui components/sound-editor/s
 const TOOL_BUTTON_WIDTH: f32 = 64.0; // scratch-gui components/sound-editor/sound-editor.css:200 (.tool-button img width: 4rem)
 const EFFECT_WIDTH: f32 = 60.0; // scratch-gui components/sound-editor/sound-editor.css:170 (flex-basis: 60px)
 const PLAY_OUTER_WIDTH: f32 = PLAY_BUTTON_SIZE + 2.0 * SPACE + 1.0; // scratch-gui components/sound-editor/sound-editor.css:39-40,121 (48px + 16px + 1px = 65px)
+/// `.info-row` line box: `0.85rem` at `line-height: normal` (`asset-panel.css:10`; `sound-editor.css`
+/// sets no line height). Helvetica Neue's 13.6px face measures 15px in the reference capture
+/// (`layout.json`: `.info-row` is 15px; the 17px below it is the `calc(2 * $space)` margin).
+const INFO_ROW_HEIGHT: f32 = 15.0;
+/// `.alert` is `align-items: center` around one line of the same text (`sound-editor.css:264-272`).
+const ALERT_HEIGHT: f32 = 2.0 * (ALERT_BORDER + ALERT_PADDING) + INFO_ROW_HEIGHT;
 
 const FONT_TINY: TextStyle = TextStyle::gui(10.0); // scratch-gui components/sound-editor/sound-editor.css:172,190, components/forms/label.css:21 (0.625rem)
 const FONT_BODY: TextStyle = TextStyle::gui(13.6); // scratch-gui components/asset-panel/asset-panel.css:10 (0.85rem)
@@ -358,7 +363,7 @@ impl Layout {
         let effects = Rect::from_min_size(effects_origin, Vec2::new(effects_width, effects_height));
         let info = Rect::from_min_size(
             Pos2::new(content.left(), row3.bottom() + ROW_GAP), // scratch-gui components/sound-editor/sound-editor.css:255 (margin-top: calc(2 * $space))
-            Vec2::new(content.width(), ROW_GAP),
+            Vec2::new(content.width(), INFO_ROW_HEIGHT),
         );
 
         Self {
@@ -395,17 +400,6 @@ impl Layout {
     }
 }
 
-fn is_cjk_breakable(ch: char) -> bool {
-    matches!(
-        ch as u32,
-        0x3040..=0x30FF // Hiragana & Katakana
-            | 0x3400..=0x4DBF // CJK Extension A
-            | 0x4E00..=0x9FFF // CJK Unified Ideographs
-            | 0xF900..=0xFAFF // CJK Compatibility Ideographs
-            | 0xFF00..=0xFFEF // Halfwidth and Fullwidth Forms
-    )
-}
-
 /// The name input is `<input type="text">` with no `size` attribute, so Chromium sizes it from the
 /// intrinsic width of `size=20` (HTMLInputElement's `kDefaultSize`): 20 average character widths plus
 /// the input's own padding and border (`components/forms/input.css:5-17`). The average character width
@@ -429,22 +423,17 @@ fn measure_icon_button(
     icon_size: f32,
     min_height: f32,
 ) -> (f32, f32, text::TextLayout) {
-    let mut min_content_w = 0.0f32;
-    for word in title.split_whitespace() {
-        if word.chars().any(is_cjk_breakable) {
-            continue;
-        }
-        min_content_w = min_content_w.max(text::measure_width(ctx, word, FONT_TINY));
-    }
-    let cell_w = min_width.max((min_content_w + 8.0).ceil());
-    let wrap_limit = (cell_w - 4.0).max(1.0);
+    // `.effect-button` / `.tool-button` are `flex-basis: 60px` / `4rem` (`sound-editor.css:170,200`), so
+    // the cell is the basis; `.title` inherits `white-space: normal` (`icon-button.css:18-21`) and
+    // only breaks inside a word when a single word cannot fit, which is `Overflow::Wrap`.
+    let wrap_limit = (min_width - 4.0).max(1.0);
     let label_layout = text::layout(ctx, title, FONT_TINY, text::Overflow::Wrap(wrap_limit));
     // Flex items keep the fractional line box in their intrinsic height
     // (scratch-gui components/sound-editor/sound-editor.css:163-203).
     let cell_h = min_height.max(
         2.0 * ICON_BUTTON_PAD_Y + icon_size + ICON_BUTTON_LABEL_GAP + label_layout.size.y,
     );
-    (cell_w, cell_h, label_layout)
+    (min_width, cell_h, label_layout)
 }
 
 struct SoundInfo {
@@ -1120,7 +1109,7 @@ impl Editor {
                 Pos2::new(layout.content.left(), y),
                 Vec2::new(layout.content.width(), ALERT_HEIGHT),
             ));
-            y += ALERT_HEIGHT + ROW_GAP;
+            y += ALERT_HEIGHT + ROW_GAP; // scratch-gui components/sound-editor/sound-editor.css:282
         }
         if loaded.channels != 1 {
             out.push(Rect::from_min_size(
@@ -2235,13 +2224,31 @@ fn paint_aligned_opaque(
 fn paint_divider(painter: &egui::Painter, x: f32, row: Rect, theme: &Theme) {
     let top = row.top().round();
     let bottom = row.bottom().round();
-    painter.extend(egui::Shape::dashed_line(
-        &[Pos2::new(x, top), Pos2::new(x, bottom)],
-        Stroke::new(1.0, theme.ui_black_transparent),
-        3.0,
-        2.0,
-    ));
+    // 1px dashed CSS border: one column, dashes anchored to the border edge. Drawn as exact 1px
+    // rectangles because epaint's `dashed_line` uses square caps, which shrink every dash by the
+    // stroke width (a 4px dash became a 2px dot). Both coordinates snap to whole CSS pixels so the
+    // 1px border keeps its own column at DPR 1 instead of splitting across two at a half pixel.
+    let x = x.round();
+    let height = bottom - top;
+    let period = DIVIDER_DASH + DIVIDER_GAP;
+    let mut y = 0.0;
+    while y < height {
+        let dash = DIVIDER_DASH.min(height - y);
+        painter.rect_filled(
+            Rect::from_min_size(Pos2::new(x, top + y), Vec2::new(1.0, dash)),
+            0.0,
+            theme.ui_black_transparent,
+        );
+        y += period;
+    }
 }
+
+/// CSS `1px dashed` ink and gap for the `.input-group` dividers. Measured on
+/// `tools/pixeldiff/reference/sounds-hover-mute/reference.png`: the row-1 divider after the undo
+/// group runs 4px of ink then 1px of gap, anchored to the border edge (7px beyond it), and the one
+/// after the tools runs 4px/1px from the row's top edge. Both repeat every 5px.
+const DIVIDER_DASH: f32 = 4.0;
+const DIVIDER_GAP: f32 = 1.0;
 
 #[allow(clippy::too_many_arguments)]
 fn draw_icon_button(
@@ -2762,6 +2769,22 @@ mod tests {
     }
 
     #[test]
+    fn info_row_and_alert_match_the_reference_capture() {
+        // `tools/pixeldiff/reference/sounds-hover-mute/layout.json`: `.info-row` is 15px tall at
+        // y=487.66 (16px text line box floored to the CSS row, not the previous 8px `ROW_GAP`).
+        // `.alert` wraps one line of the same text in 8px padding and a 1px border
+        // (`components/sound-editor/sound-editor.css:264-272`), so it is 33px.
+        assert_eq!(INFO_ROW_HEIGHT, 15.0);
+        assert_eq!(ALERT_HEIGHT, 2.0 + 16.0 + INFO_ROW_HEIGHT);
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(629.0, 592.0));
+        let tools = [(TOOL_BUTTON_WIDTH, ROW_HEIGHT_MIN); 4];
+        let effects = [(EFFECT_WIDTH, EFFECT_HEIGHT_MIN); 10];
+        let layout = Layout::new(rect, 30.578125, tools, effects, false, NAME_INPUT_WIDTH);
+        assert_eq!(layout.info.height(), INFO_ROW_HEIGHT);
+        assert_eq!(layout.info.top(), layout.row3.bottom() + ROW_GAP);
+    }
+
+    #[test]
     fn name_input_width_uses_the_macos_intrinsic_size_on_native() {
         // The browser probe only exists on wasm; native keeps the macOS Helvetica Neue value that the
         // committed reference capture was taken with (139px = 20 × 5.65 + 0.75rem×2 padding + 1px×2).
@@ -2783,7 +2806,9 @@ mod tests {
     }
 
     #[test]
-    fn multilocale_layout_expands_wide_words_and_avoids_overlap() {
+    fn multilocale_layout_keeps_the_flex_basis_and_avoids_overlap() {
+        // `.effect-button` is `flex-basis: 60px` with `flex-grow: 0` (`sound-editor.css:169-179`), so a
+        // long label wraps inside its 60px column instead of widening it; the column only gets taller.
         let ctx = egui::Context::default();
         Theme::default().install(&ctx);
         let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(629.0, 592.0));
@@ -2800,10 +2825,13 @@ mod tests {
             }
         });
         output.textures_delta.clear();
+        for (size, label) in sizes.iter().zip(de_effects) {
+            assert_eq!(size.0, EFFECT_WIDTH, "{label} must keep its 60px flex-basis");
+        }
         assert!(
-            sizes[4].0 > EFFECT_WIDTH,
-            "Stummschalten should expand past 60px, got {}",
-            sizes[4].0
+            sizes[4].1 > EFFECT_HEIGHT_MIN + 11.0,
+            "Stummschalten wraps onto a second 12px label line, got {}",
+            sizes[4].1
         );
         let layout = Layout::new(
             rect,
