@@ -2457,7 +2457,7 @@ mod tests {
         let theme = Theme::default();
         let mut document_height = None;
         for height in [720.0, 900.0, 1400.0] {
-            let _ = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(viewport(1280.0, height)),
                     ..Default::default()
@@ -2482,6 +2482,7 @@ mod tests {
                     assert_close(output.content_size.y, document_height.unwrap());
                 },
             );
+            output.textures_delta.clear();
         }
     }
 
