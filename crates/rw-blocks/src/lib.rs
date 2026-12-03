@@ -2976,7 +2976,7 @@ mod tests {
                 .decorations
                 .iter()
                 .filter_map(|v| match v {
-                    layout::Visual::Text { text, .. } => Some(text.clone()),
+                    layout::Visual::Text { text, .. } => Some(text.replace('\u{a0}', " ")),
                     _ => None,
                 })
                 .collect()
@@ -3217,7 +3217,7 @@ mod tests {
                 .decorations
                 .iter()
                 .filter_map(|v| match v {
-                    layout::Visual::Text { text, .. } => Some(text.clone()),
+                    layout::Visual::Text { text, .. } => Some(text.replace('\u{a0}', " ")),
                     _ => None,
                 })
                 .collect()
