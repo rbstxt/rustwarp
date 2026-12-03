@@ -22,7 +22,7 @@
 // loads the same icons, so both sides were racing the same network.
 //
 // Serving both from `tools/pixeldiff/fixtures` makes the capture a pure function of the
-// committed tree, the same way `featured-stub.mjs` pins the homepage studio feed. The
+// committed tree, the same way `featured-fixture.mjs` pins the homepage studio feed. The
 // art is served, not blanked: both builds still fetch, decode, rasterize and lay out every
 // card icon, so a RustWarp regression in that path still shows up in the diff.
 import {readFile} from 'node:fs/promises';

@@ -3,6 +3,7 @@ import {join} from 'node:path';
 import {out, profiles, root, screenshot, selection, settle, viewport, withBrowser, withPage} from './common.mjs';
 
 import {withStaticSite} from './static-site.mjs';
+import {stubFeaturedProjects} from './featured-fixture.mjs';
 import {stubExtensionGallery} from './extension-fixture.mjs';
 
 const {names, states} = selection('canonical');
@@ -52,6 +53,7 @@ async function capture(address) {
             for (const {name} of states) {
                 try {
                     await withPage(browser, profile, async page => {
+                        if (name.startsWith('homepage')) await stubFeaturedProjects(page);
                         // Same pinned gallery the reference capture uses (`extension-fixture.mjs`):
                         // both builds render the identical card art instead of racing the CDN.
                         if (name === 'library-extension') await stubExtensionGallery(page);
@@ -68,9 +70,9 @@ async function capture(address) {
                         }
                         const resolved = await page.evaluate(async ({name, options}) => {
                             let timer;
-                            // The homepage's featured grid starts collapsed (featured-projects.jsx:19-24)
-                            // and loads no network textures, so every scenario shares one budget.
-                            const budget = 10000;
+                            // The homepage waits for the six featured-project images, which are
+                            // network textures; everything else settles within the default budget.
+                            const budget = name.startsWith('homepage') ? 20000 : 10000;
                             try {
                                 return await Promise.race([
                                     window.rustwarpTest.goto(name, options),

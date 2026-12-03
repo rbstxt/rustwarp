@@ -5,6 +5,7 @@ import {launchBrowser, profiles, referenceDir, root, screenshot, selection, sett
 import {layoutJson, platformFonts, readLayout} from './layout.mjs';
 import {stubFeaturedStudio, waitForFeaturedStudio} from './featured-stub.mjs';
 import {withReference} from './reference-source.mjs';
+import {stubFeaturedProjects} from './featured-fixture.mjs';
 import {stubExtensionGallery} from './extension-fixture.mjs';
 
 const {names, states} = selection('all');
@@ -203,11 +204,8 @@ async function capture(page, dir, editor, state, profile, provenance) {
     if (state.page === 'loading') await page.addInitScript(() => {
         window.showOpenFilePicker = undefined;
     });
-    // The homepage's `FeaturedProjects` mounts with `opened: false`
-    // (featured-projects.jsx:19-24), so the grid shows the nine grey `StudioView` wells and
-    // the "Click to view featured projects." opener and never asks for the studio feed.
-    // Holding the request keeps that state deterministic if a build does fetch it.
-    if (state.name.startsWith('homepage')) await stubFeaturedStudio(page);
+    // The homepage shows the live studio feed; pin it so both captures match.
+    if (state.name.startsWith('homepage')) await stubFeaturedProjects(page);
     // `stage-player` has no stage mask and no `steps`, so everything the diff measures
     // below the stage is the home column. Freeze the two network round trips that column
     // owns before the document loads (see featured-stub.mjs for the measurements).
@@ -247,9 +245,9 @@ async function capture(page, dir, editor, state, profile, provenance) {
         await page.locator(stage).waitFor();
         await page.locator(loader).first().waitFor({state: 'hidden'});
         if (state.page === 'player') {
-            // `stage-player` and the `homepage*` states hold the studio request pending
-            // (stubFeaturedStudio above), so the wells stay on screen.
-            if (state.name === 'stage-player' || state.name.startsWith('homepage')) {
+            // Only `stage-player` holds the studio request pending (stubFeaturedStudio above);
+            // the `homepage*` states serve a loaded fixture feed, so their wells are replaced.
+            if (state.name === 'stage-player') {
                 await page.locator('[class*="studioview_studioview-placeholder_"]').first().waitFor();
             }
         } else {

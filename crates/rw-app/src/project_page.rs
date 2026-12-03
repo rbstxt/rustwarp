@@ -531,12 +531,6 @@ fn navigate_project_route(rt: &mut dyn Runtime, id: &str) {
     }
 }
 
-/// テスト用: `.opener-container` のクリック（`handleOpenProjects`）と同じ状態にする。
-#[cfg(test)]
-pub(crate) fn open_featured_projects_for_test(ctx: &egui::Context) {
-    ctx.data_mut(|data| data.insert_temp(featured_opened_key(), true));
-}
-
 fn probe(update: impl FnOnce(&mut PageProbe)) {
     #[cfg(target_arch = "wasm32")]
     PAGE_PROBE.with(|slot| update(&mut slot.borrow_mut()));
@@ -1634,26 +1628,6 @@ fn description(
 // FeaturedProjects + StudioView — components/tw-featured-projects/*, tw-studioview/*
 // ============================================================================
 
-/// `.studioview-project, .studioview-placeholder { display: inline-block; margin-bottom: 1px }`
-/// (studioview.css:25-31): the grid is one inline line box, which keeps the font's strut below
-/// the last row of cards. Chrome lines the 144x153 cards up 3px into the block, leaving 4px of
-/// line box under them (measured on the pinned reference capture with both rows visible).
-#[inline]
-fn studioview_inline_strut() -> f32 {
-    4.0
-}
-
-/// The `.projects` box height: `height: 155px` / `.opened { height: 310px }`
-/// (featured-projects.css:33-42), 4px taller than the collapsed row of 144x153 cards.
-#[cfg(test)]
-pub(crate) fn featured_box_height_for_test(opened: bool) -> f32 {
-    featured_box_height(opened)
-}
-
-fn featured_box_height(opened: bool) -> f32 {
-    if opened { 310.0 } else { 155.0 }
-}
-
 /// `FeaturedProjects` + `StudioView`（スタジオ `27205657`）— 寸法の出典:
 /// `featured-projects.css:33-42` の `.projects { height: 155px }` /
 /// `.projects.opened { height: 310px }`、`studioview.css:65-72` の
@@ -1661,6 +1635,17 @@ fn featured_box_height(opened: bool) -> f32 {
 /// `.studioview-thumbnail { width: 144px; height: 108px }`、`.studioview-title { height: 20px;
 /// margin-top: 2px }`、`.studioview-author { height: 18px }`。
 ///
+/// 既定プロジェクト（ホームページ）で featured 一覧を開いた状態にする。
+///
+/// `FeaturedProjects.componentDidUpdate`: `projectId === '0' && prevProjectId === null`
+/// のとき `opened: true` にする（featured-projects.jsx:28-36）。RustWarp では
+/// `project_id` が `None` のときがホームページなので、`crate::homepage` が
+/// 描画前にこのフラグを立てる。
+pub(crate) fn open_featured_projects(ui: &Ui) {
+    ui.ctx()
+        .data_mut(|data| data.insert_temp(featured_opened_key(), true));
+}
+
 fn featured_opened_key() -> egui::Id {
     egui::Id::unique("tw_featured_projects_opened")
 }
@@ -1676,7 +1661,8 @@ fn featured_projects(
     theme: &Theme,
 ) -> f32 {
     // featured-projects.css:34,40
-    const EXPANDED_H: f32 = 310.0; // featured-projects.css:38-42 (`.projects.opened`)
+    const COLLAPSED_H: f32 = 155.0;
+    const EXPANDED_H: f32 = 310.0;
     // studioview.css:27-30,65-104
     const CARD_W: f32 = 144.0;
     const THUMB_H: f32 = 108.0;
@@ -1688,20 +1674,18 @@ fn featured_projects(
     const CARD_OUTER_H: f32 =
         THUMB_H + TITLE_GAP + TITLE_H + AUTHOR_H + CARD_PAD * 2.0 + 1.0;
 
-    // `FeaturedProjects` mounts with `opened: false` (featured-projects.jsx:19-24), so the
-    // homepage shows the nine grey wells under the "Click to view featured projects." opener
-    // until the user clicks it (`handleOpenProjects`, featured-projects.jsx:38-42). The
-    // `componentDidUpdate` branch (`projectId === '0' && prevProjectId === null`) never runs
-    // on the homepage: `componentDidMount` already reports the default project `'0'`
-    // (reducers/project-state.js) and `componentDidUpdate` never sees a `null` previous id.
-    // TurboWarp therefore keeps the grid collapsed on a fresh load.
+    // `FeaturedProjects.componentDidUpdate`: `projectId === '0'` になった瞬間に開く
+    // （featured-projects.jsx:28-36）。
     let open_key = featured_opened_key();
     let req_key = egui::Id::unique("tw_featured_projects_requested");
     let mut opened = ui.ctx().data(|d| d.get_temp::<bool>(open_key)).unwrap_or(false);
     let mut requested = ui.ctx().data(|d| d.get_temp::<bool>(req_key)).unwrap_or(false);
 
-    let _ = EXPANDED_H;
-    let box_h = featured_box_height(opened);
+    if state.project_id.as_deref() == Some("0") && !opened {
+        opened = true;
+    }
+
+    let box_h = if opened { EXPANDED_H } else { COLLAPSED_H };
     let box_rect = Rect::from_min_size(pos2(col_x, y), vec2(col_w, box_h));
     let cols = ((col_w / CARD_OUTER_W).floor() as usize).max(1);
 
@@ -1969,17 +1953,7 @@ fn featured_projects(
     probe(|p| p.featured = Some(rect_array(box_rect)));
     // `.container { margin-bottom: 8px }`（featured-projects.css:3-5）は
     // `.footer { margin-top: 10px }`（interface.css:65-69）と相殺され、間隔は 10px。
-    // 開いたときも `.projects` はカード 2 行（306px）より 4px 高く、その下に
-    // `inline-block` の行のストラットが残る（`studioview_inline_strut`）。
-    // `box_rect` starts at `y`, which is where the caller continues; `sections()` adds the
-    // following 10px `.section` margin itself, so only the box (and the strut) belong here.
-    let box_end =
-        box_rect.bottom() + footer_rect.height() + (footer_rect.top() - box_rect.bottom());
-    if opened {
-        box_end + studioview_inline_strut()
-    } else {
-        box_end
-    }
+    footer_rect.bottom()
 }
 
 /// `StudioView.THUMBNAIL_SRC`（studioview.js:305）は

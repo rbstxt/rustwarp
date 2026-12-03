@@ -99,13 +99,12 @@ pub fn sections(
     project_page::sections(ui, state, rt, theme, col_x, y, col_w)
 }
 
-/// `null → '0'` の 1 回だけの初期化（project-input.jsx:49-52）。
-/// 状態は egui の temp data に持つ。
-///
-/// featured 一覧はここでは開かない。`FeaturedProjects` は `opened: false` でマウントし
-/// （featured-projects.jsx:19-24）、`.opener-container`（「クリックしてプロジェクトの
-/// 特集をみる。」）をクリックしたときだけ開く（featured-projects.jsx:38-42）。
+/// `null → '0'` の 1 回だけの初期化（project-input.jsx:49-52、
+/// featured-projects.jsx:28-36）。状態は egui の temp data に持つ。
 fn homepage_initial_state(ui: &mut Ui, state: &AppState) {
+    // `FeaturedProjects.componentDidUpdate`: 既定プロジェクトになったら開く。
+    // 開いたあとは `state.opened` と同じく閉じない（featured-projects.jsx:19-37）。
+    project_page::open_featured_projects(ui);
     focus_project_input(ui, state);
 }
 
@@ -508,60 +507,6 @@ mod tests {
         assert_eq!(footer_rows(400.0), 2);
         assert_eq!(footer_rows(399.0), 3, "one 200px column per row");
         assert_eq!(footer_rows(100.0), 3);
-    }
-
-    /// `FeaturedProjects` は `opened: false` でマウントし（featured-projects.jsx:19-24）、
-    /// `.opener-container`（同 44-56）が 155px の枠と「クリックしてプロジェクトの特集を
-    /// みる。」を出す。クリックすると `handleOpenProjects`（同 38-42）が
-    /// `.projects.opened { height: 310px }` に開く。ホームページの初回描画で、クリックを
-    /// 待たずに一覧を出してはいけない（報告 1578000088318353490）。
-    #[test]
-    fn featured_projects_start_collapsed_until_the_opener_is_clicked() {
-        use rw_bridge::NullRuntime;
-
-        // featured-projects.css:34 (`.projects { height: 155px }`), :38-42 (`.opened`).
-        assert_eq!(project_page::featured_box_height_for_test(false), 155.0);
-        assert_eq!(project_page::featured_box_height_for_test(true), 310.0);
-
-        let theme = Theme::default();
-        let mut state = player_state();
-        state.project_id = Some("0".to_owned());
-        let mut rt = NullRuntime::default();
-        let ctx = egui::Context::default();
-        let mut frame = |ctx: &egui::Context, state: &mut AppState, rt: &mut NullRuntime| {
-            let mut bottom = 0.0;
-            let mut output = ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(Rect::from_min_size(
-                        egui::Pos2::ZERO,
-                        egui::Vec2::new(1280.0, 720.0),
-                    )),
-                    ..Default::default()
-                },
-                |ui| bottom = sections(ui, state, rt, &theme, 399.0, 190.0, 482.0),
-            );
-            output.textures_delta.clear();
-            bottom
-        };
-        let first = frame(&ctx, &mut state, &mut rt);
-        let second = frame(&ctx, &mut state, &mut rt);
-        // `.footer` の `View studio on Scratch.`（16px の line box）までで 493px。
-        // 開いた 310px の枠（2 行のカード 306px + `inline-block` の 4px）なら
-        // 155px 下の 648px になるので、特別なキャプチャ用モードでなくても区別できる。
-        assert!(
-            (first - 493.0).abs() < 1.0,
-            "featured grid must start collapsed (155px): {first}"
-        );
-        assert!(
-            (second - first).abs() < f32::EPSILON,
-            "the next frame must keep the grid collapsed: {first} -> {second}"
-        );
-        project_page::open_featured_projects_for_test(&ctx);
-        let expanded = frame(&ctx, &mut state, &mut rt);
-        assert!(
-            expanded > 640.0,
-            "the opener must expand the grid to 310px: {expanded}"
-        );
     }
 
     fn footer_rows(width: f32) -> usize {
