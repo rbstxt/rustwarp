@@ -583,6 +583,46 @@ mod tests {
     }
 
     #[test]
+    fn bundled_addons_keep_manifest_defaults_and_bounds() {
+        let store = SettingsStore::default();
+        // addons/addons/onion-skinning/_manifest_entry.js:21-59,108-109
+        assert!(store.enabled("onion-skinning"));
+        assert_eq!(
+            store.setting("onion-skinning", "default"),
+            Some(&json!(false))
+        );
+        for (id, default) in [
+            ("previous", 1),
+            ("next", 0),
+            ("opacity", 25),
+            ("opacityStep", 10),
+        ] {
+            let setting = manifest("onion-skinning").unwrap().setting(id).unwrap();
+            assert_eq!(setting.default, json!(default));
+            assert_eq!(
+                (setting.min, setting.max, setting.dynamic),
+                (Some(0.0), Some(100.0), false)
+            );
+        }
+        // addons/addons/custom-block-shape/_manifest_entry.js:24-25,38-65
+        let shape = manifest("custom-block-shape").unwrap();
+        assert!(!store.enabled(&shape.id));
+        assert!(shape.dynamic_disable);
+        for (id, min, max) in [
+            ("paddingSize", 50.0, 200.0),
+            ("cornerSize", 0.0, 300.0),
+            ("notchSize", 0.0, 150.0),
+        ] {
+            let setting = shape.setting(id).unwrap();
+            assert_eq!(setting.default, json!(100));
+            assert_eq!(
+                (setting.min, setting.max, setting.dynamic),
+                (Some(min), Some(max), true)
+            );
+        }
+    }
+
+    #[test]
     fn migrates_sparse_storage_without_dropping_unknown_settings() {
         let store = SettingsStore::from_local_storage(
             r#"{
