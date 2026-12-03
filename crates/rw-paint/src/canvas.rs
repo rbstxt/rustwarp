@@ -284,24 +284,23 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
     }
 
     if (down || middle_down) && editor.gesture.is_some() {
-        ui.ctx().set_cursor_icon(if space || middle_down {
-            CursorIcon::Grabbing
-        } else {
-            match editor.gesture.as_ref().map(|gesture| &gesture.kind) {
+        ui.ctx()
+            .set_cursor_icon(match editor.gesture.as_ref().map(|gesture| &gesture.kind) {
+                // scratch-paint containers/scrollable-canvas.jsx:58-59,72,80.
+                Some(GestureKind::Pan { .. }) => CursorIcon::Move,
                 Some(GestureKind::Transform { handle, .. }) => handle_cursor(*handle, true),
-                _ => cursor(editor),
-            }
-        });
+                _ => canvas_cursor(editor.eyedropper.is_some()),
+            });
     } else if editor.gesture.is_some() {
         editor.end_gesture();
     } else if in_stage_pick && editor.eyedropper.is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::None);
     } else if hovered {
         ui.ctx().set_cursor_icon(if space {
-            CursorIcon::Grab
+            canvas_cursor(editor.eyedropper.is_some())
         } else {
             position.map_or_else(
-                || cursor(editor),
+                || canvas_cursor(editor.eyedropper.is_some()),
                 |pointer| hover_cursor(editor, mapping, pointer, modifiers),
             )
         });
@@ -833,14 +832,16 @@ fn rotate_arrow_rect(bounds: egui::Rect) -> egui::Rect {
     )
 }
 
+// scratch-paint lib/cursors.js:1-9, helper/selection-tools/bounding-box-tool.js:99-104,115-138,172-175.
 fn handle_cursor(handle: Handle, dragging: bool) -> CursorIcon {
     match handle {
         Handle::Scale { x: 0, .. } => CursorIcon::ResizeVertical,
         Handle::Scale { y: 0, .. } => CursorIcon::ResizeHorizontal,
         Handle::Scale { x, y } if x == y => CursorIcon::ResizeNwSe,
         Handle::Scale { .. } => CursorIcon::ResizeNeSw,
-        _ if dragging => CursorIcon::Grabbing,
-        _ => CursorIcon::Grab,
+        Handle::Rotate | Handle::Move | Handle::Center if dragging => CursorIcon::Grabbing,
+        Handle::Move => CursorIcon::Default,
+        Handle::Rotate | Handle::Center => CursorIcon::Grab,
     }
 }
 
@@ -879,30 +880,27 @@ fn hover_cursor(
             return handle_cursor(handle, false);
         }
     }
-    cursor(editor)
+    canvas_cursor(false)
 }
 
-fn cursor(editor: &Editor) -> CursorIcon {
-    if editor.eyedropper.is_some() {
-        return CursorIcon::None;
-    }
-    match editor.mode {
-        Mode::Select | Mode::Reshape => CursorIcon::Default,
-        Mode::Text => CursorIcon::Text,
-        _ => CursorIcon::Crosshair,
+fn canvas_cursor(eyedropper: bool) -> CursorIcon {
+    // scratch-paint containers/paper-canvas.jsx:357,393 binds the cursor reducer directly
+    // to the canvas. reducers/cursor.js:7,20-23 defaults to an arrow and hides the pointer
+    // for the eyedropper. Text editing uses the separate textarea (helper/tools/text-tool.js:195-202).
+    if eyedropper {
+        CursorIcon::None
+    } else {
+        CursorIcon::Default
     }
 }
 
 fn work_bounds(editor: &Editor, visible: Rect, clip_empty: bool) -> Rect {
-    let art = match &editor.document {
-        Document::Vector(vector) => editor.scene.as_deref().and_then(|tree| {
-            vector::union_bounds(
-                (0..vector.items.len()).filter_map(|index| vector::visual_bounds(tree, index)),
-            )
-        }),
-        Document::Bitmap(_) => None,
-    };
-    workspace_bounds(editor.board, art, visible, clip_empty)
+    workspace_bounds(
+        editor.board,
+        editor.vector_artwork_bounds(),
+        visible,
+        clip_empty,
+    )
 }
 
 fn workspace_bounds(board: Rect, art: Option<Rect>, visible: Rect, clip_empty: bool) -> Rect {
@@ -936,6 +934,52 @@ fn view_overflow(visible: Rect, bounds: Rect) -> Vec2 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn canvas_cursor_defaults_to_arrow_for_bitmap_and_vector_tools() {
+        let mut editor = Editor::default();
+        let pointer = pos2(40.0, 40.0);
+        let mapping = Mapping {
+            canvas: egui::Rect::from_center_size(pointer, ScreenVec::splat(80.0)),
+            view: editor.view,
+        };
+        for document in [
+            Document::default(),
+            Document::Bitmap(crate::bitmap::Bitmap::default()),
+        ] {
+            editor.document = document;
+            for mode in [
+                Mode::Select,
+                Mode::Reshape,
+                Mode::Brush,
+                Mode::Eraser,
+                Mode::Fill,
+                Mode::Text,
+                Mode::Line,
+                Mode::Oval,
+                Mode::Rectangle,
+            ] {
+                editor.mode = mode;
+                assert_eq!(
+                    hover_cursor(&editor, mapping, pointer, egui::Modifiers::NONE),
+                    CursorIcon::Default
+                );
+            }
+        }
+        assert_eq!(canvas_cursor(true), CursorIcon::None);
+        assert_eq!(handle_cursor(Handle::Rotate, false), CursorIcon::Grab);
+        assert_eq!(handle_cursor(Handle::Rotate, true), CursorIcon::Grabbing);
+        assert_eq!(handle_cursor(Handle::Move, false), CursorIcon::Default);
+        assert_eq!(handle_cursor(Handle::Move, true), CursorIcon::Grabbing);
+        for (x, y, cursor) in [
+            (0, -1, CursorIcon::ResizeVertical),
+            (1, 0, CursorIcon::ResizeHorizontal),
+            (1, -1, CursorIcon::ResizeNeSw),
+            (1, 1, CursorIcon::ResizeNwSe),
+        ] {
+            assert_eq!(handle_cursor(Handle::Scale { x, y }, false), cursor);
+        }
+    }
 
     #[test]
     fn artwork_growth_keeps_the_view_in_place() {
@@ -1132,10 +1176,10 @@ impl Checkerboard {
         let cached = ui
             .ctx()
             .data(|data| data.get_temp::<(CheckerKey, TextureHandle)>(id));
-        if let Some((cached_key, handle)) = cached
-            && cached_key == key
+        if let Some((cached_key, handle)) = &cached
+            && *cached_key == key
         {
-            return handle;
+            return handle.clone();
         }
 
         // scratch-paint containers/paper-canvas.css:8,11 (#D9E3F2 light, #222 dark)
@@ -1145,20 +1189,54 @@ impl Checkerboard {
         // Screen points per device pixel, and the same in world units.
         let step = 1.0 / f64::from(ppp);
         let extent = step / zoom;
+        // scratch-paint helper/layer.js:190-232 builds a regular grid. Coverage
+        // along each axis is independent, so evaluate the grid once per column/row.
+        let axis = |length,
+                    min,
+                    screen_center,
+                    world_center,
+                    board_center,
+                    workspace: std::ops::RangeInclusive<f64>,
+                    board: std::ops::RangeInclusive<f64>| {
+            (0..length)
+                .map(|pixel| {
+                    let screen = f64::from(min) + (pixel as f64 + 0.5) * step;
+                    let world = world_center + (screen - f64::from(screen_center)) / zoom;
+                    (
+                        workspace.contains(&world),
+                        board.contains(&world),
+                        stripe_coverage(world - board_center, extent),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let columns = axis(
+            size[0],
+            canvas.min.x,
+            canvas.center().x,
+            map.view.center.x,
+            board_center.x,
+            self.workspace.x0..=self.workspace.x1,
+            self.board.x0..=self.board.x1,
+        );
+        let rows = axis(
+            size[1],
+            canvas.min.y,
+            canvas.center().y,
+            map.view.center.y,
+            board_center.y,
+            self.workspace.y0..=self.workspace.y1,
+            self.board.y0..=self.board.y1,
+        );
         let mut pixels = Vec::with_capacity(size[0] * size[1]);
-        for py in 0..size[1] {
-            let sy = f64::from(canvas.min.y) + (py as f64 + 0.5) * step;
-            let wy = map.view.center.y + (sy - f64::from(canvas.center().y)) / zoom;
-            for px in 0..size[0] {
-                let sx = f64::from(canvas.min.x) + (px as f64 + 0.5) * step;
-                let wx = map.view.center.x + (sx - f64::from(canvas.center().x)) / zoom;
-                let point = Point::new(wx, wy);
-                if !self.workspace.contains(point) {
+        for (row_visible, row_on_board, y) in rows {
+            for &(column_visible, column_on_board, x) in &columns {
+                if !row_visible || !column_visible {
                     pixels.push(outside);
                     continue;
                 }
                 // scratch-paint helper/layer.js:183-186,304-305,320,333
-                let on_board = self.board.contains(point);
+                let on_board = row_on_board && column_on_board;
                 let light = if self.dark {
                     if on_board { [17; 3] } else { [51; 3] }
                 } else if on_board {
@@ -1167,8 +1245,6 @@ impl Checkerboard {
                     [236, 241, 249]
                 };
                 let tile = if self.dark { [34; 3] } else { [217, 227, 242] };
-                let x = stripe_coverage(wx - board_center.x, extent);
-                let y = stripe_coverage(wy - board_center.y, extent);
                 let coverage = if self.bitmap {
                     x + y - 2.0 * x * y
                 } else {
@@ -1187,11 +1263,18 @@ impl Checkerboard {
             wrap_mode: TextureWrapMode::ClampToEdge,
             mipmap_mode: None,
         };
-        let handle = ui.ctx().load_texture(
-            "Costume checkerboard",
-            ColorImage::new(size, pixels),
-            options,
-        );
+        let image = ColorImage::new(size, pixels);
+        let handle = if let Some((_, mut handle)) = cached {
+            if handle.size() == size {
+                handle.set_partial([0, 0], image, options);
+            } else {
+                handle.set(image, options);
+            }
+            handle
+        } else {
+            ui.ctx()
+                .load_texture("Costume checkerboard", image, options)
+        };
         ui.ctx()
             .data_mut(|data| data.insert_temp(id, (key, handle.clone())));
         handle

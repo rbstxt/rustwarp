@@ -338,6 +338,7 @@ pub(crate) struct Gesture {
     selection: Selection,
     restore_selection: Option<Selection>,
     last_modifiers: egui::Modifiers,
+    last_pointer: Option<(Point, egui::Pos2, f64)>,
     clone_selection: bool,
 }
 
@@ -410,6 +411,7 @@ pub struct Editor {
     pub(crate) document: Document,
     pub(crate) board: Rect,
     pub(crate) scene: Option<Scene>,
+    vector_artwork_bounds: Option<Rect>,
     pub(crate) selection: Selection,
     pub(crate) mode: Mode,
     pub(crate) name: String,
@@ -475,6 +477,7 @@ impl Default for Editor {
             document: Document::default(),
             board: ARTBOARD,
             scene: None,
+            vector_artwork_bounds: None,
             selection: Selection::None,
             mode: Mode::Select,
             name: String::new(),
@@ -1165,6 +1168,14 @@ impl Editor {
             },
             Document::Bitmap(_) => None,
         };
+        self.vector_artwork_bounds = self.scene.as_deref().and_then(|tree| {
+            let Document::Vector(vector) = &self.document else {
+                return None;
+            };
+            vector::union_bounds(
+                (0..vector.items.len()).filter_map(|index| vector::visual_bounds(tree, index)),
+            )
+        });
     }
 
     /// Increment generation with a tight dirty rect for `set_partial` Bitmap GPU uploads.
@@ -2039,13 +2050,13 @@ impl Editor {
         }
     }
 
+    pub(crate) fn vector_artwork_bounds(&self) -> Option<Rect> {
+        self.vector_artwork_bounds
+    }
+
     pub(crate) fn artwork_bounds(&self) -> Option<Rect> {
         match &self.document {
-            Document::Vector(vector) => self.scene.as_deref().and_then(|tree| {
-                vector::union_bounds(
-                    (0..vector.items.len()).filter_map(|index| vector::visual_bounds(tree, index)),
-                )
-            }),
+            Document::Vector(_) => self.vector_artwork_bounds(),
             Document::Bitmap(bitmap) => bitmap.bounds(),
         }
     }
@@ -2149,6 +2160,7 @@ impl Editor {
             selection: self.selection.clone(),
             restore_selection: None,
             last_modifiers: egui::Modifiers::NONE,
+            last_pointer: None,
             clone_selection: false,
             kind,
         });
@@ -2169,6 +2181,7 @@ impl Editor {
             selection: self.selection.clone(),
             restore_selection: None,
             last_modifiers: egui::Modifiers::NONE,
+            last_pointer: None,
             clone_selection: false,
             kind: GestureKind::BitFill { last_pixel: px },
         });
@@ -2232,6 +2245,20 @@ impl Editor {
         };
         let delta = point - gesture.start;
         let modifiers_changed = gesture.last_modifiers != modifiers;
+        let pointer = (point, screen, self.view.zoom);
+        // Paper dispatches tool drag callbacks on input (rect-tool.js:37-39,94-116),
+        // so a repaint alone must not rebuild the same drawing or anchor preview.
+        if !modifiers_changed
+            && gesture.last_pointer == Some(pointer)
+            && matches!(
+                gesture.kind,
+                GestureKind::Paint { .. } | GestureKind::Anchor { .. }
+            )
+        {
+            self.gesture = Some(gesture);
+            return;
+        }
+        gesture.last_pointer = Some(pointer);
         gesture.last_modifiers = modifiers;
         match &mut gesture.kind {
             GestureKind::Pan {
@@ -3508,6 +3535,37 @@ mod tests {
             Vec::new()
         }
         fn set_stage_rect(&mut self, _: Option<[f32; 4]>) {}
+    }
+
+    #[test]
+    fn stationary_rectangle_drag_reuses_scene_until_modifiers_change() {
+        let mut editor = Editor {
+            mode: Mode::Rectangle,
+            ..Default::default()
+        };
+        let start = Point::new(480.0, 360.0);
+        let end = Point::new(560.0, 400.0);
+        let screen = egui::pos2(120.0, 80.0);
+        editor.begin(
+            start,
+            GestureKind::Paint {
+                points: vec![start],
+                current: start,
+                constrain: false,
+                centered: false,
+                line_start_hit: None,
+                last_bitmap_point: start,
+                stroke_mask: Vec::new(),
+            },
+        );
+        editor.update_gesture(end, screen, egui::Modifiers::NONE);
+        let preview = editor.scene.clone().unwrap();
+        let generation = editor.generation;
+        editor.update_gesture(end, screen, egui::Modifiers::NONE);
+        assert_eq!(editor.generation, generation);
+        assert!(Arc::ptr_eq(editor.scene.as_ref().unwrap(), &preview));
+        editor.update_gesture(end, screen, egui::Modifiers::SHIFT);
+        assert_ne!(editor.generation, generation);
     }
 
     #[test]
