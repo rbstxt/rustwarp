@@ -3215,6 +3215,8 @@ mod tests {
                 assert_eq!(
                     output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
                     std::time::Duration::MAX,
+                    "frame {frame} repaint causes: {:?}",
+                    ctx.repaint_causes(),
                 );
             }
             output.drop_without_applying_deltas();
