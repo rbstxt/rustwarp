@@ -1,4 +1,5 @@
 use super::*;
+use rw_theme::text::{self, Overflow};
 use crate::definitions::Shape;
 use crate::geometry::{NOTCH_HEIGHT, Outline, STACK_HEIGHT};
 
@@ -22,6 +23,14 @@ const NUMBER_FIELD_RADIUS: f32 = 16.5;
 // scratch-blocks core/field_textinput.js:295, core/css.js:280-283
 const FIELD_SHADOW_SPREAD: f32 = 4.0;
 
+// custom-procedures.css: body block padding, row margins and card padding/border.
+const BODY_PADDING: f32 = 24.0;
+const ROW_GAP: f32 = 16.0;
+const CARD_INSET: f32 = 18.0;
+// Inline icon line: 48px image + 8px margin + 3px below baseline.
+// tools/pixeldiff/reference/modal-make-a-block/layout.json: title y405, card y328.
+const CARD_TEXT_TOP: f32 = CARD_INSET + 48.0 + 8.0 + 3.0;
+
 impl Editor {
     pub(super) fn show_procedure_dialog(
         &mut self,
@@ -44,7 +53,118 @@ impl Editor {
             .backdrop_color(theme.ui_modal_overlay)
             .show(ui.ctx(), |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                let (rect, _) = ui.allocate_exact_size(vec2(width, 523.0), Sense::hover());
+
+                // custom-procedures.css: body padding, two 1rem card gaps, and
+                // each card's 2px border plus 1rem padding on both sides.
+                let inset = 36.0_f32.min(width * 0.1);
+                let card_width = ((width - 2.0 * inset - 2.0 * ROW_GAP) / 3.0).max(1.0);
+                let wrap = Overflow::WrapWord(card_width - 2.0 * CARD_INSET);
+                let layout =
+                    |value: &str, style, overflow| text::layout(ui.ctx(), value, style, overflow);
+                let title_style = TextStyle::gui(16.0).bold();
+                let detail_style = TextStyle::gui(16.0);
+                // The canonical capture uses 19px bold and 18px regular CSS line boxes.
+                // Keep those primary-font metrics across hosts and add fallback-font
+                // differences per line, including the extra lines introduced by wrapping.
+                let title_adjust = 19.0
+                    - layout("Add an input", title_style, Overflow::Visible)
+                        .size
+                        .y;
+                let detail_adjust = 18.0
+                    - layout("number or text", detail_style, Overflow::Visible)
+                        .size
+                        .y;
+                let card_layout = |value: &str, style, overflow, adjustment: f32| {
+                    let mut text = layout(value, style, overflow);
+                    for line in &mut text.lines {
+                        line.height += adjustment;
+                        line.baseline += adjustment / 2.0;
+                        text.size.y += adjustment;
+                    }
+                    text
+                };
+                let cards = [
+                    (
+                        "gui.customProcedures.addAnInputNumberText",
+                        "Add an input",
+                        "gui.customProcedures.numberTextType",
+                        "number or text",
+                        rw_theme::gui_asset!("components/custom-procedures/icon--text-input.svg"),
+                    ),
+                    (
+                        "gui.customProcedures.addAnInputBoolean",
+                        "Add an input",
+                        "gui.customProcedures.booleanType",
+                        "boolean",
+                        rw_theme::gui_asset!(
+                            "components/custom-procedures/icon--boolean-input.svg"
+                        ),
+                    ),
+                    (
+                        "gui.customProcedures.addALabel",
+                        "Add a label",
+                        "",
+                        "",
+                        rw_theme::gui_asset!("components/custom-procedures/icon--label.svg"),
+                    ),
+                ]
+                .map(|(label_id, label, detail_id, detail, icon)| {
+                    let title = card_layout(
+                        &rw_i18n::t(label_id, label),
+                        title_style,
+                        wrap,
+                        title_adjust,
+                    );
+                    let detail = (!detail_id.is_empty()).then(|| {
+                        card_layout(
+                            &rw_i18n::t(detail_id, detail),
+                            detail_style,
+                            wrap,
+                            detail_adjust,
+                        )
+                    });
+                    (title, detail, icon)
+                });
+                // A flex row stretches every card to the tallest card's content height.
+                let card_height = CARD_TEXT_TOP
+                    + cards
+                        .iter()
+                        .map(|(title, detail, _)| {
+                            title.size.y + detail.as_ref().map_or(0.0, |detail| detail.size.y)
+                        })
+                        .fold(0.0, f32::max)
+                    + CARD_INSET;
+                let label = rw_i18n::t(
+                    "gui.customProcedures.runWithoutScreenRefresh",
+                    "Run without screen refresh",
+                );
+                let label_style = TextStyle::gui(16.0);
+                let label_text = layout(&label, label_style, Overflow::Visible);
+                let checkbox_growth = (label_text.size.y + detail_adjust - 18.0).max(0.0);
+                let checkbox_height = 19.0 + checkbox_growth;
+
+                let ok = rw_i18n::t("gui.customProcedures.ok", "OK");
+                let cancel = rw_i18n::t("gui.customProcedures.cancel", "Cancel");
+                let style = TextStyle::gui(13.6).bold();
+                let ok_text = layout(&ok, style, Overflow::Visible);
+                let cancel_text = layout(&cancel, style, Overflow::Visible);
+                let ok_width = ok_text.size.x + 32.0;
+                let cancel_width = cancel_text.size.x + 34.0;
+                let button_ascent = cancel_text.baseline.max(ok_text.baseline - 1.0);
+                let button_descent = (cancel_text.size.y - cancel_text.baseline)
+                    .max(ok_text.size.y - ok_text.baseline - 1.0);
+                let default_button = layout("Cancel", style, Overflow::Visible);
+                // The browser gives buttons a 16px primary-font line box in the reference.
+                let button_height = 42.0 + button_ascent + button_descent - default_button.size.y;
+                let height = 50.0
+                    + 200.0
+                    + 2.0 * BODY_PADDING
+                    + card_height
+                    + ROW_GAP
+                    + checkbox_height
+                    + ROW_GAP
+                    + button_height;
+                let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
                 let header = Rect::from_min_size(rect.min, vec2(width, 50.0));
                 ui.painter().rect_filled(
                     header,
@@ -127,37 +247,8 @@ impl Editor {
                     },
                     theme.ui_modal_background,
                 );
-                let inset = 36.0_f32.min(width * 0.1);
-                let content = body.shrink2(vec2(inset, 24.0));
-                let card_width = ((content.width() - 32.0) / 3.0).max(1.0);
-                for (i, (label_id, label, detail_id, detail, icon)) in [
-                    (
-                        "gui.customProcedures.addAnInputNumberText",
-                        "Add an input",
-                        "gui.customProcedures.numberTextType",
-                        "number or text",
-                        rw_theme::gui_asset!("components/custom-procedures/icon--text-input.svg"),
-                    ),
-                    (
-                        "gui.customProcedures.addAnInputBoolean",
-                        "Add an input",
-                        "gui.customProcedures.booleanType",
-                        "boolean",
-                        rw_theme::gui_asset!(
-                            "components/custom-procedures/icon--boolean-input.svg"
-                        ),
-                    ),
-                    (
-                        "gui.customProcedures.addALabel",
-                        "Add a label",
-                        "",
-                        "",
-                        rw_theme::gui_asset!("components/custom-procedures/icon--label.svg"),
-                    ),
-                ]
-                .into_iter()
-                .enumerate()
-                {
+                let content = body.shrink2(vec2(inset, BODY_PADDING));
+                for (i, (title, detail, icon)) in cards.into_iter().enumerate() {
                     let card = Rect::from_min_size(
                         content.min + vec2(i as f32 * (card_width + 16.0), 0.0),
                         vec2(card_width, 132.0),
@@ -203,20 +294,15 @@ impl Editor {
                             Color32::WHITE,
                         );
                     }
-                    dialog_text(
-                        ui,
-                        card.center_top() + vec2(0.0, 86.5),
-                        &rw_i18n::t(label_id, label),
-                        TextStyle::gui(16.0).bold(),
-                        theme.ui_modal_foreground,
-                    );
-                    if !detail_id.is_empty() {
-                        dialog_text(
+                    let title_top = card.top() + CARD_TEXT_TOP;
+                    paint_card_text(ui, card.center().x, title_top, &title, theme);
+                    if let Some(detail) = detail {
+                        paint_card_text(
                             ui,
-                            card.center_top() + vec2(0.0, 105.0),
-                            &rw_i18n::t(detail_id, detail),
-                            TextStyle::gui(16.0),
-                            theme.ui_modal_foreground,
+                            card.center().x,
+                            title_top + title.size.y,
+                            &detail,
+                            theme,
                         );
                     }
                     if response.clicked() {
@@ -249,13 +335,10 @@ impl Editor {
                     }
                 }
 
-                let checkbox =
-                    Rect::from_min_size(content.min + vec2(3.0, 151.0), Vec2::splat(13.0));
-                let label = rw_i18n::t(
-                    "gui.customProcedures.runWithoutScreenRefresh",
-                    "Run without screen refresh",
+                let checkbox = Rect::from_min_size(
+                    content.min + vec2(3.0, card_height + ROW_GAP + 3.0),
+                    Vec2::splat(13.0),
                 );
-                let label_style = TextStyle::gui(16.0);
                 let label_width = rw_theme::text::measure(ui.ctx(), &label, label_style).x;
                 let mut checkbox_target = checkbox.expand(3.0);
                 checkbox_target.extend_with_x(checkbox.right() + 3.0 + label_width);
@@ -311,30 +394,31 @@ impl Editor {
                     // 13px control's centre: in the reference capture the control spans
                     // y 479..491 and the text ink y 480..491.
                     // scratch-gui components/custom-procedures/custom-procedures.css:20-23
-                    checkbox.right_center() + vec2(3.0, 1.0),
+                    checkbox.right_center() + vec2(3.0, 1.0 + checkbox_growth / 2.0),
                     Align2::LEFT_CENTER,
                     &label,
                     label_style,
                     theme.ui_modal_foreground,
                 );
 
-                let ok = rw_i18n::t("gui.customProcedures.ok", "OK");
-                let cancel = rw_i18n::t("gui.customProcedures.cancel", "Cancel");
-                let style = TextStyle::gui(13.6).bold();
-                let ok_width = rw_theme::text::measure(ui.ctx(), &ok, style).x + 32.0;
-                let cancel_width = rw_theme::text::measure(ui.ctx(), &cancel, style).x + 34.0;
-                // Both buttons are inline-blocks on one baseline: `.ok-button` sets
-                // `border: $looks-secondary`, an invalid shorthand, so it renders without a
-                // border and sits 1px inside the `Cancel` box (reference capture: Cancel
-                // y 512..552, OK y 513..551).
-                // scratch-gui components/custom-procedures/custom-procedures.css:67-90
+                // The borderless OK button sits 1px inside the Cancel box on their
+                // shared baseline (custom-procedures.css and modal-make-a-block/layout.json).
+                // Preserve the existing one-pixel bottom inset of the painted buttons.
+                let button_top = content.top() + card_height + ROW_GAP + checkbox_height + ROW_GAP;
+                let baseline = button_top + 14.0 + button_ascent;
                 let ok_rect = Rect::from_min_size(
-                    pos2(content.right() - ok_width, content.bottom() - 40.0),
-                    vec2(ok_width, 39.0),
+                    pos2(
+                        content.right() - ok_width,
+                        baseline - ok_text.baseline - 12.0,
+                    ),
+                    vec2(ok_width, 39.0 + ok_text.size.y - default_button.size.y),
                 );
                 let cancel_rect = Rect::from_min_size(
-                    pos2(ok_rect.left() - 8.0 - cancel_width, ok_rect.top() - 1.0),
-                    vec2(cancel_width, 41.0),
+                    pos2(
+                        ok_rect.left() - 8.0 - cancel_width,
+                        baseline - cancel_text.baseline - 13.0,
+                    ),
+                    vec2(cancel_width, 41.0 + cancel_text.size.y - default_button.size.y),
                 );
                 ui.painter()
                     .rect_filled(ok_rect, 4.0, theme.looks_secondary);
@@ -778,4 +862,23 @@ fn dialog_text(ui: &egui::Ui, center: Pos2, value: &str, style: TextStyle, color
         style,
         color,
     );
+}
+
+fn paint_card_text(
+    ui: &egui::Ui,
+    center_x: f32,
+    mut top: f32,
+    text: &rw_theme::text::TextLayout,
+    theme: &Theme,
+) {
+    for line in &text.lines {
+        dialog_text(
+            ui,
+            pos2(center_x, top + line.height * 0.5),
+            &line.text,
+            text.style,
+            theme.ui_modal_foreground,
+        );
+        top += line.height;
+    }
 }
