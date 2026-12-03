@@ -1466,14 +1466,19 @@ impl Editor {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
             // scratch-gui/src/components/gui/gui.jsx:404-413 — the button carries
             // `title={intl.formatMessage(messages.addExtension)}`, so the browser paints its own
-            // tooltip. Draw the same label ourselves (react-tooltip solid styling already used by
-            // the target pane) so the hint survives on canvas.
-            if !columns && self.field.is_none() {
-                paint_rail_tooltip(
+            // plain tooltip after `TooltipDelayMs`, next to the arrow cursor. It is not the
+            // addon's `$extensions-primary` speech bubble.
+            if !columns
+                && self.field.is_none()
+                && let Some(since) =
+                    title_hover_since(ui.ctx(), ui.scope_id().with("extension-button-tooltip"), hit)
+            {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Default);
+                paint_native_title_tooltip(
                     ui.ctx(),
-                    button,
+                    pos2(button.right(), button.top()),
                     &rw_i18n::t("gui.gui.addExtension", "Add Extension"),
-                    theme,
+                    since,
                 );
             }
             if ui.input(|input| input.pointer.button_clicked(PointerButton::Primary))
@@ -5117,73 +5122,89 @@ impl Editor {
 /// Tooltip for the toolbox "Add Extension" button
 /// (`scratch-gui/src/components/gui/gui.jsx:406-407`, `title={intl.formatMessage(messages.addExtension)}`).
 ///
-/// Upstream gets a native UA `title` bubble here, while every other toolbar button in the same pane
-/// renders a react-tooltip "solid" bubble (react-tooltip 3.8.0, as the action menu does). We use that
-/// same bubble so the toolbox hint is both visible on canvas and visually consistent with the rest of
-/// the UI. The rail is only 60px wide (scratch-blocks/core/css.js:1300), so the bubble opens to the
-/// right of the button — the area `verify_b12_extras.mjs` samples (`{x:64, y:610, w:220, h:110}`).
-fn paint_rail_tooltip(ctx: &egui::Context, button: Rect, text: &str, theme: &Theme) {
-    if text.is_empty() {
+/// Hover start time for the toolbox "Add Extension" button
+/// (`scratch-gui/src/components/gui/gui.jsx:406-407`,
+/// `title={intl.formatMessage(messages.addExtension)}`), or `None` while the pointer is away.
+///
+/// Chromium shows a `title` tooltip only after the pointer has rested `TooltipDelayMs`
+/// (~500 ms) on the element (`ui/views/corewm/tooltip_controller.cc`); moving within the
+/// element does not reset the timer, leaving and re-entering does.
+fn title_hover_since(ctx: &egui::Context, id: egui::Id, hit: Rect) -> Option<f64> {
+    let key = id.with("hover-start");
+    let hovered = ctx.pointer_hover_pos().is_some_and(|p| hit.contains(p));
+    if !hovered {
+        ctx.data_mut(|data| data.remove_temp::<f64>(key));
+        return None;
+    }
+    let now = ctx.input(|input| input.time);
+    Some(
+        ctx.data(|data| data.get_temp::<f64>(key))
+            .unwrap_or_else(|| {
+                ctx.data_mut(|data| data.insert_temp(key, now));
+                now
+            }),
+    )
+}
+
+/// The browser's own `title` tooltip: a plain rounded box next to the cursor, after the delay.
+///
+/// Chromium 3.15 / Views (macOS, `native_theme_mac`): a `tooltip-background-color` body with a
+/// 4px corner radius, 1px border and a soft shadow. The text is the document stack at the default
+/// `1rem` (`components/gui/gui.jsx:404-413` — `<button>` inherits `body`).
+fn paint_native_title_tooltip(ctx: &egui::Context, anchor: Pos2, text: &str, since: f64) {
+    const DELAY: f64 = 0.5; // Chromium `TooltipDelayMs`
+    if text.is_empty() || ctx.input(|input| input.time) - since < DELAY {
         return;
     }
-    // Target pane tooltip metrics (`crates/rw-gui/src/target_pane/widgets.rs::draw_tooltip`):
-    // 8px arrow gap, 8x8 rotated-square arrow, 4px radius, `$ui-black-transparent` border.
-    let padding = vec2(21.0, 8.0);
-    let layout = rw_theme::text::layout(
-        ctx,
-        text,
-        TextStyle::gui(13.0),
-        rw_theme::text::Overflow::Visible,
-    );
+    let style = TextStyle::gui(16.0);
+    let layout = rw_theme::text::layout(ctx, text, style, rw_theme::text::Overflow::Visible);
+    // `kTooltipPaddingHorizontal = 4`, `kTooltipPaddingVertical = 1` (`native_theme_mac.mm`).
+    let padding = vec2(4.0, 1.0);
     let size = layout.size + padding * 2.0;
-    let arrow = 8.0;
-    let gap = 10.0;
-    let mut body = Rect::from_min_size(
-        pos2(button.right() + gap, button.center().y - size.y * 0.5),
-        size,
-    );
-    // Keep the whole bubble on screen (the button is the bottom-most rail element).
-    let screen = ctx.content_rect().shrink(4.0);
-    if body.right() > screen.right() {
-        body = body.translate(vec2(screen.right() - body.right(), 0.0));
+    let screen = ctx.content_rect();
+    // Appears just below the anchor, pulled back inside the viewport when it would leave it.
+    let mut rect = Rect::from_min_size(anchor + vec2(0.0, 4.0), size);
+    if rect.right() > screen.right() - 4.0 {
+        rect = rect.translate(vec2(screen.right() - 4.0 - rect.right(), 0.0));
     }
-    if body.bottom() > screen.bottom() {
-        body = body.translate(vec2(0.0, screen.bottom() - body.bottom()));
+    if rect.bottom() > screen.bottom() - 4.0 {
+        rect = rect.translate(vec2(0.0, screen.bottom() - 4.0 - rect.bottom()));
     }
-    if body.top() < screen.top() {
-        body = body.translate(vec2(0.0, screen.top() - body.top()));
-    }
-    // `$z-index-tooltip: 47` (scratch-gui css/z-index.css:11) — above the flyout and the stage.
     let painter = ctx.layer_painter(egui::LayerId::new(
         egui::Order::Tooltip,
-        egui::Id::unique("rw_blocks_rail_tooltip"),
+        egui::Id::unique("rw_native_title_tooltip"),
     ));
-    let bg = theme.extensions_primary;
-    let border = Stroke::new(1.0, theme.ui_black_transparent);
-    // Arrow anchored to the left edge, pointing back at the button.
-    let arrow_y = button
-        .center()
-        .y
-        .clamp(body.top() + 8.0, (body.bottom() - 8.0).max(body.top() + 8.0));
-    let center = pos2(body.left(), arrow_y);
-    let r = arrow * 0.5 * std::f32::consts::SQRT_2;
-    let diamond = |radius: f32| {
-        vec![
-            pos2(center.x - radius, center.y),
-            pos2(center.x, center.y - radius),
-            pos2(center.x + radius, center.y),
-            pos2(center.x, center.y + radius),
-        ]
+    painter.add(
+        egui::epaint::Shadow {
+            offset: [0, 2],
+            blur: 8,
+            spread: 0,
+            color: Color32::from_black_alpha(48),
+        }
+        .as_shape(rect, 4),
+    );
+    // `kTooltipBackgroundColor`: `0xE9E9E9` in native_theme_aura, `0x2B2B2B` under a dark
+    // `color-scheme` (the editor's TurboWarp dark theme).
+    let dark =
+        ctx.style_of(egui::Theme::Dark).visuals.panel_fill == Color32::from_rgb(0x11, 0x11, 0x11);
+    let fill = if dark {
+        Color32::from_gray(0x2B)
+    } else {
+        Color32::from_gray(0xE9)
     };
-    painter.add(egui::Shape::convex_polygon(diamond(r), bg, border));
-    painter.rect(body, egui::CornerRadius::same(4), bg, border, StrokeKind::Inside);
-    // Hide the border seam where the arrow meets the body.
-    painter.add(egui::Shape::convex_polygon(
-        diamond((r - 1.0).max(1.0)),
-        bg,
-        Stroke::NONE,
-    ));
-    layout.paint(&painter, body.min + padding, Color32::WHITE);
+    painter.rect(
+        rect,
+        egui::CornerRadius::same(4),
+        fill,
+        Stroke::new(1.0, Color32::from_black_alpha(38)),
+        StrokeKind::Inside,
+    );
+    // `kTooltipForegroundColor`: black in light, white under `color-scheme: dark`.
+    layout.paint(
+        &painter,
+        rect.min + padding,
+        if dark { Color32::WHITE } else { Color32::BLACK },
+    );
 }
 
 const EXTENSION_FADE_HEIGHT: f32 = 15.0; // scratch-gui/src/components/gui/gui.css:250

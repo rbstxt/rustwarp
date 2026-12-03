@@ -43,6 +43,11 @@ const SWITCH_HEIGHT: f32 = 22.0;
 // settings.css:70-90,460-475 (`.button` padding 8px 12px + 1px border around the 20px icon,
 // with `border-left-width: 0`): 20 + 24 + 1 = 45px
 const RESET_WIDTH: f32 = 45.0;
+// The colour row's reset column: `input[type="color"]::-webkit-color-swatch` is positioned at
+// `left: -2px; width: 100%`, so Chromium lays the commit control out 2px wider than the 100px
+// border box and the neighbouring button gets 44px. The split in
+// `rw-bug-shots/1577899004992164032/01_image.png` is swatch 122..224, button 224..265.
+const COLOR_RESET_WIDTH: f32 = 44.0;
 
 macro_rules! icon {
     ($name:literal) => {
@@ -1200,8 +1205,8 @@ impl SettingsPage {
                 | SettingKind::Untranslated
                 | SettingKind::String
                 | SettingKind::Key => (75.0 + RESET_WIDTH, 35.0),
-                // settings.css:449-475 (100x30 swatch + 45x30 reset button)
-                SettingKind::Color => (100.0 + RESET_WIDTH, 30.0),
+                // settings.css:449-475 (100x30 swatch + 44x30 reset button, see COLOR_RESET_WIDTH)
+                SettingKind::Color => (100.0 + COLOR_RESET_WIDTH, 30.0),
                 // settings.css:477-509 (10px padding + 1px borders, 14px line box)
                 SettingKind::Select => {
                     let mut total = 0.0;
@@ -1504,11 +1509,10 @@ impl SettingsPage {
                                 .inner_margin(Margin::same(10))
                                 .shadow(colors.shadow)
                                 .show(ui, |ui| {
-                                    if egui::color_picker::color_picker_color32(
-                                        ui,
-                                        &mut color,
-                                        egui::color_picker::Alpha::Opaque,
-                                    ) {
+                                    // `<input type="color">` opens Chromium's colour chooser,
+                                    // not an in-page panel: reproduce its controls in the same
+                                    // order and arrangement (see `chrome_color_picker`).
+                                    if chrome_color_picker(ui, &mut color, colors) {
                                         let [nr, ng, nb, _] = color.to_srgba_unmultiplied();
                                         let hex = format!("#{nr:02x}{ng:02x}{nb:02x}");
                                         self.drafts.insert(hex_id, hex.clone());
@@ -1582,10 +1586,11 @@ impl SettingsPage {
                 let reset_id = ui.scope_id().with((key_id, "reset"));
                 if self.reset_control(
                     ui,
-                    Rect::from_min_size(pos2(x + 100.0, cy - 15.0), vec2(RESET_WIDTH, 30.0)),
+                    Rect::from_min_size(pos2(x + 100.0, cy - 15.0), vec2(COLOR_RESET_WIDTH, 30.0)),
                     reset_id,
                     colors,
                     4,
+                    10.0,
                 ) {
                     self.drafts.remove(&hex_id);
                     update = Some(Value::Null);
@@ -1637,10 +1642,14 @@ impl SettingsPage {
                     },
                     StrokeKind::Inside,
                 );
-                // settings.css:423-448 (12px horizontal padding inside a 1px border).
-                let content_right = input.right() - 13.0;
-                // Match the Chromium spin-button geometry used by rw-paint toolbar.rs.
-                let spinner_width = 14.0;
+                // Blink's `::-webkit-inner-spin-button` is 13px wide with a 2px inline margin
+                // (`ui/native_theme/native_theme_aura.cc` `PaintSpinButton`: `kArrowWidth = 13`,
+                // `kArrowMargin = kArrowHalfHeight = 2`), i.e. it starts 15px before the border
+                // box's right edge — the field's own 12px padding plus the 1px border plus that
+                // 2px margin. The 35px field has a 33px content box that the two 16px arrow
+                // halves fill exactly.
+                const SPINNER_WIDTH: f32 = 13.0;
+                const SPINNER_INSET: f32 = 15.0;
                 let text_rect = Rect::from_min_max(
                     pos2(
                         input.left() + if numeric { 13.0 } else { 12.0 },
@@ -1648,7 +1657,7 @@ impl SettingsPage {
                     ),
                     pos2(
                         if numeric {
-                            content_right - spinner_width
+                            input.right() - SPINNER_INSET
                         } else {
                             input.right() - 1.0
                         },
@@ -1679,12 +1688,12 @@ impl SettingsPage {
                 );
                 let escape_pressed = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if numeric {
-                    let spinner = Rect::from_center_size(
-                        pos2(content_right - spinner_width * 0.5, cy),
-                        vec2(spinner_width, 14.0),
+                    let spinner = Rect::from_min_size(
+                        pos2(input.right() - SPINNER_INSET, input.top() + 1.0),
+                        vec2(SPINNER_WIDTH, 33.0),
                     );
                     let visible = ui.rect_contains_pointer(input) || response.has_focus();
-                    let step = number_spinner(ui, id, spinner, visible, colors.text).or(key_step);
+                    let step = number_spinner(ui, id, spinner, visible, colors).or(key_step);
                     // settings.jsx:408-418 supplies step=1 for both manifest kinds.
                     let min = if setting.kind == SettingKind::PositiveInteger {
                         Some(0.0)
@@ -1741,6 +1750,7 @@ impl SettingsPage {
                     reset_id,
                     colors,
                     20,
+                    11.0,
                 ) {
                     self.drafts.remove(&id);
                     update = Some(Value::Null);
@@ -1760,6 +1770,7 @@ impl SettingsPage {
         id: Id,
         colors: &Colors<'_>,
         right_radius: u8,
+        icon_inset: f32,
     ) -> bool {
         let response = ui.interact(rect, id, Sense::click());
         css_tooltip(ui, &response, self.locale.label("reset"), colors);
@@ -1781,12 +1792,14 @@ impl SettingsPage {
             0,
             colors.input,
         );
-        // `.button` padding-left 12px puts the 20x20 icon at the content box origin.
+        // `.reset-setting-button img { width: 20px; height: 20px; filter: $filter-icon-black }`
+        // (settings.css:467-471). `.button`'s `padding: 8px 12px` (settings.css:70-84) is clamped
+        // by the 44px colour column, so Chromium centres the 20px image 11px into the border box.
         paint_icon(
             ui,
             icon_tinted!("undo", colors.icon),
             Rect::from_min_size(
-                pos2(rect.left() + 12.0, rect.center().y - 10.0),
+                pos2(rect.left() + icon_inset, rect.center().y - 10.0),
                 vec2(20.0, 20.0),
             ),
         );
@@ -2266,21 +2279,389 @@ fn paint_expand(ui: &Ui, rect: Rect, color: Color32, expanded: bool, size: f32) 
     paint_icon(ui, icon, Rect::from_center_size(rect.center(), vec2(size, size)));
 }
 
-fn number_spinner(ui: &Ui, id: Id, rect: Rect, visible: bool, color: Color32) -> Option<bool> {
+/// Chromium's colour chooser (`ui/views/color_chooser/color_chooser_view.cc`), which is what
+/// TurboWarp's `<input type="color">` opens. It is a separate browser window, so the in-page Rust
+/// UI draws the same controls in the same order: a 240x180 hue-saturation field whose bottom
+/// quarter ramps to black (`kHueAndSaturationGradientEnd = 0.75`), then the eye-dropper button,
+/// the 24x24 current colour and the hue slider, then the R/G/B strips with their value boxes and
+/// the Hex row. Returns true while any control changes the colour.
+fn chrome_color_picker(ui: &mut Ui, color: &mut Color32, colors: &Colors<'_>) -> bool {
+    // `ColorChooserView` metrics in DIPs: `kHueAndSaturationWidth = 240`,
+    // `kHueAndSaturationHeight = 180`, a 24px current-colour swatch, a 16px slider row.
+    const FIELD_WIDTH: f32 = 240.0;
+    const FIELD_HEIGHT: f32 = 180.0;
+    const FIELD_GRADIENT: f32 = 0.75; // `kHueAndSaturationGradientEnd`
+    const SWATCH: f32 = 24.0;
+    const SLIDER_HEIGHT: f32 = 16.0;
+    const STRIP_HEIGHT: f32 = 8.0;
+    const VALUE_WIDTH: f32 = 50.0;
+    let mut hsv = rgb_to_hsv(*color);
+    let mut changed = false;
+    let block = ui
+        .allocate_exact_size(vec2(FIELD_WIDTH, 0.0), Sense::hover())
+        .0;
+    let left = block.left();
+    let top = block.top();
+    let mut y = top;
+
+    // `ColorChooserView` hue/saturation field.
+    let field = Rect::from_min_size(pos2(left, y), vec2(FIELD_WIDTH, FIELD_HEIGHT));
+    let field_response = ui.interact(
+        field,
+        ui.scope_id().with("color-field"),
+        Sense::click_and_drag(),
+    );
+    paint_hsv_field(ui, field, FIELD_GRADIENT, hsv.h);
+    if let Some(pos) = pointer_pos(ui, &field_response).filter(|p| field.contains(*p)) {
+        hsv.s = ((pos.x - field.left()) / FIELD_WIDTH).clamp(0.0, 1.0);
+        let fy = ((pos.y - field.top()) / FIELD_HEIGHT).clamp(0.0, 1.0);
+        hsv.v = if fy < FIELD_GRADIENT {
+            1.0
+        } else {
+            (1.0 - (fy - FIELD_GRADIENT) / (1.0 - FIELD_GRADIENT)).clamp(0.0, 1.0)
+        };
+        changed = true;
+    }
+    paint_marker(
+        ui,
+        pos2(
+            field.left() + hsv.s * FIELD_WIDTH,
+            field.top() + marker_y(hsv.v, FIELD_GRADIENT) * FIELD_HEIGHT,
+        ),
+        colors,
+    );
+    y = field.bottom() + 8.0;
+
+    // Eye-dropper, current colour, hue slider.
+    let glass = Rect::from_min_size(pos2(left, y), vec2(SWATCH, SWATCH));
+    let glass_response = ui.interact(glass, ui.scope_id().with("color-dropper"), Sense::click());
+    paint_eyedropper(ui, glass, colors.icon);
+    let swatch = glass.translate(vec2(SWATCH + 8.0, 0.0));
+    ui.painter().rect(
+        swatch,
+        2,
+        *color,
+        Stroke::new(1.0, colors.theme.ui_black_transparent),
+        StrokeKind::Inside,
+    );
+    let track = Rect::from_min_max(
+        pos2(swatch.right() + 24.0, y + (SWATCH - STRIP_HEIGHT) * 0.5),
+        pos2(left + FIELD_WIDTH, y + (SWATCH + STRIP_HEIGHT) * 0.5),
+    );
+    let track_response = ui.interact(
+        track,
+        ui.scope_id().with("color-hue"),
+        Sense::click_and_drag(),
+    );
+    paint_hue_slider(ui, track);
+    if let Some(pos) = pointer_pos(ui, &track_response).filter(|p| track.contains(*p)) {
+        hsv.h = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
+        changed = true;
+    }
+    paint_knob(
+        ui,
+        pos2(track.left() + hsv.h * track.width(), track.center().y),
+        colors,
+    );
+    y += SWATCH + 8.0;
+
+    // R / G / B strips with their value boxes.
+    let mut channels = [color.r(), color.g(), color.b()];
+    for (index, label) in ["R", "G", "B"].iter().enumerate() {
+        text::paint_aligned(
+            ui.painter(),
+            pos2(left + 4.0, y + SLIDER_HEIGHT * 0.5),
+            Align2::LEFT_CENTER,
+            *label,
+            TextStyle::gui(12.0),
+            colors.text,
+        );
+        let strip = Rect::from_min_max(
+            pos2(left + 16.0, y + (SLIDER_HEIGHT - STRIP_HEIGHT) * 0.5),
+            pos2(
+                left + FIELD_WIDTH - VALUE_WIDTH - 8.0,
+                y + (SLIDER_HEIGHT + STRIP_HEIGHT) * 0.5,
+            ),
+        );
+        let strip_response = ui.interact(
+            strip,
+            ui.scope_id().with(("color-channel", index)),
+            Sense::click_and_drag(),
+        );
+        paint_channel_slider(ui, strip, hsv, index);
+        if let Some(pos) = pointer_pos(ui, &strip_response).filter(|p| strip.contains(*p)) {
+            let t = ((pos.x - strip.left()) / strip.width()).clamp(0.0, 1.0);
+            channels[index] = (t * 255.0).round() as u8;
+            changed = true;
+        }
+        paint_knob(
+            ui,
+            pos2(
+                strip.left() + channels[index] as f32 / 255.0 * strip.width(),
+                strip.center().y,
+            ),
+            colors,
+        );
+        paint_value_box(
+            ui,
+            Rect::from_min_size(
+                pos2(left + FIELD_WIDTH - VALUE_WIDTH, y),
+                vec2(VALUE_WIDTH, SLIDER_HEIGHT),
+            ),
+            &channels[index].to_string(),
+            colors,
+        );
+        y += SLIDER_HEIGHT + 3.0;
+    }
+    if changed {
+        *color = Color32::from_rgb(channels[0], channels[1], channels[2]);
+    }
+
+    // Hex row.
+    y += 5.0;
+    text::paint_aligned(
+        ui.painter(),
+        pos2(left + 4.0, y + SLIDER_HEIGHT * 0.5),
+        Align2::LEFT_CENTER,
+        "Hex",
+        TextStyle::gui(12.0),
+        colors.text,
+    );
+    paint_value_box(
+        ui,
+        Rect::from_min_size(
+            pos2(left + 32.0, y),
+            vec2(FIELD_WIDTH - 40.0, SLIDER_HEIGHT),
+        ),
+        &format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b()),
+        colors,
+    );
+    y += SLIDER_HEIGHT;
+    ui.advance_cursor_after_rect(Rect::from_min_size(
+        block.left_top(),
+        vec2(FIELD_WIDTH, y - top),
+    ));
+    // The eye-dropper samples the screen in Chromium; there is no screen sampler behind the wasm
+    // canvas, so the button only claims its click.
+    let _ = glass_response;
+    changed
+}
+
+/// `color_tracking_image_view.cc`: the crosshair ring at the current hue/saturation.
+fn paint_marker(ui: &Ui, center: Pos2, colors: &Colors<'_>) {
+    let painter = ui.painter();
+    painter.circle_stroke(center, 5.0, Stroke::new(2.0, Color32::WHITE));
+    painter.circle_stroke(center, 5.0, Stroke::new(1.0, colors.theme.page_foreground));
+}
+
+fn paint_knob(ui: &Ui, center: Pos2, colors: &Colors<'_>) {
+    let painter = ui.painter();
+    painter.circle_stroke(center, 7.0, Stroke::new(1.0, colors.theme.page_foreground));
+    painter.circle_stroke(center, 6.0, Stroke::new(1.0, Color32::WHITE));
+}
+
+/// `ColorChooserView`'s hue/saturation bitmap: saturation along x, value along y, and the bottom
+/// `1 - gradient_end` of the field ramping from the full-saturation colour to black.
+fn paint_hsv_field(ui: &Ui, rect: Rect, gradient_end: f32, hue: f32) {
+    let painter = ui.painter_at(rect);
+    const STEPS: usize = 64;
+    let cell = rect.height() / STEPS as f32;
+    for step in 0..STEPS {
+        let t = (step as f32 + 0.5) / STEPS as f32;
+        let value = if t < gradient_end {
+            1.0
+        } else {
+            1.0 - (t - gradient_end) / (1.0 - gradient_end)
+        };
+        let row = Rect::from_min_size(
+            pos2(rect.left(), rect.top() + step as f32 * cell),
+            vec2(rect.width(), cell + 0.5),
+        );
+        painter.add(egui::Shape::mesh(gradient_quad(
+            row,
+            hsv_color(hue, 0.0, value),
+            hsv_color(hue, 1.0, value),
+        )));
+    }
+}
+
+fn paint_hue_slider(ui: &Ui, rect: Rect) {
+    let painter = ui.painter_at(rect);
+    const STEPS: usize = 96;
+    let cell = rect.width() / STEPS as f32;
+    for step in 0..STEPS {
+        let hue = (step as f32 + 0.5) / STEPS as f32;
+        painter.rect_filled(
+            Rect::from_min_size(
+                pos2(rect.left() + step as f32 * cell, rect.top()),
+                vec2(cell + 0.5, rect.height()),
+            ),
+            0,
+            hsv_color(hue, 1.0, 1.0),
+        );
+    }
+}
+
+/// One R/G/B strip: the hue/saturation colour with that channel ramped 0..255.
+fn paint_channel_slider(ui: &Ui, rect: Rect, hsv: Hsv, channel: usize) {
+    let painter = ui.painter_at(rect);
+    let (r, g, b) = hsv_to_rgb(hsv.h, hsv.s, hsv.v);
+    let mut rgb = [r, g, b];
+    const STEPS: usize = 96;
+    let cell = rect.width() / STEPS as f32;
+    for step in 0..STEPS {
+        rgb[channel] = ((step as f32 + 0.5) / STEPS as f32 * 255.0).round() as u8;
+        painter.rect_filled(
+            Rect::from_min_size(
+                pos2(rect.left() + step as f32 * cell, rect.top()),
+                vec2(cell + 0.5, rect.height()),
+            ),
+            0,
+            Color32::from_rgb(rgb[0], rgb[1], rgb[2]),
+        );
+    }
+}
+
+fn paint_value_box(ui: &Ui, rect: Rect, value: &str, colors: &Colors<'_>) {
+    ui.painter().rect(
+        rect,
+        2,
+        colors.page,
+        Stroke::new(1.0, colors.theme.ui_black_transparent),
+        StrokeKind::Inside,
+    );
+    text::paint_aligned(
+        ui.painter(),
+        pos2(rect.left() + 6.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        value,
+        TextStyle::gui(12.0),
+        colors.text,
+    );
+}
+
+/// `vector_icons/eyedropper.icon` at 24px.
+fn paint_eyedropper(ui: &Ui, rect: Rect, color: Color32) {
+    let painter = ui.painter();
+    let stroke = Stroke::new(1.5, color);
+    let tail = rect.left_bottom() + vec2(4.0, -4.0);
+    let head = rect.right_top() + vec2(-2.0, 2.0);
+    painter.line_segment([tail, head], stroke);
+    painter.line_segment([tail + vec2(0.0, 3.0), head + vec2(0.0, 3.0)], stroke);
+}
+
+/// The field's vertical position `0..=1` for a value, with the black band merged below
+/// `gradient_end`.
+fn marker_y(value: f32, gradient_end: f32) -> f32 {
+    if value >= 1.0 {
+        0.0
+    } else {
+        (gradient_end + (1.0 - value) * (1.0 - gradient_end)).clamp(0.0, 1.0)
+    }
+}
+
+fn pointer_pos(ui: &Ui, response: &Response) -> Option<Pos2> {
+    (response.clicked() || response.dragged())
+        .then(|| ui.ctx().pointer_interact_pos())
+        .flatten()
+}
+
+fn hsv_color(hue: f32, saturation: f32, value: f32) -> Color32 {
+    let (r, g, b) = hsv_to_rgb(hue, saturation, value);
+    Color32::from_rgb(r, g, b)
+}
+
+fn gradient_quad(rect: Rect, left: Color32, right: Color32) -> egui::epaint::Mesh {
+    let mut mesh = egui::epaint::Mesh::default();
+    for (corner, color) in [
+        (rect.left_top(), left),
+        (rect.right_top(), right),
+        (rect.left_bottom(), left),
+        (rect.right_bottom(), right),
+    ] {
+        mesh.colored_vertex(corner, color);
+    }
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(2, 1, 3);
+    mesh
+}
+
+/// A hue/saturation/value triple with hue in `0..=1`.
+#[derive(Clone, Copy)]
+struct Hsv {
+    h: f32,
+    s: f32,
+    v: f32,
+}
+
+fn rgb_to_hsv(color: Color32) -> Hsv {
+    let r = color.r() as f32 / 255.0;
+    let g = color.g() as f32 / 255.0;
+    let b = color.b() as f32 / 255.0;
+    let max = r.max(g).max(b);
+    let min = r.min(g).min(b);
+    let delta = max - min;
+    let h = if delta == 0.0 {
+        0.0
+    } else if max == r {
+        (((g - b) / delta) % 6.0) / 6.0
+    } else if max == g {
+        ((b - r) / delta + 2.0) / 6.0
+    } else {
+        ((r - g) / delta + 4.0) / 6.0
+    };
+    Hsv {
+        h: if h < 0.0 { h + 1.0 } else { h },
+        s: if max == 0.0 { 0.0 } else { delta / max },
+        v: max,
+    }
+}
+
+fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
+    let h = (h.fract() + 1.0).fract() * 6.0;
+    let c = v * s;
+    let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
+    let m = v - c;
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    (
+        ((r + m) * 255.0).round() as u8,
+        ((g + m) * 255.0).round() as u8,
+        ((b + m) * 255.0).round() as u8,
+    )
+}
+
+/// Chromium's `::-webkit-inner-spin-button` (`ui/native_theme/native_theme_aura.cc`
+/// `PaintSpinButton`): two `kArrowHeight`-tall (16px) halves filling the 33px content box of the
+/// 35px `.setting` field, split by a 1px `kSeparatorLineHeight` line, each with a 4px tall /
+/// 2px half-wide triangle centred in it. Blink shows it only while the pointer is over the field.
+fn number_spinner(ui: &Ui, id: Id, rect: Rect, visible: bool, colors: &Colors<'_>) -> Option<bool> {
     if !visible {
         return None;
     }
-    // Chromium's stacked arrows from rw-paint/src/toolbar.rs (number_spinner).
+    // `ColorProvider::kColorId_ArrowColor` / `kColorId_SeparatorColor`: the arrow uses the text
+    // colour and the separator `$ui-black-transparent`.
+    let arrow = colors.text;
+    let separator = colors.border_color();
     let middle = rect.center().y;
-    let upper = Rect::from_min_max(rect.min, pos2(rect.right(), middle));
-    let lower = Rect::from_min_max(pos2(rect.left(), middle), rect.max);
+    let upper = Rect::from_min_max(rect.min, pos2(rect.right(), middle - 0.5));
+    let lower = Rect::from_min_max(pos2(rect.left(), middle + 0.5), rect.max);
+    // `kSeparatorLineHeight = 1`: the hairline between the two 16px halves.
+    ui.painter()
+        .hline(rect.x_range(), middle, Stroke::new(1.0, separator));
     let mut direction = None;
     for (half, up) in [(upper, true), (lower, false)] {
         let response = ui.interact(half, id.with(up), Sense::click() - Sense::FOCUSABLE);
         let color = if response.hovered() {
-            color
+            arrow
         } else {
-            color.gamma_multiply(0.65)
+            arrow.gamma_multiply(0.65)
         };
         let dy = if up { 1.0 } else { -1.0 };
         let tip = half.center() - vec2(0.0, dy);
@@ -2715,6 +3096,32 @@ fn rank(fields: &SearchFields, terms: &[String]) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hsv_round_trips_the_reference_colours() {
+        // The colour chooser writes back through `Color32::from_rgb`, so every channel must
+        // survive rgb -> hsv -> rgb exactly (the report's `#0000ff` at the marker's hue).
+        for (r, g, b) in [
+            (0u8, 0u8, 255u8),
+            (255, 0, 0),
+            (18, 90, 210),
+            (154, 212, 207),
+            (0, 0, 0),
+            (255, 255, 255),
+            (128, 128, 128),
+        ] {
+            let hsv = rgb_to_hsv(Color32::from_rgb(r, g, b));
+            assert_eq!(hsv_to_rgb(hsv.h, hsv.s, hsv.v), (r, g, b));
+        }
+    }
+
+    #[test]
+    fn hsv_marker_sits_inside_the_gradient_band() {
+        // `kHueAndSaturationGradientEnd = 0.75`: full value is the top edge, black the bottom.
+        assert_eq!(marker_y(1.0, 0.75), 0.0);
+        assert_eq!(marker_y(0.0, 0.75), 1.0);
+        assert_eq!(marker_y(0.5, 0.75), 0.875);
+    }
 
     #[test]
     fn settings_draw_at_the_reference_viewport_and_mobile_width() {
