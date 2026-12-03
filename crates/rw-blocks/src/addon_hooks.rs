@@ -991,10 +991,33 @@ impl Editor {
         let Some(block) = self.layout.block(id) else {
             return false;
         };
-        let center = block.bounds.center();
-        self.pan = self.workspace_rect.size() * 0.45
-            - self.hide_flyout_origin_offset
-            - center.to_vec2() * self.zoom;
+        if self.workspace_rect.is_positive() {
+            let parents = self.workspace.parents();
+            let mut root = id;
+            let mut base = id;
+            // find-bar/blockly/Utils.js:85-109,121-126 and scratch-blocks/core/block.js:468-479.
+            while let Some(socket) = parents.get(root) {
+                root = socket.parent();
+                if matches!(socket, model::Socket::Input(..))
+                    && self.workspace.blocks[base].shape(&self.definitions).reporter()
+                {
+                    base = root;
+                }
+            }
+            let view = self.view(self.workspace_rect);
+            let anchor = view.point(pos2(
+                self.layout.block(root).map_or(block.at.x, |placed| placed.at.x),
+                self.layout.block(base).map_or(block.at.y, |placed| placed.at.y),
+            ));
+            let bounds = Rect::from_min_size(anchor, block.measure.outline.size);
+            // find-bar/blockly/Utils.js:19-20,95-104 uses 32 CSS px and a 4px tolerance.
+            let offset = vec2(32.0, 32.0);
+            let destination = self.workspace_rect.min + offset;
+            let visible = Rect::from_min_max(destination - vec2(4.0, 4.0), self.workspace_rect.max);
+            if !visible.contains_rect(bounds) {
+                self.pan += destination - anchor;
+            }
+        }
         self.selected_block = Some(id.to_owned());
         self.flash_pending = Some(id.to_owned());
         true

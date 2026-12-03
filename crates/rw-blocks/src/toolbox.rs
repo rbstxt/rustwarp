@@ -938,11 +938,36 @@ fn add_procedures(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: 
         .values()
         .filter(|b| b.opcode == "procedures_prototype")
         .collect();
+    // scratch-blocks/core/procedures.js:104-114,226-228 and
+    // core/scratch_blocks_utils.js:113-118 use the browser's numeric, base-sensitivity collation.
+    #[cfg(target_arch = "wasm32")]
+    let (locales, options) = {
+        use js_sys::{Array, Object, Reflect};
+        use wasm_bindgen::JsValue;
+        let options = Object::new();
+        let _ = Reflect::set(&options, &"sensitivity".into(), &"base".into());
+        let _ = Reflect::set(&options, &"numeric".into(), &JsValue::TRUE);
+        (Array::new(), options)
+    };
     prototypes.sort_by(|a, b| {
-        a.mutation
+        let a = a
+            .mutation
             .as_ref()
             .and_then(|m| m.attr("proccode"))
-            .cmp(&b.mutation.as_ref().and_then(|m| m.attr("proccode")))
+            .unwrap_or_default();
+        let b = b
+            .mutation
+            .as_ref()
+            .and_then(|m| m.attr("proccode"))
+            .unwrap_or_default();
+        #[cfg(target_arch = "wasm32")]
+        {
+            js_sys::JsString::from(a).locale_compare(b, &locales, &options).cmp(&0)
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            compare_natural_ci(a, b)
+        }
     });
     for proto in prototypes {
         let id = format!("@procedure-{}", workspace.roots.len());
