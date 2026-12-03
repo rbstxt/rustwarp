@@ -1973,13 +1973,17 @@ pub fn format_proccode(proccode: &str, arg_names: &[&str]) -> String {
 /// template (`"define %1"` in English, `"定義 %1"` in Japanese, suffix order where applicable).
 pub fn format_procedure_define_label(proccode: &str, arg_names: &[&str]) -> String {
     let formatted = format_proccode(proccode, arg_names);
+    localize_procedure_definition(&formatted)
+}
+
+fn localize_procedure_definition(proccode: &str) -> String {
     let template = rw_i18n::block_msg_or("PROCEDURES_DEFINITION", "define %1");
     if template.contains("%1") {
-        template.replace("%1", &formatted).trim().to_owned()
-    } else if formatted.is_empty() {
+        template.replace("%1", proccode).trim().to_owned()
+    } else if proccode.is_empty() {
         template.trim().to_owned()
     } else {
-        format!("{} {formatted}", template.trim())
+        format!("{} {proccode}", template.trim())
     }
 }
 
@@ -1991,7 +1995,8 @@ pub fn format_find_label(item: &FindItem) -> String {
                 .label
                 .strip_prefix("define ")
                 .unwrap_or(&item.label);
-            format_procedure_define_label(raw, &[])
+            // scratch-gui src/addons/addons/find-bar/userscript.js:264-273 uses getProcCode().
+            localize_procedure_definition(raw)
         }
         FindKind::Broadcast => {
             let msg = rw_i18n::addon_msg_args("find-bar/event", &[("name", &item.label)]);
@@ -2688,16 +2693,16 @@ mod tests {
                 format_procedure_define_label("!!! Shutter %b", &["a"]),
                 "define !!! Shutter <a>"
             );
-            let item = dummy_item("define !!! Shutter %b", "define", FindKind::Define);
-            assert_eq!(format_find_label(&item), "define !!! Shutter <>");
+            let item = dummy_item("define !!! Shutter %s %b", "define", FindKind::Define);
+            assert_eq!(format_find_label(&item), "define !!! Shutter %s %b");
         });
         with_locale("ja", || {
             assert_eq!(
                 format_procedure_define_label("!!! Shutter %b", &["a"]),
                 "定義 !!! Shutter <a>"
             );
-            let item = dummy_item("define !!! Shutter %b", "define", FindKind::Define);
-            assert_eq!(format_find_label(&item), "定義 !!! Shutter <>");
+            let item = dummy_item("define !!! Shutter %s %b", "define", FindKind::Define);
+            assert_eq!(format_find_label(&item), "定義 !!! Shutter %s %b");
         });
     }
 
@@ -2754,7 +2759,7 @@ mod tests {
             let matches = matching_find("shutte", &items);
             assert_eq!(matches.len(), 2);
             assert_eq!(matches[0].item.kind, FindKind::Define);
-            assert_eq!(matches[0].display, "define !!! Shutter <>");
+            assert_eq!(matches[0].display, "define !!! Shutter %b");
             assert_eq!(matches[1].item.kind, FindKind::Block);
             assert_eq!(matches[1].display, "!!! Shutter");
         });
