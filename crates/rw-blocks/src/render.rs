@@ -20,6 +20,9 @@ use crate::{
     model::Id,
 };
 
+#[path = "group_opacity.rs"]
+pub(crate) mod group_opacity;
+
 /// Block label base font size in workspace units: `.blocklyText { font-size: 12pt; }` = 16px at 96dpi
 /// (reference/scratch-blocks/core/css.js:471).
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -460,6 +463,7 @@ pub(crate) fn draw(
     skip_scripts: &[usize],
     tinted_solid: Option<Arc<SolidBatch>>,
     glowing_scripts: Option<&BTreeSet<Id>>,
+    group_filters: Vec<(usize, group_opacity::Image)>,
 ) {
     let clip = painter.clip_rect().intersect(rect);
     if !clip.is_positive() {
@@ -538,9 +542,28 @@ pub(crate) fn draw(
         }
     }
 
+    let groups = format
+        .filter(|_| {
+            !group_filters.is_empty() || visible_scripts
+                .iter()
+                .any(|&(idx, _)| layout.scripts[idx].opacity < 1.0)
+        })
+        .map(|_| {
+            group_opacity::Scene::collect(
+                &painter,
+                layout,
+                &visible_scripts,
+                world,
+                view,
+                slot,
+                glowing_scripts,
+                group_filters,
+            )
+        });
+
     let visible_script_ids: Vec<usize> = visible_scripts.iter().map(|&(idx, _)| idx).collect();
     let mut overlap_layers: Vec<DrawLayer> = Vec::new();
-    if visible_scripts.len() > 1 {
+    if groups.is_none() && visible_scripts.len() > 1 {
         let mut current_bounds: Vec<Rect> = Vec::new();
         let mut layers: Vec<Vec<usize>> = Vec::new();
         for &(idx, bounds) in &visible_scripts {
@@ -586,7 +609,8 @@ pub(crate) fn draw(
         let has_grid = grid.is_some();
         let has_solid = !visible_ranges.is_empty();
         let has_text = !layout.text.runs.is_empty() && has_solid;
-        if has_grid || has_solid {
+        let grouped = groups.is_some();
+        if has_grid || has_solid || grouped {
             painter.add(Callback::new_paint_callback(
                 clip,
                 PaintWorkspace {
@@ -597,6 +621,7 @@ pub(crate) fn draw(
                     world,
                     pack_world,
                     overlap_layers,
+                    groups,
                     text: Arc::clone(&layout.text),
                     draw_text: has_text && cfg!(target_arch = "wasm32"),
                     view,
@@ -607,6 +632,10 @@ pub(crate) fn draw(
                     now,
                 },
             ));
+        }
+
+        if grouped {
+            return;
         }
 
         // On native (non-wasm32), fall back to culled egui text painting since Canvas2D is web-only.
@@ -664,7 +693,15 @@ pub(crate) fn draw(
             mesh
         };
         if !visible_ranges.is_empty() {
-            painter.add(Shape::mesh(emit_solid_mesh(solid, &visible_ranges)));
+            let mut mesh = emit_solid_mesh(solid, &visible_ranges);
+            for (script, range) in layout.scripts.iter().zip(&solid.script_vertex_ranges) {
+                if script.opacity < 1.0 {
+                    for vertex in &mut mesh.vertices[range.clone()] {
+                        vertex.color = vertex.color.gamma_multiply(script.opacity);
+                    }
+                }
+            }
+            painter.add(Shape::mesh(mesh));
             draw_text_fallback(&painter, layout, world, view, skip_scripts);
         }
     }
@@ -679,21 +716,16 @@ pub(crate) fn draw(
         if skip_images.iter().any(|range| range.contains(&idx)) || !img.rect.intersects(world) {
             continue;
         }
-        if img.opacity < 1.0 {
-            let mut p = painter.clone();
-            p.multiply_opacity(img.opacity);
-            paint_media_flipped(&p, &img.source, view.rect(img.rect), img.flip_x, true);
+        if format.is_none() && img.opacity < 1.0 {
+            let mut faded = painter.clone();
+            faded.multiply_opacity(img.opacity);
+            paint_media_flipped(&faded, &img.source, view.rect(img.rect), img.flip_x, true);
         } else {
             paint_media_flipped(&painter, &img.source, view.rect(img.rect), img.flip_x, true);
         }
     }
 
-    if visible_scripts.iter().any(|&(index, _)| {
-        layout.scripts[index]
-            .blocks
-            .first()
-            .is_some_and(|block| block.measure.outline.cat_ears)
-    }) {
+    if has_cat_faces(layout, &visible_scripts) {
         draw_cat_faces(
             &painter,
             layout,
@@ -701,8 +733,18 @@ pub(crate) fn draw(
             view,
             slot,
             glowing_scripts,
+            |source, rect, flip_x| paint_svg(&painter, source, rect, flip_x, true),
         );
     }
+}
+
+fn has_cat_faces(layout: &Layout, scripts: &[(usize, Rect)]) -> bool {
+    scripts.iter().any(|&(index, _)| {
+        layout.scripts[index]
+            .blocks
+            .first()
+            .is_some_and(|block| block.measure.outline.cat_ears)
+    })
 }
 
 fn draw_cat_faces(
@@ -712,6 +754,7 @@ fn draw_cat_faces(
     view: View,
     slot: egui::Id,
     glowing_scripts: Option<&BTreeSet<Id>>,
+    mut emit: impl FnMut(egui::ImageSource<'static>, Rect, bool),
 ) {
     const EARS: egui::ImageSource<'static> = egui::include_image!("../assets/cat-blocks/ears.svg");
     const FACE: egui::ImageSource<'static> = egui::include_image!("../assets/cat-blocks/face.svg");
@@ -778,14 +821,8 @@ fn draw_cat_faces(
         if hovered != was_hovered {
             ctx.data_mut(|data| data.insert_temp(id, (hovered, blink_until)));
         }
-        paint_svg(painter, EARS, ears, outline.rtl, true);
-        paint_svg(
-            painter,
-            if now < blink_until { BLINK } else { FACE },
-            face,
-            false,
-            true,
-        );
+        emit(EARS, ears, outline.rtl);
+        emit(if now < blink_until { BLINK } else { FACE }, face, false);
     }
 }
 
@@ -884,41 +921,58 @@ fn draw_text_fallback(
     view: View,
     skip_scripts: &[usize],
 ) {
-    let text_scene = &layout.text;
     for (idx, script) in layout.scripts.iter().enumerate() {
         if skip_scripts.contains(&idx) || !script.bounds.intersects(world) {
             continue;
         }
-        let range = text_scene.script_run_ranges[idx].clone();
-        for run in &text_scene.runs[range] {
-            if !world.expand(200.0).contains(run.world_pos) {
-                continue;
-            }
-            let text = &text_scene.unique_strings[run.string_id as usize];
-            let style = TextStyle::new(Font::Blocks, run.world_size * view.zoom)
-                .weight(text_scene.weight)
-                .direction(run.direction);
-            // Match SVG `dominant-baseline: middle` (`field.js:252`, `field_label.js:92`):
-            // alphabetic baseline sits at `y + x_height / 2` (~0.26 * font_size for sans-serif).
-            let anchor = view.point(run.world_pos);
-            let baseline_pos = pos2(
-                anchor.x + centered_text_offset(
+        if script.opacity < 1.0 {
+            let mut faded = painter.clone();
+            faded.multiply_opacity(script.opacity);
+            draw_script_text_fallback(&faded, layout, idx, world, view);
+        } else {
+            draw_script_text_fallback(painter, layout, idx, world, view);
+        }
+    }
+}
+
+fn draw_script_text_fallback(
+    painter: &Painter,
+    layout: &Layout,
+    idx: usize,
+    world: Rect,
+    view: View,
+) {
+    let text_scene = &layout.text;
+    let range = text_scene.script_run_ranges[idx].clone();
+    for run in &text_scene.runs[range] {
+        if !world.expand(200.0).contains(run.world_pos) {
+            continue;
+        }
+        let text = &text_scene.unique_strings[run.string_id as usize];
+        let style = TextStyle::new(Font::Blocks, run.world_size * view.zoom)
+            .weight(text_scene.weight)
+            .direction(run.direction);
+        // Match SVG `dominant-baseline: middle` (`field.js:252`, `field_label.js:92`):
+        // alphabetic baseline sits at `y + x_height / 2` (~0.26 * font_size for sans-serif).
+        let anchor = view.point(run.world_pos);
+        let baseline_pos = pos2(
+            anchor.x
+                + centered_text_offset(
                     run.world_advance * view.zoom,
                     text::measure_width(painter.ctx(), text, style),
                 ),
-                anchor.y + style.size * 0.26,
+            anchor.y + style.size * 0.26,
+        );
+        if text_scene.shadow {
+            text::paint_baseline(
+                painter,
+                baseline_pos + egui::Vec2::splat(TEXT_SHADOW_OFFSET_WU * view.zoom),
+                text,
+                style,
+                Color32::from_black_alpha(TEXT_SHADOW_ALPHA),
             );
-            if text_scene.shadow {
-                text::paint_baseline(
-                    painter,
-                    baseline_pos + egui::Vec2::splat(TEXT_SHADOW_OFFSET_WU * view.zoom),
-                    text,
-                    style,
-                    Color32::from_black_alpha(TEXT_SHADOW_ALPHA),
-                );
-            }
-            text::paint_baseline(painter, baseline_pos, text, style, run.color);
         }
+        text::paint_baseline(painter, baseline_pos, text, style, run.color);
     }
 }
 
@@ -1226,6 +1280,8 @@ struct Uniforms {
 #[derive(Default)]
 struct Gpu {
     pipelines: FxHashMap<wgpu::TextureFormat, Pipelines>,
+    group_outputs: FxHashMap<egui::Id, group_opacity::Output>,
+    group_pipelines: FxHashMap<wgpu::TextureFormat, group_opacity::Pipelines>,
     solid_batches: FxHashMap<usize, GpuSolidBatch>,
     uniforms: FxHashMap<(egui::Id, wgpu::TextureFormat), Uniforms>,
     /// Dedicated GPU text atlas per render slot (workspace, flyout, drag, preview) so
@@ -1254,6 +1310,7 @@ struct PaintWorkspace {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pack_world: Rect,
     overlap_layers: Vec<DrawLayer>,
+    groups: Option<group_opacity::Scene>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     text: Arc<TextScene>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
@@ -1276,9 +1333,6 @@ impl CallbackTrait for PaintWorkspace {
         encoder: &mut wgpu::CommandEncoder,
         resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        #[cfg(not(target_arch = "wasm32"))]
-        let _ = encoder;
-
         #[cfg(target_arch = "wasm32")]
         let perf_start = perf::first_prepare();
 
@@ -1590,6 +1644,38 @@ impl CallbackTrait for PaintWorkspace {
             });
         queue.write_buffer(&draw.buffer, 0, bytemuck::bytes_of(&uniform));
 
+        if let Some(groups) = &self.groups {
+            let group_pipelines = gpu
+                .group_pipelines
+                .entry(self.format)
+                .or_insert_with(|| group_opacity::Pipelines::new(device, self.format, pipelines));
+            #[cfg(target_arch = "wasm32")]
+            let text = gpu.atlases.get(&self.slot).and_then(|atlas| {
+                gpu.text_batches
+                    .get(&(Arc::as_ptr(&self.text) as usize, self.slot))
+                    .filter(|batch| batch.zoom_state.atlas_generation == atlas.shelf.generation)
+                    .map(|batch| (atlas, batch))
+            });
+            let output = groups.prepare(
+                device,
+                queue,
+                encoder,
+                self.format,
+                pipelines,
+                group_pipelines,
+                &draw.binding,
+                uniform,
+                vp_min,
+                gpu.solid_batches.get(&(Arc::as_ptr(&self.solid) as usize)),
+                #[cfg(target_arch = "wasm32")]
+                text,
+                gpu.group_outputs.remove(&self.slot),
+            );
+            gpu.group_outputs.insert(self.slot, output);
+        } else {
+            gpu.group_outputs.remove(&self.slot);
+        }
+
         #[cfg(target_arch = "wasm32")]
         {
             perf::span("first-paint-prepare", perf_start);
@@ -1622,6 +1708,16 @@ impl CallbackTrait for PaintWorkspace {
             pass.set_pipeline(&pipelines.grid);
             pass.set_bind_group(0, &draw.binding, &[]);
             pass.draw(0..3, 0..1);
+        }
+
+        if self.groups.is_some() {
+            if let Some(output) = gpu.group_outputs.get(&self.slot) {
+                let pipeline = &gpu.group_pipelines[&self.format].composite;
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &output.binding, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            return;
         }
 
         if !self.overlap_layers.is_empty() {
@@ -2871,16 +2967,17 @@ fn paint_media_flipped(
     flip_x: bool,
     field_image: bool,
 ) {
-    let theme = active_block_theme(painter.ctx());
-    let dark_icons = rw_addons::Addons::settings_for(painter.ctx())
+    if let Some(source) = media_source(painter.ctx(), source) {
+        paint_svg(painter, source, rect, flip_x, field_image);
+    }
+}
+
+fn media_source(ctx: &egui::Context, source: &str) -> Option<egui::ImageSource<'static>> {
+    let theme = active_block_theme(ctx);
+    let dark_icons = rw_addons::Addons::settings_for(ctx)
         .and_then(|settings| settings.field_colors())
         .map(|fc| fc.dark_icons);
-    let Some(source) = media_for_theme_and_icons(source, theme, dark_icons)
-        .or_else(|| extension_image(painter.ctx(), source))
-    else {
-        return;
-    };
-    paint_svg(painter, source, rect, flip_x, field_image);
+    media_for_theme_and_icons(source, theme, dark_icons).or_else(|| extension_image(ctx, source))
 }
 
 fn paint_svg(
@@ -2890,12 +2987,7 @@ fn paint_svg(
     flip_x: bool,
     fractional_sampling: bool,
 ) {
-    let phys = media_raster_size(rect, painter.pixels_per_point(), fractional_sampling);
-    let size_hint = egui::load::SizeHint::Size {
-        width: phys.x as u32,
-        height: phys.y as u32,
-        maintain_aspect_ratio: true,
-    };
+    let size_hint = media_size_hint(rect, painter.pixels_per_point(), fractional_sampling);
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
         source.load(painter.ctx(), egui::TextureOptions::LINEAR, size_hint)
     {
@@ -2905,6 +2997,15 @@ fn paint_svg(
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))
         };
         painter.image(texture.id, rect, uv, Color32::WHITE);
+    }
+}
+
+fn media_size_hint(rect: Rect, pixels_per_point: f32, field_image: bool) -> egui::load::SizeHint {
+    let phys = media_raster_size(rect, pixels_per_point, field_image);
+    egui::load::SizeHint::Size {
+        width: phys.x as u32,
+        height: phys.y as u32,
+        maintain_aspect_ratio: true,
     }
 }
 

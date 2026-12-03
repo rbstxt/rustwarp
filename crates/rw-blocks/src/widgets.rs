@@ -299,6 +299,7 @@ impl Editor {
         };
         self.stack_glow_textures
             .retain(|id, _| self.script_glows.contains(id));
+        let mut grouped_glows = Vec::new();
         let stack_glows: Vec<_> = self
             .script_glows
             .iter()
@@ -316,15 +317,26 @@ impl Editor {
                             .and_then(|p| p.overlay.block(desc_id))
                             .or_else(|| self.layout.block(desc_id))
                     });
-                stack_glow::StackGlow::shape(
-                    self.stack_glow_textures.entry(id.clone()).or_default(),
+                let cache = self.stack_glow_textures.entry(id.clone()).or_default();
+                let shape = stack_glow::StackGlow::shape(
+                    cache,
                     &wp,
                     view,
                     palette.get("stackGlow"),
                     stack_glow::StackFilter::Glow,
                     blocks,
                     &[],
-                )
+                )?;
+                if let Some(&(script, _)) = self.layout.block_index.get(id)
+                    && self.format.is_some()
+                    && self.layout.scripts[script].opacity < 1.0
+                    && !skipped_scripts.contains(&script)
+                    && let Some(glow) = cache.as_ref()
+                {
+                    grouped_glows.push((script, glow.group_image()));
+                    return None;
+                }
+                Some(shape)
             })
             .collect();
         let workspace_grid = if stack_glows.is_empty() {
@@ -344,6 +356,7 @@ impl Editor {
                     &[],
                     None,
                     None,
+                    Vec::new(),
                 );
             }
             wp.extend(stack_glows);
@@ -366,6 +379,7 @@ impl Editor {
             &skipped_scripts,
             tinted_solid,
             Some(&self.script_glows),
+            grouped_glows,
         );
         // editor-stepping/highlighter.js:56–94,116–120 filters each active block's SVG
         // path. Its glow can cover earlier paths, while its own path and later paths cover it.
@@ -428,6 +442,7 @@ impl Editor {
                 &[],
                 None,
                 None,
+                Vec::new(),
             );
         }
         self.draw_comments(ui, &wp, view, rt);
@@ -462,6 +477,7 @@ impl Editor {
             // `glowStack` applies the filter to the flyout block's own `<g>`
             // (core/workspace_svg.js:1075-1084) over the flyout background and under its blocks
             // (core/inject.js:164-178).
+            let mut grouped_glows = Vec::new();
             let flyout_glows: Vec<_> = self
                 .script_glows
                 .iter()
@@ -479,15 +495,25 @@ impl Editor {
                         .descendants(root)
                         .into_iter()
                         .filter_map(|desc_id| self.flyout.layout.block(desc_id));
-                    stack_glow::StackGlow::shape(
-                        self.stack_glow_textures.entry(id.clone()).or_default(),
+                    let cache = self.stack_glow_textures.entry(id.clone()).or_default();
+                    let shape = stack_glow::StackGlow::shape(
+                        cache,
                         &fp,
                         fview,
                         palette.get("stackGlow"),
                         stack_glow::StackFilter::Glow,
                         blocks,
                         &[],
-                    )
+                    )?;
+                    if let Some(&(script, _)) = self.flyout.layout.block_index.get(root)
+                        && self.format.is_some()
+                        && self.flyout.layout.scripts[script].opacity < 1.0
+                        && let Some(glow) = cache.as_ref()
+                    {
+                        grouped_glows.push((script, glow.group_image()));
+                        return None;
+                    }
+                    Some(shape)
                 })
                 .collect();
             if flyout_grid.is_some() {
@@ -502,6 +528,7 @@ impl Editor {
                     &[],
                     None,
                     None,
+                    Vec::new(),
                 );
             }
             fp.extend(flyout_glows);
@@ -516,6 +543,7 @@ impl Editor {
                 &[],
                 None,
                 None,
+                grouped_glows,
             );
             let pointer = ui.ctx().pointer_hover_pos();
             for label in &self.flyout.labels {
@@ -932,6 +960,12 @@ impl Editor {
                     origin,
                     zoom: view.zoom,
                 };
+                let grouped = self.format.is_some()
+                    && drag
+                        .layout
+                        .scripts
+                        .iter()
+                        .any(|script| script.opacity < 1.0);
                 if let Some(shadow) = stack_glow::StackGlow::shape(
                     &mut self.drag_shadow_texture,
                     &shadow_painter,
@@ -940,7 +974,8 @@ impl Editor {
                     stack_glow::StackFilter::DragShadow,
                     drag.layout.scripts.iter().flat_map(|s| &s.blocks),
                     &[],
-                ) {
+                ) && !grouped
+                {
                     shadow_painter.add(shadow);
                 }
                 render::draw(
@@ -954,6 +989,12 @@ impl Editor {
                     &[],
                     None,
                     None,
+                    self.drag_shadow_texture
+                        .as_ref()
+                        .filter(|_| grouped)
+                        .map(|shadow| (0, shadow.group_image()))
+                        .into_iter()
+                        .collect(),
                 );
             }
         }

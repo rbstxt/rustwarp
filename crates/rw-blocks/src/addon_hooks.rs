@@ -782,6 +782,7 @@ impl Editor {
                     &[],
                     None,
                     None,
+                    Vec::new(),
                 );
             },
         );

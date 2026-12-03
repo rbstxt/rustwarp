@@ -48,6 +48,7 @@ pub(crate) struct StackGlow {
     zoom: f32,
     pixels_per_point: f32,
     texture: TextureHandle,
+    image: Arc<ColorImage>,
     rect: Rect,
     uv: Rect,
 }
@@ -154,9 +155,12 @@ impl StackGlow {
             color,
             filter,
         )?;
-        let texture = painter
-            .ctx()
-            .load_texture("block stack filter", image, TextureOptions::LINEAR);
+        let image = Arc::new(image);
+        let texture = painter.ctx().load_texture(
+            "block stack filter",
+            egui::ImageData::Color(Arc::clone(&image)),
+            TextureOptions::LINEAR,
+        );
         let glow = Self {
             blocks: visible
                 .into_iter()
@@ -173,12 +177,21 @@ impl StackGlow {
             zoom: view.zoom,
             pixels_per_point,
             texture,
+            image,
             rect,
             uv,
         };
         let shape = glow.as_shape();
         *cached = Some(glow);
         Some(shape)
+    }
+
+    pub(crate) fn group_image(&self) -> crate::render::group_opacity::Image {
+        crate::render::group_opacity::Image {
+            pixels: Arc::clone(&self.image),
+            rect: self.rect,
+            uv: self.uv,
+        }
     }
 
     fn as_shape(&self) -> Shape {
