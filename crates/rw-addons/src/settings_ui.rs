@@ -3194,6 +3194,14 @@ mod tests {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
         for frame in 0..16 {
+            if frame == 2 {
+                // Release the initial search-box autofocus so caret blink does not wake the frame.
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+            }
             let output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
@@ -3202,7 +3210,8 @@ mod tests {
                 },
                 |ui| addons.show_settings(ui, &theme, "en"),
             );
-            if frame >= 3 {
+            // Allow egui's 83ms (1/12 s = 5 frames at 60 Hz) built-in ScrollArea transition to finish.
+            if frame >= 10 {
                 assert_eq!(
                     output.viewport_output[&egui::ViewportId::ROOT].repaint_delay,
                     std::time::Duration::MAX,
