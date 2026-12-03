@@ -416,8 +416,9 @@ pub(crate) struct TriangulateScratch {
     pub bot_normals: Vec<Vec2>,
 }
 
-/// Outward miter normal for a path joint, clamped like `stroke-linejoin: miter` with
-/// `stroke-miterlimit: 2.5` (SVG default, scratch-blocks never overrides it).
+/// Outward miter normal for the tessellated stroke ring, capped at 2.5 times the half-width.
+/// Scratch Blocks inherits SVG's miter join with a limit of 4 and bevel fallback
+/// (scratch-blocks/core/css.js:384-386; SVG 2 §13.5.5).
 fn miter_normal(n0: Vec2, n1: Vec2) -> Vec2 {
     let bisector = n0 + n1;
     let blen = bisector.length();
@@ -1543,6 +1544,55 @@ pub(crate) fn hit(path: &[Pos2], point: Pos2) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stack_and_mouth_corners_and_notches_follow_svg_endpoints() {
+        // scratch-blocks/core/block_render_svg_vertical.js:75,106-136,161-189,1538-1579.
+        let outline = Outline {
+            size: vec2(160.0, 104.0),
+            shape: Shape::Stack,
+            mouths: vec![Mouth {
+                top: 48.0,
+                height: 24.0,
+                edge: 16.0,
+                bottom_notch: true,
+            }],
+            define_hat: false,
+            rtl: false,
+            scale: ShapeScale::DEFAULT,
+            cat_ears: false,
+        };
+        assert_eq!(
+            (GRID_UNIT, CORNER, NOTCH, NOTCH_HEIGHT, NOTCH_PATH_SPAN),
+            (4.0, 4.0, 32.0, 8.0, 36.0)
+        );
+        let points = outline.points();
+        for (x, y) in [
+            (0.0, 4.0),
+            (4.0, 0.0),
+            (156.0, 0.0),
+            (160.0, 4.0),
+            (12.0, 0.0),
+            (24.0, 8.0),
+            (36.0, 8.0),
+            (48.0, 0.0),
+            (16.0, 52.0),
+            (16.0, 68.0),
+            (20.0, 48.0),
+            (20.0, 72.0),
+            (28.0, 48.0),
+            (64.0, 48.0),
+            (28.0, 72.0),
+            (64.0, 72.0),
+            (24.0, 112.0),
+            (36.0, 112.0),
+        ] {
+            assert!(
+                points.iter().any(|p| p.distance(pos2(x, y)) < 0.0001),
+                "missing ({x}, {y})"
+            );
+        }
+    }
 
     #[test]
     fn hat_notch_and_reporter_paths_follow_vertical_constants() {

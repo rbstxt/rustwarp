@@ -729,7 +729,7 @@ impl Layout {
                                 &mut solid.vertices,
                                 &mut solid.indices,
                                 rect.translate(at.to_vec2()),
-                                CORNER, // scratch-blocks/core/field_dropdown.js:186 (rx = 4 = CORNER_RADIUS)
+                                CORNER, // scratch-blocks/core/field_dropdown.js:142-143 (rx = ry = CORNER_RADIUS)
                                 *fill,
                                 Stroke::new(1.0, *border),
                                 &mut scratch,
@@ -1627,15 +1627,21 @@ impl Measure {
             for (i, token) in row.inline.iter().enumerate() {
                 match token {
                     Token::Label(text) => {
+                        let text = block_field_display_text(text);
                         decorations.push(Visual::Text {
-                            text: text.clone(),
+                            text: text.to_string(),
                             // scratch-blocks/core/field_label.js:90, block_render_svg_vertical.js:378
                             at: pos2(x, cy + FIELD_TOP_PADDING),
                             size: text_style.size,
                             color: text_color,
                             direction: label_direction,
                         });
-                        x += cached_width(ctx, text, text_style.direction(label_direction), width_cache);
+                        x += cached_width(
+                            ctx,
+                            &text,
+                            text_style.direction(label_direction),
+                            width_cache,
+                        );
                     }
                     Token::Arg(arg) if is_value_slot(arg) => {
                         if shape.previous() {
@@ -1773,16 +1779,15 @@ impl Measure {
                                 | "field_vertical_separator"
                                 | "field_colour_slider"
                         );
-                        let display = if color { String::new() } else { text };
-                        let measured_text = if display.is_empty() && menu {
-                            "\u{00A0}"
+                        let display = if color {
+                            std::borrow::Cow::Borrowed("")
                         } else {
-                            display.as_str()
+                            block_field_display_text(&text)
                         };
                         let field_direction = block_field_direction(&block.opcode, rtl);
                         let text_width = cached_width(
                             ctx,
-                            measured_text,
+                            &display,
                             text_style.direction(field_direction),
                             width_cache,
                         );
@@ -1796,7 +1801,7 @@ impl Measure {
                             0.0
                         };
                         let boxed = menu && !block.shadow;
-                        // BOX_FIELD_PADDING (8wu) on left and right = 16wu (field_dropdown.js:433)
+                        // BOX_FIELD_PADDING (8wu) on both sides (scratch-blocks/core/field.js:494-497)
                         let box_padding = if boxed { 2.0 * BOX_FIELD_PADDING } else { 0.0 };
                         let field_width = if color {
                             FIELD_WIDTH
@@ -1826,7 +1831,7 @@ impl Measure {
                             });
                         }
                         decorations.push(Visual::Text {
-                            text: display,
+                            text: display.into_owned(),
                             // scratch-blocks/core/field.js:251, block_render_svg_vertical.js:378
                             at: pos2(
                                 field_left + (field_width - text_width - arrow) / 2.0,
@@ -2093,11 +2098,35 @@ pub(crate) fn block_field_direction(opcode: &str, rtl: bool) -> TextDirection {
     }
 }
 
+fn block_field_display_text(text: &str) -> std::borrow::Cow<'_, str> {
+    // scratch-blocks/core/field.js:715-730 measures and renders the text after replacing
+    // ECMAScript whitespace with NBSP, including the placeholder for an empty field.
+    const NBSP: char = '\u{00A0}';
+    let is_whitespace = |c: char| {
+        matches!(
+            c,
+            '\t'..='\r' | ' ' | '\u{1680}' | '\u{2000}'..='\u{200A}' |
+            '\u{2028}' | '\u{2029}' | '\u{202F}' | '\u{205F}' | '\u{3000}' | '\u{FEFF}'
+        )
+    };
+    if text.is_empty() {
+        "\u{00A0}".into()
+    } else if text.contains(is_whitespace) {
+        text.chars()
+            .map(|c| if is_whitespace(c) { NBSP } else { c })
+            .collect::<String>()
+            .into()
+    } else {
+        text.into()
+    }
+}
+
 pub(crate) fn block_text_style(
     settings: Option<&rw_addons::SettingsStore>,
     size: f32,
 ) -> TextStyle {
     let Some(settings) = settings.filter(|settings| settings.enabled("custom-block-text")) else {
+        // scratch-blocks/core/css.js:468-472 sets the Helvetica stack and weight 500.
         return TextStyle::new(Font::Blocks, size).weight(Weight::Medium);
     };
     let size = size * settings.number_setting("custom-block-text", "size") as f32 / 100.0;
@@ -2157,6 +2186,14 @@ mod tests {
         })
         .drop_without_applying_deltas();
         out.expect("layout built")
+    }
+
+    #[test]
+    fn block_field_whitespace_is_normalized_before_shaping() {
+        assert_eq!(block_field_display_text("ひょうじ"), "ひょうじ");
+        assert_eq!(block_field_display_text("ର ପ୍ରଭାବ କୁ"), "ର\u{a0}ପ୍ରଭାବ\u{a0}କୁ");
+        assert_eq!(block_field_display_text("a\u{3000}\tb"), "a\u{a0}\u{a0}b");
+        assert_eq!(block_field_display_text(""), "\u{a0}");
     }
 
     #[test]

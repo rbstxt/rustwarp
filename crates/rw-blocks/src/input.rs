@@ -291,8 +291,7 @@ impl Editor {
                 return;
             }
             if self.options.show_zoom_controls {
-                let slide = (1.0 - self.zoom_controls_alpha) * 72.0;
-                let buttons = zoom_buttons(workspace, slide);
+                let buttons = self.zoom_button_rects();
                 if let Some(index) = buttons.iter().position(|rect| rect.contains(pointer)) {
                     // scratch-blocks/core/options.js:194 (scaleSpeed = 1.2), workspace_svg.js:1755
                     let next = match index {
@@ -785,8 +784,8 @@ impl Editor {
             return None;
         }
         if self.options.show_zoom_controls {
-            let slide = (1.0 - self.zoom_controls_alpha) * 72.0;
-            if zoom_buttons(workspace, slide)
+            if self
+                .zoom_button_rects()
                 .iter()
                 .any(|rect| rect.contains(pointer))
             {
@@ -1417,7 +1416,7 @@ impl Editor {
             return 0.0;
         }
         let view_height = toolbox::flyout_view_height(rect.height());
-        (self.flyout.scroll_content_height(view_height) - view_height).max(0.0)
+        self.flyout.scroll_limit(view_height)
     }
 
     pub(crate) fn category_rects(&self, categories: Rect) -> (Vec<Rect>, Rect) {
@@ -1537,6 +1536,8 @@ impl Editor {
     pub(super) fn scrollbars(&self, workspace: Rect, flyout: Rect) -> Vec<Scrollbar> {
         let rtl = rw_i18n::is_rtl();
         let mut bars = Vec::new();
+        let thickness = scrollbar_thickness();
+        let corner_inset = thickness + 0.5; // scratch-blocks/core/scrollbar.js:478-494,547-561
         if workspace.width() >= 18.0 && workspace.height() >= 18.0 {
             let (min, max) = self.pan_limits(workspace);
             let range = max - min;
@@ -1544,13 +1545,13 @@ impl Editor {
                 let (track, length, visible, scroll) = if horizontal {
                     let track = if rtl {
                         Rect::from_min_max(
-                            workspace.left_bottom() + vec2(11.5, -11.5),
+                            workspace.left_bottom() + vec2(corner_inset, -corner_inset),
                             workspace.right_bottom() - vec2(0.5, 0.5),
                         )
                     } else {
                         Rect::from_min_max(
-                            workspace.left_bottom() + vec2(0.5, -11.5),
-                            workspace.right_bottom() - vec2(11.5, 0.5),
+                            workspace.left_bottom() + vec2(0.5, -corner_inset),
+                            workspace.right_bottom() - vec2(corner_inset, 0.5),
                         )
                     };
                     (track, range.x, workspace.width(), max.x - self.pan.x)
@@ -1558,12 +1559,12 @@ impl Editor {
                     let track = if rtl {
                         Rect::from_min_max(
                             workspace.left_top() + vec2(0.5, 0.5),
-                            workspace.left_bottom() + vec2(11.5, -11.5),
+                            workspace.left_bottom() + vec2(corner_inset, -corner_inset),
                         )
                     } else {
                         Rect::from_min_max(
-                            workspace.right_top() + vec2(-11.5, 0.5),
-                            workspace.right_bottom() - vec2(0.5, 11.5),
+                            workspace.right_top() + vec2(-corner_inset, 0.5),
+                            workspace.right_bottom() - vec2(0.5, corner_inset),
                         )
                     };
                     (track, range.y, workspace.height(), max.y - self.pan.y)
@@ -1581,16 +1582,18 @@ impl Editor {
             let x = if rtl {
                 view.left() + 0.5
             } else {
-                view.right() - 11.5
+                view.right() - corner_inset
             };
             let y = view.top() + toolbox::FLYOUT_SCROLLBAR_PADDING + 0.5;
-            let track = Rect::from_min_size(pos2(x, y), vec2(11.0, track_height));
+            let track = Rect::from_min_size(pos2(x, y), vec2(thickness, track_height));
             let ratio = track_height / content_height;
             let handle_height = (view.height() * ratio).min(track_height);
             let offset = (self.flyout_scroll * ratio).clamp(0.0, track_height - handle_height);
             // scratch-blocks/core/scrollbar.js:230-235.
-            let handle =
-                Rect::from_min_size(track.min + vec2(2.5, offset), vec2(6.0, handle_height));
+            let handle = Rect::from_min_size(
+                track.min + vec2(SCROLLBAR_HANDLE_INSET / 2.0, offset),
+                vec2(thickness - SCROLLBAR_HANDLE_INSET, handle_height),
+            );
             bars.push(Scrollbar {
                 track,
                 handle,
@@ -1725,14 +1728,21 @@ impl Scrollbar {
         } else {
             track.height()
         };
-        let size = (extent * view / (view + limit).max(1.0))
-            .max(12.0)
-            .min(extent);
-        let start = (extent - size) * (scroll / limit.max(1.0)).clamp(0.0, 1.0);
+        // scratch-blocks/core/scrollbar.js:515-526,580-590,824-829.
+        let ratio = extent / (view + limit);
+        let size = view * ratio;
+        let start = (scroll * ratio).clamp(0.0, (extent - size).max(0.0));
+        let inset = SCROLLBAR_HANDLE_INSET / 2.0;
         let handle = if horizontal {
-            Rect::from_min_size(track.min + vec2(start, 2.5), vec2(size, 6.0))
+            Rect::from_min_size(
+                track.min + vec2(start, inset),
+                vec2(size, track.height() - SCROLLBAR_HANDLE_INSET),
+            )
         } else {
-            Rect::from_min_size(track.min + vec2(2.5, start), vec2(6.0, size))
+            Rect::from_min_size(
+                track.min + vec2(inset, start),
+                vec2(track.width() - SCROLLBAR_HANDLE_INSET, size),
+            )
         };
         Self {
             track,
@@ -1743,15 +1753,80 @@ impl Scrollbar {
     }
 }
 
-pub(super) fn zoom_buttons(rect: Rect, slide_offset: f32) -> [Rect; 3] {
-    let rtl = rw_i18n::is_rtl();
-    core::array::from_fn(|i| {
-        let min = if rtl {
-            rect.left_bottom() + vec2(23.0 - slide_offset, -(147.0 - 44.0 * i as f32))
-        } else {
-            rect.right_bottom() - vec2(59.0 - slide_offset, 147.0 - 44.0 * i as f32)
+const SCROLLBAR_HANDLE_INSET: f32 = 5.0; // scratch-blocks/core/scrollbar.js:218-235
+
+pub(super) fn scrollbar_radius() -> f32 {
+    ((scrollbar_thickness() - SCROLLBAR_HANDLE_INSET) / 2.0).floor() // scratch-blocks/core/scrollbar.js:619
+}
+
+fn scrollbar_thickness() -> f32 {
+    // scratch-blocks/core/scrollbar.js:301-304 (CSS pixels, independent of DPR).
+    #[cfg(target_arch = "wasm32")]
+    if TOUCH_ENABLED.with(|enabled| *enabled) {
+        return 14.0;
+    }
+    11.0
+}
+
+#[cfg(target_arch = "wasm32")]
+thread_local! {
+    // Closure's goog/events/browserfeature.js:79-86 (google-closure-library 20190301.0.0,
+    // pinned by reference/scratch-blocks/package.json).
+    static TOUCH_ENABLED: bool = {
+        use js_sys::Reflect;
+        use wasm_bindgen::JsValue;
+        let get = |object: &JsValue, key: &str| {
+            Reflect::get(object, &JsValue::from_str(key)).unwrap_or(JsValue::UNDEFINED)
         };
-        Rect::from_min_size(min, vec2(36.0, 36.0))
+        let has_touch = |object: &JsValue| {
+            Reflect::has(object, &JsValue::from_str("ontouchstart")).unwrap_or(false)
+        };
+        let global = js_sys::global();
+        let root = get(&get(&global, "document"), "documentElement");
+        let navigator = get(&global, "navigator");
+        has_touch(&global)
+            || has_touch(&root)
+            || get(&navigator, "maxTouchPoints").is_truthy()
+            || get(&navigator, "msMaxTouchPoints").is_truthy()
+    };
+}
+
+const ZOOM_ICON_SIZE: f32 = 36.0; // scratch-blocks/core/zoom_controls.js:68
+const ZOOM_ICON_GAP: f32 = 8.0; // scratch-blocks/core/zoom_controls.js:82
+const ZOOM_MARGIN_BOTTOM: f32 = 12.0; // scratch-blocks/core/zoom_controls.js:89
+const ZOOM_MARGIN_SIDE: f32 = 12.0; // scratch-blocks/core/zoom_controls.js:96
+const ZOOM_GROUP_HEIGHT: f32 = 3.0 * ZOOM_ICON_SIZE + 2.0 * ZOOM_ICON_GAP; // scratch-blocks/core/zoom_controls.js:75,207-209,244-246,283-285
+
+impl Editor {
+    pub(super) fn zoom_button_rects(&self) -> [Rect; 3] {
+        // scratch-gui/src/addons/addons/custom-zoom/style.css:9-14 translates each image in +X.
+        let slide = (1.0 - self.zoom_controls_alpha) * 80.0;
+        zoom_buttons(
+            self.scroll_view_rect,
+            rw_i18n::is_rtl(),
+            scrollbar_thickness(),
+            slide,
+        )
+    }
+}
+
+fn zoom_buttons(view: Rect, rtl: bool, scrollbar: f32, slide: f32) -> [Rect; 3] {
+    // The SVG dimensions come from offsetWidth/offsetHeight (scratch-blocks/core/blockly.js:165-173).
+    // The vertical toolbox is at the start edge, so the opposite edge is shared with the SVG
+    // (core/options.js:78-96, core/workspace_svg.js:2102-2126).
+    let side = ZOOM_MARGIN_SIDE + scrollbar;
+    let x = if rtl {
+        view.left() + side
+    } else {
+        view.left() + js_round(view.width()) - ZOOM_ICON_SIZE - side
+    };
+    // core/workspace_svg.js:463-468 passes scrollbar thickness as the initial bottom offset.
+    // core/zoom_controls.js:137-139,163-185 adds the controls' own margins.
+    let y =
+        view.top() + js_round(view.height()) - ZOOM_GROUP_HEIGHT - ZOOM_MARGIN_BOTTOM - scrollbar;
+    core::array::from_fn(|i| {
+        let min = pos2(x + slide, y + i as f32 * (ZOOM_ICON_SIZE + ZOOM_ICON_GAP));
+        Rect::from_min_size(min, Vec2::splat(ZOOM_ICON_SIZE))
     })
 }
 
@@ -1776,4 +1851,46 @@ pub(super) fn comment_body(comment: &model::Comment) -> Rect {
 fn comment_resize(comment: &model::Comment) -> Rect {
     let corner = comment_rect(comment).right_bottom();
     Rect::from_min_max(corner - Vec2::splat(16.0), corner + Vec2::splat(4.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scrollbar_does_not_enforce_a_minimum_thumb_length() {
+        // scratch-blocks/core/scrollbar.js:515-526,580-590.
+        let track = Rect::from_min_size(Pos2::ZERO, vec2(11.0, 100.0));
+        let bar = Scrollbar::new(track, false, false, 900.0, 100.0, 450.0);
+        assert_eq!(bar.handle.min, pos2(2.5, 45.0));
+        assert_eq!(bar.handle.size(), vec2(6.0, 10.0));
+    }
+
+    #[test]
+    fn zoom_rects_follow_svg_metrics_in_css_pixels() {
+        // scratch-blocks/core/zoom_controls.js:68-96,137-139,163-185,207-285.
+        // Canonical editor outer rect is [0,92]..[782,686]; the SVG origin is inset by 1px.
+        let view = Rect::from_min_max(pos2(61.0, 93.0), pos2(783.0, 687.0));
+        let canonical = zoom_buttons(view, false, 11.0, 0.0);
+        assert_eq!(
+            canonical.map(|r| r.min),
+            [pos2(724.0, 540.0), pos2(724.0, 584.0), pos2(724.0, 628.0),]
+        );
+        assert_eq!(canonical.map(|r| r.size()), [vec2(36.0, 36.0); 3]);
+        // offsetHeight rounds to the nearest CSS pixel. Touch moves the group inward by 3px
+        // on both axes (core/blockly.js:165-173, core/scrollbar.js:301-304).
+        let resized = Rect::from_min_size(view.min, vec2(721.75, 400.6));
+        assert_eq!(
+            zoom_buttons(resized, false, 14.0, 0.0)[0].min,
+            pos2(721.0, 344.0)
+        );
+        assert_eq!(
+            zoom_buttons(resized, true, 14.0, 0.0)[0].min,
+            pos2(87.0, 344.0)
+        );
+        assert_eq!(
+            zoom_buttons(resized, true, 14.0, 80.0)[0].min,
+            pos2(167.0, 344.0)
+        );
+    }
 }

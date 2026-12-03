@@ -713,17 +713,16 @@ impl Editor {
             // The flyout scrollbar is an SVG sibling (scratch-blocks/core/scrollbar.js:627),
             // so the ordinary themed fill applies (core/css.js:770-777).
             let color = palette.get(if hover { "scrollbarHover" } else { "scrollbar" });
-            // scratch-blocks/core/scrollbar.js:619: floor((11 - 5) / 2).
             let bar_painter = if bar.flyout {
                 &flyout_painter
             } else {
                 &painter
             };
-            bar_painter.rect_filled(bar.handle, 3.0, color);
+            bar_painter.rect_filled(bar.handle, input::scrollbar_radius(), color);
         }
         // hide-flyout/style.css:105-110 puts the toolbox above the flyout scrollbar.
         self.draw_categories(ui, outer, category_rect, state, palette, theme);
-        if self.options.show_zoom_controls && workspace.width() >= 72.0 {
+        if self.options.show_zoom_controls {
             let icons = if theme.mode == rw_theme::Mode::Dark {
                 [
                     "zoom-in-dark.svg",
@@ -733,8 +732,7 @@ impl Editor {
             } else {
                 ["zoom-in.svg", "zoom-out.svg", "zoom-reset.svg"]
             };
-            let slide = (1.0 - self.zoom_controls_alpha) * 72.0;
-            for (rect, image) in input::zoom_buttons(workspace, slide).into_iter().zip(icons) {
+            for (rect, image) in self.zoom_button_rects().into_iter().zip(icons) {
                 render::paint_media(&wp, image, rect);
             }
         }
@@ -1186,11 +1184,13 @@ impl Editor {
                 .intersect(Rect::from_min_max(rect.min, extension.right_top())),
         );
         let effective_scroll = self.flyout_scroll_target.unwrap_or(self.flyout_scroll);
+        // scratch-blocks/core/flyout_base.js:641-654 compares the rounded workspace position.
+        let workspace_y = js_round(effective_scroll / START_SCALE);
         let selected = self
             .flyout
             .categories
             .iter()
-            .rposition(|c| c.y * START_SCALE <= effective_scroll + 1.0)
+            .rposition(|c| c.y <= workspace_y)
             .unwrap_or(0);
         // hide-flyout "category click" deselects the category when it closes the palette
         // (`item.setSelected(false)`, scratch-gui/src/addons/addons/hide-flyout/
@@ -1332,7 +1332,7 @@ impl Editor {
                 };
                 let label_layout = rw_theme::text::layout(
                     ui.ctx(),
-                    &category.name,
+                    &toolbox::category_label_text(&category.name),
                     label_style,
                     rw_theme::text::Overflow::WrapWord(toolbox::CATEGORY_WIDTH),
                 );
