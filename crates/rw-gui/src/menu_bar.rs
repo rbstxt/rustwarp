@@ -1367,6 +1367,19 @@ fn run_action(
         }
         Action::SaveAsNew => {
             state.modals.show_standard_alert("saving");
+            // The web picker opens immediately in the user gesture. Pass the editor title
+            // directly so the picker can't race the queued tw.setProjectTitle update.
+            #[cfg(target_arch = "wasm32")]
+            {
+                let default_title = rw_i18n::t("tw.gui.defaultProjectTitle", "Project");
+                let title = if state.project_title.is_empty() {
+                    default_title.as_str()
+                } else {
+                    state.project_title.as_str()
+                };
+                raw(rt, "tw.saveAsNew", &serde_json::json!([title]).to_string());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             raw(rt, "tw.saveAsNew", "[]");
         }
         Action::SaveProject => {

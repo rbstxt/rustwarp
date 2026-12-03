@@ -232,16 +232,19 @@ impl Editor {
         }
         if let Some(target) = self.flyout_scroll_target {
             let target = target.min(self.flyout_limit(flyout));
-            let remaining = target - self.flyout_scroll;
-            // hide-flyout's `Blockly.Flyout.prototype.stepScrollAnimation` wrapper replaces the
-            // jump with an instant `scrollbar_.set(scrollTarget)` when it opened the palette from
-            // the "category click" mode (scratch-gui/src/addons/addons/hide-flyout/
-            // userscript.js:212-222).
-            if remaining.abs() < 1.0 || std::mem::take(&mut self.flyout_skip_scroll_animation) {
+            let now = ui.input(|input| input.time);
+            let (start_time, start_scroll) = *self
+                .flyout_scroll_start
+                .get_or_insert((now, self.flyout_scroll));
+            // scratch-blocks/core/flyout_base.js:267,658-689.
+            let elapsed_steps = ((now - start_time) / 0.060 + 1.0) as f32;
+            let remaining = (target - start_scroll) * 0.3_f32.powf(elapsed_steps);
+            // hide-flyout/userscript.js:212-222 skips scrolling on category-click open.
+            if std::mem::take(&mut self.flyout_skip_scroll_animation) || remaining.abs() < 1.0 {
                 self.flyout_scroll = target;
                 self.flyout_scroll_target = None;
             } else {
-                self.flyout_scroll += remaining * 0.3;
+                self.flyout_scroll = target - remaining;
                 ui.ctx().request_repaint();
             }
         }
@@ -278,15 +281,6 @@ impl Editor {
             self.press = None;
         }
         if pressed && inside {
-            // Finish a pending category jump before hit-testing. `select_category` eases
-            // `flyout_scroll` toward the selected category (`+= remaining * 0.3` above), so the
-            // flyout can be caught mid-slide, and this press used to cancel the target and freeze
-            // it halfway between categories. scratch-blocks lays a category's flyout content out
-            // in place when the category is selected (core/flyout_vertical.js, no transition), so a
-            // press during the jump must act on the settled flyout.
-            if let Some(target) = self.flyout_scroll_target.take() {
-                self.flyout_scroll = target.min(self.flyout_limit(flyout));
-            }
             response.request_focus();
             if self
                 .report_copy_rect
@@ -326,6 +320,9 @@ impl Editor {
                 } else {
                     bar.handle.height()
                 };
+                if bar.flyout {
+                    self.flyout_scroll_target = None;
+                }
                 self.press = Some(Press::Scrollbar {
                     track: bar.track,
                     horizontal: bar.horizontal,
@@ -349,6 +346,7 @@ impl Editor {
                     let consumed = self.flyout_category_click(&category_id, should_scroll);
                     if !consumed {
                         self.flyout_scroll_target = Some(category_y * START_SCALE);
+                        self.flyout_scroll_start = None;
                     }
                     let compact = self
                         .addon_settings
@@ -387,6 +385,7 @@ impl Editor {
                     ui.ctx().request_repaint();
                 }
             } else if in_flyout {
+                self.flyout_scroll_target = None;
                 let at = self.flyout_view(flyout).world(pointer);
                 let content_hit = toolbox::flyout_clip(flyout).contains(pointer);
                 // Check expanded checkbox hit-targets BEFORE block hit-testing (Scratch's 40x40 hitbox).

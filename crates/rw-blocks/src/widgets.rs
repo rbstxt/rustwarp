@@ -264,6 +264,11 @@ impl Editor {
                 cover: None,
             },
         );
+        // scratch-blocks/core/css.js:214-223 puts the block drag surface above the toolbox.
+        let drag_layer = egui::LayerId::new(
+            egui::Order::TOP,
+            WidgetId::unique((&self.instance_key, "drag-overlay")),
+        );
         let preview = self.drag.as_ref().and_then(|drag| drag.preview.as_ref());
         // Scratch moves the dragged stack to its own surface even while an insertion marker
         // is connected to a stationary script (core/block_dragger.js:177–180).
@@ -1002,8 +1007,8 @@ impl Editor {
                 .union(outer);
             if editor_rect.is_positive() {
                 let origin = view.point(drag.at);
-                let shadow_painter =
-                    painter.with_clip_rect(painter.clip_rect().intersect(editor_rect));
+                let drag_painter = ui.ctx().layer_painter(drag_layer);
+                let shadow_painter = drag_painter.with_clip_rect(editor_rect);
                 // Soft unified filled drop shadow beneath the composite dragged stack; opaque
                 // blocks rendered on top hide internal seams between stacked blocks.
                 let mut shadow_fill = layout::SolidBatch::default();
@@ -1052,7 +1057,7 @@ impl Editor {
                     }
                 }
                 render::draw(
-                    &painter,
+                    &drag_painter,
                     &drag.layout,
                     editor_rect,
                     View {
@@ -1077,7 +1082,7 @@ impl Editor {
                 .union(flyout)
                 .union(outer);
             if editor_rect.is_positive() {
-                let dp = painter.with_clip_rect(painter.clip_rect().intersect(editor_rect));
+                let dp = ui.ctx().layer_painter(drag_layer).with_clip_rect(editor_rect);
                 self.draw_drag_comments(ui, &dp, view, rt);
             }
         }
