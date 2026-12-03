@@ -3371,6 +3371,11 @@ impl Editor {
                 palette.get("valueReportBorder"),
                 palette.get("valueReportForeground"),
             )
+        } else if touch && (!menu || arg.kind == "field_numberdropdown") {
+            // scratch-blocks core/field_number.js:195-197 uses the field's
+            // tertiary color for the popup and the parent's for its keys.
+            let field_border = placed.map_or(tertiary, |p| p.measure.colors[2]);
+            (keypad_colors[0], field_border, palette.get("text"))
         } else {
             (keypad_colors[0], keypad_colors[2], palette.get("text"))
         };

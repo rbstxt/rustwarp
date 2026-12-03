@@ -347,7 +347,9 @@ pub(crate) struct TextEntry {
     pub focus: bool,
     pub size: f32,
     pub item: Option<usize>,
-    original: Option<(Document, String)>,
+    original: (Document, String),
+    history_before_edit: Option<(Vec<Document>, Vec<Document>)>,
+    last_typed_at: Option<f64>,
 }
 
 pub(crate) struct FontPreview {
@@ -1178,6 +1180,12 @@ impl Editor {
         if before == self.document {
             return;
         }
+        if let Some(entry) = &mut self.text {
+            entry
+                .history_before_edit
+                .get_or_insert_with(|| (self.undo.clone(), self.redo.clone()));
+            entry.last_typed_at = None;
+        }
         if self.undo.len() == 40 {
             self.undo.remove(0);
         }
@@ -1475,7 +1483,7 @@ impl Editor {
             self.font_preview = Some(FontPreview {
                 font: self.font.clone(),
                 saved_fonts: Vec::new(),
-                before_doc: None,
+                before_doc: Some(self.document.clone()),
             });
             return;
         }
@@ -1520,7 +1528,12 @@ impl Editor {
         self.font = font.to_owned();
         if let Some(entry) = &mut self.text {
             entry.focus = true;
+            entry.last_typed_at = None;
+            let before = saved
+                .and_then(|preview| preview.before_doc)
+                .unwrap_or_else(|| self.document.clone());
             self.preview_text();
+            self.record(before);
             return;
         }
         let before = saved
@@ -2649,12 +2662,18 @@ impl Editor {
             self.anchors.clear();
             self.reshape_target = None;
         }
-        if let Some(entry) = self.text.take()
-            && let Some((before, font)) = entry.original
-        {
-            self.document = before;
+        if let Some(entry) = self.text.take() {
+            let (before, font) = entry.original;
             self.font = font;
-            self.invalidate();
+            if let Some((undo, redo)) = entry.history_before_edit {
+                self.undo = undo;
+                self.redo = redo;
+                self.dirty = true;
+            }
+            if self.document != before {
+                self.document = before;
+                self.invalidate();
+            }
         }
         self.eyedropper = None;
         self.stage_loupe = None;
@@ -2961,7 +2980,9 @@ impl Editor {
             focus: true,
             size,
             item: Some(index),
-            original: Some((self.document.clone(), family)),
+            original: (self.document.clone(), family),
+            history_before_edit: None,
+            last_typed_at: None,
         });
         true
     }
@@ -3011,77 +3032,121 @@ impl Editor {
                 focus: true,
                 size: 40.0, // scratch-paint helper/tools/text-tool.js:253 (fontSize: 40)
                 item: None,
-                original: None,
+                original: (self.document.clone(), self.font.clone()),
+                history_before_edit: None,
+                last_typed_at: None,
             });
         }
     }
 
-    pub(crate) fn preview_text(&mut self) {
-        if let Some(entry) = &self.text
-            && let Some(index) = entry.item
-            && let Document::Vector(vector) = &mut self.document
-            && let Some(item) = vector.items.get_mut(index)
-        {
-            let font_changed = item
-                .editable_text()
-                .is_some_and(|(_, _, family, _)| family != self.font);
-            item.replace_text(&entry.text, font_changed.then_some(self.font.as_str()));
-            self.invalidate();
-        } else if self.text.is_some() && matches!(self.document, Document::Vector(_)) {
-            self.generation = self.generation.wrapping_add(1);
+    pub(crate) fn update_text(&mut self, time: f64) {
+        // scratch-paint helper/tools/text-tool.js:38-40 (TYPING_TIMEOUT_MILLIS)
+        const TYPING_TIMEOUT_SECONDS: f64 = 1.0;
+        let before = self.document.clone();
+        self.preview_text();
+        if self.document == before {
+            return;
+        }
+        self.dirty = true;
+        let previous = self.text.as_ref().and_then(|entry| entry.last_typed_at);
+        if previous.is_none_or(|previous| time - previous > TYPING_TIMEOUT_SECONDS) {
+            self.record(before);
+        }
+        if let Some(entry) = &mut self.text {
+            entry.last_typed_at = Some(time);
         }
     }
 
-    pub(crate) fn commit_text(&mut self) {
-        let Some(entry) = self.text.take() else {
+    fn preview_text(&mut self) {
+        let Some(entry) = &mut self.text else {
             return;
         };
-        if let Some((before, _)) = entry.original {
-            if entry.text.trim().is_empty()
-                && let Document::Vector(vector) = &mut self.document
-                && let Some(index) = entry.item
-                && index < vector.items.len()
-            {
-                vector.items.remove(index);
-                self.clear_selection();
-                self.invalidate();
-            }
-            self.record(before);
-            return;
-        }
-        if entry.text.trim().is_empty() {
-            return;
-        }
-        let before = self.document.clone();
         match &mut self.document {
             Document::Vector(vector) => {
-                let mut node = Element::text(entry.point, &entry.text, &self.font);
-                let (fill_val, fill_op) = vector.paint_parts(self.fill);
-                node.set_paint_attr("fill", &fill_val, fill_op.as_deref());
-                vector.items.push(Item::new(node));
-                self.selection = Selection::Vector(vec![vector.items.len() - 1]);
+                if let Some(index) = entry.item {
+                    let Some(item) = vector.items.get_mut(index) else {
+                        return;
+                    };
+                    let Some((_, text, font, _)) = item.editable_text() else {
+                        return;
+                    };
+                    if text == entry.text && font == self.font {
+                        return;
+                    }
+                    item.replace_text(&entry.text, (font != self.font).then_some(self.font.as_str()));
+                } else if !entry.text.trim().is_empty() {
+                    let mut node = Element::text(entry.point, &entry.text, &self.font);
+                    let (fill, opacity) = vector.paint_parts(self.fill);
+                    node.set_paint_attr("fill", &fill, opacity.as_deref());
+                    let index = vector.items.len();
+                    vector.items.push(Item::new(node));
+                    entry.item = Some(index);
+                    self.selection = Selection::Vector(vec![index]);
+                } else {
+                    return;
+                }
             }
             Document::Bitmap(bitmap) => {
-                // Keep newly typed Bitmap text as a selected FloatingBitmap so the user can
-                // nudge, drag, resize, rotate, or change color/font before clicking outside again!
-                if let Some(floating) = FloatingBitmap::new_text(
-                    bitmap.clone(),
-                    entry.point,
-                    entry.text,
-                    self.font.clone(),
-                    f64::from(entry.size),
-                    self.fill,
-                    self.board,
-                    &self.project_fonts,
-                ) {
-                    let rect = floating.compose(bitmap);
-                    self.selection = Selection::Bitmap(rect);
-                    self.floating = Some(floating);
+                let Document::Bitmap(base) = &entry.original.0 else {
+                    return;
+                };
+                if let Some(FloatingBitmap {
+                    kind: FloatingKind::Text { text, font, paint, .. },
+                    ..
+                }) = &self.floating
+                    && text == &entry.text
+                    && font == &self.font
+                    && *paint == self.fill
+                {
+                    return;
                 }
+                if self.floating.is_none() && entry.text.trim().is_empty() {
+                    return;
+                }
+                self.floating = if entry.text.trim().is_empty() {
+                    None
+                } else {
+                    FloatingBitmap::new_text(
+                        base.clone(),
+                        entry.point,
+                        entry.text.clone(),
+                        self.font.clone(),
+                        f64::from(entry.size),
+                        self.fill,
+                        self.board,
+                        &self.project_fonts,
+                    )
+                };
+                self.selection = if let Some(floating) = &self.floating {
+                    Selection::Bitmap(floating.compose(bitmap))
+                } else {
+                    *bitmap = base.clone();
+                    Selection::None
+                };
             }
         }
         self.invalidate();
-        self.record(before);
+    }
+
+    pub(crate) fn commit_text(&mut self) {
+        if self.text.is_none() {
+            return;
+        }
+        self.cancel_font_preview();
+        self.update_text(0.0);
+        let Some(entry) = self.text.take() else {
+            return;
+        };
+        if entry.text.trim().is_empty()
+            && let Document::Vector(vector) = &mut self.document
+            && let Some(index) = entry.item
+            && index < vector.items.len()
+        {
+            vector.items.remove(index);
+            self.clear_selection();
+            self.invalidate();
+            self.dirty = true;
+        }
     }
 
     pub(crate) fn color_at(&self, point: Point) -> Option<Color32> {
@@ -3446,6 +3511,84 @@ mod tests {
     }
 
     #[test]
+    fn vector_text_exports_while_editing_and_groups_typing_by_pause() {
+        let mut editor = Editor::default();
+        let point = ARTBOARD.center();
+        editor.active = Some(ActiveCostume {
+            key: CostumeKey {
+                target: "sprite".into(),
+                index: 0,
+                asset_id: "costume".into(),
+            },
+            loaded: true,
+            full_name: "costume".into(),
+            last_name: "costume".into(),
+            pending_updates: VecDeque::new(),
+        });
+        editor.begin_text(point);
+        let mut runtime = TestRuntime::default();
+
+        for (time, text) in [(0.0, "A"), (0.5, "AB"), (1.6, "ABC")] {
+            editor.text.as_mut().unwrap().text = text.into();
+            editor.update_text(time);
+            editor.flush(&mut runtime);
+            let Some(Command::Raw { method, args_json }) = runtime.0.last() else {
+                panic!("missing SVG update");
+            };
+            assert_eq!(method, "updateSvg");
+            let args: serde_json::Value = serde_json::from_str(args_json).unwrap();
+            assert!(args[1].as_str().unwrap().contains(text));
+            assert_eq!(editor.text.as_ref().unwrap().item, Some(0));
+        }
+        assert_eq!(runtime.0.len(), 3);
+        assert_eq!(editor.undo.len(), 2);
+
+        editor.action(Action::Undo);
+        let Document::Vector(vector) = &editor.document else {
+            panic!("vector costume expected");
+        };
+        assert_eq!(vector.items[0].editable_text().unwrap().1, "AB");
+        editor.action(Action::Undo);
+        assert!(editor.is_empty_artwork());
+    }
+
+    #[test]
+    fn bitmap_text_replaces_its_live_pixels_and_cancel_restores_the_costume() {
+        let mut editor = Editor {
+            document: Document::Bitmap(Bitmap::default()),
+            fill: Paint::solid(Some(Color32::BLACK)),
+            ..Default::default()
+        };
+        let before = editor.document.clone();
+        editor.begin_text(ARTBOARD.center());
+        editor.text.as_mut().unwrap().text = "Bitmap text".into();
+        editor.update_text(0.0);
+        assert!(editor.dirty);
+        assert!(editor.has_text_selection());
+        assert!(editor.document != before);
+
+        editor.dirty = false;
+        editor.text.as_mut().unwrap().text = "B".into();
+        editor.update_text(0.25);
+        let Some(floating) = &editor.floating else {
+            panic!("missing floating text");
+        };
+        let Document::Bitmap(base) = &before else {
+            panic!("bitmap costume expected");
+        };
+        assert_eq!(&floating.base, base);
+        assert!(editor.dirty);
+        assert_eq!(editor.undo.len(), 1);
+
+        editor.dirty = false;
+        editor.cancel();
+        assert!(editor.document == before);
+        assert!(editor.dirty);
+        assert!(editor.undo.is_empty());
+        assert!(editor.floating.is_none());
+    }
+
+    #[test]
     fn outline_width_refreshes_only_for_a_changed_selection() {
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360">
             <rect x="10" y="10" width="20" height="20" stroke="#000" stroke-width="2"/>
@@ -3493,7 +3636,7 @@ mod tests {
         assert!(editor.open_text_item(0));
         editor.style(ColorField::Fill, Paint::solid(Some(Color32::RED)));
         editor.text.as_mut().unwrap().text = "Hello".into();
-        editor.preview_text();
+        editor.update_text(0.0);
         editor.commit_text();
         let style = vector::selection_style(editor.scene.as_deref().unwrap(), &[0]).unwrap();
         assert_eq!(style.fill, Some(Paint::solid(Some(Color32::RED))));
@@ -3556,7 +3699,7 @@ mod tests {
         editor.begin_text(bounds.center());
         assert_eq!(editor.text.as_ref().unwrap().text, "Original");
         editor.text.as_mut().unwrap().text = "Edited\ntext".into();
-        editor.preview_text();
+        editor.update_text(0.0);
         editor.commit_text();
 
         let Document::Vector(vector) = &editor.document else {

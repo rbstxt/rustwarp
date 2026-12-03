@@ -1575,18 +1575,13 @@ fn sound_play_button_rect(card: Rect, rtl: bool) -> Rect {
     Rect::from_min_size(min, vec2(PLAY_BUTTON_SIZE, PLAY_BUTTON_SIZE))
 }
 
-fn paint_sized_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture) {
-    let scale = (rect.width() / texture.size.x)
-        .min(rect.height() / texture.size.y)
-        .min(1.0);
-    let size = texture.size * scale;
-    let mut dest = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.top()), size);
-    if scale >= 1.0 {
-        // CSS `max-width/max-height` never upscale (`library-item.css:80-83`), so this is the
-        // reference's literal size: a vector tile already rasterized at it must land on the
-        // device pixel grid or the GPU resamples it a second time and softens the edges.
-        dest = dest.round_to_pixels(ui.pixels_per_point());
-    }
+fn paint_sized_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture, baseline: f32) {
+    let dest = if texture.size == rect.size() {
+        // The boxed texture already contains the fractional image placement.
+        rect.round_to_pixels(ui.pixels_per_point())
+    } else {
+        thumbnails::library_image_rect(rect, texture.size, baseline)
+    };
     ui.painter().image(
         texture.id,
         dest,
@@ -1595,7 +1590,6 @@ fn paint_sized_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture) {
     );
 }
 
-/// CSS max-width/max-height preserve the intrinsic aspect ratio and align the image to the top.
 /// Returns `true` if the primary texture was ready and painted.
 fn paint_library_thumbnail(
     ui: &Ui,
@@ -1603,17 +1597,18 @@ fn paint_library_thumbnail(
     source: egui::ImageSource<'_>,
     fallback_url: Option<&str>,
 ) -> bool {
+    let baseline = featured_inline_metrics(ui).baseline.round();
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
-        thumbnails::load_boxed(ui.ctx(), source, rect)
+        thumbnails::load_boxed(ui.ctx(), source, rect, baseline)
     {
-        paint_sized_texture(ui, rect, texture);
+        paint_sized_texture(ui, rect, texture, baseline);
         return true;
     }
     if let Some(fallback) = fallback_url
         && let Ok(egui::load::TexturePoll::Ready { texture }) =
-            thumbnails::load_boxed(ui.ctx(), egui::ImageSource::Uri(fallback.into()), rect)
+            thumbnails::load_boxed(ui.ctx(), egui::ImageSource::Uri(fallback.into()), rect, baseline)
     {
-        paint_sized_texture(ui, rect, texture);
+        paint_sized_texture(ui, rect, texture, baseline);
     }
     false
 }
