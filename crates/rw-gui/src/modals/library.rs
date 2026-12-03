@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::target_pane::thumbnails;
 
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, StrokeKind, Ui, emath::GuiRounding,
+    Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, emath::GuiRounding,
     pos2, vec2,
 };
 use rw_bridge::Runtime;
@@ -569,8 +569,10 @@ fn filter_bar(
                     rw_i18n::t(tag.id, tag.default)
                 };
                 let natural = text::cached_gui_layout(ui.ctx(), &label, font, Overflow::Visible);
-                // `tag-button.css:5` (`padding: .625rem 1rem` = 16px each side)
-                let natural_w = natural.size.x + TAG_PAD_X * 2.0;
+                // The nowrap flex child (button.css:6-9,27-29) sizes to its DOM text
+                // advance, plus the two 16px insets from tag-button.css:5.
+                let label_width = text::dom_width(&label, font).unwrap_or(natural.size.x);
+                let natural_w = label_width + TAG_PAD_X * 2.0;
                 if tag_area_width >= 48.0 && natural_w > tag_area_width {
                     let elided = text::cached_gui_layout(
                         ui.ctx(),
@@ -761,7 +763,10 @@ fn filter_bar(
         ui.painter().rect_filled(button, TAG_HEIGHT / 2.0, fill);
         // `tag-button.css:4-10` paints white text on an opaque `$looks-secondary`/`$data-primary`
         // pill, so Blink rasterizes the label with LCD (subpixel) coverage.
-        let text_pos = button.center() - galley.size / 2.0;
+        let text_pos = pos2(
+            button.left() + TAG_PAD_X,
+            button.center().y - galley.size.y / 2.0,
+        );
         #[cfg(target_arch = "wasm32")]
         if text::paint_opaque(
             ui.ctx(),
@@ -845,7 +850,7 @@ fn grid(
             strength: 0.0,
             size: 0.0,
         };
-        let output = scroll.show(ui, |ui| {
+        let output = scroll.show_viewport(ui, |ui, viewport| {
             let _perf = crate::scroll_span("library-grid-paint");
             ui.set_min_width(width);
             let rtl = rw_i18n::is_rtl();
@@ -854,7 +859,9 @@ fn grid(
             let note_height = if has_note { note_sep_height + 44.0 } else { 0.0 };
             let (_, _) =
                 ui.allocate_exact_size(vec2(width, placed.height + note_height), Sense::hover());
-            let origin = ui.min_rect().min;
+            // library.css:14 puts grid padding inside the scroller. Add it to the
+            // unrounded scroll origin before the painter snaps the card edges.
+            let origin = grid_rect.min - viewport.min.to_vec2();
             let clip = ui.clip_rect();
             let time = ui.input(|i| i.time);
             let mut any_hovered = false;
@@ -1209,14 +1216,19 @@ fn ordinary_item(
     } else {
         pal.ui_black_transparent
     };
+    // library-item.css:17-21 paints the background under the border. Draw
+    // the outer and padding-box edges explicitly, as for featured cards.
+    let padding_box = inner.shrink(ITEM_BORDER_WIDTH);
     ui.painter().rect_filled(inner, SPACE, pal.ui_white);
+    ui.painter().rect_filled(inner, SPACE, border);
     ui.painter()
-        .rect_stroke(inner, SPACE, Stroke::new(2.0, border), StrokeKind::Inside);
+        .rect_filled(padding_box, SPACE - ITEM_BORDER_WIDTH, pal.ui_white);
 
     // 画像コンテナ（100px 高、幅は内容幅いっぱい）
     let content = Rect::from_min_max(
-        pos2(inner.left() + 18.0, inner.top() + 18.0),
-        pos2(inner.right() - 18.0, inner.bottom() - 18.0),
+        // library-item.css:14,18 (1rem padding inside the border).
+        padding_box.min + vec2(rw_theme::REM, rw_theme::REM),
+        padding_box.max - vec2(rw_theme::REM, rw_theme::REM),
     );
     let image_container = Rect::from_min_size(content.min, vec2(content.width(), 100.0));
 
