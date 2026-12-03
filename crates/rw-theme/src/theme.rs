@@ -524,14 +524,22 @@ pub(crate) const fn hexa(rgba: u32) -> Color32 {
 }
 
 fn hsl(hue: f32, saturation: u8, lightness: u8, alpha: f64) -> Color32 {
-    // CSS Color 4 HSL to sRGB conversion matching Blink's float Color::FromHSLA
-    // (channels computed in f32, then scaled to 0..255 in f64 before rounding).
+    // CSS Color 4 HSL to sRGB conversion matching Blink (third_party/blink/renderer/
+    // platform/graphics/color.cc `Color::FromHSLA`), which keeps every intermediate in
+    // `float` and scales to 8 bits with `static_cast<int>(value * 255.0f + 0.5f)`.
+    //
+    // The scale-to-8-bit multiply must stay in f32: several TurboWarp tokens land exactly
+    // on a `.5` boundary, where an f64 multiply flips the rounded channel (CSSOM reports
+    // `rgb(230, 240, 255)` for `--ui-primary` and the reference capture paints that byte;
+    // an f64 `229.5 * 255.0` rounds down to `229`). The canonical captures pin three of
+    // them: `ui-primary` (`gui/light.js:4`, painted 230), `red-tertiary` (`gui/light.js:34`,
+    // painted 230) and `error-light` (`gui/light.js:48`, painted 179).
     let light = f32::from(lightness) / 100.0;
     let a = f32::from(saturation) / 100.0 * light.min(1.0 - light);
     let channel = |offset: f32| {
         let k = (offset + hue / 30.0) % 12.0;
         let value = (light - a * (-1.0_f32).max((k - 3.0).min(9.0 - k).min(1.0))).clamp(0.0, 1.0);
-        (f64::from(value) * 255.0).round() as u8
+        (value * 255.0_f32 + 0.5).floor() as u8
     };
     Color32::from_rgba_unmultiplied(
         channel(0.0),
@@ -635,7 +643,10 @@ mod tests {
     fn gui_palette_modes_match_scratch_gui_themes() {
         let light = theme(Mode::Light, Accent::Red);
         // gui/light.js:4-6,9-12,14-19,21-22,70-82
-        assert_eq!(light.ui_primary, hex(0xE5F0FF)); // gui/light.js:4
+        // `hsla(215, 100%, 95%, 1)` rounds its `229.5` red product up to 230 under Blink's
+        // `* 255.0f + 0.5f` scaling (the capture and CSSOM both show `rgb(230, 240, 255)`), so the
+        // comment's nominal `#E5F0FF` is one red byte darker than what Chromium paints.
+        assert_eq!(light.ui_primary, hex(0xE6F0FF)); // gui/light.js:4
         assert_eq!(light.ui_secondary, hex(0xE9F1FC)); // gui/light.js:5
         assert_eq!(light.ui_tertiary, hex(0xD9E3F2)); // gui/light.js:6
         assert_eq!(light.ui_modal_background, hex(0xFFFFFF)); // gui/light.js:9
@@ -714,10 +725,18 @@ mod tests {
         let blue = Theme::new(Mode::Light, Accent::Blue, BlockTheme::Three);
         assert_eq!(blue.looks_secondary, Color32::from_rgb(76, 151, 255));
         assert_eq!(blue.motion_primary, Color32::from_rgb(76, 151, 255));
-        assert_eq!(blue.ui_primary, Color32::from_rgb(0xE5, 0xF0, 0xFF));
+        // `--ui-primary: hsla(215, 100%, 95%, 1)` (gui/light.js:4). Blink scales the
+        // `0.9` red channel to 8 bits with a float `* 255.0f + 0.5f`, which rounds the
+        // `229.5` product up to 230; the reference capture and CSSOM both show
+        // `rgb(230, 240, 255)`.
+        assert_eq!(blue.ui_primary, Color32::from_rgb(230, 240, 255));
 
         let red = Theme::new(Mode::Light, Accent::Red, BlockTheme::Three);
-        assert_eq!(red.ui_primary, Color32::from_rgb(0xE5, 0xF0, 0xFF));
+        assert_eq!(red.ui_primary, Color32::from_rgb(230, 240, 255));
+        // `--red-tertiary: hsla(20, 100%, 45%, 1)` (gui/light.js:34) -> 229.5 rounds to 230.
+        assert_eq!(red.red_tertiary, Color32::from_rgb(230, 77, 0));
+        // `--error-light: hsla(30, 100%, 70%, 1)` (gui/light.js:48) -> 178.5 rounds to 179.
+        assert_eq!(red.error_light, Color32::from_rgb(255, 179, 102));
 
         let purple = Theme::new(Mode::Light, Accent::Purple, BlockTheme::Three);
         assert_eq!(purple.looks_secondary, Color32::from_rgb(0x85, 0x5C, 0xD6));
