@@ -161,6 +161,21 @@ impl UrlConfig {
     }
 }
 
+/// `?scale=` (`lib/screen-utils.js:8`): `new URLSearchParams(location.search).get('scale')`.
+///
+/// Upstream keeps the raw string and evaluates `maxScaleParam ? Math.min(...) : innerWidth`
+/// (screen-utils.js:57-62), so a missing/empty/`0`/`NaN` value keeps the viewport width.
+/// RustWarp stores the parsed number and applies the same falsy rule in
+/// `fullscreen_stage_dimensions`. `None` means "no usable cap".
+pub fn parse_max_scale(pathname: &str, search: &str, hash: &str) -> Option<f32> {
+    let _ = (pathname, hash);
+    let params = parse_query(search);
+    let (_, raw) = params.iter().find(|(k, _)| k.eq_ignore_ascii_case("scale"))?;
+    let value: f32 = raw.trim().parse().ok()?;
+    // `0`, `NaN` and infinity are falsy/non-finite upstream and keep the viewport width.
+    (value.is_finite() && value != 0.0).then_some(value)
+}
+
 /// Splits a wildcard route like `web/routing.js`'s `splitWildcardPath`.
 ///
 /// Returns `(has_numeric_id, mode_segment)` for `/`, `/<id>`, `/<mode>`,
@@ -728,6 +743,19 @@ mod tests {
             assert!(project.player_only, "/<id>{q}");
             assert!(!project.embedded, "/<id>{q}");
         }
+    }
+
+    /// `?scale=` (lib/screen-utils.js:8): a positive finite number caps the fullscreen
+    /// stage width; missing/0/NaN/infinity keep the viewport width (`None`).
+    #[test]
+    fn parses_the_fullscreen_scale_cap() {
+        assert_eq!(parse_max_scale("/", "?scale=1", ""), Some(1.0));
+        assert_eq!(parse_max_scale("/", "?scale=1.5", ""), Some(1.5));
+        assert_eq!(parse_max_scale("/", "?scale=abc", ""), None);
+        assert_eq!(parse_max_scale("/", "?scale=", ""), None);
+        assert_eq!(parse_max_scale("/", "?scale=0", ""), None);
+        assert_eq!(parse_max_scale("/", "", ""), None);
+        assert_eq!(parse_max_scale("/", "?scale=Infinity", ""), None);
     }
 
     /// A bare `#mode` hash is inert upstream; only `#<digits>` selects a project.

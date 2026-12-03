@@ -493,6 +493,9 @@ pub struct AppState {
     pub stage_size: StageSizeMode,
     /// プロジェクトのステージ解像度。ステージの表示倍率の計算に使う。
     pub custom_stage_size: StageSize,
+    /// `?scale=`（`lib/screen-utils.js:8,57-62`）: 全画面ステージの最大幅を
+    /// `scale × customStageSize.width` で制限する。未指定は `None`。
+    pub max_scale: Option<f32>,
     pub fullscreen: bool,
     /// プレイヤー専用モード（`isPlayerOnly`）。埋め込みモードでも true。
     pub player_only: bool,
@@ -587,6 +590,7 @@ impl Default for AppState {
             tab: EditorTab::default(),
             stage_size: StageSizeMode::default(),
             custom_stage_size: StageSize::default(),
+            max_scale: None,
             fullscreen: false,
             player_only: false,
             embedded: false,
