@@ -1383,6 +1383,13 @@ async function main() {
                     expect(`${pathname} document title`, titles[pathname] === title,
                         `${titles[pathname]} != ${title}`);
                     if (pathname === '/addons') {
+                        // playground/addon-settings.jsx:17-31 renders only Settings.
+                        expect('Addon Settings has no project loader markup',
+                            !response.body.includes('id="rustwarp-splash"'));
+                        expect('Addon Settings has no project stage',
+                            !response.body.includes('id="stage-canvas"'));
+                        expect('Addon Settings skips the project preloader',
+                            !/\/early-preload\.[0-9a-f]+\.js\b/.test(response.body));
                         expect('Addon Settings uses its own bundle',
                             /\/addons-entry\.[0-9a-f]+\.js\b/.test(response.body));
                         expect('Addon Settings preloads its own Wasm',

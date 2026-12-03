@@ -187,7 +187,8 @@ export function resolveRoute({
         embedded,
         fullscreen,
         playerOnly,
-        projectId: pathId && pathId !== DEFAULT_PROJECT_ID ? pathId : null,
+        // scratch-gui playground/addon-settings.jsx:17-31 renders settings without a project.
+        projectId: !addons && pathId && pathId !== DEFAULT_PROJECT_ID ? pathId : null,
         // The file-style entry points below are addressed by pathname alone.
         hasPathId: hasId || Boolean(hashRoute),
         hashRoute,

@@ -199,7 +199,13 @@ module.exports = (_env, argv = {}) => ({
                 const pattern = new RegExp(`^${prefix}\\.[a-f0-9]+\\.wasm$`);
                 const wasm = compilation.getAssets().find(({name}) => pattern.test(name));
                 if (!wasm) throw new Error(`Missing Wasm asset for ${filename}`);
-                return {wasmUrl: assets.publicPath + wasm.name, title: PAGE_TITLES[filename], loaderBlocks, loaderMessages};
+                return {
+                    wasmUrl: assets.publicPath + wasm.name,
+                    title: PAGE_TITLES[filename],
+                    isAddons: filename === 'addons.html',
+                    loaderBlocks,
+                    loaderMessages,
+                };
             },
         })),
         new EmitStaticAssetsPlugin(),

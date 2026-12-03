@@ -15,6 +15,9 @@ import {resolveRoute} from './routing.js';
 
 (() => {
     if (typeof window === 'undefined' || typeof location === 'undefined') return;
+    const resolved = resolveRoute(location);
+    // scratch-gui playground/addon-settings.jsx:17-31 has only the settings app.
+    if (resolved.addons) return;
     const searchParams = new URLSearchParams(location.search);
     const perf = searchParams.get('perf') === '1';
     const wasmMode = perf ? searchParams.get('wasm') : null;
@@ -42,8 +45,6 @@ import {resolveRoute} from './routing.js';
         source.catch(() => {}); // main.js handles a failed fetch when it consumes the promise.
         window.__rustwarpWasmSource = {source, compile};
     }
-    if (/\/addons(\.html)?\/?$/i.test(location.pathname)) return; // also the /addons pretty URL
-
     const CACHE_NAME = 'rustwarp-md5-assets-v1';
     const PROJECT_HOST = 'https://projects.scratch.mit.edu';
     const ASSET_HOST = 'https://assets.scratch.mit.edu';
@@ -61,13 +62,6 @@ import {resolveRoute} from './routing.js';
         // (`/<id>/editor`, `/<id>`, `#<id>`, `?project_url=`); see its header for the
         // scratch-gui references. The preloader only needs the project id, the mode
         // (to skip the player-only preload work it does not need) and the token.
-        const resolved = resolveRoute({
-            pathname: location.pathname,
-            search: location.search,
-            hash: location.hash,
-            protocol: location.protocol,
-        });
-
         const rawProjectUrl = (searchParams.get('project_url') || '').trim();
         let projectUrl = null;
         if (rawProjectUrl) {
