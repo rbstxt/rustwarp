@@ -393,18 +393,18 @@ try {
     for (let attempt = 0; attempt < 2; attempt++) {
         // The monitor can be visible while a Rust popup blocks stage input.
         // Wait for the drag point to hit the same monitor with stable bounds.
-        const ready = await page.waitForFunction(async selector => {
+        // Playwright treats a returned Promise as truthy, so keep the predicate synchronous and
+        // compare against the bounds seen on the previous poll (one rAF apart with polling: 'raf').
+        const ready = await page.waitForFunction(selector => {
             const element = document.querySelector(selector);
             if (!element) return false;
             const {x, y, width, height} = element.getBoundingClientRect();
-            const hitsMonitor = () => element.contains(document.elementFromPoint(x + 12, y + 8));
-            if (!hitsMonitor()) return false;
-            await new Promise(resolve => requestAnimationFrame(resolve));
-            const next = element.getBoundingClientRect();
-            if (!hitsMonitor() || next.x !== x || next.y !== y ||
-                next.width !== width || next.height !== height) return false;
-            return {x, y};
-        }, monitorSelector, {timeout: 5000});
+            if (!element.contains(document.elementFromPoint(x + 12, y + 8))) return false;
+            const key = `${x},${y},${width},${height}`;
+            const previous = element.dataset.smokeBounds;
+            element.dataset.smokeBounds = key;
+            return previous === key ? {x, y} : false;
+        }, monitorSelector, {timeout: 5000, polling: 'raf'});
         const {x, y} = await ready.jsonValue();
         await ready.dispose();
         expectedX = x + 39;
