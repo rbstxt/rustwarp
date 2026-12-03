@@ -44,30 +44,8 @@ impl Editor {
             .backdrop_color(theme.ui_modal_overlay)
             .show(ui.ctx(), |ui| {
                 ui.spacing_mut().item_spacing = Vec2::ZERO;
-                // scratch-gui components/modal/modal.css:61-69 and css/units.css:12.
-                let header_height = 50.0;
-                // scratch-gui components/custom-procedures/custom-procedures.css:9-21,43-70,74-98.
-                let preview_height = 200.0;
-                let body_padding = 24.0;
-                let row_gap = 16.0;
-                let label = rw_i18n::t(
-                    "gui.customProcedures.runWithoutScreenRefresh",
-                    "Run without screen refresh",
-                );
-                let label_style = TextStyle::gui(16.0);
-                let label_size = rw_theme::text::measure(ui.ctx(), &label, label_style);
-                let checkbox_row_height = label_size.y.max(13.0 + 2.0 * 3.0);
-                let ok = rw_i18n::t("gui.customProcedures.ok", "OK");
-                let cancel = rw_i18n::t("gui.customProcedures.cancel", "Cancel");
-                let style = TextStyle::gui(13.6).bold();
-                let ok_size = rw_theme::text::measure(ui.ctx(), &ok, style) + vec2(32.0, 24.0);
-                let cancel_size = rw_theme::text::measure(ui.ctx(), &cancel, style) + vec2(34.0, 26.0);
-                let buttons_height = ok_size.y.max(cancel_size.y);
-                let card_height = 132.0;
-                let height = header_height + preview_height + 2.0 * body_padding
-                    + card_height + 2.0 * row_gap + checkbox_row_height + buttons_height;
-                let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-                let header = Rect::from_min_size(rect.min, vec2(width, header_height));
+                let (rect, _) = ui.allocate_exact_size(vec2(width, 523.0), Sense::hover());
+                let header = Rect::from_min_size(rect.min, vec2(width, 50.0));
                 ui.painter().rect_filled(
                     header,
                     egui::CornerRadius {
@@ -124,7 +102,7 @@ impl Editor {
                     cross,
                 );
 
-                let preview = Rect::from_min_size(header.left_bottom(), vec2(width, preview_height));
+                let preview = Rect::from_min_size(header.left_bottom(), vec2(width, 200.0));
                 ui.painter().rect_filled(preview, 0.0, theme.ui_primary);
                 // The workspace SVG's `.blocklyMainBackground` rect is filled with
                 // `$ui-primary` (custom-procedures.css:34-36) and stroked with a 1px
@@ -150,7 +128,7 @@ impl Editor {
                     theme.ui_modal_background,
                 );
                 let inset = 36.0_f32.min(width * 0.1);
-                let content = body.shrink2(vec2(inset, body_padding));
+                let content = body.shrink2(vec2(inset, 24.0));
                 let card_width = ((content.width() - 32.0) / 3.0).max(1.0);
                 for (i, (label_id, label, detail_id, detail, icon)) in [
                     (
@@ -182,7 +160,7 @@ impl Editor {
                 {
                     let card = Rect::from_min_size(
                         content.min + vec2(i as f32 * (card_width + 16.0), 0.0),
-                        vec2(card_width, card_height),
+                        vec2(card_width, 132.0),
                     );
                     let response = ui
                         .interact(card, id.with(("add", i)), Sense::click())
@@ -271,14 +249,16 @@ impl Editor {
                     }
                 }
 
-                let checkbox_center_y =
-                    content.top() + card_height + row_gap + checkbox_row_height * 0.5;
-                let checkbox = Rect::from_min_size(
-                    pos2(content.left() + 3.0, checkbox_center_y - 6.5),
-                    Vec2::splat(13.0),
+                let checkbox =
+                    Rect::from_min_size(content.min + vec2(3.0, 151.0), Vec2::splat(13.0));
+                let label = rw_i18n::t(
+                    "gui.customProcedures.runWithoutScreenRefresh",
+                    "Run without screen refresh",
                 );
+                let label_style = TextStyle::gui(16.0);
+                let label_width = rw_theme::text::measure(ui.ctx(), &label, label_style).x;
                 let mut checkbox_target = checkbox.expand(3.0);
-                checkbox_target.extend_with_x(checkbox.right() + 3.0 + label_size.x);
+                checkbox_target.extend_with_x(checkbox.right() + 3.0 + label_width);
                 let warp_response = ui
                     .interact(checkbox_target, id.with("warp"), Sense::click())
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -327,8 +307,10 @@ impl Editor {
                 }
                 render::paint_text(
                     ui.painter(),
-                    // Retain the inline checkbox baseline alignment from the reference.
-                    // scratch-gui components/custom-procedures/custom-procedures.jsx:106-118.
+                    // The `<label>`'s inline line box puts the 16px text one pixel below the
+                    // 13px control's centre: in the reference capture the control spans
+                    // y 479..491 and the text ink y 480..491.
+                    // scratch-gui components/custom-procedures/custom-procedures.css:20-23
                     checkbox.right_center() + vec2(3.0, 1.0),
                     Align2::LEFT_CENTER,
                     &label,
@@ -336,14 +318,23 @@ impl Editor {
                     theme.ui_modal_foreground,
                 );
 
-                // Align buttons on the text baseline. OK has no CSS border.
+                let ok = rw_i18n::t("gui.customProcedures.ok", "OK");
+                let cancel = rw_i18n::t("gui.customProcedures.cancel", "Cancel");
+                let style = TextStyle::gui(13.6).bold();
+                let ok_width = rw_theme::text::measure(ui.ctx(), &ok, style).x + 32.0;
+                let cancel_width = rw_theme::text::measure(ui.ctx(), &cancel, style).x + 34.0;
+                // Both buttons are inline-blocks on one baseline: `.ok-button` sets
+                // `border: $looks-secondary`, an invalid shorthand, so it renders without a
+                // border and sits 1px inside the `Cancel` box (reference capture: Cancel
+                // y 512..552, OK y 513..551).
+                // scratch-gui components/custom-procedures/custom-procedures.css:67-90
                 let ok_rect = Rect::from_min_size(
-                    pos2(content.right() - ok_size.x, content.bottom() - buttons_height + 1.0),
-                    ok_size,
+                    pos2(content.right() - ok_width, content.bottom() - 40.0),
+                    vec2(ok_width, 39.0),
                 );
                 let cancel_rect = Rect::from_min_size(
-                    pos2(ok_rect.left() - 8.0 - cancel_size.x, ok_rect.top() - 1.0),
-                    cancel_size,
+                    pos2(ok_rect.left() - 8.0 - cancel_width, ok_rect.top() - 1.0),
+                    vec2(cancel_width, 41.0),
                 );
                 ui.painter()
                     .rect_filled(ok_rect, 4.0, theme.looks_secondary);
