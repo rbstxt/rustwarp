@@ -409,6 +409,12 @@ impl Palette {
             .unwrap_or(Color32::TRANSPARENT)
     }
 
+    pub fn drag_shadow_alpha(self) -> u8 {
+        // scratch-gui lib/themes/blocks/three.js:90 and high-contrast.js:93
+        let opacity = self.0["dragShadowOpacity"].as_f64().unwrap_or(0.6);
+        (opacity * f64::from(u8::MAX)).round() as u8
+    }
+
     pub fn category(self, category: &str) -> [Color32; 3] {
         let category = match category {
             "sound" => "sounds",
