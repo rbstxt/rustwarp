@@ -9,7 +9,7 @@ import {assetActions} from './asset-actions.js';
 import {audioMethods, getEditorAudioContext} from './editor-audio.js';
 import {editorActions} from './editor-actions.js';
 import {createStageRecorder} from './stage-recording.js';
-import {download, withExtension} from './download.js';
+import {download} from './download.js';
 import {connectEvents} from './events.js';
 import {extractProjectJson, tryFastLoadSb3} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
@@ -935,11 +935,14 @@ export function createHost(editorCanvas) {
         if (opts.autoplay) vm.greenFlag();
     }
 
+    // scratch-gui/src/containers/sb3-downloader.jsx:270-275.
+    const projectFilename = name => `${(name || 'Project').substring(0, 100)}.sb3`;
+
     async function saveProject(filename = title) {
         emit('showAlert', {alert_id: 'saving'});
         try {
             const blob = await vm.saveProjectSb3();
-            download(blob, withExtension(filename || 'Project', '.sb3'));
+            download(blob, projectFilename(filename));
             projectChanged = false;
             emitBinary(frameProjectSaved(new Uint8Array(await blob.arrayBuffer())));
         } catch (error) {
@@ -963,14 +966,14 @@ export function createHost(editorCanvas) {
         }
     }
 
-    async function saveAsNew() {
+    async function saveAsNew(projectTitle = title) {
         if (!isFileSystemAccessSupported()) {
-            return saveProject();
+            return saveProject(projectTitle);
         }
         let handle;
         try {
             handle = await window.showSaveFilePicker({
-                suggestedName: withExtension(title || 'Project', '.sb3'),
+                suggestedName: projectFilename(projectTitle),
                 types: [{
                     description: 'Scratch 3 Project',
                     accept: {'application/x.scratch.sb3': ['.sb3']},
