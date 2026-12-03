@@ -3180,6 +3180,9 @@ impl Editor {
         let mut size = edit
             .popup_size
             .unwrap_or(vec2(170.0, if touch { 320.0 } else { 200.0 }));
+        if color {
+            size.x = COLOUR_PICKER_WIDTH + dropdown_ui::FRAME_INSETS;
+        }
         let padding_y = dropdown_ui::PADDING_Y;
         let sound_content_width = edit
             .cached_options
@@ -4001,6 +4004,7 @@ impl Editor {
                             raw(rt, "playNote", json!([pitch, note_extension]));
                         }
                     } else if color {
+                        ui.set_width(COLOUR_PICKER_WIDTH);
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
                         let mut rgb = definitions::parse_color(&edit.value).unwrap_or(Color32::RED);
                         let mut hsv = edit.hsv.unwrap_or_else(|| {
@@ -4031,9 +4035,10 @@ impl Editor {
                             edit.hsv = None;
                             hex_commit = true;
                         }
-                        // scratch-blocks core/css.js:991-999 (top border, 5px top padding).
+                        // core/css.js:991-999 and media/eyedropper.svg:2.
+                        const ICON_SIZE: f32 = 24.0;
                         let (btn_rect, btn) = ui.allocate_exact_size(
-                            vec2(166.0, 26.0),
+                            vec2(COLOUR_PICKER_WIDTH, ICON_SIZE + 6.0),
                             Sense::click(),
                         );
                         ui.painter().hline(
@@ -4043,7 +4048,7 @@ impl Editor {
                         );
                         let icon_rect = Rect::from_center_size(
                             btn_rect.center() + vec2(0.0, 3.0),
-                            Vec2::splat(20.0),
+                            Vec2::splat(ICON_SIZE),
                         );
                         render::paint_media(ui.painter(), "eyedropper.svg", icon_rect);
                         if btn.on_hover_text("Pick color from stage").clicked() {
@@ -5260,6 +5265,9 @@ fn extension_button_rects(extension: Rect) -> (Rect, Rect) {
     (button, fade)
 }
 
+// scratch-blocks core/css.js:969-976 (150px track with 8px margins).
+const COLOUR_PICKER_WIDTH: f32 = 166.0;
+
 fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palette) -> bool {
     let original = *hsv;
     let labels = [
@@ -5274,30 +5282,43 @@ fn color_sliders(ui: &mut egui::Ui, hsv: &mut egui::ecolor::Hsva, palette: Palet
         let readout_style =
             TextStyle::custom_family("\"Helvetica Neue\", Helvetica, sans-serif", 10.4);
         let label_style = readout_style.bold();
-        let label_size = rw_theme::text::measure(ui.ctx(), label, label_style);
-        ui.add_space(8.0);
-        let (header, _) = ui.allocate_exact_size(vec2(166.0, label_size.y), Sense::hover());
-        let label_at = header.left_center() + vec2(8.0, 0.0);
-        rw_theme::text::paint_aligned(
-            ui.painter(),
-            label_at,
-            Align2::LEFT_CENTER,
-            label,
-            label_style,
-            color,
-        );
-        rw_theme::text::paint_aligned(
-            ui.painter(),
-            label_at + vec2(label_size.x + 10.0, 0.0),
-            Align2::LEFT_CENTER,
-            &format!("{}", (current * 100.0).floor()),
+        let label_layout =
+            rw_theme::text::layout(ui.ctx(), label, label_style, rw_theme::text::Overflow::Visible);
+        let readout = format!("{}", (current * 100.0).floor());
+        let readout_layout = rw_theme::text::layout(
+            ui.ctx(),
+            &readout,
             readout_style,
-            color,
+            rw_theme::text::Overflow::Visible,
         );
+        let baseline = label_layout.baseline.max(readout_layout.baseline);
+        let descent = (label_layout.size.y - label_layout.baseline)
+            .max(readout_layout.size.y - readout_layout.baseline);
+        ui.add_space(8.0);
+        let (header, _) =
+            ui.allocate_exact_size(vec2(COLOUR_PICKER_WIDTH, baseline + descent), Sense::hover());
+        for (layout, x) in [(&label_layout, 8.0), (&readout_layout, 18.0 + label_layout.size.x)] {
+            let at = header.min + vec2(x, baseline - layout.baseline);
+            // These inline spans share the label baseline (field_colour_slider.js:95-121).
+            #[cfg(target_arch = "wasm32")]
+            if rw_theme::text::paint_opaque(
+                ui.ctx(),
+                ui.painter(),
+                Rect::from_min_size(at, layout.size),
+                layout,
+                color,
+                palette.get("valueReportBackground"),
+            )
+            .is_some()
+            {
+                continue;
+            }
+            layout.paint(ui.painter(), at, color);
+        }
         // scratch-blocks core/css.js:969-989 (150x22 track, 8px horizontal
         // margins, 11px radius, and a 26px thumb with a 4px shadow).
         ui.add_space(8.0);
-        let (row, _) = ui.allocate_exact_size(vec2(166.0, 22.0), Sense::hover());
+        let (row, _) = ui.allocate_exact_size(vec2(COLOUR_PICKER_WIDTH, 22.0), Sense::hover());
         let track = row.shrink2(vec2(8.0, 0.0));
         let response = ui.interact(
             track,

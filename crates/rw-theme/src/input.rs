@@ -936,7 +936,9 @@ impl Widget for TextInput<'_> {
             && !self.hint.is_empty()
             && (!focused || self.hint_when_focused)
         {
-            let hint_style = self.hint_style.unwrap_or(style).weight(text::Weight::Regular);
+            let hint_style = self
+                .hint_style
+                .unwrap_or_else(|| style.weight(text::Weight::Regular));
             let layout = text::layout(ui.ctx(), &self.hint, hint_style, Overflow::Visible);
             // The placeholder's line box is built from the *field's* font, not the hint's:
             // `components/filter/filter.css:104-123` sets `.filter-input { font-size: .75rem }`
@@ -949,7 +951,9 @@ impl Widget for TextInput<'_> {
             // there, and 80–90 when the 14px run is centred by its own line box.
             let (strut_height, strut_baseline) = text::line_metrics(ui.ctx(), "", style);
             let position = pos2(
-                if self.right_aligned {
+                if self.centered {
+                    clip_rect.center().x - layout.size.x / 2.0
+                } else if self.right_aligned {
                     clip_rect.right() - self.hint_inset - layout.size.x
                 } else {
                     clip_rect.left() + self.hint_inset

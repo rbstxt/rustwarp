@@ -421,14 +421,18 @@ pub fn buffered_input(
     } else if rw_i18n::is_rtl() {
         input = input.right_aligned(true);
     }
-    let response = ui.put(
-        rect,
+    input = if disabled {
+        // forms/input.css:4-12,44-49; sprite-info.jsx:96-100,122-126,150-154.
+        // The stage's empty name and coordinate fields display browser placeholders.
         input
-            .id(id)
-            .width(rect.width())
-            .hint_text(placeholder)
-            .interactive(!disabled),
-    );
+            .hint_text_styled(placeholder, TextStyle::gui(10.0).bold())
+            // Chromium html.css:573-575 (input placeholder color).
+            .hint_color(Color32::from_gray(117))
+            .hint_alpha(1.0)
+    } else {
+        input.hint_text(placeholder)
+    };
+    let response = ui.put(rect, input.id(id).width(rect.width()).interactive(!disabled));
 
     if response.changed() {
         if state.value.contains(['\r', '\n']) {

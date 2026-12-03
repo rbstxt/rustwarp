@@ -2526,6 +2526,20 @@ pub fn hex_color_input(
         }
     };
 
+    // color-picker/style.css:14-25,35-42 leaves the native color input's
+    // ButtonFace background in place (Chromium layout_theme.cc).
+    let face = match theme.color_scheme {
+        Mode::Light => Color32::from_gray(239),
+        Mode::Dark => Color32::from_gray(107),
+    };
+    let swatch_radius = CornerRadius {
+        nw: radius.ne,
+        sw: radius.se,
+        ne: radius.nw,
+        se: radius.sw,
+    };
+    ui.painter().rect_filled(swatch, swatch_radius, face);
+
     // Chromium's color input swatch has a 1px #777 border. Its 4px
     // vertical inset and the horizontal padding come from style.css:18-20
     // and Chromium's color input swatch wrapper.

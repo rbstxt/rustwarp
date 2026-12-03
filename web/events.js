@@ -201,6 +201,20 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         return sig;
     };
 
+    // scratch-vm engine/runtime.js:2596-2598 coalesces sprite changes per VM step.
+    // Keep the sprite info current without shipping the full target list every step.
+    const editingPosition = () => {
+        const target = vm.editingTarget;
+        return target && !target.isStage ? {
+            target: target.id,
+            x: finite(target.x, 0),
+            y: finite(target.y, 0),
+            direction: finite(target.direction, 90),
+        } : null;
+    };
+    let lastPosition = null;
+    let lastPositionGeneration;
+
     const flushPendingTargets = () => {
         if (targetsFlushTimer !== null) {
             clearTimeout(targetsFlushTimer);
@@ -211,10 +225,18 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         pendingTargetsPayload = null;
         if (!canEmit() || generation !== mode?.vmGeneration?.()) return;
         lastTargetsEmitAt = performance.now();
-        emit('targetsUpdate', {
-            targets: targetList.map(targetInfo),
-            editing_target: editingTarget,
-        });
+        const targets = targetList.map(targetInfo);
+        // A deferred metadata snapshot can predate an already delivered position.
+        const position = editingPosition();
+        if (position && position.target === editingTarget) {
+            const target = targets.find(t => t.id === editingTarget);
+            if (target) {
+                target.x = position.x;
+                target.y = position.y;
+                target.direction = position.direction;
+            }
+        }
+        emit('targetsUpdate', {targets, editing_target: editingTarget});
     };
 
     const dynamicSignature = (targetList, editingTarget) => {
@@ -222,7 +244,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         for (let i = 0; i < targetList.length; i++) {
             const t = targetList[i];
             if (t.id === editingTarget) {
-                sig += `|E:${Math.round(t.x || 0)},${Math.round(t.y || 0)},${Math.round(t.size || 100)},${Math.round(t.direction || 90)},${t.visible ? 1 : 0},${t.currentCostume}`;
+                sig += `|E:${Math.round(t.size || 100)},${t.visible ? 1 : 0},${t.currentCostume}`;
             } else {
                 sig += `|${t.currentCostume}`;
             }
@@ -234,6 +256,16 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
 
     vm.on('targetsUpdate', ({targetList, editingTarget}) => {
         if (!canEmit()) return;
+        const position = editingPosition();
+        const generation = mode?.vmGeneration?.();
+        if (position && (generation !== lastPositionGeneration || !lastPosition ||
+            position.target !== lastPosition.target || position.x !== lastPosition.x ||
+            position.y !== lastPosition.y || position.direction !== lastPosition.direction)) {
+            emit('editingTargetPosition', position);
+        }
+        lastPosition = position;
+        lastPositionGeneration = generation;
+
         const sig = structuralSignature(targetList, editingTarget);
         const dyn = dynamicSignature(targetList, editingTarget);
         const running = runtime.threads.length > 0;
@@ -246,7 +278,7 @@ export function connectEvents(vm, stage, emit, reportError, emitBinary, mode = n
         }
         lastDynamicSignature = dyn;
         const minInterval = running ? 250 : 0;
-        pendingTargetsPayload = {targetList, editingTarget, generation: mode?.vmGeneration?.()};
+        pendingTargetsPayload = {targetList, editingTarget, generation};
         if (!running || structuralChange || now - lastTargetsEmitAt >= minInterval) {
             flushPendingTargets();
         } else {
