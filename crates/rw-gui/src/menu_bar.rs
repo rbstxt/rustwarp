@@ -410,7 +410,7 @@ fn show_mode(
     };
     let mut cursor = start;
     let layout_start = crate::perf::start();
-    let bar_items: Vec<_> = [
+    let bar_items = [
         (BarKind::Compiler, Icon::Compiler, "", ""),
         (
             BarKind::Settings,
@@ -428,9 +428,10 @@ fn show_mode(
             "Advanced",
         ),
     ]
-    .into_iter()
-    .filter(|(kind, _, _, _)| *kind != BarKind::Compiler || show_compiler_errors)
     .map(|(kind, icon, message, fallback)| {
+        if kind == BarKind::Compiler && !show_compiler_errors {
+            return None;
+        }
         let label =
             (show_labels && kind != BarKind::Compiler).then(|| rw_i18n::t(message, fallback));
         // custom-menu-bar/menu-labels.css:1-12 hides both images and clears span margins.
@@ -458,16 +459,15 @@ fn show_mode(
             Pos2::new(cursor.max(end), bar_rect.bottom()),
         );
         cursor = end + direction * gap;
-        (
+        Some((
             kind,
             rect,
             label,
             label_offset,
             show_icon.then_some(icon),
             show_caret,
-        )
-    })
-    .collect();
+        ))
+    });
     // TurboWarp appends this text-only button to the file group
     // (addons/mediarecorder/userscript.js:330-348).
     let recorder = (!player && settings.as_ref().is_some_and(|s| s.enabled("mediarecorder")))
@@ -668,7 +668,7 @@ fn show_mode(
     let mut just_opened = false;
 
     let items_start = crate::perf::start();
-    for (kind, rect, label, label_offset, icon, show_caret) in &bar_items {
+    for (kind, rect, label, label_offset, icon, show_caret) in bar_items.iter().flatten() {
         let response = ui.interact(
             *rect,
             ui.scope_id().with(("rw_menu_bar_item", *kind as u8)),
@@ -991,6 +991,7 @@ fn show_mode(
         };
         let anchor = bar_items
             .iter()
+            .flatten()
             .find(|(kind, ..)| kind.menu() == Some(top))
             .map(|(_, rect, ..)| *rect)
             .unwrap_or(bar_rect);

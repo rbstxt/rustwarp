@@ -1531,11 +1531,7 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
         Document::Vector(_vector) => {
             let visible = map.visible();
             #[cfg(target_arch = "wasm32")]
-            let font_state = crate::text_raster::font_state();
-            #[cfg(target_arch = "wasm32")]
-            if font_state.1 != 0 {
-                ui.ctx().request_repaint();
-            }
+            let font_state = crate::text_raster::font_state_for_canvas(ui.ctx());
             let cache_hit = editor.texture.as_ref().is_some_and(|tex| {
                 !tex.is_bitmap
                     && tex.generation == editor.generation

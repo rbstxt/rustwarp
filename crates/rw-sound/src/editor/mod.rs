@@ -524,7 +524,7 @@ pub struct Editor {
     #[cfg(target_arch = "wasm32")]
     test_load_sound: bool,
     test_hover: Option<Effect>,
-    last_waveform_uri: Option<String>,
+    last_waveform_uri: Option<std::sync::Arc<str>>,
 }
 
 impl Default for Editor {
@@ -2029,8 +2029,12 @@ impl Editor {
             StrokeKind::Inside,
         );
         if let Some(loaded) = self.loaded.as_ref() {
-            let painted_uri = loaded.waveform.paint(ui, layout.wave_inner);
-            if painted_uri.as_deref() != self.last_waveform_uri.as_deref() {
+            let painted_uri = loaded.waveform.paint_cached(ui, layout.wave_inner);
+            if !match (&painted_uri, &self.last_waveform_uri) {
+                (Some(painted), Some(last)) => std::sync::Arc::ptr_eq(painted, last),
+                (None, None) => true,
+                _ => false,
+            } {
                 if let Some(previous) = self.last_waveform_uri.take() {
                     ui.ctx().forget_image(&previous);
                 }

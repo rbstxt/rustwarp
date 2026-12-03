@@ -80,7 +80,7 @@ pub fn show(
         .filter_map(|(i, t)| (!t.is_stage).then_some(i))
         .collect();
     let stage_index = state.targets.iter().position(|t| t.is_stage);
-    let editing = state.editing().filter(|t| !t.is_stage).cloned();
+    let editing = state.editing().filter(|t| !t.is_stage);
 
     let content = full;
     if content.width() <= 100.0 || content.height() <= 20.0 {
@@ -215,7 +215,7 @@ pub fn show(
         && sprite_info::show_with_addons(
             ui,
             info_rect,
-            editing.as_ref(),
+            editing,
             rt,
             theme,
             info_size,
@@ -227,7 +227,8 @@ pub fn show(
     }
 
     let list_rect = Rect::from_min_max(Pos2::new(inner.left(), info_rect.bottom()), inner.max);
-    let mut drop_targets = Vec::with_capacity(sprite_indices.len() + 1);
+    let mut drop_targets = std::mem::take(&mut state.block_drop_targets);
+    drop_targets.clear();
     sprite_list::show(
         ui,
         list_rect,
@@ -487,9 +488,7 @@ pub fn show_watermark(ui: &egui::Ui, state: &AppState, panel: egui::Rect) {
                 .tint(egui::Color32::from_white_alpha(89))
                 .paint_at(ui, rect);
         }
-        Ok(egui::load::TexturePoll::Pending { .. }) => {
-            ui.ctx().request_repaint();
-        }
-        Err(_) => {}
+        // The image loaders wake egui when asynchronous decoding finishes.
+        Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {}
     }
 }

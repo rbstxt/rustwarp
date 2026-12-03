@@ -14,11 +14,16 @@ use crate::{
 };
 
 #[cfg(target_arch = "wasm32")]
-use std::{cell::RefCell, collections::HashMap};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+};
 
 #[cfg(target_arch = "wasm32")]
 thread_local! {
     static REGISTERED: RefCell<HashMap<(String, usize), web_sys::FontFace>> = RefCell::new(HashMap::new());
+    static PENDING: Cell<usize> = const { Cell::new(0) };
+    static REPAINT_ON_FONT_LOAD: RefCell<Option<egui::Context>> = const { RefCell::new(None) };
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -33,7 +38,27 @@ pub(crate) fn register_web_font(family: &str, bytes: &[u8]) {
     };
     if let Ok(face) = web_sys::FontFace::new_with_u8_array(family, bytes) {
         let _ = document.fonts().add(&face);
-        let _ = face.load();
+        if let Ok(promise) = face.load() {
+            PENDING.with(|pending| pending.set(pending.get() + 1));
+            wasm_bindgen_futures::spawn_local(async move {
+                let _ = wasm_bindgen_futures::JsFuture::from(promise).await;
+                let remaining = PENDING.with(|pending| {
+                    let remaining = pending.get() - 1;
+                    pending.set(remaining);
+                    remaining
+                });
+                let context = REPAINT_ON_FONT_LOAD.with_borrow_mut(|slot| {
+                    if remaining == 0 {
+                        slot.take()
+                    } else {
+                        slot.clone()
+                    }
+                });
+                if let Some(ctx) = context {
+                    ctx.request_repaint();
+                }
+            });
+        }
         REGISTERED.with_borrow_mut(|set| {
             set.insert(key, face);
         });
@@ -42,19 +67,19 @@ pub(crate) fn register_web_font(family: &str, bytes: &[u8]) {
 
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn font_state() -> (usize, usize) {
-    REGISTERED.with_borrow(|faces| {
-        let pending = faces
-            .values()
-            .filter(|face| {
-                js_sys::Reflect::get(face.as_ref(), &"status".into())
-                    .ok()
-                    .and_then(|status| status.as_string())
-                    .as_deref()
-                    == Some("loading")
-            })
-            .count();
-        (faces.len(), pending)
-    })
+    (
+        REGISTERED.with_borrow(HashMap::len),
+        PENDING.with(Cell::get),
+    )
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn font_state_for_canvas(ctx: &egui::Context) -> (usize, usize) {
+    let state = font_state();
+    if state.1 != 0 {
+        REPAINT_ON_FONT_LOAD.with_borrow_mut(|slot| *slot = Some(ctx.clone()));
+    }
+    state
 }
 
 /// Returns true when a `<text>` element should be rasterized via browser Canvas2D instead of

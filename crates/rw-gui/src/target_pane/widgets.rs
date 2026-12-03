@@ -229,10 +229,8 @@ pub fn paint_image_contained_with_shadow(
             }
             painter.image(texture.id, dst, uv, Color32::WHITE);
         }
-        Ok(egui::load::TexturePoll::Pending { .. }) => {
-            painter.ctx().request_repaint();
-        }
-        Err(_) => {}
+        // The image loaders wake egui when asynchronous decoding finishes.
+        Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {}
     }
 }
 
@@ -272,10 +270,8 @@ pub fn paint_icon_in(painter: &Painter, rect: Rect, source: ImageSource<'static>
                 Color32::WHITE,
             );
         }
-        Ok(egui::load::TexturePoll::Pending { .. }) => {
-            painter.ctx().request_repaint();
-        }
-        Err(_) => {}
+        // The image loaders wake egui when asynchronous decoding finishes.
+        Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {}
     }
 }
 

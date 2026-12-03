@@ -223,6 +223,7 @@ mod fetch_impl {
     pub fn poll(ctx: &egui::Context) -> GalleryStatus {
         let now = ctx.input(|i| i.time);
         let mut need_start = false;
+        let mut remaining = 0.0;
         let status = STATE.with(|cell| {
             let mut st = cell.borrow_mut();
             if let Some(items) = &st.cached {
@@ -236,7 +237,8 @@ mod fetch_impl {
                 st.started_at = now;
                 need_start = true;
             }
-            if now - st.started_at >= 0.75 {
+            remaining = 0.75 - (now - st.started_at);
+            if remaining <= 0.0 {
                 GalleryStatus::TimedOutLoading
             } else {
                 GalleryStatus::Waiting
@@ -263,8 +265,9 @@ mod fetch_impl {
                 });
                 ctx.request_repaint();
             });
-        } else if matches!(status, GalleryStatus::Waiting) {
-            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
+        if matches!(status, GalleryStatus::Waiting) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(remaining));
         }
 
         status

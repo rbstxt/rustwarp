@@ -252,11 +252,10 @@ pub fn show_kind(
         });
 
     let selected_name = match kind {
-        AssetKind::Costumes => target.costumes.get(selected).map(|c| c.name.clone()),
-        AssetKind::Sounds => target.sounds.get(selected).map(|s| s.name.clone()),
+        AssetKind::Costumes => target.costumes.get(selected).map(|c| c.name.as_str()),
+        AssetKind::Sounds => target.sounds.get(selected).map(|s| s.name.as_str()),
     };
     let selected_folder = selected_name
-        .as_deref()
         .and_then(|n| folders::split_name(n).0)
         .map(ToOwned::to_owned);
     let pane_id = ui.make_persistent_id(("rw_folders_assets", kind == AssetKind::Sounds, &target.id));
@@ -897,7 +896,7 @@ pub fn show_kind(
                             .map(|n| folders::split_name(n).1.to_owned())
                             .unwrap_or_default()
                     },
-                    state,
+                    &mut state.modals,
                     &mut pane,
                     rt,
                 );
