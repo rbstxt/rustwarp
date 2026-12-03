@@ -560,6 +560,9 @@ async function main() {
         protocol: location.protocol,
     });
     const isAddonsPage = documentRoute.addons;
+    // The standalone document has no project splash (playground/addon-settings.jsx:17-31).
+    // Shell fallback routes also skip it before initializing settings.
+    if (isAddonsPage) hideSplash();
     const isEmbedDocument = documentRoute.embedded;
     if (!isAddonsPage && checkInvalidEmbed()) {
         return;
@@ -629,9 +632,6 @@ async function main() {
         await wasmReady;
         await window.rustwarpExternalAssets?.ensureInitialLocaleLoaded?.(wasmAssetsApi);
         await start_addons(canvas.id);
-        // `start_addons` has no `?perf=1` first-pass hook, so let its first two
-        // frames present before dropping the static splash.
-        requestAnimationFrame(() => requestAnimationFrame(hideSplash));
         return;
     }
     // `/embed` serves `embed.html`, whose template title already matches the upstream

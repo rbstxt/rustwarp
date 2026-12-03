@@ -135,6 +135,7 @@ impl DisplaySize {
 
 pub struct RustWarpApp {
     state: AppState,
+    featured: project_page::FeaturedProjects,
     rt: Box<dyn Runtime>,
     theme: Theme,
     blocks: rw_blocks::Editor,
@@ -306,6 +307,7 @@ impl RustWarpApp {
 
         Self {
             state,
+            featured: Default::default(),
             rt,
             theme,
             blocks: rw_blocks::Editor::new(
@@ -382,6 +384,7 @@ impl RustWarpApp {
 
     fn pump_events(&mut self) {
         self.dismiss_popups = false;
+        self.featured.sync_mount(&self.state);
         for ev in self.rt.poll() {
             if matches!(ev, rw_core::Event::DismissPopups) {
                 self.dismiss_popups = true;
@@ -414,6 +417,17 @@ impl RustWarpApp {
                 self.last_route_state = Some((player_only, fullscreen));
             }
             self.state.apply(&ev);
+            match &ev {
+                rw_core::Event::RouteChanged { project_id, .. }
+                | rw_core::Event::ProjectMetadata { project_id, .. } => {
+                    if let Some(id) = project_id {
+                        self.featured.select_project(&self.state, id);
+                    } else {
+                        self.featured.sync_mount(&self.state);
+                    }
+                }
+                _ => {}
+            }
             if matches!(ev, rw_core::Event::TargetsUpdate { .. }) {
                 self.asset_selection[AssetKind::Costumes as usize] = self
                     .state
@@ -918,6 +932,14 @@ impl eframe::App for RustWarpApp {
         }
         #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
         let capture = pixel_test::prepare(self, &ctx);
+        #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
+        if capture
+            .as_deref()
+            .is_some_and(|name| name.starts_with("homepage"))
+        {
+            // capture-reference.mjs serves the opened homepage fixture.
+            self.featured.open_for_homepage_fixture();
+        }
         #[cfg(not(all(target_arch = "wasm32", feature = "pixeltest")))]
         let capture: Option<String> = None;
         #[cfg(target_arch = "wasm32")]
@@ -1033,6 +1055,7 @@ impl eframe::App for RustWarpApp {
                 viewport,
                 capture.as_deref() == Some("stage-player"),
                 &mut self.addons,
+                &mut self.featured,
             );
         } else if state.fullscreen {
             self.backpack.layout(&ctx, Rect::NOTHING, self.addons.active(), false);
@@ -1826,6 +1849,7 @@ fn show_embed(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn show_player(
     ui: &mut Ui,
     state: &mut AppState,
@@ -1834,6 +1858,7 @@ fn show_player(
     viewport: Rect,
     pixel_capture: bool,
     addons: &mut rw_addons::Addons,
+    featured: &mut project_page::FeaturedProjects,
 ) -> Option<Preferences> {
     // TurboWarp のプレイヤー文書は**ページ全体が 1 つのスクロール**。`html, body` が
     // スクロールし、メニューバーも一緒に流れる（`.menu` と `.center` は通常フローの
@@ -1866,11 +1891,9 @@ fn show_player(
     // The player document follows normal browser scrolling (playground/interface.css:40-63).
     scroll_style.kinetic.rubber_band = false;
     ui.spacing_mut().scroll = scroll_style;
-    egui::ScrollArea::vertical()
-        .id_salt("tw_player_document_scroll")
-        .auto_shrink([false, false])
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-        .show(ui, |ui| {
+    player_document_scroll(
+        ui,
+        |ui| {
             // この `ui` の座標系はスクロール後の画面座標で、`ui.max_rect().min` が
             // コンテンツ先頭（スクロールで上へ動く）。
             let origin = ui.max_rect().min;
@@ -1885,10 +1908,8 @@ fn show_player(
             );
             // `.menu { margin-bottom: 8px }`（interface.css:56-58）。中身はメニューバー
             // （$menu-bar-height = 48px）だけ。
-            let menu_bar = Rect::from_min_size(
-                page.min,
-                vec2(page.width(), metrics::MENU_BAR_HEIGHT * rem),
-            );
+            let menu_bar =
+                Rect::from_min_size(page.min, vec2(page.width(), metrics::MENU_BAR_HEIGHT * rem));
             let menu = Rect::from_min_size(
                 pos2(
                     page.left() + ((page.width() - stage_col_w) / 2.0).floor(),
@@ -1993,30 +2014,40 @@ fn show_player(
                     frame.left(),
                     surface_bottom,
                     width + 2.0,
+                    featured,
                 )
             };
             // `{isHomepage && <Footer />}` は `.center` の外側（render-interface.jsx:302）
             // なのでページ幅で描く。
             let footer_end = homepage::footer(ui, theme, page.left(), page.width(), sections_end);
-            // 文書全体の高さを確定させる。ここで `ui.allocate_exact_size` を使うと、
-            // カーソルがすでにコンテンツ下端より下にあるため、縦レイアウトは
-            // 「利用可能な高さ」を超える子を新しい列へ折り返す
-            // （`egui-0.37 src/layout.rs:544-552`）。その結果 `min_size` がビューポートの
-            // 高さに比例して伸び、ウィンドウを縦に広げるほど文書も伸びていた
-            // （実測: 幅 1280px・高さ h=60..900 で文書高 ≒ 1448 + h/2）。
-            // TurboWarp の文書高さはフッター下端だけで決まり、ウィンドウの高さに
-            // 依存しない（`playground/interface.css:46-63`: `.container` は通常フロー、
-            // `html, body` は内容の高さ）。レイアウトを通さず、文書の矩形を
-            // そのまま 1 つ進めて `min_rect` に含める。
-            ui.advance_cursor_after_rect(Rect::from_min_max(
-                pos2(page.left(), origin.y),
-                pos2(page.right(), footer_end),
-            ));
             project_page::probe_document_bottom(footer_end - origin.y);
-        });
+            footer_end
+        },
+    );
 
     state.stage_rect = stage_rect;
     changed_theme
+}
+
+/// scratch-gui playground/interface.css:40-63,65-69 and render-interface.jsx:299-302.
+fn player_document_scroll(
+    ui: &mut Ui,
+    paint_document: impl FnOnce(&mut Ui) -> f32,
+) -> egui::scroll_area::ScrollAreaOutput<()> {
+    egui::ScrollArea::vertical()
+        .id_salt("tw_player_document_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |scroll_ui| {
+            let page = scroll_ui.max_rect();
+            // Child widgets may reserve their own layout space. Only the document's
+            // absolute bounds count toward the outer scroll range.
+            let mut document = scroll_ui.new_child(UiBuilder::new().max_rect(page));
+            let bottom = paint_document(&mut document);
+            scroll_ui.advance_cursor_after_rect(Rect::from_min_max(
+                page.min,
+                pos2(page.right(), bottom),
+            ));
+        })
 }
 
 /// 全画面表示を描き、`state.stage_rect` を全画面のステージに更新する。
@@ -2420,6 +2451,41 @@ mod tests {
 
     fn viewport(width: f32, height: f32) -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height))
+    }
+
+    #[test]
+    fn player_scroll_range_ends_at_the_footer_padding() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let mut document_height = None;
+        for height in [720.0, 900.0, 1400.0] {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(viewport(1280.0, height)),
+                    ..Default::default()
+                },
+                |ui| {
+                    let output = player_document_scroll(ui, |document| {
+                        let page = document.max_rect();
+                        let footer_y = page.top() + rw_theme::metrics::STAGE_HEIGHT;
+                        let bottom =
+                            homepage::footer(document, &theme, page.left(), page.width(), footer_y);
+                        // A viewport-sized child can reserve space beyond the footer.
+                        document.advance_cursor_after_rect(Rect::from_min_max(
+                            page.min,
+                            pos2(page.right(), bottom + height),
+                        ));
+                        assert_close(
+                            bottom - page.top(),
+                            *document_height.get_or_insert(bottom - page.top()),
+                        );
+                        bottom
+                    });
+                    assert_close(output.content_size.y, document_height.unwrap());
+                },
+            );
+            output.textures_delta.clear();
+        }
     }
 
     fn assert_close(actual: f32, expected: f32) {

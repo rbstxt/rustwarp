@@ -176,6 +176,7 @@ pub fn sync_featured_scrollbar(ctx: &egui::Context, theme: &Theme, modal_open: b
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn sections(
     ui: &mut Ui,
     state: &mut AppState,
@@ -184,6 +185,7 @@ pub fn sections(
     col_x: f32,
     y: f32,
     col_w: f32,
+    featured: &mut FeaturedProjects,
 ) -> f32 {
     let mut y = y + SECTION_MARGIN;
 
@@ -237,7 +239,7 @@ pub fn sections(
     // `<div className={styles.section}><FeaturedProjects studio="27205657" /></div>`
     // （render-interface.jsx:294-297）。`.container { margin-bottom: 8px }`
     // （featured-projects.css:3-5）も相殺して 8px になる。
-    featured_projects(ui, state, rt, col_x, y, col_w, theme)
+    featured_projects(ui, state, rt, col_x, y, col_w, theme, featured)
 }
 
 /// `stage-player` のピクセル比較用の簡易描画。
@@ -1628,29 +1630,78 @@ fn description(
 // FeaturedProjects + StudioView — components/tw-featured-projects/*, tw-studioview/*
 // ============================================================================
 
-/// `FeaturedProjects` + `StudioView`（スタジオ `27205657`）— 寸法の出典:
-/// `featured-projects.css:33-42` の `.projects { height: 155px }` /
-/// `.projects.opened { height: 310px }`、`studioview.css:65-72` の
-/// `.studioview-project { width: 144px; padding: 3px; margin-bottom: 1px; margin-right: 1px }`、
-/// `.studioview-thumbnail { width: 144px; height: 108px }`、`.studioview-title { height: 20px;
-/// margin-top: 2px }`、`.studioview-author { height: 18px }`。
-///
-/// 既定プロジェクト（ホームページ）で featured 一覧を開いた状態にする。
-///
-/// `FeaturedProjects.componentDidUpdate`: `projectId === '0' && prevProjectId === null`
-/// のとき `opened: true` にする（featured-projects.jsx:28-36）。RustWarp では
-/// `project_id` が `None` のときがホームページなので、`crate::homepage` が
-/// 描画前にこのフラグを立てる。
-pub(crate) fn open_featured_projects(ui: &Ui) {
-    ui.ctx()
-        .data_mut(|data| data.insert_temp(featured_opened_key(), true));
+#[derive(Default)]
+pub(crate) struct FeaturedProjects {
+    mounted: bool,
+    has_project_id: bool,
+    opened: bool,
+    // Preserve the loaded feed across player remounts so reopening cannot append duplicate cards.
+    feed_requested: bool,
 }
 
-fn featured_opened_key() -> egui::Id {
-    egui::Id::unique("tw_featured_projects_opened")
+impl FeaturedProjects {
+    pub(crate) fn sync_mount(&mut self, state: &AppState) {
+        // scratch-gui playground/render-interface.jsx:224,260-301 mounts the component
+        // in the non-fullscreen player. featured-projects.jsx:18-21 starts it closed.
+        let mounted = crate::homepage::is_player_document(state);
+        if mounted != self.mounted {
+            self.opened = false;
+        }
+        self.mounted = mounted;
+    }
+
+    pub(crate) fn select_project(&mut self, state: &AppState, id: &str) {
+        let was_mounted = self.mounted;
+        self.sync_mount(state);
+        // featured-projects.jsx:23-30 runs only on an update of a mounted component.
+        if was_mounted && self.mounted && !self.has_project_id && id == "0" {
+            self.opened = true;
+        }
+        self.has_project_id = true;
+    }
+
+    #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
+    pub(crate) fn open_for_homepage_fixture(&mut self) {
+        self.opened = true;
+    }
 }
 
-/// `FeaturedProjects` の本体（上記コメントの寸法で描く）。
+#[cfg(test)]
+#[test]
+fn featured_grid_opens_only_for_a_mounted_null_to_default_transition() {
+    let mut featured = FeaturedProjects::default();
+    let mut state = AppState {
+        player_only: true,
+        ..Default::default()
+    };
+    featured.sync_mount(&state);
+    assert!(!featured.opened);
+    featured.select_project(&state, "0");
+    assert!(featured.opened);
+
+    state.player_only = false;
+    featured.sync_mount(&state);
+    state.player_only = true;
+    featured.select_project(&state, "0");
+    assert!(
+        !featured.opened,
+        "the existing default ID was present when the player mounted"
+    );
+
+    let mut featured = FeaturedProjects::default();
+    featured.sync_mount(&state);
+    featured.select_project(&state, "104");
+    assert!(!featured.opened, "a numbered project starts with the opener");
+    featured.select_project(&state, "0");
+    assert!(!featured.opened, "a numbered project ID is not null");
+
+    let mut featured = FeaturedProjects::default();
+    featured.select_project(&state, "0");
+    assert!(!featured.opened, "the player can mount with an existing ID");
+}
+
+/// `FeaturedProjects` + `StudioView` (featured-projects.jsx:40-84).
+#[allow(clippy::too_many_arguments)]
 fn featured_projects(
     ui: &mut Ui,
     state: &AppState,
@@ -1659,6 +1710,7 @@ fn featured_projects(
     y: f32,
     col_w: f32,
     theme: &Theme,
+    featured: &mut FeaturedProjects,
 ) -> f32 {
     // featured-projects.css:34,40
     const COLLAPSED_H: f32 = 155.0;
@@ -1671,25 +1723,17 @@ fn featured_projects(
     const TITLE_GAP: f32 = 2.0;
     const AUTHOR_H: f32 = 18.0;
     const CARD_OUTER_W: f32 = CARD_W + CARD_PAD * 2.0 + 1.0;
-    const CARD_OUTER_H: f32 =
-        THUMB_H + TITLE_GAP + TITLE_H + AUTHOR_H + CARD_PAD * 2.0 + 1.0;
+    const CARD_OUTER_H: f32 = THUMB_H + TITLE_GAP + TITLE_H + AUTHOR_H + CARD_PAD * 2.0 + 1.0;
 
-    // `FeaturedProjects.componentDidUpdate`: `projectId === '0'` になった瞬間に開く
-    // （featured-projects.jsx:28-36）。
-    let open_key = featured_opened_key();
-    let req_key = egui::Id::unique("tw_featured_projects_requested");
-    let mut opened = ui.ctx().data(|d| d.get_temp::<bool>(open_key)).unwrap_or(false);
-    let mut requested = ui.ctx().data(|d| d.get_temp::<bool>(req_key)).unwrap_or(false);
-
-    if state.project_id.as_deref() == Some("0") && !opened {
-        opened = true;
-    }
-
-    let box_h = if opened { EXPANDED_H } else { COLLAPSED_H };
+    let box_h = if featured.opened {
+        EXPANDED_H
+    } else {
+        COLLAPSED_H
+    };
     let box_rect = Rect::from_min_size(pos2(col_x, y), vec2(col_w, box_h));
     let cols = ((col_w / CARD_OUTER_W).floor() as usize).max(1);
 
-    if !opened {
+    if !featured.opened {
         // `StudioView.addPlaceholders()` は 9 枚（studioview.js:230, PLACEHOLDER_COUNT = 9）。
         // 155px の枠に収まる行だけ描く。`.studioview-placeholder .studioview-thumbnail { opacity: 0.1 }`。
         let placeholder_fill = document_foreground(theme).gamma_multiply(0.1);
@@ -1764,36 +1808,17 @@ fn featured_projects(
             document_foreground(theme),
         );
         if opener_resp.clicked() {
-            opened = true;
+            featured.opened = true;
+            ui.ctx().request_repaint();
         }
     } else {
-        if !requested {
-            requested = true;
+        // studioview.jsx:47-59 starts loading when the placeholder is removed.
+        if !featured.feed_requested {
+            featured.feed_requested = true;
             rt.send(Command::Raw {
                 method: "tw.fetchFeaturedProjects".into(),
                 args_json: serde_json::json!([FEATURED_STUDIO_ID, 0]).to_string(),
             });
-        }
-        // 最初のフレームは JS ホストがまだ `window.rustwarpHost` を用意していないことが
-        // ある（コマンドが捨てられる）。`StudioView.loadNextPage` は一度だけ投げるが、
-        // ここでは応答が来ないまま 1 秒経ったら投げ直す（無限のプレースホルダを避ける）。
-        if !state.featured_projects_loaded && !state.featured_projects_done {
-            let retry_key = egui::Id::unique("tw_featured_projects_retry_at");
-            let now = ui.input(|i| i.time);
-            let sent_at = ui
-                .ctx()
-                .data(|d| d.get_temp::<f64>(retry_key))
-                .unwrap_or(now);
-            // 応答がまったく来ないときだけ投げ直す。1 枚でも届いたら止める
-            // （届いているのに投げ続けると `featuredProjectsLoaded` で
-            // `ready_frames` がリセットされ、キャプチャが安定しない）。
-            if state.featured_projects.is_empty() && now - sent_at > 1.0 {
-                ui.ctx().data_mut(|d| d.insert_temp(retry_key, now));
-                rt.send(Command::Raw {
-                    method: "tw.fetchFeaturedProjects".into(),
-                    args_json: serde_json::json!([FEATURED_STUDIO_ID, 0]).to_string(),
-                });
-            }
         }
         let mut child = ui.new_child(
             egui::UiBuilder::new()
@@ -1902,11 +1927,6 @@ fn featured_projects(
             }
         }
     }
-
-    ui.ctx().data_mut(|d| {
-        d.insert_temp(open_key, opened);
-        d.insert_temp(req_key, requested);
-    });
 
     // `<div className={styles.footer}><a href="...studios/<id>/">View studio on Scratch.</a></div>`
     // （featured-projects.jsx:73-85）。`.footer` に独自スタイルは無いので `a` の
