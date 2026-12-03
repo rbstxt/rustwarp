@@ -26,6 +26,8 @@ pub(crate) const FLYOUT_SCROLLBAR_PADDING: f32 = 2.0; // scratch-blocks/core/fly
 pub(crate) const FLYOUT_WIDTH: f32 = 250.0; // scratch-blocks/core/flyout_vertical.js:82 (DEFAULT_WIDTH)
 pub(crate) const START_SCALE: f32 = 0.675; // scratch-gui/src/lib/layout-constants.js:39 (BLOCKS_DEFAULT_SCALE)
 pub(crate) const MARGIN: f32 = 12.0; // scratch-blocks/core/flyout_base.js:183 (MARGIN)
+const FLYOUT_BUTTON_HEIGHT: f32 = 40.0; // scratch-blocks/core/flyout_button.js:82
+const FLYOUT_BUTTON_MARGIN: f32 = 40.0; // scratch-blocks/core/flyout_button.js:70
 /// Gap after every variable/list flyout block: `Blockly.DataCategory.addBlock` stamps
 /// `gap="10"` on each generated block (scratch-blocks/core/data_category.js:433), overriding the
 /// flyout default `GAP_Y = MARGIN` (scratch-blocks/core/flyout_base.js:199, 526).
@@ -54,7 +56,6 @@ enum Entry {
     Block(Id, Option<f32>),
     Label(String, Option<f32>),
     Button(String, FlyoutAction, Option<f32>),
-    Gap(f32),
 }
 
 pub(crate) struct Category {
@@ -66,6 +67,7 @@ pub(crate) struct Category {
     pub show_status_button: bool,
     pub y: f32,
     entries: Vec<Entry>,
+    heading_gap: f32,
 }
 
 pub(crate) struct Label {
@@ -282,11 +284,11 @@ impl Flyout {
             let label_x = if rtl { flyout_world_w - MARGIN } else { MARGIN };
             result.labels.push(Label {
                 text: cat.name.clone(),
-                rect: Rect::from_min_size(pos2(label_x, y), vec2(0.0, 40.0)),
+                rect: Rect::from_min_size(pos2(label_x, y), vec2(0.0, FLYOUT_BUTTON_HEIGHT)),
                 action: None,
                 status_extension_id: cat.show_status_button.then(|| cat.id.clone()),
             });
-            y += 40.0 + MARGIN;
+            y += FLYOUT_BUTTON_HEIGHT + cat.heading_gap;
             for entry in std::mem::take(&mut cat.entries) {
                 match entry {
                     Entry::Block(id, gap) => {
@@ -347,14 +349,15 @@ impl Flyout {
                         let lx = if rtl { flyout_world_w - MARGIN } else { MARGIN };
                         result.labels.push(Label {
                             text,
-                            rect: Rect::from_min_size(pos2(lx, y), vec2(0.0, 40.0)),
+                            rect: Rect::from_min_size(pos2(lx, y), vec2(0.0, FLYOUT_BUTTON_HEIGHT)),
                             action: None,
                             status_extension_id: None,
                         });
-                        y += 40.0 + gap.unwrap_or(MARGIN);
+                        y += FLYOUT_BUTTON_HEIGHT + gap.unwrap_or(MARGIN);
                     }
                     Entry::Button(text, action, gap) => {
-                        let width = text_width(ctx, &text, 16.0) + 80.0;
+                        let width = text_width(ctx, &text, crate::geometry::FIELD_TEXT_FONT_SIZE)
+                            + 2.0 * FLYOUT_BUTTON_MARGIN;
                         let bx = if rtl {
                             (flyout_world_w - MARGIN - width).max(MARGIN)
                         } else {
@@ -362,13 +365,15 @@ impl Flyout {
                         };
                         result.labels.push(Label {
                             text,
-                            rect: Rect::from_min_size(pos2(bx, y), vec2(width, 40.0)),
+                            rect: Rect::from_min_size(
+                                pos2(bx, y),
+                                vec2(width, FLYOUT_BUTTON_HEIGHT),
+                            ),
                             action: Some(action),
                             status_extension_id: None,
                         });
-                        y += 40.0 + gap.unwrap_or(MARGIN);
+                        y += FLYOUT_BUTTON_HEIGHT + gap.unwrap_or(MARGIN);
                     }
-                    Entry::Gap(gap) => y += gap,
                 }
             }
         }
@@ -377,9 +382,13 @@ impl Flyout {
         // excluding the trailing layout gap.
         let mut top = f32::INFINITY;
         let mut bottom = f32::NEG_INFINITY;
+        // getBoundingRectangle starts at the root's origin even for a hat and ends at
+        // origin + getHeightWidth().height (scratch-blocks/core/block_svg.js:533-546,
+        // core/block_render_svg_vertical.js:613-624). Script bounds also include ink and inputs.
         for script in &layout.scripts {
-            top = top.min(script.bounds.top());
-            bottom = bottom.max(script.bounds.bottom());
+            let root = &script.blocks[0];
+            top = top.min(root.at.y);
+            bottom = bottom.max(root.at.y + root.measure.stack_height);
         }
         if layout.scripts.is_empty() {
             top = 0.0;
@@ -456,6 +465,7 @@ impl Flyout {
                 );
             }
         }
+        let mut heading_gap = MARGIN;
         match node.attribute("custom") {
             Some("VARIABLE") => add_variables(&mut self.workspace, &mut entries, project),
             Some("PROCEDURE") => {
@@ -531,23 +541,23 @@ impl Flyout {
                             ));
                         }
                         "sep" => {
-                            let gap = child
+                            if let Some(gap) = child
                                 .attribute("gap")
-                                .and_then(|s| s.parse().ok())
-                                .unwrap_or(36.0);
-                            // `<sep>` overwrites the gap that follows the previous item,
-                            // whatever its kind (scratch-blocks/core/flyout_base.js:508-517).
-                            if entries.is_empty() {
-                                // A leading `<sep>` is ignored; the default gap applies
-                                // (scratch-blocks/core/flyout_base.js:512-517).
-                                entries.push(Entry::Gap(MARGIN));
-                            } else if let Some(
-                                Entry::Block(_, previous)
-                                | Entry::Label(_, previous)
-                                | Entry::Button(_, _, previous),
-                            ) = entries.last_mut()
+                                .and_then(|gap| gap.parse::<i32>().ok())
                             {
-                                *previous = Some(gap);
+                                // The toolbox emits the heading before its entries
+                                // (core/toolbox.js:202-215), so a leading separator overwrites
+                                // the heading's gap (core/flyout_base.js:527-537).
+                                if let Some(
+                                    Entry::Block(_, previous)
+                                    | Entry::Label(_, previous)
+                                    | Entry::Button(_, _, previous),
+                                ) = entries.last_mut()
+                                {
+                                    *previous = Some(gap as f32);
+                                } else {
+                                    heading_gap = gap as f32;
+                                }
                             }
                         }
                         _ => {}
@@ -584,6 +594,7 @@ impl Flyout {
             show_status_button,
             y: 0.0,
             entries,
+            heading_gap,
         });
     }
 
@@ -627,6 +638,7 @@ impl Flyout {
                 show_status_button: false,
                 y: 0.0,
                 entries,
+                heading_gap: MARGIN,
             },
         );
     }
@@ -1472,6 +1484,15 @@ impl Flyout {
         self.content_height + padding
     }
 
+    pub(crate) fn scroll_limit(&self, view_height: f32) -> f32 {
+        // scratch-blocks/core/flyout_vertical.js:406-416,437-441.
+        (self.scroll_content_height(view_height) - view_height).max(0.0)
+    }
+
+    pub(crate) fn scroll_to_category_y(&self, label_y: f32, view_height: f32) -> f32 {
+        (label_y * START_SCALE).clamp(0.0, self.scroll_limit(view_height))
+    }
+
     /// Compute `(flyout_scroll, category_scroll)` to jump directly to `category_id` (`WP-7`).
     pub(crate) fn category_scroll_target(
         &self,
@@ -1488,8 +1509,7 @@ impl Flyout {
             .enumerate()
             .find(|(_, c)| c.id == category_id)?;
         let view_height = flyout_view_height(flyout_height);
-        let limit = (self.scroll_content_height(view_height) - view_height).max(0.0);
-        let flyout_scroll = (cat.y * START_SCALE).min(limit);
+        let flyout_scroll = self.scroll_to_category_y(cat.y, view_height);
         let category_scroll = ensure_category_visible_heights(
             idx,
             row_heights,
@@ -1572,13 +1592,38 @@ pub(crate) fn ensure_category_visible(
 /// Each row sizes independently to its own label height (so a wrapped 2-line label such as
 /// Japanese `ブロック定義` only expands its own row rather than inflating every preceding row).
 pub(crate) fn category_item_height(ctx: &Context, name: &str) -> f32 {
-    let layout = rw_theme::text::layout(
-        ctx,
-        name,
-        category_label_style(),
-        rw_theme::text::Overflow::WrapWord(CATEGORY_WIDTH),
-    );
-    CATEGORY_LABEL_TOP_OFFSET + layout.size.y + CATEGORY_ITEM_PADDING_Y
+    let text = category_label_text(name);
+    let label_height = if text.is_empty() {
+        0.0
+    } else {
+        rw_theme::text::layout(
+            ctx,
+            &text,
+            category_label_style(),
+            rw_theme::text::Overflow::WrapWord(CATEGORY_WIDTH),
+        )
+        .size
+        .y
+    };
+    CATEGORY_LABEL_TOP_OFFSET + label_height + CATEGORY_ITEM_PADDING_Y
+}
+
+pub(crate) fn category_label_text(name: &str) -> std::borrow::Cow<'_, str> {
+    // The label is plain text inside a div (scratch-blocks/core/toolbox.js:712-731).
+    // Default CSS white-space: normal collapses ASCII spaces, tabs and segment breaks.
+    let is_css_space = |c: char| matches!(c, ' ' | '\t' | '\n' | '\r' | '\x0c');
+    if name.trim_matches(is_css_space) != name
+        || name.contains("  ")
+        || name.contains(['\t', '\n', '\r', '\x0c'])
+    {
+        name.split(is_css_space)
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into()
+    } else {
+        name.into()
+    }
 }
 
 pub(crate) fn category_label_style() -> rw_theme::text::TextStyle {
@@ -1638,10 +1683,69 @@ mod tests {
     use rw_theme::Theme;
 
     #[test]
+    fn category_row_combines_border_box_chrome_and_each_labels_line_height() {
+        let ctx = Context::default();
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let ctx = ui.ctx();
+            // scratch-blocks/core/css.js:1300,1331,1345-1349; scratch-gui blocks.css:93.
+            // The browser supplies the normal line-box height, so don't hardcode a font metric.
+            let line_height = rw_theme::text::measure(ctx, "Motion", category_label_style()).y;
+            assert_eq!(
+                category_item_height(ctx, "Motion"),
+                6.0 + 20.0 + 2.0 + line_height + 6.0
+            );
+            assert_eq!(category_item_height(ctx, "  Motion\t"), 34.0 + line_height);
+            assert_eq!(category_item_height(ctx, "   "), 34.0);
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn flyout_scroll_uses_label_origin_scale_padding_and_scrollbar_limit() {
+        let category = |id: &str, y| Category {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            color: [Color32::TRANSPARENT; 2],
+            icon_uri: None,
+            show_status_button: false,
+            y,
+            entries: Vec::new(),
+            heading_gap: MARGIN,
+        };
+        let flyout = Flyout {
+            categories: vec![category("variables", 780.0), category("myBlocks", 900.0)],
+            content_height: 700.0,
+            ..Default::default()
+        };
+        // scratch-blocks/core/flyout_vertical.js:248-278,406-416.
+        let view_height = flyout_view_height(594.0);
+        assert_eq!(view_height, 590.0);
+        assert_eq!(flyout.scroll_limit(view_height), 607.5);
+        let scroll = flyout.scroll_to_category_y(780.0, view_height);
+        assert_eq!(scroll, 526.5);
+        assert_eq!(flyout.scroll_to_category_y(1000.0, view_height), 607.5);
+        assert_eq!(flyout.scroll_to_category_y(900.0, 80.0), 607.5);
+        // core/scrollbar.js:580-589,824-848,857-859. Multiplying by P/C then C/P
+        // gives back the scroll offset, and WorkspaceSvg.translate rounds 2 - offset.
+        let track = view_height - 1.0;
+        let content = flyout.scroll_content_height(view_height);
+        let ratio = track / content;
+        let knob = (scroll * ratio).clamp(0.0, track - view_height * ratio);
+        assert!((content * (knob / track) - scroll).abs() < 0.001);
+        let editor = crate::Editor {
+            flyout_scroll: scroll,
+            ..crate::Editor::new(None)
+        };
+        let bounds = Rect::from_min_size(pos2(61.0, 93.0), vec2(250.0, 594.0));
+        assert_eq!(editor.flyout_view(bounds).origin.y, 93.0 - 524.0);
+        assert_eq!(editor.flyout_view(bounds).point(pos2(0.0, 780.0)).y, 95.5);
+    }
+
+    #[test]
     fn flyout_heading_uses_half_the_authored_width_on_both_sides() {
         // Box height from scratch-blocks/core/flyout_button.js:82. A
         // representative fractional width exercises the width / 2 anchor.
-        let edge = Rect::from_min_size(pos2(MARGIN, MARGIN), vec2(0.0, 40.0));
+        let edge = Rect::from_min_size(pos2(MARGIN, MARGIN), vec2(0.0, FLYOUT_BUTTON_HEIGHT));
         let width = 51.25;
         assert_eq!(
             flyout_label_anchor(edge, width, false),
@@ -1901,6 +2005,7 @@ mod tests {
             show_status_button: false,
             y: 0.0,
             entries: Vec::new(),
+            heading_gap: MARGIN,
         };
         // Mix of single-line labels followed by a wrapped 2-line label (like Japanese `ブロック定義`
         // or English `"Text to Speech"`).

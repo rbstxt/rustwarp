@@ -1206,7 +1206,9 @@ impl Editor {
             .position(|name| *name == category)
         }) && let Some(category) = self.flyout.categories.get(index)
         {
-            self.flyout_scroll = (category.y * START_SCALE).min(self.flyout_limit(flyout));
+            self.flyout_scroll = self
+                .flyout
+                .scroll_to_category_y(category.y, toolbox::flyout_view_height(flyout.height()));
         }
         self.dialog = match name.as_str() {
             "modal-variable" | "modal-list" => Some(widgets::Dialog::Variable {
