@@ -373,6 +373,7 @@ pub enum Event {
     SoundRecorderPlaybackEnded,
     SoundRecorderEncoded { name: String, wav: Vec<u8> },
     TargetsUpdate { targets: Vec<Target>, editing_target: Option<TargetId> },
+    EditingTargetPosition { target: TargetId, x: f64, y: f64, direction: f64 },
     WorkspaceUpdate { target: TargetId, xml: String },
     WorkspaceBinary { target: TargetId, data: Vec<u8> },
     RunningChanged { running: bool },
@@ -1114,6 +1115,15 @@ impl AppState {
                     .retain(|key, _| self.costume_thumbnails.contains_key(key));
                 self.targets = targets.clone();
                 self.editing_target = editing_target.clone();
+            }
+            Event::EditingTargetPosition { target, x, y, direction } => {
+                if self.editing_target.as_ref() == Some(target)
+                    && let Some(sprite) = self.targets.iter_mut().find(|sprite| &sprite.id == target)
+                {
+                    sprite.x = *x;
+                    sprite.y = *y;
+                    sprite.direction = *direction;
+                }
             }
             Event::RunningChanged { running } => {
                 self.running = *running;
