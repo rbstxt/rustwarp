@@ -6,6 +6,7 @@
 //! 全画面時は `.stage-header-wrapper-overlay`（背景 `$fullscreen-accent`）になる。
 
 use egui::{CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
+use egui::emath::GuiRounding;
 use rw_addons::{Addons, stage::ProjectMode};
 use rw_bridge::Runtime;
 use rw_core::{AppState, StageSizeMode};
@@ -749,12 +750,17 @@ fn stage_button(ui: &mut Ui, rect: Rect, icon: Icon, theme: &Theme, rtl: bool) -
     }
     let painter = ui.painter();
     // scratch-gui components/stage-header/stage-header.css:66-70,76-78
-    painter.rect_filled(rect, CornerRadius::same(RADIUS), theme.ui_white);
+    let chrome_rect = rect.round_to_pixels(painter.pixels_per_point());
+    painter.rect_filled(chrome_rect, CornerRadius::same(RADIUS), theme.ui_white);
     if response.is_pointer_button_down_on() {
-        painter.rect_filled(rect, CornerRadius::same(RADIUS), theme.looks_transparent);
+        painter.rect_filled(
+            chrome_rect,
+            CornerRadius::same(RADIUS),
+            theme.looks_transparent,
+        );
     }
     painter.rect_stroke(
-        rect,
+        chrome_rect,
         CornerRadius::same(RADIUS),
         Stroke::new(BORDER_WIDTH, theme.ui_black_transparent),
         StrokeKind::Inside,

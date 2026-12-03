@@ -235,6 +235,12 @@ try {
     await raw('procedures.enableReturn');
     assert.ok(await event('procedureReturnsEnabled'));
 
+    await raw('loadExtensionURL', 'pen');
+    await raw('tw.setLocale', 'pt', {});
+    await raw('tw.setLocale', 'pt', {'pen.categoryName': 'Caneta'});
+    assert.match((await event('toolboxUpdate')).xml, /<category\b[^>]*name="Caneta"[^>]*id="pen"/);
+    await raw('tw.setLocale', 'en');
+
     await raw('loadExtensionURL', 'music');
     await page.evaluate(() => {
         window.vm.runtime.once('PLAY_NOTE', (note, category) => { window.testNote = [note, category]; });
@@ -295,6 +301,10 @@ try {
     await command('setEditingTarget', {id});
     await raw('setCostume', 0, id);
     await raw('renameCostume', 0, 'Renamed costume', id);
+    await raw('setItemFolder', 'costume', id, 0, 'Poses');
+    assert.equal(await page.evaluate(() => window.vm.editingTarget.getCostumes()[0].name), 'Poses//Renamed costume');
+    await raw('setItemFolder', 'costume', id, 0, null);
+    assert.equal(await page.evaluate(() => window.vm.editingTarget.getCostumes()[0].name), 'Renamed costume');
     await raw('duplicateCostume', 0, id);
     await raw('reorderCostume', id, 1, 0);
     await raw('updateSvg', 0, svgText, 30, 58, id);
@@ -376,22 +386,46 @@ try {
         return {stageId: stage.id, variableId};
     });
     await raw('setVariableValue', stageId, variableId, 5);
-    const monitor = page.locator('.monitor[data-mode=default]');
-    await monitor.waitFor();
-    const bounds = await monitor.boundingBox();
-    await page.mouse.move(bounds.x + 12, bounds.y + 8);
-    await page.mouse.down();
-    await page.mouse.move(bounds.x + 52, bounds.y + 38, {steps: 4});
-    await page.mouse.up();
-    // The monitor position is applied on a later frame after mouseup; poll instead of
-    // reading it once (this single read flaked on CI).
-    let movedX = null;
-    for (let i = 0; i < 40; i++) {
-        movedX = (await monitor.boundingBox()).x;
-        if (movedX >= bounds.x + 39) break;
-        await page.waitForTimeout(50);
+    const monitorSelector = '.monitor[data-mode=default]';
+    const monitor = page.locator(monitorSelector);
+    let movedX;
+    let expectedX;
+    for (let attempt = 0; attempt < 2; attempt++) {
+        // The monitor can be visible while a Rust popup blocks stage input.
+        // Wait for the drag point to hit the same monitor with stable bounds.
+        // Playwright treats a returned Promise as truthy, so keep the predicate synchronous and
+        // compare against the bounds seen on the previous poll (one rAF apart with polling: 'raf').
+        const ready = await page.waitForFunction(selector => {
+            const element = document.querySelector(selector);
+            if (!element) return false;
+            const {x, y, width, height} = element.getBoundingClientRect();
+            if (!element.contains(document.elementFromPoint(x + 12, y + 8))) return false;
+            const key = `${x},${y},${width},${height}`;
+            const previous = element.dataset.smokeBounds;
+            element.dataset.smokeBounds = key;
+            return previous === key ? {x, y} : false;
+        }, monitorSelector, {timeout: 5000, polling: 'raf'});
+        const {x, y} = await ready.jsonValue();
+        await ready.dispose();
+        expectedX = x + 39;
+
+        await page.mouse.move(x + 12, y + 8);
+        await page.mouse.down();
+        try {
+            await page.mouse.move(x + 52, y + 38, {steps: 8});
+        } finally {
+            await page.mouse.up();
+        }
+
+        // The VM applies the final position on a later frame.
+        for (let i = 0; i < 40; i++) {
+            movedX = (await monitor.boundingBox()).x;
+            if (movedX >= expectedX) break;
+            await page.waitForTimeout(50);
+        }
+        if (movedX !== x) break;
     }
-    assert.ok(movedX >= bounds.x + 39, `monitor drag: x ${movedX} < ${bounds.x + 39}`);
+    assert.ok(movedX >= expectedX, `monitor drag: x ${movedX} < ${expectedX}`);
     const item = label => page.getByRole('menuitem', {name: label, exact: true});
     await monitor.click({button: 'right'});
     await item('large readout').click();

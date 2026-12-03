@@ -41,8 +41,6 @@ const TAG_PAD_X: f32 = 16.0;
 const TAG_FONT_SIZE: f32 = 14.0;
 // scratch-gui components/library/library.css:34 (.filter-bar-item margin-right: .75rem = 12px)
 const TAG_GAP_X: f32 = 12.0;
-// scratch-gui css/units.css:4 ($space: 0.5rem = 8px, multi-row wrap vertical gap)
-const TAG_GAP_Y: f32 = 8.0;
 // scratch-gui css/colors.css:42 ($sound-primary: hsla(300, 53%, 60%, 1) = #CF63CF)
 const SOUND_PRIMARY: Color32 = Color32::from_rgb(0xCF, 0x63, 0xCF);
 // scratch-gui components/library-item/library-item.css:18-20 (border-width: 2px)
@@ -588,10 +586,9 @@ fn filter_bar(
             })
             .collect();
     let tag_widths: Vec<f32> = measured_tags.iter().map(|(_, _, w)| *w).collect();
-    let (tag_positions, tag_rows) = layout_tag_rows(&tag_widths, tag_area_width);
-    let tags_total_h =
-        tag_rows as f32 * TAG_HEIGHT + tag_rows.saturating_sub(1) as f32 * TAG_GAP_Y;
-    let bar_height = FILTER_BAR_HEIGHT.max(tags_total_h + 32.0);
+    let (tag_positions, _) = layout_tag_rows(&tag_widths, tag_area_width);
+    // library.css:22-30,56-62 fixes the bar height and clips wrapped tag rows.
+    let bar_height = FILTER_BAR_HEIGHT;
 
     let bar = Rect::from_min_size(body.min, vec2(body.width(), bar_height));
     ui.painter().rect_filled(bar, 0, pal.looks_transparent);
@@ -644,7 +641,7 @@ fn filter_bar(
         TextInput::unframed(
             &mut lib.filter_query,
             input_rect,
-            TextStyle::gui(12.0),
+            TextStyle::gui(12.0).letter_spacing(0.15), // filter.css:112-113
             pal.text_primary,
         )
         .id(egui::Id::unique("library-search"))
@@ -653,8 +650,9 @@ fn filter_bar(
         // `opacity: .5`, `padding: 0 0 0 0.25rem` = 4px inset in LTR / `0 0.25rem 0 0` in RTL)
         .hint_text_styled(
             rw_i18n::t("gui.library.filterPlaceholder", "Search"),
-            TextStyle::gui(14.0),
+            TextStyle::gui(14.0).letter_spacing(0.15), // filter.css:128-129
         )
+        .hint_when_focused() // filter.jsx:29-35 uses a native input placeholder.
         .hint_inset(4.0)
         .hint_alpha(0.5)
         // `.filter-input` sits on the opaque `$ui-white` pill painted above; the placeholder
@@ -714,36 +712,38 @@ fn filter_bar(
         }
     }
 
-    // 区切り線: `divider.css:3` (`border-right: 1px dashed`) を
-    // `library.css:51-54` (`.divider { transform: scaleY(1.39); height: $library-filter-bar-height }`)
-    // で 1.39 倍に伸ばしたもの。Blink は 1px の dashed 境界線を 3px のダッシュ + 1.5px の隙間で
-    // 描くので、拡大後はダッシュ 4.17px・周期 6.26px・全体 55.6px になる（ピクセル比較の
-    // 参照画像で dash 4.17 / period 6.26 を確認）。
+    // library.css:51-54 scales the 40px divider after Blink paints its 1px
+    // dashed border (divider.css:3). Use butt-ended quads and keep fractional
+    // endpoints after scaling so the last dash ends at the bottom edge.
     const DIVIDER_SCALE: f32 = 1.39;
-    const DIVIDER_DASH: f32 = 3.0 * DIVIDER_SCALE;
-    const DIVIDER_PERIOD: f32 = 4.5 * DIVIDER_SCALE;
+    use crate::border::{DASH_LENGTH, fit_dash_gap};
+
+    let (count, gap) = fit_dash_gap(FILTER_HEIGHT, false);
     let divider_height = FILTER_HEIGHT * DIVIDER_SCALE;
     let divider_top = bar.center().y - divider_height / 2.0;
-    let mut dy = divider_top;
-    while dy < divider_top + divider_height {
-        let dash_end = (dy + DIVIDER_DASH).min(divider_top + divider_height);
-        ui.painter().line_segment(
-            [pos2(divider_x, dy), pos2(divider_x, dash_end)],
-            Stroke::new(1.0, pal.ui_black_transparent),
+    let mut dashes = egui::Mesh::default();
+    for index in 0..count {
+        let y = divider_top + index as f32 * (DASH_LENGTH + gap) * DIVIDER_SCALE;
+        dashes.add_colored_rect(
+            Rect::from_min_size(pos2(divider_x, y), vec2(DIVIDER_WIDTH, DASH_LENGTH * DIVIDER_SCALE)),
+            pal.ui_black_transparent,
         );
-        dy += DIVIDER_PERIOD;
     }
+    ui.painter().add(dashes);
 
     let tags_top = bar.top() + 16.0;
-    for ((tag, galley, btn_w), (row, offset_x)) in measured_tags.into_iter().zip(tag_positions) {
-        let btn_y = tags_top + row as f32 * (TAG_HEIGHT + TAG_GAP_Y);
+    for ((tag, galley, btn_w), (_, offset_x)) in measured_tags
+        .into_iter()
+        .zip(tag_positions)
+        .take_while(|(_, (row, _))| *row == 0)
+    {
         let button = if rtl {
             Rect::from_min_size(
-                pos2(tag_start_x - offset_x - btn_w, btn_y),
+                pos2(tag_start_x - offset_x - btn_w, tags_top),
                 vec2(btn_w, TAG_HEIGHT),
             )
         } else {
-            Rect::from_min_size(pos2(tag_start_x + offset_x, btn_y), vec2(btn_w, TAG_HEIGHT))
+            Rect::from_min_size(pos2(tag_start_x + offset_x, tags_top), vec2(btn_w, TAG_HEIGHT))
         };
         let active = lib.selected_tag.eq_ignore_ascii_case(tag.tag);
         let resp = ui
@@ -1193,12 +1193,16 @@ fn ordinary_item(
     action: &mut Option<Action>,
 ) -> bool {
     let inner = cell.shrink(SPACE);
+    let rtl = rw_i18n::is_rtl();
     let id = ui
         .scope_id()
         .with(("library-item", kind as u8, favorite_copy, data_index));
     let resp = ui
         .interact(inner, id, Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
+    // `.library-item:hover` (library-item.css:24-27) lights the border for the whole card,
+    // including the absolutely positioned `PlayButton` child (`play-button.css:22-27`), so the
+    // pointer test must not depend on which widget won egui's hit test.
     let hovered = resp.hovered() || ui.rect_contains_pointer(inner);
     let border = if hovered {
         pal.looks_secondary
@@ -1239,7 +1243,6 @@ fn ordinary_item(
         lib.last_sprite_tex_url = None;
     }
 
-    let rtl = rw_i18n::is_rtl();
     if let Some(icon) = item.raw_icon {
         let asset = if kind == LibraryKind::Sound && rtl {
             data::sound_icon_rtl()
@@ -1383,13 +1386,19 @@ fn ordinary_item(
             ),
             icon,
         );
-        if image_resp.hovered() {
+        // Both halves of the card start the preview on hover, like upstream: the art through
+        // `.library-item-image-container`'s `onMouseEnter` (library-item.jsx:225-230) and the circle
+        // through `PlayButton.handleMouseEnter` (containers/play-button.jsx:71-77), which calls the
+        // same `onPlay`. `play-button.css:22-27` floats the circle over the art, so egui hit-tests
+        // the circle first and the art stops being hovered there; the old `else if` guard only kept
+        // an *already playing* sound alive on the circle, so pointing at the visible play button
+        // never started anything (the reporter's video: idle circle, no sound until the art is
+        // entered). Neither the art nor the circle replays a sound that is already playing.
+        if image_resp.hovered() || play_resp.hovered() {
             *hovered_sound_now = Some(data_index);
             if !filter_changed && action.is_none() && lib.last_hovered_sound != Some(data_index) {
                 *action = Some(Action::Play(data_index));
             }
-        } else if play_resp.hovered() && lib.last_hovered_sound == Some(data_index) {
-            *hovered_sound_now = Some(data_index);
         }
         if play_resp.clicked() {
             *action = Some(if playing {
@@ -1566,18 +1575,13 @@ fn sound_play_button_rect(card: Rect, rtl: bool) -> Rect {
     Rect::from_min_size(min, vec2(PLAY_BUTTON_SIZE, PLAY_BUTTON_SIZE))
 }
 
-fn paint_sized_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture) {
-    let scale = (rect.width() / texture.size.x)
-        .min(rect.height() / texture.size.y)
-        .min(1.0);
-    let size = texture.size * scale;
-    let mut dest = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, rect.top()), size);
-    if scale >= 1.0 {
-        // CSS `max-width/max-height` never upscale (`library-item.css:80-83`), so this is the
-        // reference's literal size: a vector tile already rasterized at it must land on the
-        // device pixel grid or the GPU resamples it a second time and softens the edges.
-        dest = dest.round_to_pixels(ui.pixels_per_point());
-    }
+fn paint_sized_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture, baseline: f32) {
+    let dest = if texture.size == rect.size() {
+        // The boxed texture already contains the fractional image placement.
+        rect.round_to_pixels(ui.pixels_per_point())
+    } else {
+        thumbnails::library_image_rect(rect, texture.size, baseline)
+    };
     ui.painter().image(
         texture.id,
         dest,
@@ -1586,7 +1590,6 @@ fn paint_sized_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture) {
     );
 }
 
-/// CSS max-width/max-height preserve the intrinsic aspect ratio and align the image to the top.
 /// Returns `true` if the primary texture was ready and painted.
 fn paint_library_thumbnail(
     ui: &Ui,
@@ -1594,31 +1597,50 @@ fn paint_library_thumbnail(
     source: egui::ImageSource<'_>,
     fallback_url: Option<&str>,
 ) -> bool {
+    let baseline = featured_inline_metrics(ui).baseline.round();
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
-        thumbnails::load_boxed(ui.ctx(), source, rect)
+        thumbnails::load_boxed(ui.ctx(), source, rect, baseline)
     {
-        paint_sized_texture(ui, rect, texture);
+        paint_sized_texture(ui, rect, texture, baseline);
         return true;
     }
     if let Some(fallback) = fallback_url
         && let Ok(egui::load::TexturePoll::Ready { texture }) =
-            thumbnails::load_boxed(ui.ctx(), egui::ImageSource::Uri(fallback.into()), rect)
+            thumbnails::load_boxed(ui.ctx(), egui::ImageSource::Uri(fallback.into()), rect, baseline)
     {
-        paint_sized_texture(ui, rect, texture);
+        paint_sized_texture(ui, rect, texture, baseline);
     }
     false
 }
 
+// scratch-gui components/library-item/library-item.css:18-21 (2px border, radius $space).
+const FEATURED_BORDER: f32 = 2.0;
+// scratch-gui components/library-item/library-item.css:119-122, library-item.jsx:62-78.
+// The inline image sits on the baseline of a normal 16px line box.
+const FEATURED_IMAGE_HEIGHT: f32 = (FEATURED_WIDTH - 2.0 * FEATURED_BORDER) / 2.0;
+// scratch-gui components/library-item/library-item.css:65,68-71.
+const INSET_RISE: f32 = 2.5 * rw_theme::REM;
+const INSET_SIZE: f32 = 3.5 * rw_theme::REM;
 // scratch-gui components/library-item/library-item.css:126,133 (.featured-text padding: 10px; padding-left: 1.25rem = 20px)
 const FEATURED_TEXT_WIDTH: f32 = FEATURED_WIDTH - 30.0;
+const FEATURED_TEXT_PADDING_Y: f32 = 10.0;
 // scratch-gui components/library-item/library-item.css:194 (.extension-links padding: 0 1.25rem 1rem 1.25rem = 20px each side)
 const FEATURED_LINKS_WIDTH: f32 = FEATURED_WIDTH - 40.0;
 // scratch-gui components/library-item/library-item.css:144 (.featured-description line-height: 1.375rem = 22px)
 const FEATURED_DESCRIPTION_STYLE: TextStyle = TextStyle::gui(16.0).line_height(22.0);
+// scratch-gui components/library-item/library-item.css:145-146.
+const DESCRIPTION_PADDING_TOP: f32 = 5.0;
+const DESCRIPTION_PADDING_BOTTOM: f32 = 4.0;
 // scratch-gui components/library-item/library-item.css:151,155,182,189 (12px label + 0.4rem = 6.4px pad + 20px icon + 1rem = 16px bottom pad)
 const FEATURED_METADATA_HEIGHT: f32 = 14.0 + 6.4 + 23.0 + 16.0;
-// scratch-gui components/library-item/library-item.css:192-200 (.extension-links 16px line)
-const CREDIT_LINE_HEIGHT: f32 = 20.0;
+// scratch-gui components/library-item/library-item.css:124-129,192-203.
+const FEATURED_NAME_STYLE: TextStyle = TextStyle::gui(16.0).bold();
+const FEATURED_LINK_STYLE: TextStyle = TextStyle::gui(16.0);
+const FEATURED_LINK_PADDING: f32 = rw_theme::REM;
+
+fn featured_inline_metrics(ui: &Ui) -> Arc<text::TextLayout> {
+    text::cached_gui_layout(ui.ctx(), "Mg", FEATURED_LINK_STYLE, Overflow::Visible)
+}
 
 struct PlacedCreditToken {
     line: usize,
@@ -1699,22 +1721,27 @@ fn layout_credits(ctx: &egui::Context, credits: &[Credit], max_width: f32) -> Cr
 }
 
 fn featured_height(ui: &Ui, item: &Item) -> f32 {
+    let inline = featured_inline_metrics(ui);
+    let name = text::cached_gui_layout(ui.ctx(), &item.name, FEATURED_NAME_STYLE, Overflow::Visible);
     let description = text::cached_gui_layout(
         ui.ctx(),
         &item.description,
         FEATURED_DESCRIPTION_STYLE,
         Overflow::Wrap(FEATURED_TEXT_WIDTH),
     );
-    let mut height = 4.0; // border
-    height += (FEATURED_WIDTH - 4.0) / 2.0 + 3.0; // aspect ratio and inline-image baseline
-    height += if item.inset_icon.is_some() { 16.0 } else { 0.0 };
-    height += 10.0 + 19.0 + 5.0 + description.size.y + 4.0 + 10.0;
+    let mut height = 2.0 * FEATURED_BORDER + FEATURED_IMAGE_HEIGHT;
+    height += inline.size.y - inline.baseline;
+    if item.inset_icon.is_some() {
+        height += INSET_SIZE - INSET_RISE;
+    }
+    height += 2.0 * FEATURED_TEXT_PADDING_Y + name.size.y + description.size.y
+        + DESCRIPTION_PADDING_TOP + DESCRIPTION_PADDING_BOTTOM;
     if item.docs_uri.is_some() || !item.samples.is_empty() {
-        height += 36.0;
+        height += inline.size.y + FEATURED_LINK_PADDING;
     }
     if !item.credits.is_empty() {
         let credits = layout_credits(ui.ctx(), &item.credits, FEATURED_LINKS_WIDTH);
-        height += credits.lines as f32 * CREDIT_LINE_HEIGHT + 16.0;
+        height += credits.lines as f32 * inline.size.y + FEATURED_LINK_PADDING;
     }
     if item.bluetooth_required || item.internet_required || item.collaborator.is_some() {
         height += FEATURED_METADATA_HEIGHT;
@@ -1750,12 +1777,25 @@ fn featured_item(
     } else {
         pal.ui_black_transparent
     };
-    ui.painter().rect_filled(inner, SPACE, pal.ui_white);
-    ui.painter()
-        .rect_stroke(inner, SPACE, Stroke::new(2.0, border), StrokeKind::Inside);
+    // library-item.css:18-21,30-33,106-111. Paint the two CSS border edges
+    // explicitly. egui's stroked rectangles expand their corner radii.
+    let content = inner.shrink(FEATURED_BORDER);
+    let padding_radius = (SPACE - FEATURED_BORDER) as u8;
+    if hovered && !item.disabled {
+        ui.painter().rect_filled(inner, SPACE, border);
+    } else {
+        ui.painter().rect_filled(inner, SPACE, pal.ui_white);
+        ui.painter().rect_filled(inner, SPACE, border);
+    }
+    ui.painter().rect_filled(content, padding_radius, pal.ui_white);
 
-    let content = inner.shrink(2.0);
-    let image_rect = Rect::from_min_size(content.min, vec2(content.width(), content.width() / 2.0));
+    let image_rect = Rect::from_min_size(content.min, vec2(content.width(), FEATURED_IMAGE_HEIGHT));
+    let image_radius = CornerRadius {
+        nw: padding_radius,
+        ne: padding_radius,
+        sw: 0,
+        se: 0,
+    };
     let md5_url = item.icon_url.is_none().then(|| item.thumbnail_url()).flatten();
     let source = item.raw_icon.map(|icon| icon.source())
         .or_else(|| item.icon_url.as_deref().or(md5_url.as_deref())
@@ -1767,11 +1807,9 @@ fn featured_item(
         }
         match thumbnails::load(ui.ctx(), source, image_rect) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
-                ui.painter().image(
-                    texture.id,
-                    image_rect,
-                    Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                    Color32::WHITE,
+                ui.painter().add(
+                    egui::epaint::RectShape::filled(image_rect, image_radius, Color32::WHITE)
+                        .with_texture(texture.id, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0))),
                 );
                 painted_image = true;
             }
@@ -1784,28 +1822,23 @@ fn featured_item(
         }
     }
     if !painted_image {
-        ui.painter().rect_filled(image_rect, 0, pal.ui_tertiary);
+        ui.painter().rect_filled(image_rect, image_radius, pal.ui_tertiary);
     }
 
     let rtl = rw_i18n::is_rtl();
-    let mut y = image_rect.bottom() + 3.0;
+    let inline = featured_inline_metrics(ui);
+    let mut y = image_rect.bottom() + inline.size.y - inline.baseline;
     if let Some(inset) = item.inset_icon {
         track_library_uri(inset.uri);
-        // library-item.css:64 `margin-top: -2.5rem` (40px) against the featured image
-        // container, whose bottom edge sits 4px below the image (`<img>` inline baseline
-        // gap, library-item.jsx:62-76). In the reference capture the badge border box is
-        // y 252..308 for an image bottom of 288, i.e. one pixel lower than the -40px pull
-        // from the image bottom alone. The text block that follows still starts at the
-        // unshifted offset (title ink rows 320..331 in both captures), so only the badge
-        // takes the extra pixel.
-        let inset_top = y - 39.0;
+        // library-item.css:65-71 places the badge before the text in flex flow.
+        let inset_top = y - INSET_RISE;
         let inset_outer = if rtl {
             Rect::from_min_size(
-                pos2(content.right() - 16.0 - 56.0, inset_top),
-                vec2(56.0, 56.0),
+                pos2(content.right() - 16.0 - INSET_SIZE, inset_top),
+                vec2(INSET_SIZE, INSET_SIZE),
             )
         } else {
-            Rect::from_min_size(pos2(content.left() + 16.0, inset_top), vec2(56.0, 56.0))
+            Rect::from_min_size(pos2(content.left() + 16.0, inset_top), vec2(INSET_SIZE, INSET_SIZE))
         };
         ui.painter()
             .rect_filled(inset_outer, CornerRadius::same(8), pal.ui_white);
@@ -1815,7 +1848,7 @@ fn featured_item(
             Color32::from_rgb(0x0F, 0xBD, 0x8C),
         );
         egui::Image::new(inset.source()).paint_at(ui, inset_outer.shrink(8.0));
-        y = inset_outer.bottom() - 1.0;
+        y = inset_outer.bottom();
     }
 
     let text_x = if rtl {
@@ -1823,29 +1856,21 @@ fn featured_item(
     } else {
         inner.left() + 20.0
     };
-    let name_rect = Rect::from_min_size(pos2(text_x, y + 10.0), vec2(FEATURED_TEXT_WIDTH, 19.0));
     let name_layout = text::cached_gui_layout(
         ui.ctx(),
         &item.name,
-        TextStyle::gui(16.0).bold(),
+        FEATURED_NAME_STYLE,
         Overflow::Visible,
     );
-    let name_pos = if rtl {
-        pos2(
-            name_rect.right() - name_layout.size.x,
-            (name_rect.center().y - name_layout.size.y / 2.0).round(),
-        )
-    } else {
-        pos2(
-            name_rect.left(),
-            (name_rect.center().y - name_layout.size.y / 2.0).round(),
-        )
-    };
+    let name_rect = Rect::from_min_size(
+        pos2(text_x, y + FEATURED_TEXT_PADDING_Y),
+        vec2(FEATURED_TEXT_WIDTH, name_layout.size.y),
+    );
     paint_card_text(
         ui.painter(),
         &name_layout,
-        Rect::from_min_size(name_pos, name_layout.size),
-        TextStyle::gui(16.0).bold(),
+        name_rect,
+        FEATURED_NAME_STYLE,
         pal.text_primary,
         pal.ui_white,
         rtl,
@@ -1856,7 +1881,7 @@ fn featured_item(
         FEATURED_DESCRIPTION_STYLE,
         Overflow::Wrap(FEATURED_TEXT_WIDTH),
     );
-    let description_top = name_rect.bottom() + 5.0;
+    let description_top = name_rect.bottom() + DESCRIPTION_PADDING_TOP;
     paint_card_text(
         ui.painter(),
         &description,
@@ -1869,7 +1894,8 @@ fn featured_item(
         pal.ui_white,
         rtl,
     );
-    let mut bottom = description_top + description.size.y + 4.0 + 10.0;
+    let mut bottom =
+        description_top + description.size.y + DESCRIPTION_PADDING_BOTTOM + FEATURED_TEXT_PADDING_Y;
     let muted = muted_text_color(pal);
     let mut link_clicked = false;
     let links_left = inner.left() + 20.0;
@@ -1883,7 +1909,7 @@ fn featured_item(
             .map(|_| rw_i18n::t("tw.documentation", "Documentation"));
         let docs_w = docs_label
             .as_deref()
-            .map(|l| text::measure(ui.ctx(), l, TextStyle::gui(16.0)).x)
+            .map(|l| text::measure(ui.ctx(), l, FEATURED_LINK_STYLE).x)
             .unwrap_or(0.0);
         let sample_label = item
             .samples
@@ -1891,7 +1917,7 @@ fn featured_item(
             .map(|_| rw_i18n::t("tw.sample", "Sample project"));
         let sample_w = sample_label
             .as_deref()
-            .map(|l| text::measure(ui.ctx(), l, TextStyle::gui(16.0)).x)
+            .map(|l| text::measure(ui.ctx(), l, FEATURED_LINK_STYLE).x)
             .unwrap_or(0.0);
 
         if let (Some(url), Some(label)) = (item.docs_uri.as_deref(), docs_label.as_deref()) {
@@ -1900,7 +1926,7 @@ fn featured_item(
             } else {
                 links_left
             };
-            let rect = Rect::from_min_size(pos2(x, bottom), vec2(docs_w, 20.0));
+            let rect = Rect::from_min_size(pos2(x, bottom), vec2(docs_w, inline.size.y));
             let resp = ui
                 .interact(
                     rect,
@@ -1908,8 +1934,7 @@ fn featured_item(
                     Sense::click(),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
-            frame::text_left(ui, rect, label, 16.0, muted);
-            underline(ui, rect, muted);
+            paint_featured_link(ui, rect, inline.baseline, label, muted, true);
             if resp.clicked() {
                 link_clicked = true;
                 *action = Some(Action::OpenUrl(url.to_string()));
@@ -1928,7 +1953,7 @@ fn featured_item(
             } else {
                 links_left
             };
-            let rect = Rect::from_min_size(pos2(x, bottom), vec2(sample_w, 20.0));
+            let rect = Rect::from_min_size(pos2(x, bottom), vec2(sample_w, inline.size.y));
             let resp = ui
                 .interact(
                     rect,
@@ -1937,46 +1962,35 @@ fn featured_item(
                     Sense::click(),
                 )
                 .on_hover_cursor(CursorIcon::PointingHand);
-            frame::text_left(ui, rect, label, 16.0, muted);
-            underline(ui, rect, muted);
+            paint_featured_link(ui, rect, inline.baseline, label, muted, true);
             if resp.clicked() {
                 link_clicked = true;
                 *action = Some(Action::OpenUrl(href.clone()));
             }
         }
-        bottom += 36.0;
+        bottom += inline.size.y + FEATURED_LINK_PADDING;
     }
 
     // Section 3 (upstream library-item.jsx:132-151): Created by: ... (16px, 75% alpha, wrapped)
     if !item.credits.is_empty() {
         let credits = layout_credits(ui.ctx(), &item.credits, FEATURED_LINKS_WIDTH);
-        let style = TextStyle::gui(16.0);
         for token in &credits.tokens {
-            let y = bottom + token.line as f32 * CREDIT_LINE_HEIGHT;
+            let y = bottom + token.line as f32 * inline.size.y;
             let x = if rtl {
                 links_right - token.offset_x - token.width
             } else {
                 links_left + token.offset_x
             };
-            let rect = Rect::from_min_size(pos2(x, y), vec2(token.width, CREDIT_LINE_HEIGHT));
-            text::paint_aligned(
-                ui.painter(),
-                if rtl {
-                    rect.right_center()
-                } else {
-                    rect.left_center()
-                },
-                if rtl {
-                    Align2::RIGHT_CENTER
-                } else {
-                    Align2::LEFT_CENTER
-                },
+            let rect = Rect::from_min_size(pos2(x, y), vec2(token.width, inline.size.y));
+            paint_featured_link(
+                ui,
+                rect,
+                inline.baseline,
                 &token.text,
-                style,
                 muted,
+                token.link.is_some(),
             );
             if let (Some(idx), Some(link)) = (token.credit_index, token.link.as_deref()) {
-                underline(ui, rect, muted);
                 let resp = ui
                     .interact(
                         rect,
@@ -1991,7 +2005,7 @@ fn featured_item(
                 }
             }
         }
-        bottom += credits.lines as f32 * CREDIT_LINE_HEIGHT + 16.0;
+        bottom += credits.lines as f32 * inline.size.y + FEATURED_LINK_PADDING;
     }
 
     // Section 4 (upstream library-item.jsx:153-203): Requires / Collaboration with
@@ -2101,14 +2115,25 @@ fn featured_item(
     hovered
 }
 
-fn underline(ui: &Ui, rect: Rect, color: Color32) {
-    ui.painter().line_segment(
-        [
-            pos2(rect.left(), rect.bottom() - 2.0),
-            pos2(rect.right(), rect.bottom() - 2.0),
-        ],
-        Stroke::new(1.0, color),
-    );
+fn paint_featured_link(
+    ui: &Ui,
+    rect: Rect,
+    baseline_offset: f32,
+    label: &str,
+    color: Color32,
+    underline: bool,
+) {
+    let baseline = rect.top() + baseline_offset;
+    text::paint_baseline(ui.painter(), pos2(rect.left(), baseline), label, FEATURED_LINK_STYLE, color);
+    if underline {
+        // library-item.css:201-204 uses the font underline. At 16px the GUI
+        // font places it 2px below the baseline (see project_load_error.rs).
+        let y = baseline + 2.0;
+        ui.painter().line_segment(
+            [pos2(rect.left(), y), pos2(rect.right(), y)],
+            Stroke::new(1.0, color),
+        );
+    }
 }
 
 /// Circular `ProgressRing` (`components/progress-ring/progress-ring.jsx:27-39`) sweeping clockwise
@@ -2329,6 +2354,7 @@ pub fn variable_prompt_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rw_core::Event;
     use rw_theme::{Accent, Mode, blocks::BlockTheme};
 
     #[test]
@@ -2431,6 +2457,169 @@ mod tests {
     }
 
     #[test]
+    fn sound_play_circle_overlaps_the_art_so_the_art_stops_being_hovered() {
+        // `play-button.css:22-27` floats the circle with `position: absolute`, so it covers the
+        // art's top-right corner rather than sitting in its own band: the first sound card spans
+        // x=16..176, y=138..298 and its 100px art starts at (34,156). The circle (126..166 x,
+        // 148..188 y) overlaps it, and the circle is registered *after* the art
+        // (`library-item.jsx:239-245` renders the button last), so egui hit-tests the circle first
+        // and the art is no longer hovered there. That is why the old `else if` branch left the
+        // visible play button inert.
+        let card = Rect::from_min_size(pos2(16.0, 138.0), vec2(ITEM_SIZE, ITEM_SIZE));
+        let button = sound_play_button_rect(card, false);
+        let art = Rect::from_min_size(pos2(34.0, 156.0), vec2(124.0, 100.0));
+        assert!(card.contains_rect(button));
+        assert!(art.intersects(button));
+        assert!(art.contains(button.center()));
+        // The name band below the art is plain card: hovering it neither previews nor selects.
+        let name = pos2(card.center().x, card.bottom() - 30.0);
+        assert!(!art.contains(name));
+        assert!(!button.contains(name));
+    }
+
+    #[derive(Default)]
+    struct PreviewRuntime {
+        commands: Vec<Command>,
+    }
+
+    impl Runtime for PreviewRuntime {
+        fn send(&mut self, cmd: Command) {
+            self.commands.push(cmd);
+        }
+        fn poll(&mut self) -> Vec<Event> {
+            Vec::new()
+        }
+        fn set_stage_rect(&mut self, _rect: Option<[f32; 4]>) {}
+    }
+
+    /// Run one library session, driving the pointer (and optionally a click) at `pos`, then return
+    /// the `Raw` methods sent and the interactive rects of the last frame.
+    fn run_sound_library(pos: egui::Pos2, click: bool) -> (Vec<String>, Vec<Rect>) {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState::default();
+        state.modals.open_library(LibraryKind::Sound);
+        let mut rt = PreviewRuntime::default();
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(1280.0, 720.0));
+
+        let mut frame = |events: Vec<egui::Event>| {
+            let mut input = egui::RawInput::default();
+            input.screen_rect = Some(screen);
+            input.events = events;
+            ctx.run_pass(input, |ctx| {
+                show(ctx, &mut state, &mut rt, &theme, LibraryKind::Sound);
+            })
+            .drop_without_applying_deltas();
+        };
+
+        // The modal `Area` needs one frame to learn its rect and the grid a frame after that, so the
+        // first few passes have no hoverable widget under the pointer yet. Run several: the preview
+        // fires once and the `last_hovered_sound` guard keeps it from repeating.
+        for _ in 0..8 {
+            frame(vec![egui::Event::PointerMoved(pos)]);
+        }
+        if click {
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+            frame(vec![egui::Event::PointerMoved(pos), button(false)]);
+        }
+        let methods = rt
+            .commands
+            .iter()
+            .filter_map(|c| match c {
+                Command::Raw { method, .. } => Some(method.clone()),
+                _ => None,
+            })
+            .collect();
+        (methods, ctx.interactive_rects_last_pass())
+    }
+
+    #[test]
+    fn hovering_the_play_circle_starts_the_sound_preview() {
+        // The reference starts the preview from `PlayButton.handleMouseEnter`
+        // (containers/play-button.jsx:71-77), so the circle in the card's top-right corner must
+        // preview the same way the art does. Learn where the grid actually put the cards from the
+        // frames themselves, then point at the top-right circle of the first card.
+        let (_, rects) = run_sound_library(pos2(0.0, 0.0), false);
+        let card = first_sound_card(&rects).expect("the sound grid must register its first card");
+        let button = sound_play_button_rect(card, false);
+        let (methods, _) = run_sound_library(button.center(), false);
+        assert!(
+            methods.iter().any(|m| m == "playSoundPreview"),
+            "hovering the play circle must preview the sound, got {methods:?}"
+        );
+    }
+
+    #[test]
+    fn hovering_the_card_name_does_not_preview_the_sound() {
+        // Only the art and the circle preview. The name band at the card's bottom is plain card:
+        // hovering it must neither start a preview nor stop one.
+        let (_, rects) = run_sound_library(pos2(0.0, 0.0), false);
+        let card = first_sound_card(&rects).expect("the sound grid must register its first card");
+        let name = pos2(card.center().x, card.bottom() - 30.0);
+        assert!(!sound_play_button_rect(card, false).contains(name));
+        let (methods, _) = run_sound_library(name, false);
+        assert!(
+            !methods.iter().any(|m| m == "playSoundPreview"),
+            "hovering the name band must not preview, got {methods:?}"
+        );
+    }
+
+    #[test]
+    fn clicking_the_play_circle_previews_and_does_not_add_the_sound() {
+        // `PlayButton.handleClick` stops the click from bubbling to the card (`containers/
+        // play-button.jsx:39-42`), and `handleMouseDown` calls `onPlay` rather than `onSelect`
+        // (:43-58). Clicking the circle must preview and must never add the sound.
+        let (_, rects) = run_sound_library(pos2(0.0, 0.0), false);
+        let card = first_sound_card(&rects).expect("the sound grid must register its first card");
+        let button = sound_play_button_rect(card, false);
+        let (methods, _) = run_sound_library(button.center(), true);
+        assert!(
+            methods.iter().any(|m| m == "playSoundPreview"),
+            "clicking the play circle must preview the sound, got {methods:?}"
+        );
+        assert!(
+            !methods.iter().any(|m| m == "addSound"),
+            "clicking the play circle must not add the sound, got {methods:?}"
+        );
+    }
+
+    #[test]
+    fn clicking_the_card_name_still_selects_the_sound() {
+        // Clicking anywhere off the circle keeps selecting the item (`LibraryItem.handleClick`,
+        // `containers/library-item.jsx:76-84`), so the fix must not swallow the card's click.
+        let (_, rects) = run_sound_library(pos2(0.0, 0.0), false);
+        let card = first_sound_card(&rects).expect("the sound grid must register its first card");
+        let name = pos2(card.center().x, card.bottom() - 30.0);
+        let (methods, _) = run_sound_library(name, true);
+        assert!(
+            methods.iter().any(|m| m == "addSound"),
+            "clicking the card must still add the sound, got {methods:?}"
+        );
+    }
+
+    /// The first 160px sound card, recovered from the interactive rects the library registered.
+    /// Every card is registered as a `Sense::click()` widget the size of `.library-item`.
+    fn first_sound_card(rects: &[Rect]) -> Option<Rect> {
+        rects
+            .iter()
+            .copied()
+            .filter(|r| (r.width() - ITEM_SIZE).abs() < 0.5 && (r.height() - ITEM_SIZE).abs() < 0.5)
+            .min_by(|a, b| {
+                a.top()
+                    .total_cmp(&b.top())
+                    .then(a.left().total_cmp(&b.left()))
+            })
+    }
+
+    #[test]
     fn credits_wrap_across_multiple_lines() {
         let ctx = egui::Context::default();
         Theme::default().install(&ctx);
@@ -2477,7 +2666,7 @@ mod tests {
     }
 
     #[test]
-    fn tag_bar_wraps_instead_of_dropping_trailing_tags() {
+    fn tag_layout_identifies_rows_beyond_the_visible_first_row() {
         // Simulates 1024px viewport with 10 verbose German sprite tags (~900px total > ~760px available).
         let widths = [62.0, 68.0, 96.0, 88.0, 98.0, 80.0, 76.0, 84.0, 92.0, 114.0];
         let (positions, rows) = layout_tag_rows(&widths, 760.0);

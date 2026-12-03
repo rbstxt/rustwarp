@@ -73,7 +73,7 @@ impl RunKey {
             weight: style.weight,
             size: style.size.to_bits(),
             letter_spacing: style.letter_spacing.to_bits(),
-            rtl: super::is_rtl(),
+            rtl: style.resolved_direction().is_rtl(),
         }
     }
 }
@@ -571,7 +571,6 @@ fn draw_atlas_into_canvas(
         canvas.last_letter_spacing = None;
         canvas.last_rtl = None;
     }
-    canvas.set_direction(super::is_rtl());
     let ctx = &canvas.ctx;
     ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0).ok()?;
     ctx.clear_rect(0.0, 0.0, f64::from(width), f64::from(height));
@@ -579,8 +578,11 @@ fn draw_atlas_into_canvas(
     ctx.set_text_baseline("alphabetic");
     ctx.set_fill_style_str("#ffffff");
     for draw in draws {
-        // Set font before `save()` so `restore()` preserves it and `canvas.last_font` stays valid.
+        // Set font and direction before `save()` so `restore()` preserves them and the canvas'
+        // `last_*` caches stay valid. A batch mixes block labels with number fields, so the
+        // direction is per run: `-23` must not inherit a neighbouring RTL label's `direction`.
         canvas.set_font(draw.style);
+        canvas.set_direction(draw.style.resolved_direction().is_rtl());
         let ctx = &canvas.ctx;
         ctx.save();
         // Clip in unscaled strip canvas pixels so glyphs that exceed `actualBoundingBox`

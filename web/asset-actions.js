@@ -6,6 +6,7 @@ import sounds from '../crates/rw-gui/src/modals/data/sounds.json';
 import {getAsset, getTarget} from './assets.js';
 import {download, withExtension} from './download.js';
 import {getEditorAudioContext} from './editor-audio.js';
+import {guiText, guiTextArgs} from './i18n.js';
 
 const MP3_TYPES = new Set(['audio/mp3', 'audio/mpeg']);
 const WAV_TYPES = new Set(['audio/wav', 'audio/wave', 'audio/x-wav', 'audio/x-pn-wav']);
@@ -191,15 +192,19 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
 
     async function paintSprite() {
         const storage = vm.runtime.storage;
-        const descriptor = blank('costume1');
+        // `containers/target-pane.jsx:122-127` names the blank sprite, its costume and its
+        // pop sound through `lib/shared-messages.js` (`gui.sharedMessages.{sprite,costume,pop}`).
+        const descriptor = blank(guiTextArgs('gui.sharedMessages.costume', 'costume{index}', {index: 1}));
         const asset = storage.createAsset(storage.AssetType.ImageVector, 'svg', descriptor.bytes, null, true);
         storage.cache(storage.AssetType.ImageVector, 'svg', asset.data, asset.assetId);
         const popBytes = defaultPopWavBytes();
         const soundAsset = storage.createAsset(storage.AssetType.Sound, 'wav', popBytes, null, true);
         storage.cache(storage.AssetType.Sound, 'wav', soundAsset.data, soundAsset.assetId);
-        await addSprite({name: 'Sprite1', isStage: false, visible: true, size: 100, direction: 90, draggable: false,
+        const spriteName = guiTextArgs('gui.sharedMessages.sprite', 'Sprite{index}', {index: 1});
+        const popName = guiText('gui.sharedMessages.pop', 'pop');
+        await addSprite({name: spriteName, isStage: false, visible: true, size: 100, direction: 90, draggable: false,
             rotationStyle: 'all around', currentCostume: 0, variables: {}, lists: {}, broadcasts: {}, blocks: {},
-            comments: {}, sounds: [{name: 'pop', assetId: soundAsset.assetId, md5ext: `${soundAsset.assetId}.wav`,
+            comments: {}, sounds: [{name: popName, assetId: soundAsset.assetId, md5ext: `${soundAsset.assetId}.wav`,
                 dataFormat: 'wav', rate: 44100, sampleCount: 1032}],
             costumes: [{name: descriptor.name, assetId: asset.assetId,
                 md5ext: `${asset.assetId}.svg`, dataFormat: 'svg', bitmapResolution: 1,
@@ -433,11 +438,15 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
             return assets.addSound({...item, md5: item.md5ext, dataFormat: item.dataFormat ?? item.format});
         },
         paintNewSprite: paintSprite,
-        paintNewCostume: () => addImage('Costume', 'blank.svg', blank('costume1')),
+        // `containers/costume-tab.jsx:166-170`: a blank costume/backdrop is named with
+        // `sharedMessages.costume` / `sharedMessages.backdrop`, index 1.
+        paintNewCostume: () => addImage('Costume', 'blank.svg', blank(
+            guiTextArgs('gui.sharedMessages.costume', 'costume{index}', {index: 1}))),
         paintNewBackdrop: () => {
             const stage = vm.runtime.getTargetForStage();
             if (stage) vm.setEditingTarget(stage.id);
-            return addImage('Backdrop', 'blank.svg', blank('backdrop1'));
+            return addImage('Backdrop', 'blank.svg', blank(
+                guiTextArgs('gui.sharedMessages.backdrop', 'backdrop{index}', {index: 1})));
         },
     };
 }

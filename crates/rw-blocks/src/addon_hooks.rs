@@ -991,10 +991,33 @@ impl Editor {
         let Some(block) = self.layout.block(id) else {
             return false;
         };
-        let center = block.bounds.center();
-        self.pan = self.workspace_rect.size() * 0.45
-            - self.hide_flyout_origin_offset
-            - center.to_vec2() * self.zoom;
+        if self.workspace_rect.is_positive() {
+            let parents = self.workspace.parents();
+            let mut root = id;
+            let mut base = id;
+            // find-bar/blockly/Utils.js:85-109,121-126 and scratch-blocks/core/block.js:468-479.
+            while let Some(socket) = parents.get(root) {
+                root = socket.parent();
+                if matches!(socket, model::Socket::Input(..))
+                    && self.workspace.blocks[base].shape(&self.definitions).reporter()
+                {
+                    base = root;
+                }
+            }
+            let view = self.view(self.workspace_rect);
+            let anchor = view.point(pos2(
+                self.layout.block(root).map_or(block.at.x, |placed| placed.at.x),
+                self.layout.block(base).map_or(block.at.y, |placed| placed.at.y),
+            ));
+            let bounds = Rect::from_min_size(anchor, block.measure.outline.size);
+            // find-bar/blockly/Utils.js:19-20,95-104 uses 32 CSS px and a 4px tolerance.
+            let offset = vec2(32.0, 32.0);
+            let destination = self.workspace_rect.min + offset;
+            let visible = Rect::from_min_max(destination - vec2(4.0, 4.0), self.workspace_rect.max);
+            if !visible.contains_rect(bounds) {
+                self.pan += destination - anchor;
+            }
+        }
         self.selected_block = Some(id.to_owned());
         self.flash_pending = Some(id.to_owned());
         true
@@ -1287,14 +1310,29 @@ impl Editor {
                 .map(str::to_owned)
                 .collect();
             if !unused.is_empty() {
-                let names = unused
+                let names: Vec<String> = unused
                     .iter()
                     .filter_map(|id| self.workspace.variables.get(id).map(|v| v.name.clone()))
                     .collect();
-                self.dialog = Some(widgets::Dialog::DeleteUnusedLocals {
-                    ids: unused,
-                    names,
-                });
+                // editor-devtools `DevTools.js:266-283` asks with the browser's `confirm()`.
+                let message = widgets::unused_locals_message(&names);
+                match rw_addons::blocks::confirm(&message) {
+                    Some(true) => {
+                        let before = self.workspace.clone();
+                        for id in &unused {
+                            self.workspace.variables.remove(id);
+                        }
+                        self.finish(before, rt);
+                    }
+                    Some(false) => {}
+                    // Native has no `window.confirm()`: keep the in-page dialog.
+                    None => {
+                        self.dialog = Some(widgets::Dialog::DeleteUnusedLocals {
+                            ids: unused,
+                            names,
+                        });
+                    }
+                }
             }
         }
     }
@@ -1618,6 +1656,7 @@ mod tests {
 
     #[test]
     fn find_items_lists_events_stage_variables_and_skips_spurious_entries() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = rw_theme::Theme::default();
         theme.install(&ctx);

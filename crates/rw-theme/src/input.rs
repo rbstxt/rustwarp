@@ -168,12 +168,15 @@ pub struct TextInput<'a> {
     value: &'a mut dyn egui::TextBuffer,
     theme: Option<&'a Theme>,
     rect: Option<Rect>,
+    margin: Margin,
     id: Option<Id>,
     style: TextStyle,
     color: Color32,
     hint: String,
     /// Style for the placeholder run. `None` reuses the value's style at regular weight.
     hint_style: Option<TextStyle>,
+    hint_color: Option<Color32>,
+    hint_when_focused: bool,
     /// Extra horizontal inset applied to the placeholder only (`::placeholder` padding).
     hint_inset: f32,
     /// Alpha multiplier for the placeholder run. Defaults to `0.65`; CSS
@@ -221,11 +224,14 @@ impl<'a> TextInput<'a> {
             value,
             theme: None,
             rect: Some(rect),
+            margin: Margin::ZERO,
             id: None,
             style,
             color,
             hint: String::new(),
             hint_style: None,
+            hint_color: None,
+            hint_when_focused: false,
             hint_inset: 0.0,
             hint_alpha: 0.65,
             hint_translucent: false,
@@ -286,8 +292,26 @@ impl<'a> TextInput<'a> {
         self
     }
 
+    /// Set the text insets for an unframed input whose caller draws the border.
+    pub fn margin(mut self, margin: Margin) -> Self {
+        self.margin = margin;
+        self
+    }
+
     pub fn hint_text(mut self, hint: impl Into<String>) -> Self {
         self.hint = hint.into();
+        self
+    }
+
+    /// Set the placeholder color independently of the input value.
+    pub fn hint_color(mut self, color: Color32) -> Self {
+        self.hint_color = Some(color);
+        self
+    }
+
+    /// Keep the placeholder visible while the empty input has focus.
+    pub fn hint_when_focused(mut self) -> Self {
+        self.hint_when_focused = true;
         self
     }
 
@@ -715,6 +739,13 @@ impl Widget for TextInput<'_> {
         // Slot for a focused single-line value's LCD tile. It is reserved before the editor
         // paints, so the tile lands after the field fill but under the caret the editor draws.
         let focused_tile = ui.painter().add(Shape::Noop);
+        // Chromium's UA `::selection` only colours the highlight on macOS: selected glyphs keep the
+        // field's own `color` (`layout_theme_mac.h` `SupportsSelectionForegroundColors()` is false,
+        // so `DefaultForegroundColor` returns nullopt). egui reads the highlight from
+        // `selection.bg_fill` and the glyph colour from `selection.stroke`, so keep the enclosing
+        // highlight and bind only the glyph colour to this field's `self.color`.
+        let previous_selection = ui.visuals().selection;
+        ui.visuals_mut().selection.stroke = Stroke::new(1.0, self.color);
         // `<input>` `background-color` (scratch-gui components/forms/input.css:12) or the fill the
         // caller painted under an unframed field.
         let fill = self.background.or_else(|| theme.map(|theme| theme.input_background));
@@ -790,7 +821,7 @@ impl Widget for TextInput<'_> {
             .frame(if theme.is_some() {
                 Frame::new().inner_margin(Margin::symmetric(horizontal + 1, vertical + 1))
             } else {
-                Frame::NONE
+                Frame::NONE.inner_margin(self.margin)
             })
             .interactive(self.interactive)
             .char_limit(self.char_limit)
@@ -810,6 +841,7 @@ impl Widget for TextInput<'_> {
         } else {
             edit.show(ui)
         };
+        ui.visuals_mut().selection = previous_selection;
         let mut response = output.response.response;
         if pre_mutated_text {
             response.mark_changed();
@@ -859,7 +891,9 @@ impl Widget for TextInput<'_> {
         store_ime_state(ui.ctx(), id, ime_state);
 
         if let (Some(theme), Some(background)) = (theme, background) {
-            let border = if focused || response.hovered() {
+            // CSS :hover persists while a press or text selection is in progress.
+            // scratch-gui components/forms/input.css:35-41
+            let border = if focused || (response.enabled() && response.contains_pointer()) {
                 theme.looks_secondary
             } else {
                 theme.ui_black_transparent
@@ -893,10 +927,15 @@ impl Widget for TextInput<'_> {
                 ),
             )
         } else {
-            self.rect.unwrap_or(output.text_clip_rect)
+            self.rect.map_or(output.text_clip_rect, |rect| {
+                rect.intersect(output.text_clip_rect)
+            })
         };
         let ink = ui.painter_at(clip_rect);
-        if output.galley.text().is_empty() && !self.hint.is_empty() && !focused {
+        if output.galley.text().is_empty()
+            && !self.hint.is_empty()
+            && (!focused || self.hint_when_focused)
+        {
             let hint_style = self.hint_style.unwrap_or(style).weight(text::Weight::Regular);
             let layout = text::layout(ui.ctx(), &self.hint, hint_style, Overflow::Visible);
             // The placeholder's line box is built from the *field's* font, not the hint's:
@@ -917,7 +956,10 @@ impl Widget for TextInput<'_> {
                 },
                 response.rect.center().y - strut_height / 2.0 + strut_baseline - layout.baseline,
             );
-            let color = self.color.gamma_multiply(self.hint_alpha);
+            let color = self
+                .hint_color
+                .unwrap_or(self.color)
+                .gamma_multiply(self.hint_alpha);
             // A placeholder without `opacity` is DOM text on the opaque field fill, so Chromium
             // uses LCD coverage; `opacity < 1` (`filter.css:125-131`) composites it on a
             // translucent layer and stays grayscale.

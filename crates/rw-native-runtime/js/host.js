@@ -517,8 +517,8 @@
             delete costume.broken;
             vm.emitTargetsUpdate();
         },
-        setLocale(locale) {
-            vm.setLocale(locale, {}).catch(error => emit('error', {message: String(error), operation: 'setLocale'}));
+        setLocale(locale, messages) {
+            vm.setLocale(locale, messages ?? {}).catch(error => emit('error', {message: String(error), operation: 'setLocale'}));
         },
         blockListener(event) {
             vm.blockListener(decodeBlockEvent(event));

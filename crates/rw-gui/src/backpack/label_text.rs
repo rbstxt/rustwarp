@@ -13,7 +13,7 @@
 //! (scratch-blocks/core/css.js:859-865,1330-1342).
 
 #[cfg(target_arch = "wasm32")]
-use egui::{Align2, Color32, Painter, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
+use egui::{Color32, Painter, Pos2, Rect, TextureHandle, TextureOptions, pos2, vec2};
 #[cfg(target_arch = "wasm32")]
 use egui::cache::FramePublisher;
 #[cfg(target_arch = "wasm32")]
@@ -28,15 +28,11 @@ use rw_theme::text::{TextLayout, TextStyle};
 #[cfg(target_arch = "wasm32")]
 type LabelTiles = FramePublisher<egui::Id, TextureHandle>;
 
-/// Paint a centred single-line label onto an opaque tile before uploading it.
-///
-/// `anchor` is the same centre `rw_theme::text::paint_aligned` uses, and the tile keeps
-/// the fractional device-pixel offset so glyph placement is unchanged. Returns `None`
-/// when the browser path is unavailable, so the caller can fall back to `rw_theme`.
+/// Paint the label's CSS line box onto an opaque tile before uploading it.
 #[cfg(target_arch = "wasm32")]
-pub(super) fn paint_opaque_centered(
+pub(super) fn paint_opaque_at(
     painter: &Painter,
-    anchor: Pos2,
+    position: Pos2,
     bounds: Rect,
     layout: &TextLayout,
     style: TextStyle,
@@ -46,11 +42,6 @@ pub(super) fn paint_opaque_centered(
     if background.a() != u8::MAX || layout.size.x <= 0.0 || layout.size.y <= 0.0 {
         return None;
     }
-    // Mirrors `rw_theme::text::aligned_position`: centre the CSS line box, then round
-    // the flexbox-centred top to the CSS pixel (Blink `align-items: center`).
-    let mut position = Align2::CENTER_CENTER.anchor_size(anchor, layout.size).min;
-    position.y = position.y.round();
-
     let ppp = painter.pixels_per_point();
     // scratch-gui components/backpack/backpack.css:13-15 (padding: 0.25rem;
     // font-size: 0.85rem): the label is one line tall, so the tile is exactly the

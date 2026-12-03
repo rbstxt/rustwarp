@@ -2308,6 +2308,21 @@ impl Vector {
 
     /// Resolve a `NodePath` to its leaf `Element`'s `BezPath` and accumulated world `Affine`.
     pub fn anchors_at(&self, path: &NodePath) -> Option<(BezPath, Affine)> {
+        let (node, transform) = self.leaf_at(path)?;
+        Some((node.bezier()?, transform))
+    }
+
+    pub fn leaf_bounds_outline(
+        &self,
+        tree: &usvg::Tree,
+        path: &NodePath,
+    ) -> Option<(BezPath, Affine)> {
+        let (node, world) = self.leaf_at(path)?;
+        let bounds = placed_bounds(node, world, tree, path.top()?)?;
+        Some((bounds.to_path(0.0), world))
+    }
+
+    fn leaf_at(&self, path: &NodePath) -> Option<(&Element, Affine)> {
         let &top = path.0.first()?;
         let item = self.items.get(top)?;
         let mut node = &item.node;
@@ -2321,7 +2336,7 @@ impl Vector {
                 Content::Text(_) => return None,
             }
         }
-        Some((node.bezier()?, transform))
+        Some((node, transform))
     }
 
     /// Replace the leaf `Element` at `NodePath` with a `<path>` carrying `bez`.
@@ -2383,80 +2398,14 @@ impl Vector {
 
     /// Subselect hit-test for Reshape mode: descends into `<g>` groups in reverse z-order to find
     /// the topmost leaf shape hit at `point`.
-    pub fn hit_leaf(&self, point: Point, tolerance: f64) -> Option<NodePath> {
-        fn walk(
-            node: &Element,
-            parent_transform: Affine,
-            point: Point,
-            tolerance: f64,
-            inherited: InheritedStyle<'_>,
-            prefix: &mut Vec<usize>,
-        ) -> Option<NodePath> {
-            let world = parent_transform * node.affine();
-            let det = world.determinant().abs();
-            if det < 1e-9 {
-                return None;
-            }
-            let style = inherited.resolve(node);
-            if matches!(node.tag.as_str(), "g" | "a" | "svg" | "switch") {
-                for (i, child) in node.children.iter().enumerate().rev() {
-                    if let Content::Element(c) = child
-                        && !resource(&c.tag)
-                    {
-                        prefix.push(i);
-                        if let Some(hit) = walk(c, world, point, tolerance, style, prefix) {
-                            return Some(hit);
-                        }
-                        prefix.pop();
-                    }
-                }
-                return None;
-            }
-            let path = node.bezier()?;
-            let local_pt = world.inverse() * point;
-            let local_tol = tolerance / det.sqrt();
-            let sw = style.stroke_width;
-            if !path
-                .bounding_box()
-                .inflate(sw + local_tol, sw + local_tol)
-                .contains(local_pt)
-            {
-                return None;
-            }
-            let has_stroke = style.stroke.is_some_and(|v| v != "none") && sw > 0.0;
-            if has_stroke && geometry::stroke(&path, sw + 2.0 * local_tol).contains(local_pt) {
-                return Some(NodePath(prefix.clone()));
-            }
-            let even_odd = style
-                .fill_rule
-                .is_some_and(|r| r.eq_ignore_ascii_case("evenodd"));
-            let has_fill = style.fill != Some("none") && node.tag != "line";
-            if has_fill && geometry::contains_with_rule(&path, local_pt, even_odd) {
-                return Some(NodePath(prefix.clone()));
-            }
-            // Fallback: near curve outline within tolerance (for unfilled/thin paths)
-            if geometry::stroke(&path, 2.0 * local_tol).contains(local_pt) {
-                return Some(NodePath(prefix.clone()));
-            }
-            None
+    pub fn hit_leaf(&self, tree: &usvg::Tree, point: Point, tolerance: f64) -> Option<NodePath> {
+        HitTest {
+            tree,
+            point,
+            tolerance,
+            segments: false,
         }
-
-        let mut prefix = Vec::new();
-        for (i, item) in self.items.iter().enumerate().rev() {
-            prefix.clear();
-            prefix.push(i);
-            if let Some(hit) = walk(
-                &item.node,
-                item.transform,
-                point,
-                tolerance,
-                InheritedStyle::default(),
-                &mut prefix,
-            ) {
-                return Some(hit);
-            }
-        }
-        None
+        .find(&self.items)
     }
 
     /// Collect all leaf shape `NodePath`s across the document (for Reshape Cmd+A & marquee).
@@ -2838,6 +2787,20 @@ fn node_bounds(node: &usvg::Node, include_stroke: bool) -> Option<Rect> {
         }
         usvg::Node::Path(path) if !path.is_visible() => return None,
         usvg::Node::Image(image) if !image.is_visible() => return None,
+        usvg::Node::Image(image) => {
+            // scratch-paint helper/item.js:10-15 treats a raster as a bounds item.
+            // usvg 0.45's cached image box applies the viewport origin and scale
+            // twice. Transform the intrinsic image rectangle just as resvg does.
+            let size = image.size();
+            let t = image.abs_transform();
+            let transform = Affine::new([t.sx, t.ky, t.kx, t.sy, t.tx, t.ty].map(f64::from));
+            return Some(transform.transform_rect_bbox(Rect::new(
+                0.0,
+                0.0,
+                f64::from(size.width()),
+                f64::from(size.height()),
+            )));
+        }
         _ if include_stroke => node.abs_stroke_bounding_box(),
         _ => {
             // A stroked line can have zero geometric width or height.
@@ -2873,44 +2836,164 @@ pub(crate) fn hit(
     point: Point,
     tolerance: f64,
 ) -> Option<usize> {
-    let mut pixmap = tiny_skia::Pixmap::new(9, 9)?;
-    let scale = (4.0 / tolerance.max(0.1)) as f32;
-    (0..items.len()).rev().find(|&index| {
-        let (element, transform) = items[index].single_shape();
-        if element.is_point_text()
-            && transform.determinant() != 0.0
-            && let Some(bounds) = point_text_bounds(element, tree, index)
-        {
-            // Paper PointText._hitTestSelf (paper-full.js:11633-11636) tests internal bounds.
-            return element.property("fill") != Some("none")
-                && element.property("visibility") != Some("hidden")
-                && element.property("display") != Some("none")
-                && bounds.contains(transform.inverse() * point);
+    HitTest {
+        tree,
+        point,
+        tolerance,
+        segments: true,
+    }
+    .find(items)?
+    .top()
+}
+
+struct HitTest<'a> {
+    tree: &'a usvg::Tree,
+    point: Point,
+    tolerance: f64,
+    segments: bool,
+}
+
+impl HitTest<'_> {
+    fn find(&self, items: &[Item]) -> Option<NodePath> {
+        for (index, item) in items.iter().enumerate().rev() {
+            let mut path = vec![index];
+            if self.walk(&item.node, item.transform, InheritedStyle::default(), &mut path) {
+                return Some(NodePath(path));
+            }
         }
-        let Some(node) = svg_node(tree, index) else {
-            return false;
-        };
-        let Some(bbox) = node.abs_layer_bounding_box() else {
-            return false;
-        };
-        if !visual_bounds(tree, index)
-            .is_some_and(|rect| rect.inflate(tolerance, tolerance).contains(point))
-        {
+        None
+    }
+
+    fn walk(
+        &self,
+        node: &Element,
+        parent_transform: Affine,
+        inherited: InheritedStyle<'_>,
+        path: &mut Vec<usize>,
+    ) -> bool {
+        let world = parent_transform * node.affine();
+        if world.determinant() == 0.0 || node.property("display") == Some("none") {
             return false;
         }
-        pixmap.data_mut().fill(0);
-        let transform = tiny_skia::Transform::from_scale(scale, scale).post_translate(
-            4.5 + (bbox.x() - point.x as f32) * scale,
-            4.5 + (bbox.y() - point.y as f32) * scale,
+        let style = inherited.resolve(node);
+        if matches!(node.tag.as_str(), "g" | "a" | "svg" | "switch") {
+            for (index, child) in node.children.iter().enumerate().rev() {
+                if let Content::Element(child) = child
+                    && !resource(&child.tag)
+                {
+                    path.push(index);
+                    if self.walk(child, world, style, path) {
+                        return true;
+                    }
+                    path.pop();
+                }
+            }
+            return false;
+        }
+        if node.property("visibility") == Some("hidden") {
+            return false;
+        }
+
+        let local = world.inverse() * self.point;
+        let has_fill = style.fill != Some("none") && node.tag != "line";
+        let Some(curve) = node.bezier() else {
+            return (node.tag != "text" || has_fill)
+                && placed_bounds(node, world, self.tree, path[0])
+                    .is_some_and(|bounds| bounds.contains(local));
+        };
+        let stroke_radius = if style.stroke.is_some_and(|paint| paint != "none") {
+            style.stroke_width.max(0.0) * 0.5
+        } else {
+            0.0
+        };
+        let [a, b, c, d, _, _] = world.as_coeffs();
+        let bounds = world.transform_rect_bbox(curve.bounding_box()).inflate(
+            self.tolerance + stroke_radius * a.hypot(c),
+            self.tolerance + stroke_radius * b.hypot(d),
         );
-        resvg::render_node(node, transform, &mut pixmap.as_mut());
-        pixmap
-            .data()
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .any(|pixel| pixel[3] > 0)
-    })
+        if !bounds.contains(self.point) {
+            return false;
+        }
+        // scratch-paint select-tool.js getHitOptions and reshape-tool.js
+        // getUnselectedAndFillHitOptions. Reshape handles selected anchors separately.
+        let hits_segment = self.segments
+            && curve
+                .iter()
+                .filter_map(geometry::endpoint)
+                .any(|p| (world * p).distance(self.point) <= self.tolerance);
+        let even_odd = style
+            .fill_rule
+            .is_some_and(|r| r.eq_ignore_ascii_case("evenodd"));
+        hits_segment
+            || geometry::hits_curve(&curve, world, self.point, self.tolerance, stroke_radius)
+            || (has_fill && geometry::contains_with_rule(&curve, local, even_odd))
+    }
+}
+
+fn placed_bounds(
+    node: &Element,
+    world: Affine,
+    tree: &usvg::Tree,
+    index: usize,
+) -> Option<Rect> {
+    if node.tag == "image" {
+        let length = |key: &str| node.get(key).and_then(|v| parse_css_length(v, 0.0));
+        let x = length("x").unwrap_or(0.0);
+        let y = length("y").unwrap_or(0.0);
+        let (w, h) = (length("width")?, length("height")?);
+        return (w > 0.0 && h > 0.0).then(|| Rect::new(x, y, x + w, y + h));
+    }
+    if node.tag != "text" {
+        return None;
+    }
+    #[cfg(target_arch = "wasm32")]
+    if node.is_point_text() && let Some(width) = text_raster::measured_width(node) {
+        return Some(text_raster::measured_bounds(node, width));
+    }
+
+    fn find_text<'a>(
+        node: &'a usvg::Node,
+        world: Affine,
+        content: &str,
+        origin: [Option<f64>; 2],
+    ) -> Option<&'a usvg::Text> {
+        match node {
+            usvg::Node::Group(group) => group.children().iter()
+                .find_map(|child| find_text(child, world, content, origin)),
+            usvg::Node::Text(text) => {
+                let t = text.abs_transform();
+                let coefficients = [t.sx, t.ky, t.kx, t.sy, t.tx, t.ty];
+                let same_transform = world.as_coeffs().into_iter().zip(coefficients).all(
+                    |(a, b)| (a - f64::from(b)).abs() <= 1e-5 * a.abs().max(1.0),
+                );
+                let chunk = text.chunks().first()?;
+                let same_origin = origin.into_iter().zip([chunk.x(), chunk.y()]).all(
+                    |(a, b)| a.zip(b).is_none_or(|(a, b)| (a - f64::from(b)).abs() <= 1e-3),
+                );
+                let same_content = text.chunks().iter().map(usvg::TextChunk::text)
+                    .eq(content.lines());
+                (same_transform && same_origin && same_content).then_some(text)
+            }
+            _ => None,
+        }
+    }
+
+    let origin = ["x", "y"].map(|key| node.get(key).and_then(|v| parse_css_length(v, 0.0)));
+    let root = svg_node(tree, index)?;
+    let text = match node.get("id").and_then(|id| tree.node_by_id(id)) {
+        Some(usvg::Node::Text(text)) => text,
+        _ => find_text(root, world, &node.text_content(), origin)?,
+    };
+    let bounds = text.bounding_box();
+    if node.is_point_text() {
+        return Some(text_raster::measured_bounds(node, bounds.width().into()));
+    }
+    Some(Rect::new(
+        bounds.left().into(),
+        bounds.top().into(),
+        bounds.right().into(),
+        bounds.bottom().into(),
+    ))
 }
 
 #[derive(Clone, Copy)]
@@ -2973,7 +3056,17 @@ pub(crate) fn selection_style(tree: &usvg::Tree, indices: &[usize]) -> Option<Se
                     collect(child, update);
                 }
             }
-            usvg::Node::Image(_) => {}
+            // scratch-paint helper/style-path.js:437-483: a `paper.Raster` (an `<image>` here) has no
+            // `fillColor`/`strokeColor`, so `getColorsFromSelection` reports `null` for both and a
+            // stroke width of 0 (`itemStrokeColorString || itemStrokeColor2String` is falsy). Skipping
+            // images left `style` empty for a raster-only selection, and `Editor::refresh_styles` then
+            // kept the previous vector selection's colours in the Fill/Outline swatches instead of
+            // showing Scratch Paint's no-fill swatches with width 0.
+            usvg::Node::Image(_) => update(SelectionStyle {
+                fill: Some(Paint::solid(None)),
+                stroke: Some(Paint::solid(None)),
+                width: Some(0.0),
+            }),
         }
     }
     let mut style: Option<SelectionStyle> = None;
@@ -3349,6 +3442,60 @@ mod tests {
     }
 
     #[test]
+    fn select_hits_thin_stroke_at_its_geometric_tolerance() {
+        let mut vector = Vector::default();
+        let mut path = BezPath::new();
+        path.move_to((290.0, 150.125));
+        path.curve_to((305.0, 150.125), (325.0, 150.125), (340.0, 150.125));
+        let mut node = Element::path(&path);
+        node.set("fill", "none");
+        node.set("stroke", "#000000");
+        node.set("stroke-width", "0.02");
+        vector.items.push(Item::new(node));
+        let tree = vector.tree().unwrap();
+        assert_eq!(hit(&tree, &vector.items, (315.0, 148.12).into(), 2.0), Some(0));
+        assert_eq!(hit(&tree, &vector.items, (315.0, 148.11).into(), 2.0), None);
+    }
+
+    #[test]
+    fn reshape_curve_tolerance_uses_project_space() {
+        let mut vector = Vector::default();
+        let mut path = BezPath::new();
+        path.move_to((0.0, 0.0));
+        path.line_to((20.0, 0.0));
+        let mut node = Element::path(&path);
+        node.set("fill", "none");
+        let world = Affine::scale_non_uniform(10.0, 0.25);
+        vector.items.push(Item { node, transform: world });
+        let tree = vector.tree().unwrap();
+        for (distance, expected) in [(6.0, true), (6.5, false)] {
+            let point = Point::new(100.0, distance);
+            assert_eq!(vector.hit_leaf(&tree, point, 6.25).is_some(), expected);
+            assert_eq!(
+                geometry::insert_point_on_curve(&path, world, point, 6.25).is_some(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn reshape_hover_hits_image_quad() {
+        let mut vector = Vector::default();
+        let mut image = Element::new("image");
+        image.set("x", "20");
+        image.set("y", "30");
+        image.set("width", "40");
+        image.set("height", "10");
+        let world = Affine::translate((100.0, 120.0)) * Affine::rotate(std::f64::consts::FRAC_PI_4);
+        vector.items.push(Item { node: image, transform: world });
+        let tree = vector.tree().unwrap();
+        let inside = world * Point::new(40.0, 35.0);
+        let outside = world * Point::new(40.0, 45.0);
+        assert_eq!(vector.hit_leaf(&tree, inside, 6.25), Some(NodePath(vec![0])));
+        assert_eq!(vector.hit_leaf(&tree, outside, 6.25), None);
+    }
+
+    #[test]
     fn bitmap_conversion_embeds_a_raster_and_round_trips() {
         use crate::bitmap::Bitmap;
         let mut bitmap = Bitmap::default();
@@ -3416,7 +3563,9 @@ mod tests {
         </svg>"##;
         let mut vector = Vector::import(grouped_svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
         // Click purple rect interior at SVG (175, 160) -> 2x artboard (350, 320)
-        let leaf = vector.hit_leaf(Point::new(350.0, 320.0), 12.5).unwrap();
+        let leaf = vector
+            .hit_leaf(&vector.tree().unwrap(), Point::new(350.0, 320.0), 12.5)
+            .unwrap();
         assert_eq!(leaf, NodePath(vec![2, 0]));
 
         // Drag top-left corner (120, 100) by (-30, -30) in SVG units
@@ -3471,6 +3620,16 @@ mod tests {
     }
 
     #[test]
+    fn scaled_raster_selection_and_visual_bounds_match_its_placement() {
+        let rect = Rect::new(10.0, 20.0, 30.0, 40.0);
+        let transform = Affine::translate(Vec2::new(11.0, 17.0)) * Affine::scale(2.0);
+        let (vector, tree) = image_vector(rect, transform);
+        let expected = Rect::new(31.0, 57.0, 71.0, 97.0);
+        assert_eq!(vector.item_bounds(&tree, 0), Some(expected));
+        assert_eq!(visual_bounds(&tree, 0), Some(expected));
+    }
+
+    #[test]
     fn marquee_selects_image_at_nonzero_origin_not_usvg_doubled_box() {
         // Placed at (10, 20) size 1×1. usvg reports (20, 40) size 1×1.
         let (vector, tree) = image_vector(Rect::new(10.0, 20.0, 11.0, 21.0), Affine::IDENTITY);
@@ -3484,6 +3643,17 @@ mod tests {
         assert!(!hits(Rect::new(0.0, 0.0, 5.0, 5.0)));
         // Strictly inside the quad: no corner inside and no boundary crossing.
         assert!(!hits(Rect::new(10.2, 20.2, 10.8, 20.8)));
+    }
+
+    /// scratch-paint helper/style-path.js:437-500: a `paper.Raster` has no `fillColor`/`strokeColor`,
+    /// so a raster-only selection reports `null` fill, `null` stroke and width 0 (no-fill swatches).
+    #[test]
+    fn raster_selection_reports_no_fill_and_no_outline() {
+        let (_, tree) = image_vector(Rect::new(10.0, 20.0, 30.0, 40.0), Affine::IDENTITY);
+        let style = selection_style(&tree, &[0]).expect("raster selection style");
+        assert_eq!(style.fill, Some(Paint::solid(None)));
+        assert_eq!(style.stroke, Some(Paint::solid(None)));
+        assert_eq!(style.width, Some(0.0));
     }
 
     #[test]

@@ -8,7 +8,8 @@ import {assetMethods, emitCostumeAsset, emitCostumeThumbnail, emitSoundData, emi
 import {assetActions} from './asset-actions.js';
 import {audioMethods, getEditorAudioContext} from './editor-audio.js';
 import {editorActions} from './editor-actions.js';
-import {download, withExtension} from './download.js';
+import {createStageRecorder} from './stage-recording.js';
+import {download} from './download.js';
 import {connectEvents} from './events.js';
 import {extractProjectJson, tryFastLoadSb3} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
@@ -44,6 +45,16 @@ import {connectStage} from './stage.js';
 import {VideoProvider} from './video-provider.js';
 import {concatBinaryFrames, frameProjectSaved} from './workspace-binary.js';
 import {fixOrderOfItemsInFolders, getFolderFromName, setFolderOfName} from './addons/runtime.js';
+
+// scratch-gui addons/addons/folders/userscript.js:797-815,1173-1184.
+// Use the VM rename path to preserve block references and avoid duplicate names.
+function renameAssetIntoFolder(target, kind, index, folder) {
+    if (kind === 'costume') {
+        target.renameCostume(index, setFolderOfName(target.sprite.costumes[index].name, folder));
+    } else {
+        target.renameSound(index, setFolderOfName(target.sprite.sounds[index].name, folder));
+    }
+}
 
 function escapeAttr(s) {
     return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -430,7 +441,8 @@ export function createHost(editorCanvas) {
     let isFullscreenState = isFullscreenInit;
     let browserRouteRevision = 0;
 
-    const stage = connectStage(vm, editorCanvas, emit, reportError);
+    const recorder = createStageRecorder(vm, () => title, () => onEvents?.(), reportError);
+    const stage = connectStage(vm, editorCanvas, emit, reportError, () => onEvents?.());
     // The editor is the only mode that materializes a block workspace; the player / fullscreen /
     // embed modes skip it, exactly like TurboWarp's player (web/project-guard.js).
     const workspaceMode = {
@@ -923,11 +935,14 @@ export function createHost(editorCanvas) {
         if (opts.autoplay) vm.greenFlag();
     }
 
+    // scratch-gui/src/containers/sb3-downloader.jsx:270-275.
+    const projectFilename = name => `${(name || 'Project').substring(0, 100)}.sb3`;
+
     async function saveProject(filename = title) {
         emit('showAlert', {alert_id: 'saving'});
         try {
             const blob = await vm.saveProjectSb3();
-            download(blob, withExtension(filename || 'Project', '.sb3'));
+            download(blob, projectFilename(filename));
             projectChanged = false;
             emitBinary(frameProjectSaved(new Uint8Array(await blob.arrayBuffer())));
         } catch (error) {
@@ -951,14 +966,14 @@ export function createHost(editorCanvas) {
         }
     }
 
-    async function saveAsNew() {
+    async function saveAsNew(projectTitle = title) {
         if (!isFileSystemAccessSupported()) {
-            return saveProject();
+            return saveProject(projectTitle);
         }
         let handle;
         try {
             handle = await window.showSaveFilePicker({
-                suggestedName: withExtension(title || 'Project', '.sb3'),
+                suggestedName: projectFilename(projectTitle),
                 types: [{
                     description: 'Scratch 3 Project',
                     accept: {'application/x.scratch.sb3': ['.sb3']},
@@ -1050,6 +1065,9 @@ export function createHost(editorCanvas) {
                 document.documentElement.lang = locale;
                 syncDocumentDir(locale);
                 const msgMap = messages && typeof messages === 'object' ? messages : {};
+                // scratch-vm virtual-machine.js:1511-1516 only installs messages
+                // when the locale changes. Wait for the lazy pack before setting it.
+                if (locale !== 'en' && Object.keys(msgMap).length === 0) return;
                 await vm.setLocale(locale, msgMap);
                 invalidateBlocksJson();
                 updateToolbox();
@@ -1065,7 +1083,7 @@ export function createHost(editorCanvas) {
             const raw = String(id ?? '').trim();
             const numeric = /^#?(\d+)$/.exec(raw)?.[1];
             if (!numeric) throw new Error(`Invalid Scratch project ID: ${raw}`);
-            window.location.href = `/${numeric}`;
+            window.location.href = numeric === '0' ? '/' : `/${numeric}`;
         },
         'tw.setInEditor': next => {
             const ed = Boolean(next);
@@ -1136,6 +1154,8 @@ export function createHost(editorCanvas) {
         'tw.saveToHandle': saveToHandle,
         'tw.saveAsNew': saveAsNew,
         'tw.smartSave': smartSave,
+        'stageRecording.start': recorder.start,
+        'stageRecording.stop': recorder.stop,
         'tw.setWindowFullscreen': enabled => {
             if (enabled) {
                 if (!document.fullscreenElement) {
@@ -1277,7 +1297,7 @@ export function createHost(editorCanvas) {
                 }
                 if (updateFolder) {
                     for (const item of moving) {
-                        item.name = setFolderOfName(item.name, newFolder || null, false);
+                        renameAssetIntoFolder(target, kind, remaining.indexOf(item), newFolder);
                     }
                 }
                 if (kind === 'costume' && currentCostume) {
@@ -1310,9 +1330,9 @@ export function createHost(editorCanvas) {
                 const target = getTarget(vm, targetId);
                 const list = kind === 'costume' ? target.sprite.costumes : target.sprite.sounds;
                 const currentCostume = kind === 'costume' ? list[target.currentCostume] : null;
-                for (const item of list) {
-                    if (getFolderFromName(item.name) === oldFolder) {
-                        item.name = setFolderOfName(item.name, nextFolder, false);
+                for (let index = 0; index < list.length; index++) {
+                    if (getFolderFromName(list[index].name) === oldFolder) {
+                        renameAssetIntoFolder(target, kind, index, nextFolder);
                     }
                 }
                 const fixed = fixOrderOfItemsInFolders(list, item => item.name);
@@ -1347,7 +1367,7 @@ export function createHost(editorCanvas) {
                 const idx = Number(itemKey);
                 if (!Number.isInteger(idx) || idx < 0 || idx >= list.length) return;
                 const currentCostume = kind === 'costume' ? list[target.currentCostume] : null;
-                list[idx].name = setFolderOfName(list[idx].name, nextFolder, false);
+                renameAssetIntoFolder(target, kind, idx, nextFolder);
                 const fixed = fixOrderOfItemsInFolders(list, item => item.name);
                 if (kind === 'costume') {
                     target.sprite.costumes = fixed;
@@ -1413,6 +1433,7 @@ export function createHost(editorCanvas) {
         'tw.securityManagerResponse', 'tw.unknownPlatformResponse',
         'uploadSprite', 'uploadCostume', 'uploadBackdrop', 'uploadSound', 'playSoundPreview', 'stopSoundPreview',
         'pickCustomFontFile', 'setPaintEyedropper', 'highlightTarget',
+        'stageRecording.start', 'stageRecording.stop',
     ]);
     const projectCommands = new Set(['loadProject', 'loadProjectId', 'loadProjectUrl']);
     const projectMethods = new Set(['tw.newProject', 'loadDefaultProject', 'restorePoints.load']);
@@ -1484,6 +1505,8 @@ export function createHost(editorCanvas) {
     };
 
     window.rustwarpHost = {
+        stageRecordingStatus: recorder.status,
+        takeStageQuestionFocus: stage.takeQuestionFocus,
         send(json) {
             try {
                 const command = JSON.parse(json);

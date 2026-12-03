@@ -27,11 +27,9 @@ impl AddonsPageApp {
         cc.egui_ctx
             .data_mut(|data| data.insert_temp(egui::Id::unique("rw_block_theme"), theme.blocks));
         if let Some(document) = web_sys::window().and_then(|w| w.document()) {
-            let title = rw_i18n::t_args(
-                "tw.addons.settingsTitle",
-                "Addon Settings - {APP_NAME}",
-                &[("APP_NAME", "RustWarp")],
-            );
+            // scratch-gui addons/settings/settings.jsx:47-62 uses the addon settings catalog.
+            let title = rw_addons::settings_title(rw_i18n::locale_code());
+            let title = format!("{title} - RustWarp");
             document.set_title(&title);
         }
         let pending_system_prefs = std::rc::Rc::new(std::cell::Cell::new(None));

@@ -464,6 +464,26 @@ fn show_mode(
         )
     })
     .collect();
+    // TurboWarp appends this text-only button to the file group
+    // (addons/mediarecorder/userscript.js:330-348).
+    let recorder = (!player && settings.as_ref().is_some_and(|s| s.enabled("mediarecorder")))
+        .then(|| rt.stage_recording_status())
+        .flatten()
+        .map(|status| {
+            let label = match status.as_str() {
+                "webm" | "mp4" => rw_i18n::addon_msg("mediarecorder/record").to_owned(),
+                "waiting" => rw_i18n::addon_msg("mediarecorder/click-flag").to_owned(),
+                "stop" => rw_i18n::addon_msg("mediarecorder/stop").to_owned(),
+                seconds => rw_i18n::addon_msg_args("mediarecorder/starting-in", &[("secs", seconds)]),
+            };
+            let end = cursor + direction * (text_width(&ctx, &label) + 2.0 * BAR_ITEM_PAD_X);
+            let rect = Rect::from_min_max(
+                Pos2::new(cursor.min(end), bar_rect.top()),
+                Pos2::new(cursor.max(end), bar_rect.bottom()),
+            );
+            cursor = end + direction * GAP;
+            (status, label, rect)
+        });
     let items_span = (cursor - start).abs();
     crate::perf::span("first-pass-menu-bar-layout", layout_start);
 
@@ -549,7 +569,7 @@ fn show_mode(
                 0.0
             };
         trailing_width += w + GAP;
-    } else if !player && state.project_changed {
+    } else if state.project_changed {
         let save_label = if let Some(name) = &state.fs_handle_name {
             rw_i18n::t_args("tw.menuBar.saveAs", "Save as {file}", &[("file", name)])
         } else {
@@ -736,6 +756,30 @@ fn show_mode(
         }
     }
 
+    if let Some((status, label, rect)) = recorder {
+        let button = ui.interact(rect, ui.scope_id().with("stage-recording"), Sense::click())
+            .on_hover_cursor(CursorIcon::PointingHand);
+        let surface = if button.hovered() {
+            ui.painter().rect_filled(rect, 0.0, theme.ui_black_transparent);
+            hover_surface(theme, fg, rect)
+        } else {
+            Some(bar_run_surface(theme, fg, rect, bar_rect))
+        };
+        paint_run(ui.painter(), rect.center(), Align2::CENTER_CENTER, &label, font, fg, surface);
+        let button = if status == "waiting" {
+            button.on_hover_text(rw_i18n::addon_msg("mediarecorder/click-flag-description"))
+        } else {
+            button
+        };
+        if button.clicked() {
+            ms.close();
+            if matches!(status.as_str(), "webm" | "mp4") {
+                crate::modals::stage_recording::open(&ctx, &status);
+            } else {
+                raw(rt, "stageRecording.stop", "[]");
+            }
+        }
+    }
     crate::perf::span("first-pass-menu-bar-items", items_start);
 
     if !player {
@@ -881,7 +925,7 @@ fn show_mode(
                 );
             }
         }
-    } else if !player && state.project_changed {
+    } else if state.project_changed {
         let save_label = if let Some(name) = &state.fs_handle_name {
             rw_i18n::t_args("tw.menuBar.saveAs", "Save as {file}", &[("file", name)])
         } else {
@@ -1323,6 +1367,19 @@ fn run_action(
         }
         Action::SaveAsNew => {
             state.modals.show_standard_alert("saving");
+            // The web picker opens immediately in the user gesture. Pass the editor title
+            // directly so the picker can't race the queued tw.setProjectTitle update.
+            #[cfg(target_arch = "wasm32")]
+            {
+                let default_title = rw_i18n::t("tw.gui.defaultProjectTitle", "Project");
+                let title = if state.project_title.is_empty() {
+                    default_title.as_str()
+                } else {
+                    state.project_title.as_str()
+                };
+                raw(rt, "tw.saveAsNew", &serde_json::json!([title]).to_string());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             raw(rt, "tw.saveAsNew", "[]");
         }
         Action::SaveProject => {
@@ -1377,7 +1434,7 @@ fn run_action(
     }
 }
 
-fn raw(rt: &mut dyn Runtime, method: &str, args_json: &str) {
+pub(crate) fn raw(rt: &mut dyn Runtime, method: &str, args_json: &str) {
     rt.send(Command::Raw {
         method: method.to_owned(),
         args_json: args_json.to_owned(),
@@ -1429,12 +1486,21 @@ fn draw_title(
     // A single-line <input> derives its height from the primary font's line box.
     // Fallback glyphs in its value affect the ink, not the control's height.
     // scratch-gui components/menu-bar/project-title-input.jsx:28-35, project-title-input.css:19-26.
-    let text_h = text::measure(ui.ctx(), "Mg", TextStyle::gui(TITLE_FONT_SIZE).bold())
-        .y
-        .round()
-        .max(14.0);
-    // 1px top/bottom border + 8px top/bottom padding = 18px + line-height (33px for 15px Latin line).
-    let input_h = (text_h + 18.0).clamp(32.0, item_rect.height() - 4.0);
+    let compact = rw_addons::Addons::settings_for(ui.ctx())
+        .is_some_and(|settings| settings.enabled("editor-compact"));
+    // scratch-gui addons/editor-compact/userstyle.css:71-75 (0.75rem).
+    let font_size = if compact { 12.0 } else { TITLE_FONT_SIZE };
+    let input_h = if compact {
+        // scratch-gui addons/editor-compact/userstyle.css:71-75 (1.5rem).
+        24.0
+    } else {
+        let text_h = text::measure(ui.ctx(), "Mg", TextStyle::gui(font_size).bold())
+            .y
+            .round()
+            .max(14.0);
+        // 1px top/bottom border + 8px top/bottom padding + line-height.
+        (text_h + 18.0).clamp(32.0, item_rect.height() - 4.0)
+    };
     let input_rect = Rect::from_min_size(
         Pos2::new(
             item_rect.left(),
@@ -1484,19 +1550,19 @@ fn draw_title(
             StrokeKind::Inside,
         );
     } else {
-        // Snap the box edges before computing the stroke centerline, as Blink does
-        // in BoxBorderPainter::DrawCurvedDashedDottedBoxSide.
         let border_box = input_rect.round_to_pixels(ui.painter().pixels_per_point());
         dashed_rounded_rect(
             ui.painter(),
-            border_box.shrink(0.5),
-            3.5,
+            border_box,
+            4.0,
             theme.ui_black_transparent,
         );
     }
 
     // 1px border + 8px (`0.5rem`) horizontal padding (`project-title-input.css:12,20`).
-    let content = input_rect.shrink2(Vec2::new(9.0, 6.0));
+    // Compact uses 4px padding plus the 1px border (editor-compact/userstyle.css:71-75).
+    let padding = if compact { Vec2::splat(5.0) } else { Vec2::new(9.0, 6.0) };
+    let content = input_rect.shrink2(padding);
     let text_color = if focused {
         theme.text_primary
     } else {
@@ -1534,13 +1600,13 @@ fn draw_title(
         let (label, style, color) = if state.project_title.is_empty() {
             (
                 rw_i18n::t("gui.gui.projectTitlePlaceholder", "Project title here"),
-                TextStyle::gui(TITLE_FONT_SIZE),
+                TextStyle::gui(font_size),
                 Color32::from_rgba_unmultiplied(255, 255, 255, 204),
             )
         } else {
             (
                 state.project_title.clone(),
-                TextStyle::gui(TITLE_FONT_SIZE).bold(),
+                TextStyle::gui(font_size).bold(),
                 text_color,
             )
         };
@@ -1554,7 +1620,7 @@ fn draw_title(
         );
         return;
     }
-    let title_style = TextStyle::gui(TITLE_FONT_SIZE).bold();
+    let title_style = TextStyle::gui(font_size).bold();
     let response = if focused {
         ui.add(
             TextInput::unframed(
@@ -1646,7 +1712,7 @@ fn draw_title(
             Pos2::new(content.left(), content.center().y),
             Align2::LEFT_CENTER,
             rw_i18n::t("gui.gui.projectTitlePlaceholder", "Project title here"),
-            TextStyle::gui(TITLE_FONT_SIZE),
+            TextStyle::gui(font_size),
             Color32::from_rgba_unmultiplied(255, 255, 255, 204),
         );
     }
@@ -1976,15 +2042,9 @@ fn draw_feedback(ui: &mut egui::Ui, rect: Rect, label: &str, theme: &Theme) {
     }
 }
 
-/// CSS の `border: 1px dashed` を角丸のパスに沿って描く。
-///
-/// Blink は dashed の角丸ボーダーを「角丸矩形の中央線パスを 2.2px 幅でストロークし、
-/// ボーダーのリングでクリップする」形で描く（box_border_painter.cc:1805-1835
-/// `DrawCurvedDashedDottedBoxSide`）。ダッシュ配列は styled_stroke_data.cc:26-42
-/// `SelectBestDashGap` が dash 3px / gap 2px を閉パスの長さに合わせて調整して決める。
-/// Skia のストロークは butt cap なので、egui の round cap 付きポリストロークではなく
-/// 1 本ずつ塗りつぶした四角形で描く（round cap だと 3px のダッシュが 4px に見える）。
+/// scratch-gui components/menu-bar/project-title-input.css:12-13.
 fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: Color32) {
+    use crate::border::{DASH_LENGTH, fit_dash_gap};
     use std::f32::consts::{FRAC_PI_2, PI};
 
     let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
@@ -1998,8 +2058,9 @@ fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: 
             ));
         }
     };
-    // Blink の中央線パスは左上の接点から時計回りに始まる。この始点がダッシュの位相を
-    // 決める（リファレンスでは上辺のダッシュが x=494 の接点から 3px 間隔で並ぶ）。
+    // Blink path_builder.cc:324-328 starts at the top-left tangent and carries
+    // phase clockwise around the closed contour. CenterOutsets applies a zero
+    // integer inset to a 1px border, so measure along the outer contour.
     let mut points = Vec::with_capacity(4 * (ARC_SEGMENTS as usize + 2));
     points.push(Pos2::new(rect.left() + radius, rect.top()));
     points.push(Pos2::new(rect.right() - radius, rect.top()));
@@ -2030,42 +2091,19 @@ fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: 
         PI,
         PI + FRAC_PI_2,
     );
-    // scratch-gui components/menu-bar/project-title-input.css:12-13 (`1px dashed`).
-    // styled_stroke_data.cc:37-50: DashLengthRatio(1) = 3, DashGapRatio(1) = 2.
-    let dash_length = 3.0;
-    let preferred_gap = 2.0;
-    // styled_stroke_data.cc:26-42 `SelectBestDashGap(..., closed_path = true)` with
-    // `path_length = static_cast<int>(centerline_path.length())`.
-    let path_length = points
-        .windows(2)
-        .map(|edge| edge[0].distance(edge[1]))
-        .sum::<f32>()
-        .trunc()
-        .max(dash_length + preferred_gap);
-    let fewer_dashes = (path_length / (dash_length + preferred_gap)).floor().max(1.0);
-    let wider_gap = (path_length - fewer_dashes * dash_length) / fewer_dashes;
-    let narrower_gap = (path_length - (fewer_dashes + 1.0) * dash_length) / (fewer_dashes + 1.0);
-    let gap = if (wider_gap - preferred_gap).abs() < (narrower_gap - preferred_gap).abs() {
-        wider_gap
-    } else {
-        narrower_gap
-    };
-    // Blink strokes the path with a `SkDashPathEffect` (phase 0) and butt caps
-    // (styled_stroke_data.cc:149-160). `Shape::dashed_line` starts a dash at the
-    // path start and carries the phase across segments, so emit each dash as a
-    // filled quad instead of a round-capped stroke.
+    let perimeter = 2.0 * (rect.width() + rect.height() - 4.0 * radius) + 2.0 * PI * radius;
+    let (_, gap) = fit_dash_gap(perimeter.trunc(), true);
+    // Clip the butt-ended dashes inward to the 1px border ring.
+    let corner_centers = rect.shrink(radius);
+    let inset = |point: Pos2| point + (corner_centers.clamp(point) - point).normalized();
     let mut quads = Vec::new();
-    for shape in egui::Shape::dashed_line(&points, Stroke::new(1.0, color), dash_length, gap) {
+    for shape in egui::Shape::dashed_line(&points, Stroke::new(1.0, color), DASH_LENGTH, gap)
+    {
         let egui::Shape::LineSegment { points: [a, b], .. } = shape else {
             continue;
         };
-        let direction = (b - a).normalized();
-        if !direction.is_finite() {
-            continue;
-        }
-        let normal = Vec2::new(-direction.y, direction.x) * 0.5;
         quads.push(egui::Shape::convex_polygon(
-            vec![a + normal, b + normal, b - normal, a - normal],
+            vec![a, b, inset(b), inset(a)],
             color,
             Stroke::NONE,
         ));
@@ -2221,7 +2259,7 @@ mod tests {
 
     #[test]
     fn menu_bar_labels_keep_their_dpr1_position_and_drop_one_css_px_at_dpr2() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2258,7 +2296,7 @@ mod tests {
 
     #[test]
     fn block_count_label_sits_after_the_feedback_button_in_the_reference_plural_form() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2347,7 +2385,7 @@ mod tests {
 
     #[test]
     fn save_status_renders_on_1280px_menu_bar_when_dirty_and_triggers_smart_save() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2400,20 +2438,20 @@ mod tests {
             rt.commands
         );
 
-        // Player mode hides TWSaveStatus even when dirty.
+        // menu-bar.jsx:1037-1041 renders TWSaveStatus in the player menu too.
         state.modals.alerts.clear();
         let player_out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, true);
         let player_texts = painted_texts(&player_out);
         player_out.drop_without_applying_deltas();
         assert!(
-            !player_texts.iter().any(|(t, _)| t == "Save to your computer"),
-            "TWSaveStatus should not render in player mode"
+            player_texts.iter().any(|(t, _)| t == "Save to your computer"),
+            "TWSaveStatus should render in player mode when dirty"
         );
     }
 
     #[test]
     fn see_project_page_button_rect_and_click_toggle_player_mode() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2479,7 +2517,7 @@ mod tests {
 
     #[test]
     fn player_mode_renders_author_info_and_hides_restore_in_edit_menu() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2535,7 +2573,7 @@ mod tests {
 
     #[test]
     fn editor_project_title_selects_all_on_focus_and_clean_blur_does_not_commit() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2580,7 +2618,7 @@ mod tests {
 
     #[test]
     fn editor_localizes_default_title_from_project_metadata() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         assert!(rw_i18n::set_locale_code("ja"));
         let ctx = egui::Context::default();
         let theme = Theme::default();
@@ -2606,7 +2644,7 @@ mod tests {
 
     #[test]
     fn title_input_uses_full_192px_width_and_padding_box_clip() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2639,7 +2677,7 @@ mod tests {
 
     #[test]
     fn file_menu_matches_turbowarp_when_picker_is_available_without_a_file() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let mut state = AppState::default();
         state.fs_access_available = true;
         state.fs_handle_name = None;
@@ -2669,7 +2707,7 @@ mod tests {
 
     #[test]
     fn file_menu_prepends_save_to_file_when_a_handle_exists() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let mut state = AppState::default();
         state.fs_access_available = true;
         state.fs_handle_name = Some("My Project.sb3".into());
@@ -2684,7 +2722,7 @@ mod tests {
 
     #[test]
     fn file_menu_without_picker_downloads_directly() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let mut state = AppState::default();
         state.fs_access_available = false;
         state.fs_handle_name = None;
@@ -2703,7 +2741,7 @@ mod tests {
 
     #[test]
     fn settings_about_entry_opens_about_modal_and_closes_menu() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2800,7 +2838,7 @@ mod tests {
 
     #[test]
     fn custom_menu_bar_collapses_labels_to_icons_at_1124px_breakpoint() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2847,7 +2885,7 @@ mod tests {
 
     #[test]
     fn custom_menu_bar_labels_mode_hides_icons_and_carets_and_reduces_width() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2895,7 +2933,7 @@ mod tests {
 
     #[test]
     fn edit_menu_shows_disabled_cloud_variables_when_unavailable() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let menu_state = MenuBarState::default();
 
         let mut unavailable_state = AppState {

@@ -114,7 +114,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
         state.modals.close();
         return;
     };
-    let spec = frame::ModalSpec::new(request.title.clone()).width(WIDTH - 2.0 * frame::BORDER);
+    let spec = frame::ModalSpec::new(request.title.clone()).prompt(WIDTH);
     // `props.showCloudOption` (scratch-gui containers/blocks.jsx:602) is the ported
     // `PromptKind::Variable::show_cloud_option`; `canUseCloud` is false when the user disabled
     // cloud variables (lib/cloud-manager-hoc.jsx:78-87), which RustWarp tracks as
@@ -129,6 +129,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     {
         let request = state.modals.prompt.as_mut().expect("prompt");
         let frame = frame::modal(ctx, theme, "prompt-modal", &spec, |ui, body| {
+            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
             let content = Rect::from_min_size(
                 pos2(body.left() + PADDING_X, body.top() + PADDING_Y),
                 vec2(body.width() - PADDING_X * 2.0, body.height() - PADDING_Y),
@@ -173,23 +174,26 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     &mut request.value,
                     input_rect.shrink2(vec2(INPUT_PAD_X, 0.0)),
                     TextStyle::gui(INPUT_FONT_SIZE),
-                    pal.text_primary,
+                    theme.text_primary_transparent, // prompt.css:34
                 ).id(input_id)
+                    .right_aligned(rw_i18n::is_rtl()) // modal.jsx:26-29
                     // prompt.css `.variable-name-text-input` inherits the opaque
                     // `$input-background` fill painted just above (components/forms/input.css:12).
                     .background(theme.input_background));
+                // prompt.jsx:67-74 autofocuses the input; containers/prompt.jsx:33-35
+                // selects its value each time focus enters the field.
                 if first_frame {
                     ui.ctx().data_mut(|data| data.insert_temp(input_id, true));
                     response.request_focus();
-                    if let Some(mut edit) = egui::TextEdit::load_state(ui.ctx(), input_id) {
-                        edit.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                            egui::text::CCursor::new(0),
-                            egui::text::CCursor::new(request.value.chars().count()),
-                        )));
-                        egui::TextEdit::store_state(ui.ctx(), input_id, edit);
-                    }
                 }
-                if response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                if (first_frame || response.gained_focus())
+                    && let Some(mut edit) = egui::TextEdit::load_state(ui.ctx(), input_id)
+                {
+                    edit.cursor.set_char_range(Some(egui::text::CCursorRange::select_all_str(&request.value)));
+                    egui::TextEdit::store_state(ui.ctx(), input_id, edit);
+                }
+                // containers/prompt.jsx:30-32 submits Enter from the input only.
+                if focused && response.lost_focus() && enter {
                     ok = true;
                 }
                 y += INPUT_HEIGHT + INPUT_MARGIN_BOTTOM;
@@ -206,6 +210,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                         can_add_cloud_variable,
                         is_adding_cloud_variable_scratch_safe,
                     } => {
+                        // prompt.jsx:77-136 nests the cloud checkbox inside variable options.
+                        let show_cloud = *show_variable_options && *show_cloud_option && !cloud_hidden;
+                        if !show_cloud || !*can_add_cloud_variable {
+                            request.cloud_selected = false;
+                        }
                         if *show_variable_options {
                             if *is_stage {
                                 let message = if *show_list_message {
@@ -258,30 +267,56 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 let global_col = Rect::from_min_size(global_col.min, vec2(global_col.width(), row_h));
                                 let local_col = Rect::from_min_size(local_col.min, vec2(local_col.width(), row_h));
 
+                                // Native same-name radios form a single Tab stop and let
+                                // arrow keys move the selection (prompt.jsx:92-114).
                                 let global_resp = ui
                                     .interact(
                                         global_col.expand2(vec2(0.0, 4.0)),
                                         ui.scope_id().with("prompt-global-hit"),
-                                        Sense::click(),
+                                        if request.global_selected { Sense::click() } else { Sense::CLICK },
                                     )
                                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                                 let mut local_resp = ui.interact(
                                     local_col.expand2(vec2(0.0, 4.0)),
                                     ui.scope_id().with("prompt-local-hit"),
-                                    Sense::click(),
+                                    if request.cloud_selected {
+                                        Sense::hover()
+                                    } else if request.global_selected {
+                                        Sense::CLICK
+                                    } else {
+                                        Sense::click()
+                                    },
                                 );
                                 if !request.cloud_selected {
                                     local_resp =
                                         local_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                                 }
-                                let space_pressed = ui.input(|i| i.key_pressed(egui::Key::Space));
-                                if global_resp.clicked() || (global_resp.has_focus() && space_pressed) {
-                                    request.global_selected = true;
+                                let focused_radio = if global_resp.has_focus() {
+                                    Some(&global_resp)
+                                } else if local_resp.has_focus() {
+                                    Some(&local_resp)
+                                } else {
+                                    None
+                                };
+                                let mut switch_scope = false;
+                                if let Some(response) = focused_radio {
+                                    ui.memory_mut(|m| m.set_focus_lock_filter(response.id, egui::EventFilter {
+                                        horizontal_arrows: true,
+                                        vertical_arrows: true,
+                                        ..Default::default()
+                                    }));
+                                    switch_scope = ui.input(|i| {
+                                        [egui::Key::ArrowLeft, egui::Key::ArrowRight, egui::Key::ArrowUp, egui::Key::ArrowDown]
+                                            .into_iter()
+                                            .any(|arrow| i.key_pressed(arrow))
+                                    });
                                 }
-                                if (local_resp.clicked() || (local_resp.has_focus() && space_pressed))
-                                    && !request.cloud_selected
-                                {
+                                if (global_resp.clicked() && !enter) || (switch_scope && !request.global_selected) {
+                                    request.global_selected = true;
+                                    global_resp.request_focus();
+                                } else if !request.cloud_selected && ((local_resp.clicked() && !enter) || switch_scope) {
                                     request.global_selected = false;
+                                    local_resp.request_focus();
                                 }
 
                                 let global_radio_center = if rtl {
@@ -330,10 +365,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                             }
                         }
 
-                        if cloud_hidden {
-                            request.cloud_selected = false;
-                        }
-                        if *show_cloud_option && !cloud_hidden {
+                        if show_cloud {
                             // `.cloud-option { border-top: 1px dashed }` (prompt.css:82-89): the
                             // dashed top border is the first pixel row of the section.
                             for dash in egui::Shape::dashed_line(
@@ -370,12 +402,16 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                 (chk, pos2(content.left() + SCOPE_TEXT_INSET, y + 19.0), Align2::LEFT_TOP, tgt)
                             };
                             let mut cloud_resp =
-                                ui.interact(target, ui.scope_id().with("prompt-cloud"), Sense::click());
+                                ui.interact(
+                                    target,
+                                    ui.scope_id().with("prompt-cloud"),
+                                    if can { Sense::click() } else { Sense::hover() },
+                                );
                             if can {
                                 cloud_resp =
                                     cloud_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                             }
-                            if (cloud_resp.clicked() || (cloud_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Space)))) && can {
+                            if can && cloud_resp.clicked() && !enter {
                                 request.cloud_selected = !request.cloud_selected;
                                 if request.cloud_selected {
                                     request.global_selected = true;
@@ -428,7 +464,9 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                                     ),
                                     &pal,
                                 );
-                            } else if request.cloud_selected && can {
+                            }
+                            // prompt.jsx:138-178 renders the limit warning and sync notice independently.
+                            if request.cloud_selected && can {
                                 y += info_message(
                                     ui,
                                     content,
@@ -504,17 +542,8 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
                     Color32::WHITE,
                 );
 
-                let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
-                let space = ui.input(|i| i.key_pressed(egui::Key::Space));
-                if ok_resp.clicked()
-                    || (ok_resp.has_focus() && (enter || space))
-                    || (enter && !cancel_resp.has_focus() && !request.value.trim().is_empty())
-                {
-                    ok = true;
-                }
-                if cancel_resp.clicked() || (cancel_resp.has_focus() && (enter || space)) {
-                    cancel = true;
-                }
+                ok |= ok_resp.clicked();
+                cancel |= cancel_resp.clicked();
                 let used_height = (cancel_rect.bottom() + 24.0 - content.top()).max(0.0);
                 ui.allocate_rect(
                     Rect::from_min_size(content.min, vec2(content.width(), used_height)),
@@ -527,7 +556,7 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
         }
     }
 
-    if ok {
+    if ok && !cancel {
         if let Some(request) = state.modals.prompt.take() {
             let (scope, is_cloud) = match &request.kind {
                 PromptKind::Text => (VariableScope::Global, false),
@@ -769,7 +798,7 @@ mod tests {
 
     #[test]
     fn scope_options_keep_both_labels_on_one_line() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -808,7 +837,7 @@ mod tests {
 
     #[test]
     fn scope_options_fall_back_to_wrapped_half_columns_when_too_long() {
-        let _locale = crate::target_pane::locale_test_guard();
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);

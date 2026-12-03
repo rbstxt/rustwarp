@@ -18,6 +18,8 @@ pub(crate) struct Arg {
     pub options: Value,
     pub dynamic_menu: String,
     pub src: String,
+    #[serde(alias = "flip_rtl")]
+    pub flip_rtl: bool,
     pub width: f32,
     pub height: f32,
     pub min: Option<f64>,

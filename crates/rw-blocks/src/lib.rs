@@ -317,8 +317,6 @@ pub struct Editor {
     zoom_speed_multiplier: f32,
     zoom_controls_alpha: f32,
     zoom_initialized: bool,
-    cat_blinks: BTreeMap<Id, f64>,
-    cat_flicks: BTreeMap<Id, f64>,
     pending_copy_report: Option<Id>,
     pending_clipboard_text: Option<String>,
     report_copy_rect: Option<Rect>,
@@ -353,6 +351,7 @@ pub struct Editor {
     positions: BTreeMap<Id, (Vec2, f32)>,
     flyout_scroll: f32,
     flyout_scroll_target: Option<f32>,
+    flyout_scroll_start: Option<(f64, f32)>,
     category_scroll: f32,
     category_row_heights: Vec<f32>,
     last_added_category: Option<String>,
@@ -445,8 +444,6 @@ impl Editor {
             zoom_speed_multiplier: 1.0,
             zoom_controls_alpha: 1.0,
             zoom_initialized: false,
-            cat_blinks: BTreeMap::new(),
-            cat_flicks: BTreeMap::new(),
             pending_copy_report: None,
             pending_clipboard_text: None,
             report_copy_rect: None,
@@ -481,6 +478,7 @@ impl Editor {
             positions: BTreeMap::new(),
             flyout_scroll: 0.0,
             flyout_scroll_target: None,
+            flyout_scroll_start: None,
             category_scroll: 0.0,
             category_row_heights: Vec::new(),
             last_added_category: None,
@@ -989,6 +987,15 @@ impl Editor {
             self.layout =
                 Layout::build(ctx, &self.workspace, &self.definitions, palette, None, choices);
             self.layout_dirty = false;
+            if let Some(drag) = &mut self.drag {
+                // The rebuilt layout omits the dragged stack. A temporary marker produced
+                // against the previous layout also needs new script indices.
+                drag.hidden_script = None;
+                if drag.preview.take().is_some() {
+                    drag.snap = None;
+                    ctx.request_repaint();
+                }
+            }
         }
         if self.flyout_dirty {
             if let Some(defaults) = self.defaults.as_ref() {
@@ -1424,7 +1431,7 @@ impl Editor {
         let _ = browser_text::capture_palette(self, flyout);
         self.draw(ui, outer, workspace, flyout, categories, state, rt, theme, palette);
         self.context_menu(ui, &response, workspace, flyout, state, rt, palette);
-        self.show_field(ui, outer, workspace, flyout, state, rt, palette);
+        self.show_field(ui, outer, workspace, flyout, state, rt, theme, palette);
         self.show_dialog(ui, state, rt, theme);
         for msg in self.pending_alerts.drain(..) {
             state.modals.alert(rw_core::Alert::warn(msg));
@@ -1478,7 +1485,11 @@ impl Editor {
     fn flyout_view(&self, flyout: Rect) -> View {
         // scratch-blocks/core/flyout_vertical.js:248,300-301 -> WorkspaceSvg.translate (Math.round)
         View {
-            origin: flyout.min + vec2(0.0, js_round(2.0 - self.flyout_scroll)),
+            origin: flyout.min
+                + vec2(
+                    0.0,
+                    js_round(toolbox::FLYOUT_SCROLLBAR_PADDING - self.flyout_scroll),
+                ),
             zoom: START_SCALE,
         }
     }
@@ -1664,6 +1675,11 @@ impl Editor {
             };
             if duplicate_argument && let Some(block) = floating.blocks.get_mut(&root) {
                 block.shadow = false;
+            }
+            // The import positioned everything relative to the root at the origin; store comments in
+            // absolute workspace coordinates like a stolen stack so one offset serves both paths.
+            for comment in floating.comments.values_mut() {
+                comment.at += origin_at.to_vec2();
             }
             (root, None, None)
         } else {
@@ -1987,9 +2003,6 @@ fn procedures_changed(before: &Workspace, after: &Workspace) -> bool {
 }
 
 #[cfg(test)]
-pub(crate) static LOCALE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2012,10 +2025,7 @@ mod tests {
 
     #[test]
     fn dropping_a_workspace_block_on_the_palette_deletes_it() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2143,10 +2153,7 @@ mod tests {
 
     #[test]
     fn flyout_drag_creates_a_vm_block_and_undo_deletes_it() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2222,6 +2229,7 @@ mod tests {
 
     #[test]
     fn c_and_e_blocks_use_the_vertical_row_heights() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         Theme::default().install(&ctx);
         let mut result = None;
@@ -2343,10 +2351,7 @@ mod tests {
 
     #[test]
     fn wheel_during_drag_drops_block_instead_of_reverting() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -2423,6 +2428,219 @@ mod tests {
         );
         assert!(editor.drag.is_none());
         assert_eq!(editor.block_count(), 1);
+    }
+
+    /// Dragging a block takes its attached comments with it: scratch-blocks keeps every icon of the
+    /// dragged tree in `dragIconData_` and moves them with the block
+    /// (core/block_dragger.js:135-152,203-204,418-424), and `ScratchBubble.moveDuringDrag` follows the
+    /// icon (core/scratch_bubble.js:650-667). RustWarp stores those comments in `drag.workspace`, so
+    /// `draw_comments` must paint them from there while the drag is live.
+    #[test]
+    fn dragging_a_block_keeps_its_attached_comment_in_the_drag_workspace() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        editor.on_event(&Event::ProjectLoaded);
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            // `<comment>` children of a `<block>` are attached comments (model::parse_comment);
+            // x/y and w/h are in workspace units.
+            xml: r#"<xml>
+                <block id="mv" type="motion_movesteps" x="120" y="120">
+                    <value name="STEPS"><shadow id="num" type="math_number"><field name="NUM">10</field></shadow></value>
+                    <comment id="note_mv" x="400" y="132" w="200" h="120">on motion</comment>
+                </block>
+                <block id="other" type="looks_nextcostume" x="120" y="240">
+                    <comment id="note_other" x="400" y="252" w="200" h="120">on looks</comment>
+                </block>
+            </xml>"#
+                .into(),
+        });
+
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let mut origin = Pos2::ZERO;
+        let mut frame = |editor: &mut Editor, runtime: &mut RecordingRuntime, events| {
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                events,
+                ..Default::default()
+            };
+            ctx.run_ui(input, |ui| {
+                origin = ui.cursor().min;
+                editor.show(ui, &mut state, runtime, &theme);
+            })
+            .drop_without_applying_deltas();
+            origin
+        };
+        let _origin = frame(&mut editor, &mut runtime, vec![]);
+        // The buffered `WorkspaceUpdate` is applied by the first frame.
+        assert_eq!(
+            editor.workspace.comments["note_mv"].block.as_deref(),
+            Some("mv")
+        );
+        assert_eq!(
+            editor.workspace.comments["note_other"].block.as_deref(),
+            Some("other")
+        );
+        let workspace = editor.workspace_rect;
+        let block_at = editor.layout.block("mv").unwrap().at;
+        let from = editor.view(workspace).point(block_at + vec2(24.0, 10.0));
+
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![
+                egui::Event::PointerMoved(from),
+                egui::Event::PointerButton {
+                    pos: from,
+                    button: PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+        );
+        let to = from + vec2(90.0, 40.0);
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerMoved(to)],
+        );
+
+        let drag = editor.drag.as_ref().expect("block is being dragged");
+        assert_eq!(
+            drag.workspace.blocks.keys().cloned().collect::<Vec<_>>(),
+            ["mv", "num"],
+            "the block and its shadow input are dragged"
+        );
+        assert_eq!(
+            drag.workspace.comments.keys().cloned().collect::<Vec<_>>(),
+            ["note_mv"],
+            "only the dragged block's own comment rides along"
+        );
+        // The comment keeps absolute workspace coordinates so it lands back in place on drop, and
+        // the drag layout places the root at the origin.
+        assert_eq!(drag.workspace.comments["note_mv"].at, pos2(400.0, 132.0));
+        // Its anchor resolves inside the drag layout, i.e. the connector line would be drawn.
+        let comment = &drag.workspace.comments["note_mv"];
+        assert!(Editor::comment_anchor(comment, &drag.layout).is_some());
+
+        // Releasing away from other blocks returns the block and its comment together.
+        frame(
+            &mut editor,
+            &mut runtime,
+            vec![egui::Event::PointerButton {
+                pos: to,
+                button: PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(editor.drag.is_none());
+        let note = &editor.workspace.comments["note_mv"];
+        assert_eq!(note.block.as_deref(), Some("mv"));
+        assert_eq!(
+            editor.workspace.blocks["mv"].at,
+            editor.layout.block("mv").unwrap().at
+        );
+    }
+
+    #[test]
+    fn wheel_over_flyout_or_workspace_does_not_scroll_the_page() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let wheel_event = || egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, -40.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+        };
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState::default();
+        editor.on_event(&Event::ProjectLoaded);
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        // Leftover page-scroll delta the enclosing document `ScrollArea` would eat.
+        let page_delta = vec2(0.0, -120.0);
+        // `run` seeds the page delta, draws one frame, and returns(origin, leftovers).
+        let mut run = |editor: &mut Editor,
+                       runtime: &mut RecordingRuntime,
+                       events: Vec<egui::Event>|
+         -> (Pos2, egui::Vec2) {
+            let input = egui::RawInput {
+                screen_rect: Some(rect),
+                events,
+                ..Default::default()
+            };
+            let mut origin = Pos2::ZERO;
+            let mut remaining = egui::Vec2::ZERO;
+            ctx.run_ui(input, |ui| {
+                origin = ui.cursor().min;
+                ui.input_mut(|input| input.smooth_scroll_delta = page_delta);
+                editor.show(ui, &mut state, runtime, &theme);
+                remaining = ui.input(|input| input.smooth_scroll_delta);
+            })
+            .drop_without_applying_deltas();
+            (origin, remaining)
+        };
+        let (origin, _) = run(&mut editor, &mut runtime, vec![]);
+        let template = editor.flyout.layout.scripts.first().unwrap();
+        let flyout_pos = origin
+            + vec2(CATEGORY_WIDTH + 1.0, 3.0)
+            + template.blocks[0].bounds.center().to_vec2() * START_SCALE;
+        // The palette swallows the wheel like `core/flyout_vertical.js:448-450`.
+        assert_eq!(
+            run(
+                &mut editor,
+                &mut runtime,
+                vec![egui::Event::PointerMoved(flyout_pos), wheel_event()],
+            )
+            .1,
+            egui::Vec2::ZERO,
+            "wheel over the flyout must not leave a page-scroll delta"
+        );
+        // Same for the workspace (`core/workspace_svg.js:1495`).
+        assert_eq!(
+            run(
+                &mut editor,
+                &mut runtime,
+                vec![
+                    egui::Event::PointerMoved(origin + vec2(500.0, 300.0)),
+                    wheel_event(),
+                ],
+            )
+            .1,
+            egui::Vec2::ZERO,
+            "wheel over the workspace must not leave a page-scroll delta"
+        );
+        // The category rail is a plain scroll container upstream, so the page keeps it.
+        assert_eq!(
+            run(
+                &mut editor,
+                &mut runtime,
+                vec![
+                    egui::Event::PointerMoved(origin + vec2(5.0, 300.0)),
+                    wheel_event(),
+                ],
+            )
+            .1,
+            page_delta,
+            "wheel over the category rail still reaches the page"
+        );
     }
 
     #[test]
@@ -2503,6 +2721,7 @@ mod tests {
 
     #[test]
     fn loaded_prototype_arguments_are_restored_and_laid_out() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let mut workspace = Workspace::parse(
             r#"<xml>
             <block id="def" type="procedures_definition">
@@ -2560,6 +2779,7 @@ mod tests {
 
     #[test]
     fn batch6_procedures_definition_inline_height_and_number_normalization() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ws = Workspace::parse(
             r#"<xml>
             <block id="def" type="procedures_definition">
@@ -2639,20 +2859,7 @@ mod tests {
 
     #[test]
     fn blocks_editor_full_i18n_and_live_locale_switching() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let prev_locale = rw_i18n::locale();
-
-        let _restore = {
-            struct Restore(rw_i18n::Locale);
-            impl Drop for Restore {
-                fn drop(&mut self) {
-                    rw_i18n::set_locale(self.0);
-                }
-            }
-            Restore(prev_locale)
-        };
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         let ctx = Context::default();
         let theme = Theme::default();
@@ -2786,7 +2993,6 @@ mod tests {
         };
 
         // 1. English baseline
-        assert!(rw_i18n::set_locale_code("en"));
         run_frame(&mut editor, &mut state);
         assert_eq!(block_texts(&editor, "move"), vec!["move", "steps"]);
         assert_eq!(block_texts(&editor, "def"), vec!["define"]);
@@ -2934,24 +3140,11 @@ mod tests {
         assert_eq!(category_name(&editor, "myBlocks"), "My Blocks");
         assert!(flyout_buttons(&editor).contains(&"Make a Variable".to_owned()));
         assert!(flyout_text_values(&editor).contains(&"Hello!".to_owned()));
-        rw_i18n::set_locale_code("en");
     }
 
     #[test]
     fn blocks_editor_rebuilds_when_locale_pack_arrives_without_locale_change() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let prev_locale = rw_i18n::locale();
-        let _restore = {
-            struct Restore(rw_i18n::Locale);
-            impl Drop for Restore {
-                fn drop(&mut self) {
-                    rw_i18n::set_locale(self.0);
-                }
-            }
-            Restore(prev_locale)
-        };
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         let ctx = Context::default();
         let theme = Theme::default();
@@ -3091,10 +3284,7 @@ mod tests {
 
     #[test]
     fn field_shapes_padding_dropdowns_high_contrast_and_dark_quaternary_match_upstream() {
-        let _locale_guard = LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         let ctx = Context::default();
         let theme = Theme::default();
@@ -3197,10 +3387,7 @@ mod tests {
 
     #[test]
     fn hover_and_drag_cursors_match_scratch_blocks() {
-        let _locale_guard = LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         let ctx = Context::default();
         let theme = Theme::default();
@@ -3292,10 +3479,7 @@ mod tests {
 
     #[test]
     fn wp7_pending_select_category_and_ja_category_row_height() {
-        let _locale_guard = LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         let ctx = Context::default();
         let theme = Theme::default();
@@ -3397,8 +3581,6 @@ mod tests {
             "preceding single-line Motion row must not expand when custom_ext wraps"
         );
         assert_eq!(cat_rects[custom_idx].height(), custom_row_h);
-
-        rw_i18n::set_locale_code("en");
     }
 
     fn install_test_addons(ctx: &Context, json: &str) {
@@ -3413,10 +3595,7 @@ mod tests {
 
     #[test]
     fn hide_flyout_keeps_workspace_block_screen_x_invariant_across_open_close_and_load() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -3533,10 +3712,7 @@ mod tests {
 
     #[test]
     fn hide_flyout_animates_the_margin_triggers_and_delays_from_the_reference() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -3606,10 +3782,7 @@ mod tests {
     /// `speed: none` must not animate (`getSpeedValue()` returns `"0"`, userscript.js:19).
     #[test]
     fn hide_flyout_instant_speed_has_no_intermediate_frames() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -3640,10 +3813,7 @@ mod tests {
     /// (`closeOnMouseUp`; userscript.js:84-87, 134-139).
     #[test]
     fn hide_flyout_keeps_the_palette_open_while_dragging_and_closes_on_release() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -3743,10 +3913,7 @@ mod tests {
     /// "category click" (`--hideFlyout-lockDisplay`, addon.json customCssVariables).
     #[test]
     fn hide_flyout_lock_button_pins_the_palette_in_the_hover_modes() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -3826,10 +3993,7 @@ mod tests {
     /// (userscript.js:181-202).
     #[test]
     fn hide_flyout_category_click_toggles_on_the_same_category() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -3872,10 +4036,7 @@ mod tests {
     /// (`ACTIVATE_TAB`, userscript.js:115-127).
     #[test]
     fn hide_flyout_closes_when_the_code_tab_is_activated() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -3919,10 +4080,7 @@ mod tests {
 
     #[test]
     fn columns_addon_places_operators_and_my_blocks_in_second_column_at_310px_width() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -4003,10 +4161,7 @@ mod tests {
 
     #[test]
     fn sensing_of_lists_and_commits_other_sprite_local_variables() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
@@ -4154,10 +4309,7 @@ mod tests {
 
     #[test]
     fn custom_extension_loop_repeat_icon_centered_and_dynamic_menu_shadow_commits() {
-        let _locale_guard = crate::LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         #[derive(Default)]
         struct DynMenuRuntime {
@@ -4424,10 +4576,7 @@ mod tests {
 
     #[test]
     fn block_text_anchor_includes_field_top_padding_and_middle_baseline_offset() {
-        let _locale_guard = LOCALE_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        rw_i18n::set_locale_code("en");
+        let _locale = rw_i18n::test_util::locale_guard("en");
 
         let xml = r#"<xml><block id="mv" type="motion_movesteps" x="24" y="20">
             <value name="STEPS"><shadow id="num" type="math_number"><field name="NUM">10</field></shadow></value>
@@ -4524,6 +4673,7 @@ mod tests {
 
     #[test]
     fn ingest_notice_is_shown_once_per_project_load() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
         let mut editor = Editor::new(None);
         let mut runtime = RecordingRuntime::default();
         let mut state = AppState {

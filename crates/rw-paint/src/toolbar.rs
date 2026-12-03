@@ -74,11 +74,6 @@ const FONT_SIZE_PICKER_HEADER: f32 = 10.4; // scratch-paint components/color-pic
 const FONT_SIZE_INPUT: f32 = 12.0; // scratch-paint components/forms/input.css:17, components/paint-editor/paint-editor.css:179 (0.75rem)
 const FONT_SIZE_DROPDOWN: f32 = 12.8; // scratch-paint components/font-dropdown/font-dropdown.css:33 (.8rem)
 const FONT_SIZE_MENU_ITEM: f32 = 16.0; // scratch-paint components/font-dropdown/font-dropdown.css:42 (1rem)
-// scratch-paint components/forms/label.css:10-25, components/labeled-icon-button/labeled-icon-button.css:19-33
-// set no `color`, so toolbar titles inherit the UA default black. Chromium's computed style for every
-// label/title span in the reference capture is `rgb(0, 0, 0)`; `$text-primary` is only used by the
-// inputs/dropdowns that opt into it.
-const CHROME_LABEL: Color32 = Color32::BLACK;
 const CARET: Icon = asset!("dropdown/dropdown-caret.svg");
 const UNDO: Icon = asset!("fixed-tools/icons/undo.svg");
 const REDO: Icon = asset!("fixed-tools/icons/redo.svg");
@@ -476,7 +471,7 @@ fn button(ui: &Ui, rect: Rect, spec: &ButtonSpec, theme: &Theme) -> Response {
             Sense::hover()
         },
     );
-    if spec.selected || (spec.enabled && response.is_pointer_button_down_on()) {
+    if highlighted(spec, &response) {
         ui.painter()
             .rect_filled(rect, BORDER_RADIUS, theme.looks_transparent);
     }
@@ -484,6 +479,28 @@ fn button(ui: &Ui, rect: Rect, spec: &ButtonSpec, theme: &Theme) -> Response {
         response.on_hover_cursor(CursorIcon::PointingHand)
     } else {
         response
+    }
+}
+
+/// scratch-paint components/button/button.css:8-13 (`.button:active` and `.highlighted.button`
+/// both set `background-color: $looks-transparent`) and components/button/button.css:18-20
+/// (`.mod-disabled:active` keeps `background: none`).
+fn highlighted(spec: &ButtonSpec, response: &Response) -> bool {
+    spec.selected || (spec.enabled && response.is_pointer_button_down_on())
+}
+
+/// The backdrop for an opaque caption tile (see `paint_opaque_aligned`).
+///
+/// The reference draws the caption straight onto the button's background, which is
+/// `$looks-transparent` over the panel while pressed/highlighted
+/// (scratch-paint components/button/button.css:8-13, components/labeled-icon-button/labeled-icon-button.css:6-7).
+/// Painting the tile with plain `$ui-white` instead left an opaque rectangle (white in Light,
+/// `#111111` in Dark) inside the pressed button.
+fn caption_background(theme: &Theme, highlight: bool) -> Color32 {
+    if highlight {
+        composite_over(theme.looks_transparent, theme.ui_white)
+    } else {
+        theme.ui_white
     }
 }
 
@@ -612,7 +629,8 @@ fn labeled_fitted(
     );
     let response = button(ui, rect, spec, theme).on_hover_text(&spec.label);
     let alpha = if spec.enabled { 255 } else { 128 };
-    let text_color = CHROME_LABEL.gamma_multiply(f32::from(alpha) / 255.0);
+    let text_color = chrome_label_color(theme).gamma_multiply(f32::from(alpha) / 255.0);
+    let caption_bg = caption_background(theme, highlighted(spec, &response));
     if show_label && max_width.is_some() && natural > width + 0.5 {
         // Fit multi-word non-English labels onto up to 2 compact centered lines without clipping.
         let inner_w = (width - 4.0).max(20.0);
@@ -675,7 +693,7 @@ fn labeled_fitted(
                 &spec.label,
                 single_style,
                 text_color,
-                theme.ui_white,
+                caption_bg,
             );
         }
     }
@@ -1496,8 +1514,13 @@ fn canvas_controls(
         zoom_x - (2.0 * GRID_UNIT + 1.0) - SMALL_BUTTON
     };
     if group(ui, pos2(theme_x, y), &[theme_button], theme, false).is_some() {
-        let dark = editor.dark.unwrap_or(theme.mode == rw_theme::Mode::Dark);
-        editor.dark = Some(!dark);
+        // scratch-paint containers/paint-editor.jsx:224-229 toggles between
+        // the opposite canvas theme and the GUI default.
+        editor.dark = if editor.dark.is_some() {
+            None
+        } else {
+            Some(theme.mode != rw_theme::Mode::Dark)
+        };
     }
     let icon = asset!("paint-editor/icons/bitmap.svg");
     let text = if editor.document.is_bitmap() {
@@ -1617,7 +1640,7 @@ fn color_indicator(
     } else {
         DISABLED_INPUT_GROUP_OPACITY
     };
-    let label_color = CHROME_LABEL.gamma_multiply(opacity);
+    let label_color = chrome_label_color(theme).gamma_multiply(opacity);
     let outline = field == ColorField::Stroke;
     let title = if outline {
         t("paint.paintEditor.stroke", "Outline")
@@ -2080,15 +2103,36 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         if two_dimensional && matches!(i, 1 | 2) {
             if i == 1 {
                 let title = rw_i18n::addon_msg_or("2d-color-picker/shade", "Shade");
-                let width = label(ui, pos2(left, y), title, theme, 10.4);
-                label(
-                    ui,
-                    pos2(left + width + 10.0, y),
-                    &format!("{:.0}, {:.0}", hsv.s * 100.0, hsv.v * 100.0),
-                    theme,
-                    10.4,
+                // 2d-color-picker/style.css:1-5,17-19 and scratch-paint
+                // color-picker.css:41-49 (header typography and 8px top margin).
+                let readout_style = TextStyle::custom_family(
+                    "\"Helvetica Neue\", Helvetica, sans-serif",
+                    FONT_SIZE_PICKER_HEADER,
                 );
-                let rect = Rect::from_min_size(pos2(left, y + 14.0), Vec2::splat(150.0));
+                let label_size = text::measure(ui.ctx(), title, header_style);
+                let center = pos2(left, y + label_size.y / 2.0);
+                text::paint_aligned(
+                    ui.painter(),
+                    center,
+                    Align2::LEFT_CENTER,
+                    title,
+                    header_style,
+                    theme.paint_text_primary,
+                );
+                text::paint_aligned(
+                    ui.painter(),
+                    center + vec2(label_size.x + 10.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    format!("{:.0}, {:.0}", hsv.s * 100.0, hsv.v * 100.0),
+                    readout_style,
+                    theme.paint_text_primary,
+                );
+                const SHADE_SIZE: f32 = 150.0; // 2d-color-picker/style.css:2-3
+                const SHADE_MARGIN: f32 = 8.0; // 2d-color-picker/style.css:5
+                let rect = Rect::from_min_size(
+                    pos2(left, y + label_size.y + SHADE_MARGIN),
+                    Vec2::splat(SHADE_SIZE),
+                );
                 let (changed, dragging, stopped) = shade_picker(ui, rect, id.with("shade"), &mut hsv);
                 if changed {
                     if hsv.a == 0.0 {
@@ -2102,7 +2146,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 if stopped {
                     discrete_commit = true;
                 }
-                y += 172.0;
+                y = rect.bottom() + SHADE_MARGIN;
             }
             continue;
         }
@@ -2269,16 +2313,11 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             }
         }
     }
-    let hex_id = id.with(("hex", stop));
+    let hex_id = id.with("hex");
     let hex_default = paint.colors[stop].map_or_else(|| "#00000000".to_owned(), color_css);
-    let mut hex = if ui.memory(|memory| memory.focused()) == Some(hex_id) {
-        ui.ctx().data(|data| {
-            data.get_temp::<String>(hex_id)
-                .unwrap_or_else(|| hex_default.clone())
-        })
-    } else {
-        hex_default
-    };
+    let previous_draft = ui.data_mut(|data| data.remove_temp::<(usize, String)>(hex_id));
+    let was_edited = previous_draft.is_some();
+    let (draft_stop, mut hex) = previous_draft.unwrap_or((stop, hex_default));
     let chip_color = paint.colors[stop].map_or(Color32::BLACK, |color| {
         let [r, g, b, _] = color.to_srgba_unmultiplied();
         Color32::from_rgb(r, g, b)
@@ -2328,20 +2367,28 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         },
     );
     let response = input_text(ui, rect, hex_id, &mut hex, theme, None);
-    if response.changed() {
-        ui.ctx()
-            .data_mut(|data| data.insert_temp(hex_id, hex.clone()));
-        if let Ok(color) = hex.parse::<svgtypes::Color>() {
+    // scratch-paint forms/buffered-input-hoc.jsx:27-50 flushes the draft on
+    // Enter or blur. The color-picker addon's paint-editor.js:102-106 uses change.
+    let clicked_away = ui.input(|input| {
+        input.pointer.any_pressed()
+            && input.pointer.interact_pos().is_some_and(|pos| !rect.contains(pos))
+    });
+    if response.lost_focus() || (response.has_focus() && clicked_away) || draft_stop != stop {
+        if (was_edited || response.changed()) && let Ok(color) = hex.parse::<svgtypes::Color>() {
             let parsed = Color32::from_rgba_unmultiplied(
                 color.red,
                 color.green,
                 color.blue,
                 color.alpha,
             );
-            paint.colors[stop] = (parsed.a() > 0).then_some(parsed);
-            hsv = initial_picker_hsv(paint.colors[stop]);
+            paint.colors[draft_stop] = (parsed.a() > 0).then_some(parsed);
+            if draft_stop == stop {
+                hsv = initial_picker_hsv(paint.colors[stop]);
+            }
             discrete_commit = true;
         }
+    } else if response.has_focus() && (was_edited || response.changed()) {
+        ui.data_mut(|data| data.insert_temp(hex_id, (draft_stop, hex)));
     }
     ui.ctx()
         .data_mut(|data| data.insert_temp(state_id, (paint.colors[stop], hsv)));
@@ -2370,9 +2417,11 @@ fn shade_picker(ui: &Ui, rect: Rect, id: egui::Id, hsv: &mut Hsva) -> (bool, boo
     let response = ui
         .interact(rect, id, Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::PointingHand);
+    // Both layers are rounded in 2d-color-picker/style.css:1-14.
+    const SHADE_RADIUS: u8 = 8;
     ui.painter().rect_filled(
         rect,
-        8,
+        SHADE_RADIUS,
         picker_color(Hsva {
             h: hsv.h,
             s: 1.0,
@@ -2380,7 +2429,9 @@ fn shade_picker(ui: &Ui, rect: Rect, id: egui::Id, hsv: &mut Hsva) -> (bool, boo
             a: 1.0,
         }),
     );
-    rw_addons::paint::shade_gradient().paint_at(ui, rect);
+    rw_addons::paint::shade_gradient()
+        .corner_radius(SHADE_RADIUS)
+        .paint_at(ui, rect);
     let mut changed = false;
     if (response.is_pointer_button_down_on() || response.clicked() || response.drag_stopped())
         && let Some(pointer) = response.interact_pointer_pos()
@@ -2410,9 +2461,16 @@ fn shade_picker(ui: &Ui, rect: Rect, id: egui::Id, hsv: &mut Hsva) -> (bool, boo
         rect.left() + hsv.s * rect.width(),
         rect.bottom() - hsv.v * rect.height(),
     );
+    // 2d-color-picker/paint-editor.js:115-118,173-175 uses the 26px
+    // slider handle with an 8px left/top offset and CSS margin-top of -2px.
+    let handle = handle + vec2(SLIDER_HANDLE_RADIUS - 8.0, SLIDER_HANDLE_RADIUS - 8.0 - 2.0);
+    ui.painter().circle_filled(
+        handle,
+        SLIDER_HANDLE_RADIUS + SLIDER_HANDLE_SHADOW_SPREAD,
+        Color32::from_black_alpha(SLIDER_HANDLE_SHADOW_ALPHA),
+    );
     ui.painter()
-        .circle_filled(handle, 11.0, Color32::from_black_alpha(38));
-    ui.painter().circle_filled(handle, 8.0, Color32::WHITE);
+        .circle_filled(handle, SLIDER_HANDLE_RADIUS, Color32::WHITE);
     let dragging = response.dragged() || (response.is_pointer_button_down_on() && !response.clicked());
     let stopped = response.drag_stopped() || response.clicked();
     (changed, dragging, stopped)
@@ -2631,16 +2689,17 @@ fn input_frame(ui: &Ui, rect: Rect, id: Id, theme: &Theme, radius: CornerRadius)
     let focused = ui.memory(|memory| memory.focused()) == Some(id);
     if focused {
         // scratch-paint components/forms/input.css:49 (box-shadow: 0 0 0 $grid-unit $looks-transparent)
-        ui.painter().rect_filled(
-            rect.expand(GRID_UNIT),
-            f32::from(INPUT_RADIUS) + GRID_UNIT,
-            theme.looks_transparent,
+        ui.painter().rect_stroke(
+            rect,
+            radius,
+            Stroke::new(GRID_UNIT, theme.looks_transparent),
+            StrokeKind::Outside,
         );
     }
     ui.painter().rect(
         rect,
         radius,
-        theme.input_background,
+        theme.paint_input_background,
         Stroke::new(
             1.0,
             if focused || ui.rect_contains_pointer(rect) {
@@ -2666,7 +2725,7 @@ fn input_text(
         value,
         rect.shrink2(vec2(13.0, 0.0)),
         TextStyle::gui(FONT_SIZE_INPUT).bold(),
-        theme.text_primary,
+        theme.paint_text_primary,
     )
     .id(id);
     let input = if let Some(background) = background {
@@ -2734,7 +2793,7 @@ fn number(
             display(),
             TextStyle::gui(FONT_SIZE_INPUT).bold(),
             theme
-                .text_primary
+                .paint_text_primary
                 .gamma_multiply(DISABLED_INPUT_GROUP_OPACITY),
         );
 
@@ -2787,13 +2846,14 @@ fn number(
             &mut text,
             text_rect,
             TextStyle::gui(FONT_SIZE_INPUT).bold(),
-            theme.text_primary,
+            theme.paint_text_primary,
         )
         .centered(true)
         .id(id),
     );
-    if outline && let Some(up) = outline_spinner(ui, rect, text_rect.right(), id, theme) {
-        text = step_outline_width(&text, up).to_string();
+    // scratch-paint forms/input.css: every toolbar number input keeps Chromium's spin button.
+    if let Some(up) = number_spinner(ui, rect, text_rect.right(), id, theme) {
+        text = step_number(&text, up, minimum).to_string();
         place_number_cursor(ui, id, &text);
         response.request_focus();
         stepped = true;
@@ -2822,14 +2882,18 @@ fn parse_number(text: &str, minimum: f64) -> Option<f64> {
 }
 
 fn step_outline_width(text: &str, up: bool) -> f64 {
-    let value = parse_number(text, 0.0).unwrap_or_default();
+    step_number(text, up, 0.0)
+}
+
+fn step_number(text: &str, up: bool, minimum: f64) -> f64 {
+    let value = parse_number(text, minimum).unwrap_or(minimum);
     // Native number inputs step to the next integer when the current value is off-step.
     let next = if up {
         value.floor() + 1.0
     } else {
         value.ceil() - 1.0
     };
-    next.clamp(0.0, MAX_STROKE_WIDTH)
+    next.clamp(minimum, MAX_STROKE_WIDTH)
 }
 
 fn place_number_cursor(ui: &Ui, id: Id, text: &str) {
@@ -2844,7 +2908,7 @@ fn place_number_cursor(ui: &Ui, id: Id, text: &str) {
     ui.ctx().request_repaint();
 }
 
-fn outline_spinner(ui: &Ui, rect: Rect, left: f32, id: Id, theme: &Theme) -> Option<bool> {
+fn number_spinner(ui: &Ui, rect: Rect, left: f32, id: Id, theme: &Theme) -> Option<bool> {
     // scratch-paint forms/input.css leaves Chromium's inner spin button enabled.
     // The text box already reserves space to its right for the control.
     let right = rect.right() - 13.0; // forms/input.css:14 (12px padding) + 1px border
@@ -2858,9 +2922,9 @@ fn outline_spinner(ui: &Ui, rect: Rect, left: f32, id: Id, theme: &Theme) -> Opt
         let button = ui.interact(half, id.with(up), Sense::click());
         if visible {
             let color = if button.hovered() {
-                theme.text_primary
+                theme.paint_text_primary
             } else {
-                theme.text_primary.gamma_multiply(0.65)
+                theme.paint_text_primary.gamma_multiply(0.65)
             };
             let tip = half.center() + vec2(0.0, if up { -1.0 } else { 1.0 });
             let base = vec2(0.0, if up { 1.0 } else { -1.0 });
@@ -2877,18 +2941,20 @@ fn outline_spinner(ui: &Ui, rect: Rect, left: f32, id: Id, theme: &Theme) -> Opt
     direction
 }
 
-fn label(ui: &Ui, center_left: Pos2, text: &str, theme: &Theme, size: f32) -> f32 {
-    paint_label(ui, center_left, text, theme, TextStyle::gui(size))
+/// Paint a fixed-tools / mode-tools title; the reference inherits the UA default black here.
+fn chrome_label_color(theme: &Theme) -> Color32 {
+    // These labels inherit CanvasText from the root color scheme.
+    // scratch-gui lib/themes/global-styles.css:6-8, gui/dark.js:2,35
+    theme.page_foreground
 }
 
-/// Paint a fixed-tools / mode-tools title; the reference inherits the UA default black here.
 fn chrome_label(ui: &Ui, center_left: Pos2, text: &str, size: f32, theme: &Theme) -> f32 {
     paint_label_color(
         ui,
         center_left,
         text,
         TextStyle::gui(size).line_height(12.0),
-        CHROME_LABEL,
+        chrome_label_color(theme),
         theme.ui_white,
     )
 }
@@ -2899,21 +2965,8 @@ fn chrome_bold_label(ui: &Ui, center_left: Pos2, text: &str, size: f32, theme: &
         center_left,
         text,
         TextStyle::gui(size).line_height(12.0).bold(),
-        CHROME_LABEL,
+        chrome_label_color(theme),
         theme.ui_white,
-    )
-}
-
-fn paint_label(ui: &Ui, center_left: Pos2, value: &str, theme: &Theme, style: TextStyle) -> f32 {
-    // Only used by the color picker, whose `.Popover-body` is `$popover-background`
-    // (scratch-paint components/color-picker/color-picker.css:16-24).
-    paint_label_color(
-        ui,
-        center_left,
-        value,
-        style,
-        theme.text_primary,
-        theme.paint_popover_background,
     )
 }
 
@@ -3277,8 +3330,16 @@ fn font_menu_row(
     let (rect, mut response) =
         ui.allocate_exact_size(vec2(FONT_DROPDOWN_WIDTH, 36.0), Sense::click());
     let hovered = response.hovered();
-    if hovered {
-        ui.painter().rect_filled(rect, 0.0, theme.looks_secondary);
+    // scratch-paint components/font-dropdown/font-dropdown.css:13-20.
+    let hover = ui.ctx().animate_bool_with_time_and_easing(
+        response.id,
+        hovered,
+        0.1,
+        egui::emath::ease_in_ease_out,
+    );
+    if hover > 0.0 {
+        ui.painter()
+            .rect_filled(rect, 0.0, theme.looks_secondary.gamma_multiply(hover));
     }
     let max_w = (rect.width() - 24.0).max(8.0);
     let layout = text::layout(ui.ctx(), title, style, Overflow::Ellipsis(max_w));
@@ -3300,11 +3361,7 @@ fn font_menu_row(
     layout.paint(
         &ui.painter().with_clip_rect(clip),
         pos,
-        if hovered {
-            Color32::WHITE
-        } else {
-            theme.text_primary
-        },
+        theme.text_primary.lerp_to_gamma(Color32::WHITE, hover),
     );
     (
         response.on_hover_cursor(CursorIcon::PointingHand).clicked(),

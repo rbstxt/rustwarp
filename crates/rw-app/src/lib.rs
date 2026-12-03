@@ -19,6 +19,7 @@
 use egui::{
     Align, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
+use egui::emath::GuiRounding;
 use rw_bridge::Runtime;
 use rw_addons::blocks::Location;
 use rw_core::{AppState, EditorTab, StageSize, StageSizeMode};
@@ -1040,6 +1041,9 @@ impl eframe::App for RustWarpApp {
             let custom = clamp_stage_size(state.custom_stage_size);
             let min_w = PAGE_MIN_WIDTH + (custom.width - FIXED_WIDTH).max(0.0);
             let min_h = PAGE_MIN_HEIGHT + (custom.height - metrics::STAGE_HEIGHT).max(0.0);
+            // `containers/gui.jsx:231-232`: `.page-wrapper` scrolls only below its
+            // 1024x640 minimum (plus any custom-stage extra). At or above it the editor
+            // is exactly the viewport and TurboWarp shows no page scrollbar.
             let needs_scroll = viewport.width() < min_w || viewport.height() < min_h;
 
             let compact = self.addons.active().compact();
@@ -1237,6 +1241,23 @@ impl eframe::App for RustWarpApp {
                     perf_measure("first-pass-stage-header", start, perf_now());
                 }
 
+                // Scratch GUI focuses the answer input on mount (components/question/question.jsx:23-25).
+                // Its DOM input cannot scroll the egui page, so reveal the input's region here.
+                let reveal_question = rt.take_stage_question_focus();
+                if reveal_question && needs_scroll && !stage_hidden {
+                    let stage = layout.stage_rect;
+                    // web/style.css #question and #answer: 8px margin, 2px border,
+                    // 16px padding and a 32px answer row.
+                    let margin = 8.0 + 2.0 + 16.0;
+                    ui.scroll_to_rect(
+                        Rect::from_min_max(
+                            stage.left_bottom() + vec2(margin, -margin - 32.0),
+                            stage.right_bottom() - vec2(margin, margin),
+                        ),
+                        None,
+                    );
+                }
+
                 // ステージ枠（透明な stage_rect の周りだけを塗る）
                 if !stage_hidden {
                     draw_stage_frame(ui, layout.stage_frame, &theme, stage_radius);
@@ -1323,14 +1344,8 @@ impl eframe::App for RustWarpApp {
         if !state.modals.any_modal_open() {
             let drop_enabled = self.addons.active().enabled("drag-drop");
             let zones = rw_gui::drop_zones::DropZones::get(&ctx);
-            let (has_hovered, dropped, pointer) = ctx.input(|input| {
-                (
-                    !input.raw.hovered_files.is_empty(),
-                    input.raw.dropped_files.clone(),
-                    input.pointer.latest_pos(),
-                )
-            });
-            zones.paint_highlights(&ctx, drop_enabled && has_hovered, pointer, &theme);
+            let (dropped, pointer) =
+                ctx.input(|input| (input.raw.dropped_files.clone(), input.pointer.latest_pos()));
             if drop_enabled && !dropped.is_empty() {
                 handle_file_drops(&zones, &dropped, pointer, self.addons.active(), rt);
             }
@@ -1368,7 +1383,10 @@ impl eframe::App for RustWarpApp {
                 args_json: format!("[{paint_eyedropper}]"),
             });
         }
-        let overlay_blocking = state.modals.any_modal_open()
+        let recording_dialog = rw_gui::modals::stage_recording::show(
+            &ctx, rt, &theme, !state.player_only && !state.embedded && !state.fullscreen,
+        );
+        let overlay_blocking = recording_dialog || state.modals.any_modal_open()
             || state.modals.loader.visible
             || self.addons.settings_visible(&ctx)
             || (!state.has_started
@@ -1814,19 +1832,18 @@ fn show_player(
     scroll_style.floating = true;
     scroll_style.bar_width = 10.0;
     scroll_style.floating_allocated_width = 0.0;
+    // The player document follows normal browser scrolling (playground/interface.css:40-63).
+    scroll_style.kinetic.rubber_band = false;
     ui.spacing_mut().scroll = scroll_style;
     egui::ScrollArea::vertical()
         .id_salt("tw_player_document_scroll")
         .auto_shrink([false, false])
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
-        .show_viewport(ui, |ui, view| {
+        .show(ui, |ui| {
             // この `ui` の座標系はスクロール後の画面座標で、`ui.max_rect().min` が
             // コンテンツ先頭（スクロールで上へ動く）。
             let origin = ui.max_rect().min;
             let visible = ui.clip_rect();
-            // `view` はコンテンツ座標での可視範囲。文書先頭（= `.container` の
-            // `top: 0`）は画面座標で `origin.y` になる。
-            let _ = view;
 
             // `.container { position: absolute; top: 0; left: 0; width: 100% }`
             // （interface.css:46-50）— ページ幅。上端はコンテンツの先頭、高さは
@@ -1947,11 +1964,21 @@ fn show_player(
             // `{isHomepage && <Footer />}` は `.center` の外側（render-interface.jsx:302）
             // なのでページ幅で描く。
             let footer_end = homepage::footer(ui, theme, page.left(), page.width(), sections_end);
-            // 文書全体の高さを確定させる（要素を置かないと ScrollArea が高さを知らない）。
-            ui.allocate_exact_size(
-                vec2(page.width(), (footer_end - origin.y).max(0.0)),
-                Sense::hover(),
-            );
+            // 文書全体の高さを確定させる。ここで `ui.allocate_exact_size` を使うと、
+            // カーソルがすでにコンテンツ下端より下にあるため、縦レイアウトは
+            // 「利用可能な高さ」を超える子を新しい列へ折り返す
+            // （`egui-0.37 src/layout.rs:544-552`）。その結果 `min_size` がビューポートの
+            // 高さに比例して伸び、ウィンドウを縦に広げるほど文書も伸びていた
+            // （実測: 幅 1280px・高さ h=60..900 で文書高 ≒ 1448 + h/2）。
+            // TurboWarp の文書高さはフッター下端だけで決まり、ウィンドウの高さに
+            // 依存しない（`playground/interface.css:46-63`: `.container` は通常フロー、
+            // `html, body` は内容の高さ）。レイアウトを通さず、文書の矩形を
+            // そのまま 1 つ進めて `min_rect` に含める。
+            ui.advance_cursor_after_rect(Rect::from_min_max(
+                pos2(page.left(), origin.y),
+                pos2(page.right(), footer_end),
+            ));
+            project_page::probe_document_bottom(footer_end - origin.y);
         });
 
     state.stage_rect = stage_rect;
@@ -1968,38 +1995,51 @@ fn show_fullscreen(
     addons: &mut rw_addons::Addons,
 ) {
     let custom = state.custom_stage_size;
-    let toolbar = if addons.active().enabled("fullscreen") {
+    let enhanced = addons.active().enabled("fullscreen");
+    let toolbar = if enhanced {
         addons.active().string_setting("fullscreen", "toolbar")
-    } else { "show" };
+    } else {
+        "show"
+    };
     let toolbar_in_layout = toolbar != "hide" && toolbar != "hover";
     let header_height = if toolbar_in_layout { HEADER_HEIGHT } else { 0.0 };
     let toolbar_visible = toolbar_in_layout || (toolbar == "hover"
         && ui.ctx().pointer_hover_pos().is_some_and(|pointer| pointer.y <= viewport.top() + HEADER_HEIGHT));
-    let stage_viewport = Rect::from_min_max(viewport.min, viewport.max + vec2(0.0, HEADER_HEIGHT - header_height));
-    let (stage_width, stage_height) = fullscreen_stage_dimensions(stage_viewport, custom);
+    let (stage_width, stage_height) = if enhanced {
+        // fullscreen/resizeWindow.css:1-18 and resizeWindow_noToolbar.css:1-18.
+        let custom = clamp_stage_size(custom);
+        let aspect = custom.width / custom.height;
+        let height = (viewport.height() - header_height).max(0.0)
+            .min(viewport.width() / aspect);
+        (height * aspect, height)
+    } else {
+        fullscreen_stage_dimensions(viewport, custom)
+    };
 
-    // `.stage-header-wrapper-overlay { position: fixed; top: 0; left: 0; right: 0 }`
+    // fullscreen/removeBorder.css:1-5 and resizeWindow.css:16-18.
+    let border = if enhanced { 0.0 } else { STAGE_BORDER };
+    let padding = if enhanced { 0.0 } else { FULLSCREEN_STAGE_PADDING };
+    let stage_radius = if enhanced {
+        0.0
+    } else {
+        addons.active().stage_radius(STAGE_RADIUS as f32)
+    };
     let header_rect = Rect::from_min_size(viewport.min, vec2(viewport.width(), HEADER_HEIGHT));
-    let frame_w = stage_width + STAGE_BORDER * 2.0;
-    let frame_x = ((viewport.width() - frame_w) / 2.0).floor();
-    // `.stage-menu-wrapper { width: stageDimensions.width; margin: auto }`
+    let frame_w = stage_width + border * 2.0;
+    let centered_x = (viewport.width() - frame_w) / 2.0;
+    let frame_x = viewport.left() + if enhanced { centered_x } else { centered_x.floor() };
     let menu_rect = Rect::from_min_size(
-        pos2(frame_x + STAGE_BORDER, viewport.min.y),
+        pos2(frame_x + border, viewport.min.y),
         vec2(stage_width, HEADER_HEIGHT),
     );
-
-    // `.stage-wrapper.full-screen { top: $stage-menu-height; left: 0; right: 0; bottom: 0;
-    //                              background-color: $fullscreen-background; padding: 3px }`
     let wrapper = Rect::from_min_max(
         pos2(viewport.min.x, viewport.min.y + header_height),
         viewport.max,
     );
     let frame = Rect::from_min_size(
-        pos2(frame_x, wrapper.min.y + FULLSCREEN_STAGE_PADDING),
-        vec2(frame_w, stage_height + STAGE_BORDER * 2.0),
+        pos2(frame_x, wrapper.min.y + padding),
+        vec2(frame_w, stage_height + border * 2.0),
     );
-    // ステージの矩形は透明のまま残す（下の canvas を見せる）。
-    let stage_radius = addons.active().stage_radius(STAGE_RADIUS as f32);
     if let Some(message) = rw_core::crash_message() {
         // Fullscreen keeps `height: 100%`, so `.crash-wrapper` is the whole viewport and the
         // toolbar and stage disappear with the editor (`containers/error-boundary.jsx:78-84`).
@@ -2011,7 +2051,7 @@ fn show_fullscreen(
         return;
     }
     let bg = effective_fullscreen_background(state, theme);
-    paint_stage_surround(ui, wrapper, frame, bg, stage_radius);
+    paint_stage_surround_with_border(ui, wrapper, frame, bg, stage_radius, border);
 
     let header_layout = StageHeaderLayout::overlay(menu_rect, false);
     if toolbar_visible {
@@ -2020,8 +2060,9 @@ fn show_fullscreen(
         });
     }
 
-    // `align-items: center` で横方向だけ中央寄せ。上は padding 3px。
-    draw_stage_frame(ui, frame, theme, stage_radius);
+    if !enhanced {
+        draw_stage_frame(ui, frame, theme, stage_radius);
+    }
     if let Some((err_kind, more_url)) = state.project_load_error.clone() {
         state.stage_rect = None;
         let _ = rw_gui::modals::project_load_error::show(
@@ -2034,8 +2075,8 @@ fn show_fullscreen(
             theme,
         );
     } else {
-        addons.paint_gamepad_cursor(ui, frame.shrink(STAGE_BORDER), custom.width, custom.height);
-        state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
+        addons.paint_gamepad_cursor(ui, frame.shrink(border), custom.width, custom.height);
+        state.stage_rect = Some(rect_to_array(frame.shrink(border)));
 
         if state.player_only {
             draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
@@ -2104,6 +2145,19 @@ fn sound_editor_rect(detail: Rect, rtl: bool) -> Rect {
 /// `area` を `color` で塗る。`frame`（ステージの外枠）の内側は透明のまま残し、
 /// 下の scratch-render canvas を見せる。角丸の外側だけを塗る。
 fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32, radius: f32) {
+    paint_stage_surround_with_border(ui, area, frame, color, radius, STAGE_BORDER);
+}
+
+fn paint_stage_surround_with_border(
+    ui: &Ui,
+    area: Rect,
+    frame: Rect,
+    color: Color32,
+    radius: f32,
+    border: f32,
+) {
+    // Align the mask with the stroke's device-pixel edges.
+    let frame = frame.round_to_pixels(ui.ctx().pixels_per_point());
     let painter = ui.painter();
     let strips = [
         // 上
@@ -2129,7 +2183,7 @@ fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32, radius
     }
 
     // ステージ枠の角（角丸の外側）を背景で埋める。
-    if frame.intersects(area) {
+    if border > 0.0 && frame.intersects(area) {
         let ppp = ui.ctx().pixels_per_point();
         let fractional = (ppp - ppp.round()).abs() > 1e-3;
         let outer_bleed = if fractional { 1.0 / ppp } else { 0.0 };
@@ -2142,7 +2196,7 @@ fn paint_stage_surround(ui: &Ui, area: Rect, frame: Rect, color: Color32, radius
             frame,
             area,
             radius,
-            STAGE_BORDER + inner_bleed,
+            border + inner_bleed,
             outer_bleed,
             color,
         );
@@ -2297,7 +2351,7 @@ fn paint_rounded_corner_masks(
 /// `.stage { border: 1px solid $ui-black-transparent; border-radius: $space }`
 fn draw_stage_frame(ui: &Ui, frame: Rect, theme: &Theme, radius: f32) {
     ui.painter().rect_stroke(
-        frame,
+        frame.round_to_pixels(ui.ctx().pixels_per_point()),
         CornerRadius::same(radius as u8),
         Stroke::new(STAGE_BORDER, theme.ui_black_transparent),
         StrokeKind::Inside,
@@ -2317,7 +2371,7 @@ fn find_bar_rect(tabs_end: f32, tab_list: Rect, tab_panel: Rect, rtl: bool) -> O
     const MAX_WIDTH: f32 = 16.0 * TAB_LIST_EM; // `max-width: 16em` = 204.8px
     const WRAPPER_HEIGHT: f32 = 32.0; // `height: 2rem`
 
-    let top = tab_list.top() + ((tab_list.height() - WRAPPER_HEIGHT) * 0.5).floor();
+    let top = tab_list.top() + (tab_list.height() - WRAPPER_HEIGHT) * 0.5;
     if rtl {
         let right = tabs_end - MARGIN;
         let left_limit = tab_panel.left() + EDGE_PAD;
