@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 
 use egui::{
-    Color32, Context, CornerRadius, Id, Key, Modifiers, Pos2, Rect, RichText, Shadow, Stroke,
+    Color32, Context, CornerRadius, Id, Key, Modifiers, Pos2, Rect, Shadow, Stroke,
     StrokeKind, TextEdit, Ui, pos2, vec2,
 };
 use rw_theme::{
@@ -143,6 +143,7 @@ pub enum ChoicePart {
 }
 
 pub struct BlockChoice {
+    pub preview_height: f32,
     pub label: String,
     pub opcode: String,
     pub category: String,
@@ -1641,6 +1642,7 @@ impl BlockAddons {
         settings: &SettingsStore,
         canvas: Rect,
         choices: &[BlockChoice],
+        mut paint_preview: impl FnMut(&egui::Painter, Rect, Id, &BlockChoice, &[(String, String)], f32),
     ) -> Option<InsertBlock> {
         if !settings.enabled("middle-click-popup") {
             self.insert = None;
@@ -1682,14 +1684,13 @@ impl BlockAddons {
             .number_setting("middle-click-popup", "popup_scale")
             .clamp(1.0, 200.0) as f32;
         const POPUP_MIN_WIDTH: f32 = 100.0; // scratch-gui addons/middle-click-popup/userstyle.css:9 (`min-width: 100px`)
-        const POPUP_BASE_FONT_SIZE: f32 = 12.0; // scratch-gui addons/middle-click-popup/userstyle.css:42 (`font-size: 0.75rem`)
         const PREVIEW_LIMIT: usize = 50; // scratch-gui addons/middle-click-popup/userscript.js:12 (`PREVIEW_LIMIT = 50`)
         let width = (viewport.width() * width_pct / 100.0)
             .clamp(POPUP_MIN_WIDTH, (viewport.width() - 16.0).max(POPUP_MIN_WIDTH));
         let max_height = (viewport.height() * max_height_pct / 100.0)
             .clamp(120.0, (viewport.height() - 60.0).max(120.0));
-        let preview_scale = (viewport.width() * 0.00005 + scale_pct / 100.0).clamp(0.5, 2.0);
-        let font_size = (POPUP_BASE_FONT_SIZE * preview_scale).clamp(10.0, 22.0);
+        // scratch-gui addons/middle-click-popup/userscript.js:122.
+        let preview_scale = viewport.width() * 0.00005 + scale_pct / 100.0;
         let clamped_pos = pos2(
             popup
                 .position
@@ -1738,7 +1739,10 @@ impl BlockAddons {
                         })
                         .collect();
                     ranked.sort_by_key(|r| r.score);
-                    ranked.truncate(PREVIEW_LIMIT);
+                    // userscript.js:156-174 lists every block for an empty query.
+                    if !popup.query.trim().is_empty() {
+                        ranked.truncate(PREVIEW_LIMIT);
+                    }
                     if !ranked.is_empty() {
                         popup.selected = popup.selected.min(ranked.len() - 1);
                     } else {
@@ -1759,8 +1763,8 @@ impl BlockAddons {
                             }
                         });
                     }
-                    let row_est = (font_size + 8.0).max(20.0);
-                    let target_h = (ranked.len() as f32 * row_est).min(max_height);
+                    let preview_height: f32 = ranked.iter().map(|item| item.choice.preview_height).sum();
+                    let target_h = (preview_height * preview_scale).min(max_height);
                     egui::ScrollArea::vertical()
                         .id_salt((id, self.insert_gen, ranked.len()))
                         .min_scrolled_height(target_h)
@@ -1768,15 +1772,26 @@ impl BlockAddons {
                         .auto_shrink([false, true])
                         .show(ui, |ui| {
                             ui.set_min_width(width);
-                            // The keyboard-highlighted row is the addon's own `fill: #7774` wash
-                            // (userstyle.css:118), not a browser text selection.
-                            ui.visuals_mut().selection.bg_fill = MIDDLE_CLICK_SELECTION;
+                            ui.spacing_mut().item_spacing.y = 0.0; // userscript.js:315 advances by getBlockHeight.
                             for (i, item) in ranked.iter().enumerate() {
-                                let mut label = RichText::new(&item.preview).size(font_size);
-                                if let Some(palette) = settings.block_colors(&item.choice.category, None) {
-                                    label = label.background_color(palette.primary).color(palette.text);
+                                let (row, response) = ui.allocate_exact_size(
+                                    vec2(width, item.choice.preview_height * preview_scale),
+                                    egui::Sense::click(),
+                                );
+                                if i == popup.selected {
+                                    ui.painter().rect_filled(row, 0.0, MIDDLE_CLICK_SELECTION);
                                 }
-                                if ui.selectable_label(i == popup.selected, label).clicked() {
+                                if ui.is_rect_visible(row) {
+                                    paint_preview(
+                                        ui.painter(),
+                                        row,
+                                        response.id,
+                                        item.choice,
+                                        &item.args,
+                                        preview_scale,
+                                    );
+                                }
+                                if response.clicked() {
                                     chosen = Some((item.choice, item.args.clone()));
                                 }
                             }
@@ -3065,6 +3080,7 @@ mod tests {
         let mut addons = BlockAddons::default();
         let choices: Vec<BlockChoice> = (0..12)
             .map(|i| BlockChoice {
+                preview_height: 62.0, // middle-click-popup/BlockRenderer.js:136-141 (stack preview)
                 opcode: format!("motion_step_{i}"),
                 label: format!("move {i} steps"),
                 category: "motion".into(),
@@ -3081,7 +3097,7 @@ mod tests {
                 ..Default::default()
             };
             ctx.run_ui(raw, |_ui| {
-                let _ = addons.show_insert(&ctx, &settings, canvas, &choices);
+                let _ = addons.show_insert(&ctx, &settings, canvas, &choices, |_, _, _, _, _, _| {});
             })
             .drop_without_applying_deltas();
             rw_theme::foreground_popups(&ctx)

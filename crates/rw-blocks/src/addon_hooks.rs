@@ -683,7 +683,7 @@ impl Editor {
         rt: &mut dyn Runtime,
     ) {
         if !settings.enabled("middle-click-popup") {
-            tools.show_insert(ctx, settings, self.workspace_rect, &[]);
+            tools.show_insert(ctx, settings, self.workspace_rect, &[], |_, _, _, _, _, _| {});
             return;
         }
         if let Some(at) = self.insert_at.take() {
@@ -692,21 +692,29 @@ impl Editor {
         if !tools.needs_insert_choices(ctx) {
             return;
         }
-        let mut seen = BTreeSet::new();
-        let choices: Vec<_> = self
+        let mut roots = BTreeMap::new();
+        let mut choices: Vec<_> = self
             .flyout
             .workspace
             .roots
             .iter()
             .filter_map(|id| {
                 let block = self.flyout.workspace.blocks.get(id)?;
+                let placed = self.flyout.layout.block(id)?;
                 let key = flyout_key(block);
-                if !seen.insert(key.clone()) {
+                if roots.contains_key(&key) {
                     return None;
                 }
+                roots.insert(key.clone(), id);
                 let definition = definitions::definition(&self.definitions, &block.opcode);
                 let (parts, label, aliases) =
                     build_block_choice(&self.flyout.workspace, &self.flyout.layout, id, definition, &key);
+                // scratch-gui addons/middle-click-popup/BlockRenderer.js:136-145.
+                let preview_height: f32 = if placed.measure.outline.shape.reporter() {
+                    48.0
+                } else {
+                    62.0
+                };
                 Some(BlockChoice {
                     label,
                     opcode: key,
@@ -715,28 +723,72 @@ impl Editor {
                         .unwrap_or_default(),
                     parts,
                     aliases,
+                    // The shared renderer also draws hat overhangs and statement mouths.
+                    preview_height: preview_height.max(placed.bounds.height()),
                 })
             })
             .collect();
-        let Some(insert) = tools.show_insert(ctx, settings, self.workspace_rect, &choices) else {
+        // scratch-gui addons/middle-click-popup/userscript.js:117-120.
+        choices.sort_by_key(|choice| {
+            let category_priority = match choice.category.as_str() {
+                "data" => 1_i32,
+                "operators" => 0,
+                _ => -1,
+            };
+            std::cmp::Reverse(category_priority - i32::from(choice.opcode.starts_with("data_")))
+        });
+        let insert = tools.show_insert(
+            ctx,
+            settings,
+            self.workspace_rect,
+            &choices,
+            |painter, row, slot, choice, args, zoom| {
+                let Some(palette) = self.flyout.palette else {
+                    return;
+                };
+                let root = roots[&choice.opcode];
+                let mut preview = model::Workspace::default();
+                let mut ids = 0;
+                let Some(id) = preview.import(&self.flyout.workspace, root, Pos2::ZERO, false, || {
+                    ids += 1;
+                    ids.to_string()
+                }) else {
+                    return;
+                };
+                apply_insert_args(&mut preview, &id, args);
+                let layout = Layout::build(
+                    ctx,
+                    &preview,
+                    &self.definitions,
+                    palette,
+                    Some(rw_addons::theme::StackAppearance::Flyout),
+                    |_, arg| arg.choices(),
+                );
+                let Some(script) = layout.scripts.first() else {
+                    return;
+                };
+                // scratch-gui addons/middle-click-popup/userscript.js:307-313 starts each preview
+                // 5 CSS px from the left of the results list.
+                let anchor = pos2(row.left() + 5.0, row.center().y);
+                let origin = anchor - vec2(script.bounds.left(), script.bounds.center().y) * zoom;
+                render::draw(
+                    painter,
+                    &layout,
+                    row,
+                    View { origin, zoom },
+                    None,
+                    slot,
+                    None,
+                    &[],
+                    None,
+                    None,
+                );
+            },
+        );
+        let Some(insert) = insert else {
             return;
         };
-        let Some(root) = self
-            .flyout
-            .workspace
-            .roots
-            .iter()
-            .find(|id| {
-                self.flyout
-                    .workspace
-                    .blocks
-                    .get(*id)
-                    .is_some_and(|block| flyout_key(block) == insert.opcode)
-            })
-            .cloned()
-        else {
-            return;
-        };
+        let root = roots[&insert.opcode].clone();
         let before = self.workspace.clone();
         let source = self.flyout.workspace.clone();
         let mut workspace = std::mem::take(&mut self.workspace);

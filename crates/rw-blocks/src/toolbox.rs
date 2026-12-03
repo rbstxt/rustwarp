@@ -87,6 +87,7 @@ pub(crate) struct Checkbox {
 pub(crate) struct Flyout {
     pub workspace: Workspace,
     pub layout: Layout,
+    pub palette: Option<Palette>,
     pub categories: Vec<Category>,
     pub labels: Vec<Label>,
     pub checkboxes: Vec<Checkbox>,
@@ -177,7 +178,10 @@ impl Flyout {
         state: &AppState,
         field_overrides: &BTreeMap<(Id, String), Field>,
     ) -> Self {
-        let mut result = Self::default();
+        let mut result = Self {
+            palette: Some(palette),
+            ..Self::default()
+        };
         let xml = defaults.xml();
         let safe_ext: String = extensions_xml
             .chars()
@@ -321,11 +325,12 @@ impl Flyout {
                                 });
                             }
                             let x_pos = if rtl {
-                                (flyout_world_w
+                                // scratch-blocks/core/flyout_vertical.js:515-535 anchors RTL
+                                // at the right edge, even when the block overflows on the left.
+                                flyout_world_w
                                     - MARGIN
                                     - if monitor.is_some() { 37.0 } else { 0.0 }
-                                    - first.stack_width)
-                                    .max(MARGIN)
+                                    - first.stack_width
                             } else {
                                 MARGIN + if monitor.is_some() { 37.0 } else { 0.0 }
                             };
