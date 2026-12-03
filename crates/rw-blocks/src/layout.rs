@@ -198,6 +198,7 @@ pub(crate) struct ImageInstance {
 }
 
 pub(crate) struct Script {
+    pub opacity: f32,
     pub root: Id,
     pub blocks: Vec<PlacedBlock>,
     pub bounds: Rect,
@@ -561,6 +562,7 @@ impl Layout {
             let img_start = result.fallback_images.len();
 
             let mut script = Script {
+                opacity,
                 root: root.clone(),
                 blocks: Vec::new(),
                 bounds: Rect::NOTHING,
@@ -699,11 +701,6 @@ impl Layout {
                                     string_ids.insert(text.clone(), sid);
                                     sid
                                 };
-                                let c = if opacity < 1.0 {
-                                    color.gamma_multiply(opacity)
-                                } else {
-                                    *color
-                                };
                                 text_scene.runs.push(TextRun {
                                     string_id,
                                     world_pos: *local_at + at.to_vec2(),
@@ -714,7 +711,7 @@ impl Layout {
                                         text_style.direction(*direction),
                                         &mut width_cache,
                                     ),
-                                    color: c,
+                                    color: *color,
                                     direction: *direction,
                                 });
                             }
@@ -793,18 +790,6 @@ impl Layout {
                     .block_index
                     .insert(item.id.clone(), (result.scripts.len(), script.blocks.len()));
                 script.blocks.push(item);
-            }
-            if opacity < 1.0 {
-                for vertex in &mut solid.vertices[v_start..] {
-                    let c = Color32::from_rgba_premultiplied(
-                        vertex.color[0],
-                        vertex.color[1],
-                        vertex.color[2],
-                        vertex.color[3],
-                    )
-                    .gamma_multiply(opacity);
-                    vertex.color = c.to_array();
-                }
             }
             let v_end = solid.vertices.len();
             let i_end = solid.indices.len() as u32;
