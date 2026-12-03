@@ -40,57 +40,76 @@
     <style>
         html[data-theme="dark"], html[data-theme="dark"] body { background: #111111; }
         #stage-canvas, #rustwarp-canvas { user-select: none; -webkit-user-select: none; }
-        /* Static startup splash, inlined so the first paint needs no extra request.
-           Values copied from scratch-gui src/playground/index.ejs:14-49. TurboWarp
-           covers the viewport with the accent colour (its script sets the inline
-           background from the same tw:theme setting) and centers a 64px spinner. */
+        /* scratch-gui components/loader/loader.css:5-25 (.background, .fullscreen). */
         .splash-screen {
-            /* TurboWarp uses position: absolute in a body that style.css has already
-               sized to 100%; the shell paints before that stylesheet loads, so pin it
-               to the viewport instead of the (unsized) body box. */
             position: fixed;
             inset: 0;
-            z-index: 3; /* above #rustwarp-canvas (style.css:35), below #startup-error (style.css:467) */
+            z-index: 3; /* above #rustwarp-canvas, below #startup-error in style.css */
             display: flex;
-            flex-direction: column;
-            gap: 1rem; /* index.ejs:21 */
             align-items: center;
             justify-content: center;
+            background-color: var(--splash-accent, #ff4c4c); /* playground/index.ejs:101 */
+            font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
             text-align: center;
-            font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; /* index.ejs:23 */
-            background-color: var(--splash-accent, #ff4c4c); /* index.ejs:101 */
-            color: white; /* index.ejs:137 */
-            pointer-events: none; /* never swallow input on the last frame before it is removed */
-        }
-        .splash-screen[hidden] { display: none; } /* index.ejs:28 */
-        html[data-theme="dark"] .splash-screen { /* index.ejs:31 */
-            background-color: #333;
             color: white;
+            pointer-events: none;
         }
-        html[data-splash="off"] .splash-screen { display: none !important; }
-        .splash-screen > * { max-width: 80%; } /* index.ejs:35 */
-        /* TurboWarp's splash is spinner-only, which Chromium does not record as a
-           contentful paint (background and borders are not content). The wordmark
-           is the one addition: RustWarp's own name, styled like the loader title,
-           so the splash moves FCP instead of only First Paint. */
-        .splash-title { /* loader.css:222-226 */
+        html[data-theme="dark"] .splash-screen {
+            background-color: #333; /* scratch-gui lib/themes/gui/dark.js:20 */
+        }
+        .splash-screen[hidden], html[data-splash="off"] .splash-screen { display: none; }
+
+        /* scratch-gui components/loader/loader.css:28-63 (block animation) */
+        .splash-blocks {
+            width: 125px;
+            height: 150px;
+            margin: 50px auto 0;
+        }
+        .splash-blocks img {
+            display: block;
+            position: relative;
+            height: 30%;
+            margin-top: -4px;
+            animation-duration: 1.5s;
+            animation-timing-function: ease;
+            animation-iteration-count: infinite;
+        }
+        .splash-blocks img:nth-child(1) { animation-name: splash-top; }
+        .splash-blocks img:nth-child(2) { animation-name: splash-middle; }
+        .splash-blocks img:nth-child(3) { animation-name: splash-bottom; }
+        .splash-screen[dir="rtl"] img { scale: -1 1; }
+
+        /* scratch-gui components/loader/loader.css:65-163 (slide keyframes) */
+        @keyframes splash-top {
+            0% { transform: translateY(50px); opacity: 0; }
+            33%, 100% { transform: translateY(0); opacity: 1; }
+        }
+        @keyframes splash-middle {
+            0%, 33% { transform: translateY(50px); opacity: 0; }
+            66%, 100% { transform: translateY(0); opacity: 1; }
+        }
+        @keyframes splash-bottom {
+            0%, 66% { transform: translateY(50px); opacity: 0; }
+            100% { transform: translateY(0); opacity: 1; }
+        }
+
+        /* scratch-gui components/loader/loader.css:165-192 (title, message, bar) */
+        .splash-title {
             font-size: 2rem;
             font-weight: bold;
             margin: 0.75rem 0;
         }
-        .splash-spinner:after { /* index.ejs:38 */
-            content: " ";
-            display: block;
-            width: 64px;
-            height: 64px;
-            border-radius: 50%;
-            border: 6px solid;
-            border-color: currentColor transparent currentColor transparent;
-            animation: splash-spinner 1.2s linear infinite;
+        .splash-message {
+            height: 20px;
+            margin: 5px 0;
         }
-        @keyframes splash-spinner { /* index.ejs:48 */
-            0% { transform: rotate(0deg); }
-            100% { transform: rotate(360deg); }
+        .splash-progress {
+            width: 250px;
+            height: 8px;
+            border-radius: 8px;
+            /* scratch-gui lib/themes/gui/light.js:16 (default white at 25% opacity) */
+            background-color: hsla(0, 100%, 100%, 0.25);
+            margin: auto;
         }
     </style>
     <script>
@@ -124,10 +143,49 @@
 </head>
 <body>
     <div class="splash-screen" id="rustwarp-splash">
-        <div class="splash-title">RustWarp</div>
-        <div class="splash-spinner"></div>
-        <noscript><p>RustWarp requires JavaScript.</p></noscript>
+        <div>
+            <div class="splash-blocks" aria-hidden="true">
+                <% for (const block of loaderBlocks) { %>
+                    <img src="<%= block %>" alt="" draggable="false">
+                <% } %>
+            </div>
+            <div class="splash-title">Creating Project</div>
+            <div class="splash-message" role="status">Loading project …</div>
+            <div class="splash-progress" aria-hidden="true"></div>
+            <noscript><p>RustWarp requires JavaScript.</p></noscript>
+        </div>
     </div>
+    <script>
+        (() => {
+            const messages = <%= loaderMessages %>;
+            const params = new URLSearchParams(location.search);
+            let stored;
+            try { stored = localStorage.getItem('tw:language'); } catch {}
+            // Match rw-i18n/src/detect.rs before external-assets.js is available.
+            const normalize = value => value?.trim().replace(/_/g, '-').toLowerCase();
+            const candidates = [
+                normalize(params.get('locale')),
+                normalize(params.get('lang')),
+                Object.hasOwn(messages, normalize(stored)) ? normalize(stored) : null,
+                ...(navigator.languages?.length ? navigator.languages : [navigator.language]).map(normalize),
+            ];
+            const match = value => Object.hasOwn(messages, value) ? value : value?.split('-')[0];
+            const locale = candidates.map(match).find(value => Object.hasOwn(messages, value)) || 'en';
+            const splash = document.getElementById('rustwarp-splash');
+            splash.lang = locale;
+            splash.dir = /^(ar|ckb|fa|he)(-|$)/.test(locale) ? 'rtl' : 'ltr';
+            // Initial project id from the document path or the legacy hash route.
+            const id = location.hash.match(/^#\/?(?:[a-z]+\/)?(\d+)/i)?.[1] ??
+                location.pathname.match(/^\/(\d+)(?:\/|$)/)?.[1];
+            const loading = Boolean(params.get('project_url') || (id && id !== '0'));
+            const titleId = loading ? 'gui.loader.headline' : 'gui.loader.creating';
+            // scratch-gui components/loader/loader.jsx:12-32.
+            splash.querySelector('.splash-title').textContent = messages[locale][titleId] ||
+                messages[locale.split('-')[0]]?.[titleId] || (loading ? 'Loading Project' : 'Creating Project');
+            splash.querySelector('.splash-message').textContent = messages[locale]['tw.loader.projectData'] ||
+                messages[locale.split('-')[0]]?.['tw.loader.projectData'] || 'Loading project …';
+        })();
+    </script>
     <div id="stage" hidden>
         <canvas id="stage-canvas" aria-label="Scratch stage"></canvas>
     </div>
