@@ -27,9 +27,9 @@ use egui::{Color32, Rect};
 use std::{cell::RefCell, collections::HashMap};
 
 #[cfg(target_arch = "wasm32")]
-use egui::{ColorImage, Context, TextureHandle, TextureOptions, cache::FramePublisher};
-#[cfg(target_arch = "wasm32")]
 use egui::emath::GuiRounding;
+#[cfg(target_arch = "wasm32")]
+use egui::{ColorImage, Context, TextureHandle, TextureOptions, cache::FramePublisher};
 #[cfg(target_arch = "wasm32")]
 use js_sys::{
     Array, Function, Reflect, Uint8ClampedArray,
@@ -153,12 +153,10 @@ fn rotated_texture(
 ) -> Option<TextureHandle> {
     let turns = quarter_turns.rem_euclid(4) as u32;
     let id = egui::Id::new(("rw_menu_bar_icon_rot", key, size, turns));
-    if let Some(handle) = ctx
-        .memory_mut(|mem| mem.caches.cache::<IconTiles>().get(&id).cloned())
-    {
+    if let Some(handle) = ctx.memory_mut(|mem| mem.caches.cache::<IconTiles>().get(&id).cloned()) {
         return Some(handle);
     }
-    let image = rasterize_rotated(ready_image(ctx, key, svg)?, size, turns)?;
+    let image = rasterize_rotated(ready_image(ctx, key, svg)?, svg, size, turns)?;
     let handle = ctx.load_texture("menu bar icon", image, TextureOptions::NEAREST);
     ctx.memory_mut(|mem| mem.caches.cache::<IconTiles>().set(id, handle.clone()));
     Some(handle)
@@ -172,12 +170,10 @@ fn texture(
     size: [u32; 2],
 ) -> Option<TextureHandle> {
     let id = egui::Id::new(("rw_menu_bar_icon", key, size));
-    if let Some(handle) = ctx
-        .memory_mut(|mem| mem.caches.cache::<IconTiles>().get(&id).cloned())
-    {
+    if let Some(handle) = ctx.memory_mut(|mem| mem.caches.cache::<IconTiles>().get(&id).cloned()) {
         return Some(handle);
     }
-    let image = rasterize(ready_image(ctx, key, svg)?, size)?;
+    let image = rasterize(ready_image(ctx, key, svg)?, svg, size)?;
     let handle = ctx.load_texture("menu bar icon", image, TextureOptions::NEAREST);
     ctx.memory_mut(|mem| mem.caches.cache::<IconTiles>().set(id, handle.clone()));
     Some(handle)
@@ -188,10 +184,7 @@ fn texture(
 fn ready_image(ctx: &Context, key: &'static str, svg: &'static [u8]) -> Option<JsValue> {
     let img = IMAGES.with(|images| {
         let mut images = images.borrow_mut();
-        images
-            .entry(key)
-            .or_insert_with(|| start_load(svg))
-            .clone()
+        images.entry(key).or_insert_with(|| start_load(svg)).clone()
     });
     let complete = get(&img, "complete")?.as_bool().unwrap_or(false);
     let natural_width = get(&img, "naturalWidth")?.as_f64().unwrap_or(0.0);
@@ -231,8 +224,13 @@ fn start_load(svg: &'static [u8]) -> JsValue {
 /// バイリニア補間もしない）なので、canvas の `rotate()` ではなく画素の置換で再現する。
 /// 例: `dropdown-caret.svg` の平らな底辺（元画像の上端）が 5×8 の左端の列になる。
 #[cfg(target_arch = "wasm32")]
-fn rasterize_rotated(img: JsValue, size: [u32; 2], quarter_turns: u32) -> Option<ColorImage> {
-    let image = rasterize(img, size)?;
+fn rasterize_rotated(
+    img: JsValue,
+    svg: &[u8],
+    size: [u32; 2],
+    quarter_turns: u32,
+) -> Option<ColorImage> {
+    let image = rasterize(img, svg, size)?;
     let turns = quarter_turns % 4;
     if turns == 0 {
         return Some(image);
@@ -255,9 +253,90 @@ fn rasterize_rotated(img: JsValue, size: [u32; 2], quarter_turns: u32) -> Option
     Some(ColorImage::new([width, height], pixels))
 }
 
-/// `<img>` を透明な Canvas2D にデバイスピクセル等倍で描き、RGBA を読み戻す。
+/// Chromium の `<img>` が SVG を内容ボックスへ収める矩形（`xMidYMid meet`）を返す。
+///
+/// CSS の `replace` 要素は `preserveAspectRatio` の既定 `xMidYMid meet` で内容を収める。
+/// SVG の縦横比は `viewBox` が決めるので（無ければ `width` / `height` 属性）、それと
+/// 内容ボックスの比から等倍率 `min(枠/内容)` と中央寄せの余白を求める。縦横比が枠と
+/// 違うアイコン（`icon--edit.svg` は viewBox 21×20 を 20×20 のボックスへ、
+/// `tw-open-link.svg` は 32×33 を 20×20 へ）だけが片側に余白を持ち、正方形の
+/// アイコンは従来どおり内容ボックス全体へ描かれる。
+///
+/// `naturalWidth` は SVG に `width` / `height` が無いとブラウザ既定の箱を返すため
+/// 使わない（`tw-advanced.svg` は `viewBox` だけを持つ）。
+#[cfg(any(target_arch = "wasm32", test))]
+fn fit_meet(svg: &[u8], width: f64, height: f64) -> (f64, f64, f64, f64) {
+    let Some((content_w, content_h)) = intrinsic_size(svg) else {
+        return (0.0, 0.0, width, height);
+    };
+    let (content_w, content_h) = (f64::from(content_w), f64::from(content_h));
+    let scale = (width / content_w).min(height / content_h);
+    let drawn_width = content_w * scale;
+    let drawn_height = content_h * scale;
+    (
+        (width - drawn_width) / 2.0,
+        (height - drawn_height) / 2.0,
+        drawn_width,
+        drawn_height,
+    )
+}
+
+/// SVG ルート要素の縦横比の元になる寸法（`viewBox`、無ければ `width` / `height`）。
+#[cfg(any(target_arch = "wasm32", test))]
+fn intrinsic_size(svg: &[u8]) -> Option<(f32, f32)> {
+    let text = std::str::from_utf8(svg).ok()?;
+    let open = text.find("<svg")?;
+    let end = open + text[open..].find('>')?;
+    let tag = &text[open..end];
+    if let Some(view_box) = attr_value(tag, "viewBox") {
+        let mut parts = view_box
+            .split(|c: char| c.is_whitespace() || c == ',')
+            .filter(|part| !part.is_empty());
+        parts.next()?;
+        parts.next()?;
+        let w: f32 = parts.next()?.parse().ok()?;
+        let h: f32 = parts.next()?.parse().ok()?;
+        if w > 0.0 && h > 0.0 {
+            return Some((w, h));
+        }
+    }
+    let w = attr_value(tag, "width").and_then(px)?;
+    let h = attr_value(tag, "height").and_then(px)?;
+    (w > 0.0 && h > 0.0).then_some((w, h))
+}
+
+/// `"20"` / `"20px"` を px として読む（`%` や `em` は対象外）。
+#[cfg(any(target_arch = "wasm32", test))]
+fn px(value: &str) -> Option<f32> {
+    value.trim().trim_end_matches("px").parse().ok()
+}
+
+/// `<svg ...>` 開始タグから属性値を取り出す。
+#[cfg(any(target_arch = "wasm32", test))]
+fn attr_value<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let mut from = 0;
+    while let Some(index) = tag[from..].find(name) {
+        let start = from + index;
+        let boundary = tag[..start]
+            .chars()
+            .next_back()
+            .is_none_or(|c| c.is_whitespace());
+        let rest = tag[start + name.len()..].trim_start();
+        if boundary && let Some(rest) = rest.strip_prefix('=') {
+            let rest = rest.trim_start();
+            let quote = rest.chars().next()?;
+            if quote == '"' || quote == '\'' {
+                let body = &rest[1..];
+                return Some(&body[..body.find(quote)?]);
+            }
+        }
+        from = start + name.len();
+    }
+    None
+}
+
 #[cfg(target_arch = "wasm32")]
-fn rasterize(img: JsValue, size: [u32; 2]) -> Option<ColorImage> {
+fn rasterize(img: JsValue, svg: &[u8], size: [u32; 2]) -> Option<ColorImage> {
     let width = f64::from(size[0]);
     let height = f64::from(size[1]);
     let document = get(&js_sys::global(), "document")?;
@@ -266,16 +345,25 @@ fn rasterize(img: JsValue, size: [u32; 2]) -> Option<ColorImage> {
     set(&canvas, "height", JsValue::from_f64(height))?;
     let options = js_sys::Object::new();
     set(&options, "willReadFrequently", JsValue::TRUE)?;
-    let context = call(&canvas, "getContext", [JsValue::from_str("2d"), options.into()])?;
+    let context = call(
+        &canvas,
+        "getContext",
+        [JsValue::from_str("2d"), options.into()],
+    )?;
+    // Chromium の `<img>` は SVG を `preserveAspectRatio`（既定の `xMidYMid meet`）で
+    // 内容ボックスへ収める。`drawImage` に内容ボックス全体を渡すと縦横独立に
+    // 引き伸ばされ、`icon--edit.svg`（viewBox 21×20 を 20×20 のボックスへ）だけが
+    // 横に潰れる。等倍で収まる矩形を求めて、その中へ描く。
+    let (dx, dy, dw, dh) = fit_meet(svg, width, height);
     call(
         &context,
         "drawImage",
         [
             img,
-            JsValue::from_f64(0.0),
-            JsValue::from_f64(0.0),
-            JsValue::from_f64(width),
-            JsValue::from_f64(height),
+            JsValue::from_f64(dx),
+            JsValue::from_f64(dy),
+            JsValue::from_f64(dw),
+            JsValue::from_f64(dh),
         ],
     )?;
     let data = call(
@@ -305,11 +393,7 @@ fn get(target: &JsValue, name: &str) -> Option<JsValue> {
 }
 
 #[cfg(target_arch = "wasm32")]
-fn call(
-    target: &JsValue,
-    name: &str,
-    args: impl IntoIterator<Item = JsValue>,
-) -> Option<JsValue> {
+fn call(target: &JsValue, name: &str, args: impl IntoIterator<Item = JsValue>) -> Option<JsValue> {
     let method: Function = get(target, name)?.dyn_into().ok()?;
     method.apply(target, &Array::from_iter(args)).ok()
 }
@@ -319,4 +403,46 @@ fn set(target: &JsValue, name: &str, value: impl Into<JsValue>) -> Option<()> {
     Reflect::set(target, &JsValue::from_str(name), &value.into())
         .ok()?
         .then_some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `icon--edit.svg` は viewBox `0 0 21 20`。20×20 の `<img>` は `xMidYMid meet` で
+    /// 幅 20・高さ 19.05 に等倍され、上下へ 0.476px ずつ余白が付く。以前は `drawImage` が
+    /// 内容ボックス全体へ引き伸ばし、鉛筆だけが縦に 20/19.05 = 21/20 伸びていた。
+    #[test]
+    fn edit_icon_is_letterboxed_instead_of_stretched() {
+        let svg = include_bytes!("../../../../assets/gui/components/menu-bar/icon--edit.svg");
+        let (dx, dy, dw, dh) = fit_meet(svg, 20.0, 20.0);
+        assert!(dx.abs() < 1e-6, "dx = {dx}");
+        assert!((dw - 20.0).abs() < 1e-6, "dw = {dw}");
+        assert!((dh - 20.0 * 20.0 / 21.0).abs() < 1e-6, "dh = {dh}");
+        assert!((dy - (20.0 - dh) / 2.0).abs() < 1e-6, "dy = {dy}");
+    }
+
+    /// 正方形のアイコンは余白も歪みも付かない。
+    #[test]
+    fn square_icons_fill_their_box() {
+        let svg = include_bytes!("../../../../assets/gui/components/menu-bar/icon--file.svg");
+        assert_eq!(fit_meet(svg, 20.0, 20.0), (0.0, 0.0, 20.0, 20.0));
+    }
+
+    /// `tw-advanced.svg` は `viewBox` だけで `width` / `height` を持たない。
+    #[test]
+    fn icons_with_only_a_view_box_are_square() {
+        let svg = include_bytes!("../../../../assets/gui/components/menu-bar/tw-advanced.svg");
+        assert_eq!(intrinsic_size(svg), Some((1024.0, 1024.0)));
+    }
+
+    /// 高さ優先で収まるアイコン（`tw-open-link.svg` は 32×33）は上下ではなく左右が詰まる。
+    #[test]
+    fn tall_icons_are_fitted_by_height() {
+        let svg = br#"<svg width="32" height="33" viewBox="0 0 32 33"></svg>"#;
+        let (dx, dy, dw, dh) = fit_meet(svg, 20.0, 20.0);
+        assert!((dh - 20.0).abs() < 1e-6, "dh = {dh}");
+        assert!((dw - 20.0 * 32.0 / 33.0).abs() < 1e-6, "dw = {dw}");
+        assert!(dx > 0.0 && dy.abs() < 1e-6);
+    }
 }

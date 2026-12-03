@@ -321,6 +321,7 @@ impl Editor {
                     &wp,
                     view,
                     palette.get("stackGlow"),
+                    stack_glow::StackFilter::Glow,
                     blocks,
                 )
             })
@@ -567,6 +568,7 @@ impl Editor {
                         &fp,
                         fview,
                         palette.get("stackGlow"),
+                        stack_glow::StackFilter::Glow,
                         blocks,
                     )
                 })
@@ -1009,61 +1011,25 @@ impl Editor {
                 let origin = view.point(drag.at);
                 let drag_painter = ui.ctx().layer_painter(drag_layer);
                 let shadow_painter = drag_painter.with_clip_rect(editor_rect);
-                // Soft unified filled drop shadow beneath the composite dragged stack; opaque
-                // blocks rendered on top hide internal seams between stacked blocks.
-                let mut shadow_fill = layout::SolidBatch::default();
-                let mut scratch = geometry::TriangulateScratch::default();
-                for block in drag.layout.scripts.iter().flat_map(|s| &s.blocks) {
-                    geometry::triangulate_outline(
-                        &block.measure.outline,
-                        block.at.to_vec2(),
-                        Color32::BLACK,
-                        Stroke::NONE,
-                        &mut shadow_fill.vertices,
-                        &mut shadow_fill.indices,
-                        &mut scratch,
-                    );
-                }
-                // Scratch draws the dragged stack on a drag surface with a Gaussian drop shadow:
-                // `feGaussianBlur stdDeviation = 6` (workspace units) and `feFuncA slope = 0.3`
-                // over the block group alpha (`scratch-blocks/core/block_drag_surface.js:106,
-                // 137-172`, `core/colours.js:110`). egui has no SVG filters, so approximate the
-                // blur with nine alpha taps; `1 - (1 - a)^9 = 0.3` gives `a = 10/255`.
-                let tap_color = Color32::from_black_alpha(10);
-                const TAPS: [Vec2; 9] = [
-                    vec2(0.0, 0.0),
-                    vec2(-6.0, 0.0),
-                    vec2(6.0, 0.0),
-                    vec2(0.0, -6.0),
-                    vec2(0.0, 6.0),
-                    vec2(-4.0, -4.0),
-                    vec2(4.0, -4.0),
-                    vec2(-4.0, 4.0),
-                    vec2(4.0, 4.0),
-                ];
-                if !shadow_fill.indices.is_empty() {
-                    for tap in TAPS {
-                        let mut mesh = egui::Mesh::default();
-                        mesh.vertices.reserve(shadow_fill.vertices.len());
-                        for v in &shadow_fill.vertices {
-                            mesh.vertices.push(egui::epaint::Vertex {
-                                pos: origin + (vec2(v.pos[0], v.pos[1]) + tap) * self.zoom,
-                                uv: egui::epaint::WHITE_UV,
-                                color: tap_color,
-                            });
-                        }
-                        mesh.indices.extend_from_slice(&shadow_fill.indices);
-                        shadow_painter.add(egui::Shape::mesh(mesh));
-                    }
+                let drag_view = View {
+                    origin,
+                    zoom: view.zoom,
+                };
+                if let Some(shadow) = stack_glow::StackGlow::shape(
+                    &mut self.drag_shadow_texture,
+                    &shadow_painter,
+                    drag_view,
+                    Color32::from_black_alpha(palette.drag_shadow_alpha()),
+                    stack_glow::StackFilter::DragShadow,
+                    drag.layout.scripts.iter().flat_map(|s| &s.blocks),
+                ) {
+                    shadow_painter.add(shadow);
                 }
                 render::draw(
                     &drag_painter,
                     &drag.layout,
                     editor_rect,
-                    View {
-                        origin,
-                        zoom: view.zoom,
-                    },
+                    drag_view,
                     self.format,
                     WidgetId::unique((&self.instance_key, "drag")),
                     None,
@@ -1072,6 +1038,9 @@ impl Editor {
                     None,
                 );
             }
+        }
+        if self.drag.is_none() {
+            self.drag_shadow_texture = None;
         }
         // The dragged stack's attached comments are drawn last, above the blocks on the drag
         // surface, matching `.blocklyBubbleCanvas` sitting above `.blocklyBlockCanvas`
