@@ -471,3 +471,19 @@ html, body {
     background: white;
     color: #a32020;
 }
+
+/* scratch-gui components/tw-studioview/studioview.css:19-24 */
+#rustwarp-featured-scrollbar {
+    position: fixed;
+    z-index: 2;
+    overflow-x: hidden;
+    overflow-y: scroll;
+    overflow-anchor: none;
+}
+
+/* Measure one rem as used by scratch-gui css/typography.css:10-12. */
+#rustwarp-rem-probe {
+    position: fixed;
+    visibility: hidden;
+    width: 1rem;
+}

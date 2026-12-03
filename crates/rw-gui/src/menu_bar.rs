@@ -213,12 +213,13 @@ fn state_id() -> egui::Id {
     egui::Id::unique(STATE_ID)
 }
 
-fn bar_font() -> TextStyle {
-    dropdown::menu_font()
+fn bar_font(ctx: &egui::Context) -> TextStyle {
+    // scratch-gui components/menu-bar/menu-bar.css:29 and css/units.css:25.
+    TextStyle::gui(metrics::MENU_BAR_STANDARD_FONT_SIZE * rw_theme::player_rem_scale(ctx)).bold()
 }
 
 fn text_width(ctx: &egui::Context, text: &str) -> f32 {
-    text::measure(ctx, text, bar_font()).x
+    text::measure(ctx, text, bar_font(ctx)).x
 }
 
 /// The surface under a run on the bar itself: the flat fill or the accent gradient.
@@ -290,7 +291,7 @@ pub fn show_player(
 ) -> Option<Preferences> {
     let rect = Rect::from_min_size(
         ui.max_rect().min,
-        Vec2::new(ui.max_rect().width(), metrics::MENU_BAR_HEIGHT),
+        Vec2::new(ui.max_rect().width(), metrics::MENU_BAR_HEIGHT * rw_theme::player_rem_scale(ui.ctx())),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         show_mode(ui, state, rt, theme, true)
@@ -380,7 +381,10 @@ fn show_mode(
     }
 
     let rtl = rw_i18n::is_rtl();
-    let font = bar_font();
+    let rem = rw_theme::player_rem_scale(&ctx);
+    let gap = GAP * rem;
+    let community_icon = COMMUNITY_ICON_SIZE * rem;
+    let font = bar_font(&ctx);
     let fg = theme.menu_bar_foreground;
     use rw_addons::{Addons, theme::MenuLabels};
     let settings = Addons::settings_for(&ctx);
@@ -436,24 +440,24 @@ fn show_mode(
         let icon_width = if show_icon { BAR_ICON_SIZE } else { 0.0 };
         let (margin_start, margin_end) = if label.is_some() && !labels_only {
             let end = if kind == BarKind::Settings {
-                SETTINGS_LABEL_MARGIN_END
+                SETTINGS_LABEL_MARGIN_END * rem
             } else {
-                BAR_LABEL_MARGIN_X
+                BAR_LABEL_MARGIN_X * rem
             };
-            (BAR_LABEL_MARGIN_X, end)
+            (BAR_LABEL_MARGIN_X * rem, end)
         } else {
             (0.0, 0.0)
         };
-        let label_offset = BAR_ITEM_PAD_X + icon_width + margin_start;
+        let label_offset = BAR_ITEM_PAD_X * rem + icon_width + margin_start;
         let caret_offset =
             label_offset + label.as_ref().map_or(0.0, |label| text_width(&ctx, label)) + margin_end;
-        let width = caret_offset + if show_caret { CARET_WIDTH } else { 0.0 } + BAR_ITEM_PAD_X;
+        let width = caret_offset + if show_caret { CARET_WIDTH } else { 0.0 } + BAR_ITEM_PAD_X * rem;
         let end = cursor + direction * width;
         let rect = Rect::from_min_max(
             Pos2::new(cursor.min(end), bar_rect.top()),
             Pos2::new(cursor.max(end), bar_rect.bottom()),
         );
-        cursor = end + direction * GAP;
+        cursor = end + direction * gap;
         (
             kind,
             rect,
@@ -476,12 +480,12 @@ fn show_mode(
                 "stop" => rw_i18n::addon_msg("mediarecorder/stop").to_owned(),
                 seconds => rw_i18n::addon_msg_args("mediarecorder/starting-in", &[("secs", seconds)]),
             };
-            let end = cursor + direction * (text_width(&ctx, &label) + 2.0 * BAR_ITEM_PAD_X);
+            let end = cursor + direction * (text_width(&ctx, &label) + 2.0 * BAR_ITEM_PAD_X * rem);
             let rect = Rect::from_min_max(
                 Pos2::new(cursor.min(end), bar_rect.top()),
                 Pos2::new(cursor.max(end), bar_rect.bottom()),
             );
-            cursor = end + direction * GAP;
+            cursor = end + direction * gap;
             (status, label, rect)
         });
     let items_span = (cursor - start).abs();
@@ -514,12 +518,12 @@ fn show_mode(
         rw_i18n::t("gui.menuBar.seeProjectPage", "See Project Page")
     };
     let feedback_label = "RustWarp GitHub".to_owned();
-    let community_width = BUTTON_PAD_X
-        + COMMUNITY_ICON_SIZE
-        + BUTTON_ICON_GAP
+    let community_width = BUTTON_PAD_X * rem
+        + community_icon
+        + BUTTON_ICON_GAP * rem
         + text_width(&ctx, &community_label)
-        + BUTTON_PAD_X;
-    let feedback_width = BUTTON_PAD_X + text_width(&ctx, &feedback_label) + BUTTON_PAD_X;
+        + BUTTON_PAD_X * rem;
+    let feedback_width = BUTTON_PAD_X * rem + text_width(&ctx, &feedback_label) + BUTTON_PAD_X * rem;
 
     // WP-4.4: `AuthorInfo` in Player Mode (scratch-gui components/menu-bar/menu-bar.jsx:943-952).
     let author_name = player
@@ -552,7 +556,7 @@ fn show_mode(
     // (components/menu-bar/menu-bar.css:38-46,70-85).
     let block_count_width = block_count_label
         .as_ref()
-        .map_or(0.0, |label| text_width(&ctx, label) + GAP);
+        .map_or(0.0, |label| text_width(&ctx, label) + gap);
     if let Some(inline) = state
         .modals
         .alerts
@@ -568,24 +572,24 @@ fn show_mode(
             } else {
                 0.0
             };
-        trailing_width += w + GAP;
+        trailing_width += w + gap;
     } else if state.project_changed {
         let save_label = if let Some(name) = &state.fs_handle_name {
             rw_i18n::t_args("tw.menuBar.saveAs", "Save as {file}", &[("file", name)])
         } else {
             rw_i18n::t("gui.menuBar.downloadToComputer", "Save to your computer")
         };
-        trailing_width += text_width(&ctx, &save_label) + 2.0 * SAVE_STATUS_PAD_X + GAP;
+        trailing_width += text_width(&ctx, &save_label) + 2.0 * SAVE_STATUS_PAD_X + gap;
     }
 
     let available = bar_rect.width()
         - trailing_width
         - block_count_width
-        - (items_span + DIVIDER_WIDTH + GAP)
-        - (GAP
+        - (items_span + DIVIDER_WIDTH + gap)
+        - (gap
             + community_width
             + if show_feedback {
-                GAP + feedback_width
+                gap + feedback_width
             } else {
                 0.0
             });
@@ -612,7 +616,7 @@ fn show_mode(
     };
     let title_width = TITLE_MAX_WIDTH.min(available.max(TITLE_MIN_WIDTH));
     let (title_rect, author_rect, community_x, feedback_x) = if rtl {
-        let title_right = divider_rect.left() - GAP;
+        let title_right = divider_rect.left() - gap;
         let title_rect = Rect::from_min_size(
             Pos2::new(title_right - title_width, bar_rect.top()),
             Vec2::new(title_width, bar_rect.height()),
@@ -627,17 +631,17 @@ fn show_mode(
             )
         });
         let community_right = if let Some(ar) = author_rect {
-            ar.left() - AUTHOR_MARGIN_LEFT - GAP
+            ar.left() - AUTHOR_MARGIN_LEFT - gap
         } else if player {
             title_right
         } else {
-            title_rect.left() - GAP
+            title_rect.left() - gap
         };
         let community_x = community_right - community_width;
-        let feedback_x = community_x - GAP - feedback_width;
+        let feedback_x = community_x - gap - feedback_width;
         (title_rect, author_rect, community_x, feedback_x)
     } else {
-        let title_x = divider_rect.right() + GAP;
+        let title_x = divider_rect.right() + gap;
         let title_rect = Rect::from_min_size(
             Pos2::new(title_x, bar_rect.top()),
             Vec2::new(title_width, bar_rect.height()),
@@ -649,13 +653,13 @@ fn show_mode(
             )
         });
         let community_x = if let Some(ar) = author_rect {
-            ar.right() + AUTHOR_MARGIN_RIGHT + GAP
+            ar.right() + AUTHOR_MARGIN_RIGHT + gap
         } else if player {
             title_rect.left()
         } else {
-            title_rect.right() + GAP
+            title_rect.right() + gap
         };
-        let feedback_x = community_x + community_width + GAP;
+        let feedback_x = community_x + community_width + gap;
         (title_rect, author_rect, community_x, feedback_x)
     };
 
@@ -693,7 +697,7 @@ fn show_mode(
                 ui,
                 Rect::from_center_size(
                     Pos2::new(
-                        item_start + direction * (BAR_ITEM_PAD_X + BAR_ICON_SIZE * 0.5),
+                        item_start + direction * (BAR_ITEM_PAD_X * rem + BAR_ICON_SIZE * 0.5),
                         y,
                     ),
                     Vec2::splat(BAR_ICON_SIZE),
@@ -721,7 +725,7 @@ fn show_mode(
                 ui,
                 Rect::from_center_size(
                     Pos2::new(
-                        item_end - direction * (BAR_ITEM_PAD_X + CARET_WIDTH * 0.5),
+                        item_end - direction * (BAR_ITEM_PAD_X * rem + CARET_WIDTH * 0.5),
                         y,
                     ),
                     Vec2::new(CARET_WIDTH, CARET_HEIGHT),
@@ -790,10 +794,10 @@ fn show_mode(
         draw_author_info(ui, ar, state, author, by_line, rtl, theme);
     }
     let right_start = crate::perf::start();
-    let community_y = bar_rect.top() + (bar_rect.height() - metrics::MENU_BAR_BUTTON_SIZE) * 0.5;
+    let community_y = bar_rect.top() + (bar_rect.height() - metrics::MENU_BAR_BUTTON_SIZE * rem) * 0.5;
     let community_rect = Rect::from_min_size(
         Pos2::new(community_x, community_y),
-        Vec2::new(community_width, metrics::MENU_BAR_BUTTON_SIZE),
+        Vec2::new(community_width, metrics::MENU_BAR_BUTTON_SIZE * rem),
     );
     let community_surface = bar_run_surface(theme, theme.menu_bar_foreground, community_rect, bar_rect);
     draw_community(
@@ -840,9 +844,9 @@ fn show_mode(
         };
         let width = text_width(&ctx, label);
         let left = if rtl {
-            anchor_left - GAP - width
+            anchor_left - gap - width
         } else {
-            anchor_left + anchor_width + GAP
+            anchor_left + anchor_width + gap
         };
         let count_rect = Rect::from_min_size(
             Pos2::new(left, bar_rect.top()),
@@ -1941,27 +1945,31 @@ fn draw_community(
     // メニューバーラベルは色フリンジが残る。インク量は 407→343 に落ちる）。
     // `rw_theme::text::lcd_text_enabled` がその閾値（ズーム < 2.0）を持つ。
     let label_surface = rw_theme::text::lcd_text_enabled(ui.ctx()).then_some(surface);
+    let rem = rw_theme::player_rem_scale(ui.ctx());
+    let padding = BUTTON_PAD_X * rem;
+    let icon_size = COMMUNITY_ICON_SIZE * rem;
+    let icon_gap = BUTTON_ICON_GAP * rem;
     if rtl {
         Icon::Community.paint(
             ui,
             Rect::from_center_size(
                 Pos2::new(
-                    rect.right() - BUTTON_PAD_X - COMMUNITY_ICON_SIZE * 0.5,
+                    rect.right() - padding - icon_size * 0.5,
                     rect.center().y,
                 ),
-                Vec2::splat(COMMUNITY_ICON_SIZE),
+                Vec2::splat(icon_size),
             ),
             None,
         );
         paint_run(
             ui.painter(),
             Pos2::new(
-                rect.right() - BUTTON_PAD_X - COMMUNITY_ICON_SIZE - BUTTON_ICON_GAP,
+                rect.right() - padding - icon_size - icon_gap,
                 rect.center().y,
             ),
             Align2::RIGHT_CENTER,
             label,
-            bar_font(),
+            bar_font(ui.ctx()),
             theme.menu_bar_foreground,
             label_surface,
         );
@@ -1970,22 +1978,22 @@ fn draw_community(
             ui,
             Rect::from_center_size(
                 Pos2::new(
-                    rect.left() + BUTTON_PAD_X + COMMUNITY_ICON_SIZE * 0.5,
+                    rect.left() + padding + icon_size * 0.5,
                     rect.center().y,
                 ),
-                Vec2::splat(COMMUNITY_ICON_SIZE),
+                Vec2::splat(icon_size),
             ),
             None,
         );
         paint_run(
             ui.painter(),
             Pos2::new(
-                rect.left() + BUTTON_PAD_X + COMMUNITY_ICON_SIZE + BUTTON_ICON_GAP,
+                rect.left() + padding + icon_size + icon_gap,
                 rect.center().y,
             ),
             Align2::LEFT_CENTER,
             label,
-            bar_font(),
+            bar_font(ui.ctx()),
             theme.menu_bar_foreground,
             label_surface,
         );
@@ -2018,10 +2026,10 @@ fn draw_feedback(ui: &mut egui::Ui, rect: Rect, label: &str, theme: &Theme) {
     // on the opaque white button, so Chromium rasterizes it with LCD subpixel antialiasing.
     paint_run(
         ui.painter(),
-        Pos2::new(rect.left() + BUTTON_PAD_X, rect.center().y),
+        Pos2::new(rect.left() + BUTTON_PAD_X * rw_theme::player_rem_scale(ui.ctx()), rect.center().y),
         Align2::LEFT_CENTER,
         label,
-        bar_font(),
+        bar_font(ui.ctx()),
         theme.menu_bar_background,
         Some(label_text::Surface::new(
             theme.menu_bar_background,

@@ -28,6 +28,7 @@ import * as addons from 'rustwarp-addons';
 import css from './style.css?raw';
 import {registerServiceWorker, scheduleServiceWorkerWarm} from './service-worker.js';
 import {installDragReleaseGuards, installKeyboardGuards} from './ui-input-guards.js';
+import './player-chrome.js';
 import {hideSplash, loadWasmStreaming, mark, measure, profileStartup, startupParams, wasmMode} from './wasm-startup.js';
 import enterIcon from '../assets/gui/components/question/icon--enter.svg?url';
 

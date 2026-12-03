@@ -34,6 +34,22 @@ pub use input::TextInput;
 pub use style::{css_ease, css_ease_out};
 pub use theme::{Accent, EditorDarkModeColors, LinearGradient, Mode, Theme};
 
+/// Scale the player's rem-based CSS metrics from the browser's root font size.
+pub fn set_player_root_font_size(ctx: &egui::Context, size: f32) {
+    let scale = if size.is_finite() && size > 0.0 {
+        size / REM
+    } else {
+        1.0
+    };
+    ctx.data_mut(|data| data.insert_temp(egui::Id::new("rw_player_rem_scale"), scale));
+}
+
+pub fn player_rem_scale(ctx: &egui::Context) -> f32 {
+    ctx.data(|data| {
+        data.get_temp(egui::Id::new("rw_player_rem_scale")).unwrap_or(1.0)
+    })
+}
+
 fn fg_popup_rects_id() -> egui::Id {
     egui::Id::unique("rw_fg_popup_rects")
 }
