@@ -991,7 +991,7 @@ impl Editor {
         let Some(block) = self.layout.block(id) else {
             return false;
         };
-        if self.workspace_rect.is_positive() {
+        if self.scroll_view_rect.is_positive() {
             let parents = self.workspace.parents();
             let mut root = id;
             let mut base = id;
@@ -1005,20 +1005,28 @@ impl Editor {
                 }
             }
             let view = self.view(self.workspace_rect);
-            let anchor = view.point(pos2(
-                self.layout.block(root).map_or(block.at.x, |placed| placed.at.x),
-                self.layout.block(base).map_or(block.at.y, |placed| placed.at.y),
-            ));
+            let root = self.layout.block(root).unwrap_or(block);
+            let base = self.layout.block(base).unwrap_or(block);
+            // Scratch's RTL SVG path extends left of its group origin, whereas RustWarp
+            // stores the left edge (block_svg.js:366–382, block_render_svg_vertical.js:1171–1173).
+            let root_x = if rw_i18n::is_rtl() {
+                root.at.x + root.measure.outline.size.x
+            } else {
+                root.at.x
+            };
+            let anchor = view.point(pos2(root_x, base.at.y));
             let bounds = Rect::from_min_size(anchor, block.measure.outline.size);
             // find-bar/blockly/Utils.js:19-20,95-104 uses 32 CSS px and a 4px tolerance.
             let offset = vec2(32.0, 32.0);
-            let destination = self.workspace_rect.min + offset;
-            let visible = Rect::from_min_max(destination - vec2(4.0, 4.0), self.workspace_rect.max);
+            let destination = self.scroll_view_rect.min + offset;
+            let visible =
+                Rect::from_min_max(destination - vec2(4.0, 4.0), self.scroll_view_rect.max);
             if !visible.contains_rect(bounds) {
+                // Utils.js:102–109 and core/workspace_svg.js:2165–2174:
+                // the content origin cancels when the scrollbar offset becomes a translation.
                 self.pan += destination - anchor;
             }
         }
-        self.selected_block = Some(id.to_owned());
         self.flash_pending = Some(id.to_owned());
         true
     }

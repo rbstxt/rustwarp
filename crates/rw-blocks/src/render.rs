@@ -22,6 +22,7 @@ use crate::{
 
 /// Block label base font size in workspace units: `.blocklyText { font-size: 12pt; }` = 16px at 96dpi
 /// (reference/scratch-blocks/core/css.js:471).
+#[cfg(all(test, not(target_arch = "wasm32")))]
 const BLOCK_BASE_FONT_SIZE_WU: f32 = 16.0;
 /// Sample the primary font's x-height with subpixel precision before scaling the
 /// SVG baseline (reference/scratch-blocks/core/field.js:251-254 and workspace_svg.js:878-880).
@@ -457,7 +458,7 @@ pub(crate) fn draw(
     slot: egui::Id,
     grid: Option<GridSpec>,
     skip_scripts: &[usize],
-    glow_solid: Option<Arc<SolidBatch>>,
+    tinted_solid: Option<Arc<SolidBatch>>,
     glowing_scripts: Option<&BTreeSet<Id>>,
 ) {
     let clip = painter.clip_rect().intersect(rect);
@@ -465,6 +466,7 @@ pub(crate) fn draw(
         return;
     }
     let painter = painter.with_clip_rect(clip);
+    let solid = tinted_solid.as_ref().unwrap_or(&layout.solid);
     let world = Rect::from_min_max(view.world(clip.min), view.world(clip.max)).expand(2.0);
     let pack_world = expand_pack_world(world);
     let now = painter.ctx().input(|i| i.time);
@@ -588,8 +590,7 @@ pub(crate) fn draw(
             painter.add(Callback::new_paint_callback(
                 clip,
                 PaintWorkspace {
-                    solid: Arc::clone(&layout.solid),
-                    glow_solid,
+                    solid: Arc::clone(solid),
                     visible_ranges,
                     visible_script_ids,
                     pack_script_ids,
@@ -663,13 +664,7 @@ pub(crate) fn draw(
             mesh
         };
         if !visible_ranges.is_empty() {
-            painter.add(Shape::mesh(emit_solid_mesh(&layout.solid, &visible_ranges)));
-            if let Some(glow) = &glow_solid
-                && !glow.indices.is_empty()
-            {
-                let range = 0..glow.indices.len() as u32;
-                painter.add(Shape::mesh(emit_solid_mesh(glow, &[range])));
-            }
+            painter.add(Shape::mesh(emit_solid_mesh(solid, &visible_ranges)));
             draw_text_fallback(&painter, layout, world, view, skip_scripts);
         }
     }
@@ -881,6 +876,7 @@ fn svg_baseline_offset(style: TextStyle, scale: f32, baseline: &str) -> Option<f
 }
 
 #[allow(dead_code)]
+// Scratch keeps the SVG text visible at every workspace scale (core/workspace_svg.js:878–880).
 fn draw_text_fallback(
     painter: &Painter,
     layout: &Layout,
@@ -888,10 +884,6 @@ fn draw_text_fallback(
     view: View,
     skip_scripts: &[usize],
 ) {
-    // Skip illegible sub-2.5px text when zoomed all the way out.
-    if BLOCK_BASE_FONT_SIZE_WU * view.zoom * painter.pixels_per_point() < 2.5 {
-        return;
-    }
     let text_scene = &layout.text;
     for (idx, script) in layout.scripts.iter().enumerate() {
         if skip_scripts.contains(&idx) || !script.bounds.intersects(world) {
@@ -1156,12 +1148,6 @@ struct GpuSolidBatch {
     indices: wgpu::Buffer,
 }
 
-struct GpuGlowOverlay {
-    vertices: wgpu::Buffer,
-    indices: wgpu::Buffer,
-    index_count: u32,
-}
-
 #[cfg(target_arch = "wasm32")]
 const MAX_ATLAS_WIDTH: u32 = 2048;
 #[cfg(target_arch = "wasm32")]
@@ -1241,7 +1227,6 @@ struct Uniforms {
 struct Gpu {
     pipelines: FxHashMap<wgpu::TextureFormat, Pipelines>,
     solid_batches: FxHashMap<usize, GpuSolidBatch>,
-    glow_overlays: FxHashMap<egui::Id, GpuGlowOverlay>,
     uniforms: FxHashMap<(egui::Id, wgpu::TextureFormat), Uniforms>,
     /// Dedicated GPU text atlas per render slot (workspace, flyout, drag, preview) so
     /// separate slots can never clobber or ping-pong reset each other's texture.
@@ -1259,7 +1244,6 @@ struct DrawLayer {
 
 struct PaintWorkspace {
     solid: Arc<SolidBatch>,
-    glow_solid: Option<Arc<SolidBatch>>,
     visible_ranges: Vec<Range<u32>>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     visible_script_ids: Vec<usize>,
@@ -1389,30 +1373,6 @@ impl CallbackTrait for PaintWorkspace {
                 }
                 batch.uploaded_revision = self.solid.revision;
             }
-        }
-
-        // 1b. Optional transient BlockGlow overlay (`colourSecondary` fill drawn under Pass 3 text).
-        if let Some(glow) = &self.glow_solid
-            && !glow.indices.is_empty()
-        {
-            gpu.glow_overlays.insert(
-                self.slot,
-                GpuGlowOverlay {
-                    vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("RustWarp block glow vertices"),
-                        contents: bytemuck::cast_slice(&glow.vertices),
-                        usage: wgpu::BufferUsages::VERTEX,
-                    }),
-                    indices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some("RustWarp block glow indices"),
-                        contents: bytemuck::cast_slice(&glow.indices),
-                        usage: wgpu::BufferUsages::INDEX,
-                    }),
-                    index_count: glow.indices.len() as u32,
-                },
-            );
-        } else {
-            gpu.glow_overlays.remove(&self.slot);
         }
 
         // 2. On wasm32, prepare/cache the per-slot world-space GPU Text Atlas & quad buffer!
@@ -1669,7 +1629,7 @@ impl CallbackTrait for PaintWorkspace {
             // lower scripts' text never bleeds through higher scripts' bodies.
             let solid_batch = gpu.solid_batches.get(&(Arc::as_ptr(&self.solid) as usize));
             #[cfg(target_arch = "wasm32")]
-            let text_ready = if self.draw_text && BLOCK_BASE_FONT_SIZE_WU * self.view.zoom >= 1.8 {
+            let text_ready = if self.draw_text {
                 gpu.atlases.get(&self.slot).and_then(|atlas| {
                     gpu.text_batches
                         .get(&(Arc::as_ptr(&self.text) as usize, self.slot))
@@ -1682,7 +1642,7 @@ impl CallbackTrait for PaintWorkspace {
             } else {
                 None
             };
-            for (layer_idx, layer) in self.overlap_layers.iter().enumerate() {
+            for layer in &self.overlap_layers {
                 if !layer.solid_ranges.is_empty()
                     && let Some(batch) = solid_batch
                 {
@@ -1693,15 +1653,6 @@ impl CallbackTrait for PaintWorkspace {
                     for range in &layer.solid_ranges {
                         pass.draw_indexed(range.clone(), 0, 0..1);
                     }
-                }
-                if layer_idx + 1 == self.overlap_layers.len()
-                    && let Some(glow) = gpu.glow_overlays.get(&self.slot)
-                {
-                    pass.set_pipeline(&pipelines.solid);
-                    pass.set_bind_group(0, &draw.binding, &[]);
-                    pass.set_vertex_buffer(0, glow.vertices.slice(..));
-                    pass.set_index_buffer(glow.indices.slice(..), wgpu::IndexFormat::Uint32);
-                    pass.draw_indexed(0..glow.index_count, 0, 0..1);
                 }
                 #[cfg(target_arch = "wasm32")]
                 if let Some((atlas, tbatch)) = text_ready {
@@ -1749,19 +1700,9 @@ impl CallbackTrait for PaintWorkspace {
             }
         }
 
-        // Pass 2.5: Optional BlockGlow `colourSecondary` fill overlay (drawn under Pass 3 text).
-        if let Some(glow) = gpu.glow_overlays.get(&self.slot) {
-            pass.set_pipeline(&pipelines.solid);
-            pass.set_bind_group(0, &draw.binding, &[]);
-            pass.set_vertex_buffer(0, glow.vertices.slice(..));
-            pass.set_index_buffer(glow.indices.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..glow.index_count, 0, 0..1);
-        }
-
         // Pass 3: World-space GPU Text Atlas (per-slot atlas + generation guard, frustum-culled!)
         #[cfg(target_arch = "wasm32")]
         if self.draw_text
-            && BLOCK_BASE_FONT_SIZE_WU * self.view.zoom >= 1.8
             && let Some(atlas) = gpu.atlases.get(&self.slot)
             && let Some(batch) = gpu
                 .text_batches

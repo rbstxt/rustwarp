@@ -365,6 +365,7 @@ pub struct Editor {
     script_drop_zone: Option<Rect>,
     script_drop: Option<ScriptDrop>,
     workspace_rect: Rect,
+    scroll_view_rect: Rect,
     press: Option<Press>,
     field: Option<FieldEdit>,
     editing_comment: Option<Id>,
@@ -381,6 +382,8 @@ pub struct Editor {
     executing_blocks: Vec<Id>,
     flash: Option<(Id, f64)>,
     flash_pending: Option<Id>,
+    tinted_solid: Option<layout::TintedSolid>,
+    stepping_textures: BTreeMap<Id, Option<stack_glow::StackGlow>>,
     report: Option<(Id, String)>,
     /// Serial bumped for every `VISUAL_REPORT`, so a repeat click on the same reporter restarts the
     /// drop-down's `transform` transition (scratch-blocks core/dropdowndiv.js:254-256).
@@ -493,6 +496,7 @@ impl Editor {
             script_drop_zone: None,
             script_drop: None,
             workspace_rect: Rect::NOTHING,
+            scroll_view_rect: Rect::NOTHING,
             press: None,
             field: None,
             editing_comment: None,
@@ -509,6 +513,8 @@ impl Editor {
             executing_blocks: Vec::new(),
             flash: None,
             flash_pending: None,
+            tinted_solid: None,
+            stepping_textures: BTreeMap::new(),
             report: None,
             report_serial: 0,
             report_anim: None,
@@ -1405,6 +1411,15 @@ impl Editor {
             )
         };
         self.workspace_rect = workspace;
+        // scratch-blocks core/workspace_svg.js:2102–2147 excludes the toolbox rail
+        // from the scroll viewport. The flyout overlays that viewport.
+        self.scroll_view_rect = if columns_enabled {
+            rect
+        } else if rtl {
+            Rect::from_min_max(rect.min, pos2(categories.left(), rect.bottom()))
+        } else {
+            Rect::from_min_max(categories.right_top(), rect.max)
+        };
         // Keep the workspace world origin fixed at the flyout-open left edge when `hide-flyout`
         // slides the flyout off-screen so blocks never jump on hover/open, project load, or target
         // switch (scratch-gui/src/addons/addons/hide-flyout/style.css:38-41).
