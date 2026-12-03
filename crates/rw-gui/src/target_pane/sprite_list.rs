@@ -399,7 +399,7 @@ pub fn show(
                 {
                     folders_ui::open_folder_context_menu(ui, menu_id, pos, name);
                 }
-                if item.response.drag_started() {
+                if item.response.drag_started_by(PointerButton::Primary) {
                     let ids: Vec<String> = members
                         .iter()
                         .filter_map(|&idx| sprites.get(idx).map(|s| s.id.clone()))
@@ -648,39 +648,12 @@ pub fn show(
                 let menu_position =
                     if *real_index == 0 && crate::take_pixel_action(ui.ctx(), "context-sprite") {
                         Some(rect.center())
-                    } else if item.response.secondary_clicked() {
-                        ui.ctx().pointer_interact_pos()
                     } else {
-                        None
+                        sprite_menu_position(&item.response, list_rect)
                     };
                 if let Some(pos) = menu_position {
                     let id = sprite.id.clone();
-                    let mut items = vec![
-                        ContextMenuItem {
-                            label: rw_i18n::t(
-                                "gui.spriteSelectorItem.contextMenuDuplicate",
-                                "duplicate",
-                            ),
-                            dangerous: false,
-                            bordered: false,
-                            command: raw("duplicateSprite", format!("[{}]", json_string(&id))),
-                            local_action: None,
-                        },
-                        ContextMenuItem {
-                            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuExport", "export"),
-                            dangerous: false,
-                            bordered: false,
-                            command: raw("exportSprite", format!("[{}]", json_string(&id))),
-                            local_action: None,
-                        },
-                        ContextMenuItem {
-                            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDelete", "delete"),
-                            dangerous: true,
-                            bordered: true,
-                            command: raw("deleteSprite", format!("[{}]", json_string(&id))),
-                            local_action: None,
-                        },
-                    ];
+                    let mut items = sprite_menu_items(&id);
                     if folders_enabled {
                         folders_ui::append_asset_folder_menu_items(
                             &mut items,
@@ -691,7 +664,7 @@ pub fn show(
                     }
                     super::widgets::open_context_menu(ui, menu_id, pos, items);
                 }
-                if item.response.drag_started() {
+                if item.response.drag_started_by(PointerButton::Primary) {
                     crate::backpack::drag_sprite(ui.ctx(), &sprite.id);
                     drag = DragState {
                         from_display: disp_idx,
@@ -882,6 +855,47 @@ pub fn show(
     folders_ui::save_pane_state(ui, pane_id, pane);
 }
 
+fn sprite_menu_position(response: &egui::Response, list: Rect) -> Option<Pos2> {
+    // scratch-gui components/sprite-selector-item/sprite-selector-item.jsx:15-27,48-58:
+    // ContextMenuTrigger wraps the whole tile, including its delete button.
+    if response.container_secondary_clicked() || response.long_touched() {
+        response
+            .ctx
+            .pointer_interact_pos()
+            .filter(|&pos| list.contains(pos))
+    } else {
+        None
+    }
+}
+
+fn sprite_menu_items(id: &str) -> Vec<ContextMenuItem> {
+    let args = format!("[{}]", json_string(id));
+    // scratch-gui components/sprite-selector-item/sprite-selector-item.jsx:58-95.
+    vec![
+        ContextMenuItem {
+            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDuplicate", "duplicate"),
+            dangerous: false,
+            bordered: false,
+            command: raw("duplicateSprite", args.clone()),
+            local_action: None,
+        },
+        ContextMenuItem {
+            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuExport", "export"),
+            dangerous: false,
+            bordered: false,
+            command: raw("exportSprite", args.clone()),
+            local_action: None,
+        },
+        ContextMenuItem {
+            label: rw_i18n::t("gui.spriteSelectorItem.contextMenuDelete", "delete"),
+            dangerous: true,
+            bordered: true,
+            command: raw("deleteSprite", args),
+            local_action: None,
+        },
+    ]
+}
+
 fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, String) {
     // search-sprites/search-bar.css:7-15 leaves font and color to the browser.
     // Chromium html.css:415-423 uses -webkit-small-control (13.3333px Arial,
@@ -912,6 +926,7 @@ fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, S
     ui.add(
         rw_theme::TextInput::unframed(&mut query, input, font, value_color)
             .id(id.with("input"))
+            // scratch-gui addons/addons-l10n/en.json:150 and ja.json:129.
             .hint_text(rw_i18n::addon_msg_or(
                 "search-sprites/placeholder",
                 "Search sprites...",
@@ -1109,6 +1124,104 @@ mod tests {
             Some(4)
         );
         assert_eq!(index_for_position(Pos2::new(10.0, 10.0), &[], false), None);
+    }
+
+    #[test]
+    fn sprite_search_paints_the_japanese_hint_while_focused() {
+        let _locale = rw_i18n::test_util::locale_guard("ja");
+        let ctx = egui::Context::default();
+        let theme = Theme::new(
+            rw_theme::Mode::Dark,
+            rw_theme::Accent::Red,
+            rw_theme::blocks::BlockTheme::Three,
+        );
+        theme.install(&ctx);
+        let id = egui::Id::new("sprite-search-test");
+        for (query, focused, visible) in [("", false, true), ("", true, true), ("cat", true, false)]
+        {
+            ctx.data_mut(|data| data.insert_temp(id, query.to_owned()));
+            let out = ctx.run_ui(Default::default(), |ui| {
+                if focused {
+                    ui.memory_mut(|memory| memory.request_focus(id.with("input")));
+                }
+                let bounds = ui.max_rect();
+                show_search(ui, bounds, id, &theme);
+            });
+            let hint_is_visible = out.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(run)
+                    if run.galley.text() == "スプライトを検索..."
+                        && shape.clip_rect.intersects(run.visual_bounding_rect())
+                        && shape.clip_rect.is_positive())
+            });
+            out.drop_without_applying_deltas();
+            assert_eq!(hint_is_visible, visible);
+        }
+    }
+
+    #[test]
+    fn right_click_on_selected_sprite_delete_badge_opens_sprite_menu() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut rt = rw_bridge::NullRuntime::default();
+        let list = Rect::from_min_size(Pos2::new(40.0, 40.0), Vec2::splat(250.0));
+        let pos = list.min + Vec2::new(64.0, 16.0);
+        let mut frame = |events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    show(
+                        ui,
+                        list,
+                        &[0],
+                        &mut state,
+                        &mut rt,
+                        &theme,
+                        &mut Vec::new(),
+                        None,
+                    );
+                },
+            )
+        };
+        frame(vec![egui::Event::PointerMoved(pos)]).drop_without_applying_deltas();
+        for pressed in [true, false] {
+            frame(vec![egui::Event::PointerButton {
+                pos,
+                button: PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }])
+            .drop_without_applying_deltas();
+        }
+        let out = frame(vec![]);
+        let labels: Vec<&str> = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(run) => Some(run.galley.text()),
+                _ => None,
+            })
+            .collect();
+        for label in ["duplicate", "export", "delete"] {
+            assert!(
+                labels.contains(&label),
+                "missing menu item {label}: {labels:?}"
+            );
+        }
+        out.drop_without_applying_deltas();
     }
 
     /// `sortable-hoc.jsx:117-133` `getOrdering`: the dragged item is removed and spliced in at the
