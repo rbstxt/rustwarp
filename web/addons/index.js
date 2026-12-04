@@ -242,17 +242,16 @@ export function installAddons(vm, host) {
             if (!event.repeat) runtime.invoke("togglePause", "{}");
             return;
         }
-        // scratch-gui addons/editor-devtools/DevTools.js:1167-1180
-        // Ctrl/Cmd+Arrow switches costumes on the Costumes tab when not editing a text input.
+        // scratch-gui addons/editor-devtools/DevTools.js:620-660: the handler only checks
+        // `e.ctrlKey || e.metaKey` (no Shift/Alt filter) and that the focused element is not a
+        // text INPUT; it ignores repeat by forwarding only the first press to the Rust side.
         if (editor
             && records.get("editor-devtools")?.enabled
             && (event.ctrlKey || event.metaKey)
-            && !event.altKey
-            && !event.shiftKey
             && runtime.getEditorTab() === 1) {
             const active = page.document?.activeElement;
             const tag = active?.tagName?.toUpperCase();
-            if (tag === "INPUT" || tag === "TEXTAREA" || active?.isContentEditable) {
+            if (tag === "INPUT") {
                 return;
             }
             let delta = 0;

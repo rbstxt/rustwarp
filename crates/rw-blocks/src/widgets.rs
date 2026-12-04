@@ -618,7 +618,13 @@ impl Editor {
                     );
                 } else {
                     // scratch-blocks/core/css.js:537-541 (.blocklyFlyoutLabelText, 14pt).
-                    let style = TextStyle::new(Font::Blocks, 56.0 / 3.0).bold();
+                    // `custom-block-text/userscript.js:23-24` scales it by setting × 0.14pt.
+                    let scale = self
+                        .addon_settings
+                        .as_deref()
+                        .and_then(rw_addons::SettingsStore::flyout_label_scale)
+                        .unwrap_or(1.0);
+                    let style = TextStyle::new(Font::Blocks, 56.0 / 3.0 * scale).bold();
                     let width = rw_theme::text::measure_width(ui.ctx(), &label.text, style);
                     render::paint_flyout_text(
                         &fp,
@@ -973,7 +979,8 @@ impl Editor {
                     }
                     rw_addons::blocks::copy_icon()
                         .tint(fg)
-                        .paint_at(ui, Rect::from_center_size(btn_rect.center(), vec2(12.0, 12.0)));
+                        // copy-reporter/style.css:7-8 (`.sa-copy-reporter-icon` 14×14)
+                        .paint_at(ui, Rect::from_center_size(btn_rect.center(), vec2(14.0, 14.0)));
                     if copy_resp.clicked() {
                         rw_addons::blocks::copy_text_to_clipboard(ui.ctx(), &text);
                     }

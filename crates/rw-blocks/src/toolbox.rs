@@ -68,6 +68,9 @@ pub(crate) struct Category {
     pub y: f32,
     entries: Vec<Entry>,
     heading_gap: f32,
+    /// Ordered `(kind, label, gap)` snapshot captured before `entries` is consumed, for tests.
+    #[cfg(test)]
+    test_order: Vec<(&'static str, Option<String>, Option<f32>)>,
 }
 
 pub(crate) struct Label {
@@ -94,6 +97,44 @@ pub(crate) struct Flyout {
     pub labels: Vec<Label>,
     pub checkboxes: Vec<Checkbox>,
     content_height: f32,
+}
+
+impl Category {
+    /// The ordered `(kind, label, gap)` snapshot of a category's entries, for tests that check the
+    /// data-category-tweaks-v2 reordering after the flyout layout consumed the live entries.
+    #[cfg(test)]
+    pub(crate) fn test_order(&self) -> &[(&'static str, Option<String>, Option<f32>)] {
+        &self.test_order
+    }
+}
+
+impl Entry {
+    #[cfg(test)]
+    pub(crate) fn test_gap(&self) -> Option<f32> {
+        match self {
+            Self::Block(_, gap) | Self::Label(_, gap) | Self::Button(_, _, gap) => *gap,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_kind(&self) -> &'static str {
+        match self {
+            Self::Block(_, _) => "block",
+            Self::Label(text, _) => {
+                // Distinguish the scope headers from ordinary labels.
+                if text.ends_with(':') { "header" } else { "label" }
+            }
+            Self::Button(_, _, _) => "button",
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_label(&self) -> Option<&str> {
+        match self {
+            Self::Label(text, _) | Self::Button(text, _, _) => Some(text),
+            Self::Block(_, _) => None,
+        }
+    }
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -322,6 +363,14 @@ impl Flyout {
                 status_extension_id: cat.show_status_button.then(|| cat.id.clone()),
             });
             y += FLYOUT_BUTTON_HEIGHT + cat.heading_gap;
+            #[cfg(test)]
+            {
+                cat.test_order = cat
+                    .entries
+                    .iter()
+                    .map(|entry| (entry.test_kind(), entry.test_label().map(str::to_owned), entry.test_gap()))
+                    .collect();
+            }
             for entry in std::mem::take(&mut cat.entries) {
                 match entry {
                     Entry::Block(id, gap) => {
@@ -629,6 +678,8 @@ impl Flyout {
             y: 0.0,
             entries,
             heading_gap,
+            #[cfg(test)]
+            test_order: Vec::new(),
         });
     }
 
@@ -673,6 +724,8 @@ impl Flyout {
                 y: 0.0,
                 entries,
                 heading_gap: MARGIN,
+                #[cfg(test)]
+                test_order: Vec::new(),
             },
         );
     }
@@ -995,7 +1048,7 @@ fn add_variables(
         }
 
         if tweaks.separate_local_variables {
-            entries.extend(split_by_scope(section, &scopes));
+            entries.extend(split_by_scope(workspace, section, field_name, &scopes));
         } else {
             entries.extend(section);
         }
@@ -1010,7 +1063,12 @@ fn add_variables(
 /// non-empty, any `id`-less entry is kept in `after`; before that, `id`-less entries stay in
 /// `before`. Each non-empty group gets a localized header, gap `8` inside it (`SMALL_GAP`) and
 /// gap `24` after its last entry (`BIG_GAP`).
-fn split_by_scope(section: Vec<Entry>, scopes: &BTreeMap<Id, bool>) -> Vec<Entry> {
+fn split_by_scope(
+    workspace: &Workspace,
+    section: Vec<Entry>,
+    field_name: &str,
+    scopes: &BTreeMap<Id, bool>,
+) -> Vec<Entry> {
     let global_label =
         rw_i18n::addon_msg_or("data-category-tweaks-v2/for-all-sprites", "For all sprites:")
             .to_owned();
@@ -1024,9 +1082,20 @@ fn split_by_scope(section: Vec<Entry>, scopes: &BTreeMap<Id, bool>) -> Vec<Entry
     let mut local = Vec::new();
     let mut after = Vec::new();
     for entry in section {
-        match entry_id(&entry) {
+        // Reporter entries carry the generated block id; resolve the variable id from the block's
+        // `VARIABLE`/`LIST` field, which is what `workspace.getVariableById` reads upstream
+        // (`userscript.js:48-55`).
+        let var_id = entry_id(&entry).map(|block_id| {
+            workspace
+                .blocks
+                .get(block_id)
+                .and_then(|block| block.fields.get(field_name))
+                .and_then(|field| field.id.clone())
+                .unwrap_or_else(|| block_id.clone())
+        });
+        match var_id {
             Some(id) => {
-                if scopes.get(id).copied().unwrap_or(false) {
+                if scopes.get(&id).copied().unwrap_or(false) {
                     local.push(entry);
                 } else {
                     global.push(entry);
@@ -1884,6 +1953,8 @@ mod tests {
             y,
             entries: Vec::new(),
             heading_gap: MARGIN,
+            #[cfg(test)]
+            test_order: Vec::new(),
         };
         let flyout = Flyout {
             categories: vec![category("variables", 780.0), category("myBlocks", 900.0)],
@@ -2179,6 +2250,8 @@ mod tests {
             y: 0.0,
             entries: Vec::new(),
             heading_gap: MARGIN,
+            #[cfg(test)]
+            test_order: Vec::new(),
         };
         // Mix of single-line labels followed by a wrapped 2-line label (like Japanese `ブロック定義`
         // or English `"Text to Speech"`).
@@ -2368,5 +2441,126 @@ mod tests {
             assert!(script_top(&flyout, "data_listcontents") >= lists_y);
         })
         .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn data_category_tweaks_reorder_reporters_and_split_scopes() {
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let state = AppState::default();
+        let defs = Definitions::new();
+        let palette = Palette::new(&Theme::default(), false, false);
+        let mut project = Workspace::default();
+        project.variables.insert(
+            "global".into(),
+            Variable {
+                name: "global".into(),
+                local: false,
+                ..Variable::default()
+            },
+        );
+        project.variables.insert(
+            "local".into(),
+            Variable {
+                name: "local".into(),
+                local: true,
+                ..Variable::default()
+            },
+        );
+        let fields = BTreeMap::new();
+        let defaults = Defaults::new(&state);
+
+        let build = |json: &str| {
+            let store = rw_addons::SettingsStore::from_local_storage(
+                json,
+                rw_addons::Capabilities::default(),
+            );
+            ctx.data_mut(|data| {
+                data.insert_temp(
+                    egui::Id::unique("rw-active-addons"),
+                    std::sync::Arc::new(store),
+                );
+            });
+            let mut flyout = None;
+            ctx.run_ui(Default::default(), |ui| {
+                flyout = Some(Flyout::build(
+                    ui.ctx(),
+                    &defaults,
+                    "",
+                    &project,
+                    &defs,
+                    palette,
+                    &state,
+                    &fields,
+                ));
+            })
+            .drop_without_applying_deltas();
+            flyout.unwrap()
+        };
+
+        // Default: create button first, then reporters, then command blocks.
+        let flyout = build(r#"{"data-category-tweaks-v2":{"enabled":true}}"#);
+        let order = flyout
+            .categories
+            .iter()
+            .find(|c| c.id == "variables")
+            .unwrap()
+            .test_order()
+            .to_vec();
+        assert_eq!(order.first().map(|(k, _, _)| *k), Some("button"));
+        let first_command = order.iter().position(|(k, _, _)| *k == "block").unwrap();
+        assert!(first_command > 0);
+
+        // moveReportersDown: commands first, BIG_GAP (24) after the last command, then the
+        // reporters and the create button.
+        let flyout = build(
+            r#"{"data-category-tweaks-v2":{"enabled":true,"moveReportersDown":true}}"#,
+        );
+        let order = flyout
+            .categories
+            .iter()
+            .find(|c| c.id == "variables")
+            .unwrap()
+            .test_order()
+            .to_vec();
+        assert_eq!(order.first().map(|(k, _, _)| *k), Some("block"));
+        // Commands come first, then the button and reporters; `moveReportersDown` marks the last
+        // command with BIG_GAP (24) so the palette opens a gap before the reporters.
+        let button = order.iter().position(|(k, _, _)| *k == "button").unwrap();
+        assert_eq!(order[button - 1].2, Some(DATA_CATEGORY_BIG_GAP));
+        assert!(
+            order[button..].iter().any(|(k, _, _)| *k == "block"),
+            "reporters follow the create button"
+        );
+
+        // separateLocalVariables: headers for each non-empty scope.
+        let flyout = build(
+            r#"{"data-category-tweaks-v2":{"enabled":true,"separateLocalVariables":true}}"#,
+        );
+        let order = flyout
+            .categories
+            .iter()
+            .find(|c| c.id == "variables")
+            .unwrap()
+            .test_order()
+            .to_vec();
+        let headers: Vec<String> = order
+            .iter()
+            .filter(|(k, _, _)| *k == "header")
+            .filter_map(|(_, label, _)| label.clone())
+            .collect();
+        assert_eq!(
+            headers,
+            vec![
+                rw_i18n::addon_msg_or(
+                    "data-category-tweaks-v2/for-all-sprites",
+                    "For all sprites:"
+                ),
+                rw_i18n::addon_msg_or(
+                    "data-category-tweaks-v2/for-this-sprite-only",
+                    "For this sprite only:"
+                ),
+            ]
+        );
     }
 }
