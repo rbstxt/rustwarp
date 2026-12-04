@@ -502,6 +502,8 @@ pub(crate) fn triangulate_outline(
     indices: &mut Vec<u32>,
     scratch: &mut TriangulateScratch,
 ) {
+    #[cfg(test)]
+    crate::OUTLINE_BUILDS.with(|count| count.set(count.get() + 1));
     let has_fill = fill != Color32::TRANSPARENT;
     let has_stroke = !stroke.is_empty();
     if !has_fill && !has_stroke {

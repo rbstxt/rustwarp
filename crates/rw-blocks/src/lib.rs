@@ -377,13 +377,13 @@ pub struct Editor {
     clipboard: Option<(Workspace, Id, Pos2, bool)>,
     script_glows: BTreeSet<Id>,
     drag_shadow_texture: Option<stack_glow::StackGlow>,
-    stack_glow_textures: BTreeMap<Id, Option<stack_glow::StackGlow>>,
+    stack_glow_textures: BTreeMap<Id, stack_glow::SceneGlow>,
     block_glows: BTreeSet<Id>,
     executing_blocks: Vec<Id>,
     flash: Option<(Id, f64)>,
     flash_pending: Option<Id>,
     tinted_solid: Option<layout::TintedSolid>,
-    stepping_textures: BTreeMap<Id, Option<stack_glow::StackGlow>>,
+    stepping_textures: BTreeMap<Id, stack_glow::SceneGlow>,
     report: Option<(Id, String)>,
     /// Serial bumped for every `VISUAL_REPORT`, so a repeat click on the same reporter restarts the
     /// drop-down's `transform` transition (scratch-blocks core/dropdowndiv.js:254-256).
@@ -2040,6 +2040,14 @@ fn procedures_changed(before: &Workspace, after: &Workspace) -> bool {
 }
 
 #[cfg(test)]
+thread_local! {
+    static LAYOUT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static OUTLINE_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static GLOW_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static VISIBILITY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -2058,6 +2066,108 @@ mod tests {
         }
 
         fn set_stage_rect(&mut self, _: Option<[f32; 4]>) {}
+    }
+
+    #[test]
+    fn steady_code_pane_frames_reuse_layouts_and_visibility() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(Some(wgpu::TextureFormat::Rgba8Unorm));
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: r#"<xml>
+                <block id="hat" type="event_whenflagclicked" x="20" y="50">
+                    <next><block id="move" type="motion_movesteps"/></next>
+                </block>
+                <block id="other" type="motion_turnright" x="20" y="180"/>
+            </xml>"#.into(),
+        });
+        let mut frame = |editor: &mut Editor, events: &[Event]| {
+            for event in events {
+                state.apply(event);
+                editor.on_event(event);
+            }
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0))),
+                    ..Default::default()
+                },
+                |ui| editor.show(ui, &mut state, &mut runtime, &theme),
+            )
+            .drop_without_applying_deltas();
+        };
+        let take_counts = || {
+            (
+                LAYOUT_BUILDS.replace(0),
+                OUTLINE_BUILDS.replace(0),
+                VISIBILITY_BUILDS.replace(0),
+                GLOW_WALKS.replace(0),
+            )
+        };
+
+        take_counts();
+        frame(&mut editor, &[]);
+        let (layouts, outlines, visibility, _) = take_counts();
+        assert!(layouts >= 2 && outlines >= 3 && visibility >= 2);
+        assert_eq!(editor.layout.scripts.len(), 2);
+        assert!(!editor.flyout.layout.scripts.is_empty());
+
+        for _ in 0..120 {
+            frame(&mut editor, &[]);
+        }
+        assert_eq!(take_counts(), (0, 0, 0, 0));
+
+        frame(
+            &mut editor,
+            &[
+                Event::RunningChanged { running: true },
+                Event::ScriptGlow { id: "hat".into(), active: true },
+            ],
+        );
+        // Warm the stack glow once. Subsequent frames have position updates and a changing
+        // block glow, but the stack glow's silhouette and both block layouts stay fixed.
+        let (layouts, outlines, visibility, walks) = take_counts();
+        assert_eq!((layouts, visibility, walks), (0, 0, 1));
+        assert!(outlines > 0);
+        for tick in 0..120 {
+            frame(
+                &mut editor,
+                &[
+                    Event::EditingTargetPosition {
+                        target: "sprite".into(),
+                        x: f64::from(tick),
+                        y: 0.0,
+                        direction: 90.0,
+                    },
+                    Event::BlockGlow { id: "move".into(), active: tick % 2 == 0 },
+                ],
+            );
+        }
+        assert_eq!(take_counts(), (0, 0, 0, 0));
+
+        editor.pan.x += 40.0;
+        frame(&mut editor, &[]);
+        let (layouts, _, visibility, _) = take_counts();
+        assert_eq!(layouts, 0);
+        assert_eq!(visibility, 1, "panning only invalidates workspace culling");
+
+        editor.zoom *= 1.2;
+        frame(&mut editor, &[]);
+        let (layouts, _, visibility, _) = take_counts();
+        assert_eq!(layouts, 0);
+        assert!(visibility > 0, "zooming invalidates culling without rebuilding layout");
     }
 
     #[test]

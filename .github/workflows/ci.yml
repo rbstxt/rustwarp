@@ -155,7 +155,7 @@ jobs:
       # Pure-Node unit tests (no browser, no webpack). The guard file covers malicious-project
       # ceilings. The latch file covers workspaceRejected across a project load.
       - name: Web unit tests
-        run: node --test web/tests/project-guard.test.mjs web/tests/workspace-rejection-latch.test.mjs
+        run: node --test web/tests/project-guard.test.mjs web/tests/workspace-rejection-latch.test.mjs web/tests/default-project-names.test.mjs
       - name: Check wasm size limit
         run: |
           ls -l web/dist/*.wasm

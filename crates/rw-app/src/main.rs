@@ -101,6 +101,8 @@ mod desktop {
             ));
 
             if !cli.null_runtime {
+                // The native VM loads its first project before RustWarpApp is constructed.
+                rw_i18n::init_locale(rw_i18n::detect_locale());
                 match DesktopNativeRuntime::new_shared(true) {
                     Ok((rt, handle)) => {
                         if let Some(input) = &cli.project {

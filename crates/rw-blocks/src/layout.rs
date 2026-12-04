@@ -328,6 +328,7 @@ impl SpatialGrid {
 
 #[derive(Default)]
 pub(crate) struct Layout {
+    pub(crate) visibility: std::cell::RefCell<crate::render::VisibilityCache>,
     pub scripts: Vec<Script>,
     pub bounds: Option<Rect>,
     pub(crate) block_index: FxHashMap<Id, (usize, usize)>,
@@ -338,10 +339,13 @@ pub(crate) struct Layout {
 }
 
 /// Transient path fills, kept in the original draw order and reused while the scene is unchanged.
+pub(crate) type PathFills = Arc<[(Range<usize>, Color32)]>;
+
 pub(crate) struct TintedSolid {
     source: Weak<SolidBatch>,
-    batch: Arc<SolidBatch>,
-    fills: Vec<(Range<usize>, Color32)>,
+    running: BTreeSet<Id>,
+    flash: Option<Id>,
+    fills: Option<PathFills>,
 }
 
 impl TintedSolid {
@@ -350,8 +354,20 @@ impl TintedSolid {
         layout: &Layout,
         running: &BTreeSet<Id>,
         flash: Option<&str>,
-    ) -> Option<Arc<SolidBatch>> {
-        let fills: Vec<_> = running
+    ) -> Option<PathFills> {
+        if running.is_empty() && flash.is_none() {
+            *cached = None;
+            return None;
+        }
+        let source = Arc::downgrade(&layout.solid);
+        if let Some(previous) = cached.as_ref()
+            && Weak::ptr_eq(&previous.source, &source)
+            && &previous.running == running
+            && previous.flash.as_deref() == flash
+        {
+            return previous.fills.clone();
+        }
+        let fills: PathFills = running
             .iter()
             .map(String::as_str)
             .filter(|id| Some(*id) != flash)
@@ -366,33 +382,22 @@ impl TintedSolid {
                 Some((block.path_vertices.clone(), fill))
             })
             .collect();
-        if fills.is_empty() {
-            *cached = None;
-            return None;
-        }
-        let source = Arc::downgrade(&layout.solid);
-        if let Some(previous) = cached.as_ref()
-            && Weak::ptr_eq(&previous.source, &source)
-            && previous.batch.revision == layout.solid.revision
-            && previous.fills == fills
-        {
-            return Some(Arc::clone(&previous.batch));
-        }
-        let mut batch = (*layout.solid).clone();
-        for (range, fill) in &fills {
-            for vertex in &mut batch.vertices[range.clone()] {
-                if matches!(vertex.extrude[0], 0.0 | AA_FILL_INSET | AA_FILL_FRINGE) {
-                    vertex.color = fill.to_array();
-                }
-            }
-        }
-        let batch = Arc::new(batch);
+        let fills = (!fills.is_empty()).then_some(fills);
         *cached = Some(Self {
             source,
-            batch: Arc::clone(&batch),
-            fills,
+            running: running.clone(),
+            flash: flash.map(str::to_owned),
+            fills: fills.clone(),
         });
-        Some(batch)
+        fills
+    }
+}
+
+pub(crate) fn tint_vertices(vertices: &mut [SolidVertex], fill: Color32) {
+    for vertex in vertices {
+        if matches!(vertex.extrude[0], 0.0 | AA_FILL_INSET | AA_FILL_FRINGE) {
+            vertex.color = fill.to_array();
+        }
     }
 }
 
@@ -417,6 +422,8 @@ impl Layout {
         choices: impl Fn(&Block, &Arg) -> Vec<(String, String)>,
         marker: Option<(&str, f32)>,
     ) -> Self {
+        #[cfg(test)]
+        crate::LAYOUT_BUILDS.with(|count| count.set(count.get() + 1));
         let block_count = workspace.blocks.len();
         let settings = rw_addons::Addons::settings_for(ctx);
         let text_style = block_text_style(settings.as_deref(), FIELD_TEXT_FONT_SIZE);
@@ -426,6 +433,7 @@ impl Layout {
         });
 
         let mut result = Self {
+            visibility: Default::default(),
             scripts: Vec::with_capacity(workspace.roots.len()),
             bounds: None,
             block_index: FxHashMap::with_capacity_and_hasher(block_count, Default::default()),
@@ -804,6 +812,7 @@ impl Layout {
         if delta == Vec2::ZERO {
             return;
         }
+        *self.visibility.get_mut() = Default::default();
         let script = &mut self.scripts[script_idx];
         script.bounds = script.bounds.translate(delta);
         for block in &mut script.blocks {
@@ -2210,9 +2219,12 @@ mod tests {
         let mut cached = None;
         let tinted =
             TintedSolid::resolve(&mut cached, &layout, &BTreeSet::new(), Some("def")).unwrap();
-        assert_eq!(tinted.indices, layout.solid.indices);
+        let mut vertices = layout.solid.vertices.clone();
+        for (range, fill) in tinted.iter() {
+            tint_vertices(&mut vertices[range.clone()], *fill);
+        }
         assert!(
-            tinted.vertices[def.path_vertices.clone()]
+            vertices[def.path_vertices.clone()]
                 .iter()
                 .any(|v| { v.color == Color32::from_rgb(0xff, 0xff, 0x80).to_array() })
         );
@@ -2220,7 +2232,7 @@ mod tests {
             .solid
             .vertices
             .iter()
-            .zip(&tinted.vertices)
+            .zip(&vertices)
             .enumerate()
         {
             if !def.path_vertices.contains(&index) || before.extrude[0].abs() == 1.0 {

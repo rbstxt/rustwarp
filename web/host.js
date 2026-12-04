@@ -14,6 +14,7 @@ import {connectEvents} from './events.js';
 import {extractProjectJson, tryFastLoadSb3} from './fast-sb3.js';
 import {installFastSvgSkin} from './fast-svg-skin.js';
 import {createLoadGate, waitForDownload} from './load-gate.js';
+import {localizeDefaultProject} from './default-project/names.js';
 import {
     guardProjectInput,
     guardProjectJson,
@@ -127,6 +128,7 @@ export function createHost(editorCanvas) {
     let title = 'Project';
     let projectId = null;
     let projectMeta = null;
+    let localizedDefaultProject;
 
     function normalizeProjectMeta(rawMeta) {
         if (!rawMeta || typeof rawMeta !== 'object') return null;
@@ -856,6 +858,9 @@ export function createHost(editorCanvas) {
 
     async function installProject(load, data, nextTitle, opts) {
         const creating = data === defaultProject;
+        if (creating) {
+            data = structuredClone(localizedDefaultProject ??= localizeDefaultProject(defaultProject));
+        }
         // Reject oversized archives before any inflater sees the bytes.
         if (!creating) guardProjectInput(data);
         const preJson = creating ? null : await extractProjectJson(data);
@@ -1750,6 +1755,9 @@ export function createHost(editorCanvas) {
     return {
         vm,
         start() {
+            // The project-fetcher HOC caches the localized template at mount
+            // (scratch-gui lib/project-fetcher-hoc.jsx:55-64, lib/storage.js:71-83).
+            localizedDefaultProject ??= localizeDefaultProject(defaultProject);
             // `WildcardRouter.onhashchange` (tw-state-manager-hoc.jsx:160-172) is a
             // *two*-step history change: `replaceState` drops the hash from the current
             // entry, then the project-id change runs `generateURL` + `pushState`, which

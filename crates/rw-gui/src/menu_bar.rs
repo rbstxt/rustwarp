@@ -222,6 +222,14 @@ fn text_width(ctx: &egui::Context, text: &str) -> f32 {
     text::measure(ctx, text, bar_font(ctx)).x
 }
 
+fn centered_bar_child(parent: Rect, left: f32, size: Vec2) -> Rect {
+    // scratch-gui components/menu-bar/menu-bar.css:41,61-65,90 and button.css:7-9.
+    Rect::from_min_size(
+        Pos2::new(left, parent.top() + (parent.height() - size.y) * 0.5),
+        size,
+    )
+}
+
 /// The surface under a run on the bar itself: the flat fill or the accent gradient.
 ///
 /// The reference always paints the flat `$menu-bar-background`
@@ -258,13 +266,17 @@ fn hover_surface(theme: &Theme, foreground: Color32, clip: Rect) -> Option<label
 /// tile in `label_text` reproduces the coloured fringes instead of grayscale coverage.
 fn paint_run(
     painter: &egui::Painter,
-    anchor: Pos2,
+    mut anchor: Pos2,
     align: Align2,
     value: &str,
     style: TextStyle,
     foreground: Color32,
     surface: Option<label_text::Surface>,
 ) {
+    // CSS centers each flex child's line box (menu-bar.css:41,63,90,142 and
+    // button.css:7-9). Apply the existing browser text-rasterization offset
+    // consistently across labels. Replaced elements use their own CSS boxes.
+    anchor.y += text::hidpi_centered_offset(painter.pixels_per_point());
     if let Some(surface) = surface
         && label_text::paint_opaque_aligned(painter, anchor, align, value, style, surface).is_some()
     {
@@ -693,26 +705,17 @@ fn show_mode(
             Some(bar_run_surface(theme, fg, *rect, bar_rect))
         };
         if let Some(icon) = icon {
+            let x = item_start + direction * (BAR_ITEM_PAD_X * rem + BAR_ICON_SIZE * 0.5);
             icon.paint(
                 ui,
-                Rect::from_center_size(
-                    Pos2::new(
-                        item_start + direction * (BAR_ITEM_PAD_X * rem + BAR_ICON_SIZE * 0.5),
-                        y,
-                    ),
-                    Vec2::splat(BAR_ICON_SIZE),
-                ),
+                centered_bar_child(*rect, x - BAR_ICON_SIZE * 0.5, Vec2::splat(BAR_ICON_SIZE)),
                 None,
             );
         }
         if let Some(label) = label {
-            // Chromium's HiDPI sub-pixel text positioning paints a centered label one
-            // CSS px lower than at DPR=1 (see `text::hidpi_centered_offset`); icons and
-            // carets are unaffected, so only the label anchor moves.
-            let label_y = y + text::hidpi_centered_offset(ui.painter().pixels_per_point());
             paint_run(
                 ui.painter(),
-                Pos2::new(item_start + direction * label_offset, label_y),
+                Pos2::new(item_start + direction * label_offset, y),
                 text_align,
                 label,
                 font,
@@ -721,13 +724,12 @@ fn show_mode(
             );
         }
         if *show_caret {
+            let x = item_end - direction * (BAR_ITEM_PAD_X * rem + CARET_WIDTH * 0.5);
             Icon::DropdownCaret.paint(
                 ui,
-                Rect::from_center_size(
-                    Pos2::new(
-                        item_end - direction * (BAR_ITEM_PAD_X * rem + CARET_WIDTH * 0.5),
-                        y,
-                    ),
+                centered_bar_child(
+                    *rect,
+                    x - CARET_WIDTH * 0.5,
                     Vec2::new(CARET_WIDTH, CARET_HEIGHT),
                 ),
                 None,
@@ -794,9 +796,9 @@ fn show_mode(
         draw_author_info(ui, ar, state, author, by_line, rtl, theme);
     }
     let right_start = crate::perf::start();
-    let community_y = bar_rect.top() + (bar_rect.height() - metrics::MENU_BAR_BUTTON_SIZE * rem) * 0.5;
-    let community_rect = Rect::from_min_size(
-        Pos2::new(community_x, community_y),
+    let community_rect = centered_bar_child(
+        bar_rect,
+        community_x,
         Vec2::new(community_width, metrics::MENU_BAR_BUTTON_SIZE * rem),
     );
     let community_surface = bar_run_surface(theme, theme.menu_bar_foreground, community_rect, bar_rect);
@@ -813,11 +815,11 @@ fn show_mode(
         community_surface,
     );
     if show_feedback {
-        let feedback_y = bar_rect.top() + (bar_rect.height() - FEEDBACK_BUTTON_HEIGHT) * 0.5;
         draw_feedback(
             ui,
-            Rect::from_min_size(
-                Pos2::new(feedback_x, feedback_y),
+            centered_bar_child(
+                bar_rect,
+                feedback_x,
                 Vec2::new(feedback_width, FEEDBACK_BUTTON_HEIGHT),
             ),
             &feedback_label,
@@ -829,10 +831,10 @@ fn show_mode(
     // `padding: 0 0.5rem` (8px) (`save-status.css:5`, `alerts/inline-message.css:11`).
     let mut right_inset = 0.0_f32;
     // block-count appends a bare `<span>` to `.menu-bar_main-menu` with `style.order = 1`, so it is
-    // the last flex child of the main menu — after the Feedback `.menu-bar-item` — separated by the
-    // bar's `gap: 0.5rem`, and inherits `font-size: $menu-bar-standard-font-size` (0.75rem) /
+    // the last flex child of the main menu, one `.main-menu` gap after the Feedback item.
+    // It inherits `font-size: $menu-bar-standard-font-size` (0.75rem) /
     // `font-weight: bold` from `.menu-bar`
-    // (addons/block-count/blockcount.js:31-35, components/menu-bar/menu-bar.css:5-11,31-33).
+    // (addons/block-count/blockcount.js:23-35, components/menu-bar/menu-bar.css:28-43).
     // `.main-menu` is `flex-grow: 1`, so the span never shifts `.account-info-group`.
     if let Some(label) = &block_count_label {
         // `feedback_x`/`community_x` are left edges in both directions (rects are built with
@@ -843,22 +845,20 @@ fn show_mode(
             (community_x, community_width)
         };
         let width = text_width(&ctx, label);
-        let left = if rtl {
-            anchor_left - gap - width
+        let anchor_x = if rtl {
+            anchor_left - gap
         } else {
             anchor_left + anchor_width + gap
         };
+        let left = if rtl { anchor_x - width } else { anchor_x };
         let count_rect = Rect::from_min_size(
             Pos2::new(left, bar_rect.top()),
             Vec2::new(width, bar_rect.height()),
         );
         paint_run(
             ui.painter(),
-            Pos2::new(
-                count_rect.center().x,
-                count_rect.center().y + text::hidpi_centered_offset(ui.painter().pixels_per_point()),
-            ),
-            Align2::CENTER_CENTER,
+            Pos2::new(anchor_x, bar_rect.center().y),
+            text_align,
             label,
             font,
             fg,
@@ -1953,11 +1953,9 @@ fn draw_community(
     if rtl {
         Icon::Community.paint(
             ui,
-            Rect::from_center_size(
-                Pos2::new(
-                    rect.right() - padding - icon_size * 0.5,
-                    rect.center().y,
-                ),
+            centered_bar_child(
+                rect,
+                rect.right() - padding - icon_size,
                 Vec2::splat(icon_size),
             ),
             None,
@@ -1977,13 +1975,7 @@ fn draw_community(
     } else {
         Icon::Community.paint(
             ui,
-            Rect::from_center_size(
-                Pos2::new(
-                    rect.left() + padding + icon_size * 0.5,
-                    rect.center().y,
-                ),
-                Vec2::splat(icon_size),
-            ),
+            centered_bar_child(rect, rect.left() + padding, Vec2::splat(icon_size)),
             None,
         );
         paint_run(
@@ -2267,13 +2259,31 @@ mod tests {
     }
 
     #[test]
-    fn menu_bar_labels_keep_their_dpr1_position_and_drop_one_css_px_at_dpr2() {
+    fn menu_bar_flex_boxes_are_centered_at_reference_css_coordinates() {
+        // css/units.css:8,25,27 and menu-bar.css:41,63-65,111,115.
+        // The icon and caret sizes come from the JSX cited above BAR_ICON_SIZE and CARET_WIDTH.
+        let row = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, metrics::MENU_BAR_HEIGHT));
+        assert_eq!(row.center().y, 24.0);
+        let icon = centered_bar_child(row, 0.0, Vec2::splat(BAR_ICON_SIZE));
+        let caret = centered_bar_child(row, 0.0, Vec2::new(CARET_WIDTH, CARET_HEIGHT));
+        let community =
+            centered_bar_child(row, 0.0, Vec2::new(20.0, metrics::MENU_BAR_BUTTON_SIZE));
+        let feedback = centered_bar_child(row, 0.0, Vec2::new(20.0, FEEDBACK_BUTTON_HEIGHT));
+        assert_eq!((icon.top(), icon.bottom()), (14.0, 34.0));
+        assert_eq!((caret.top(), caret.bottom()), (21.5, 26.5));
+        assert_eq!((community.top(), community.bottom()), (8.0, 40.0));
+        assert_eq!((feedback.top(), feedback.bottom()), (7.0, 41.0));
+    }
+
+    #[test]
+    fn menu_bar_labels_share_the_same_centered_text_position_at_each_dpr() {
         let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
         let theme = Theme::default();
         theme.install(&ctx);
         let mut state = AppState::default();
         let mut rt = RecordingRuntime::default();
+        install_block_count(&ctx, 1);
 
         // Reference TurboWarp puts "File"/"Addons" ink on rows 19..27 at DPR=1 and on
         // CSS rows 20.5..28.5 (device 41..57) at DPR=2, i.e. one CSS px lower on HiDPI.
@@ -2284,6 +2294,29 @@ mod tests {
                 Some(ppp);
             let out = run_bar_width(&ctx, 1280.0, raw, &mut state, &mut rt, &theme, false);
             let texts = painted_texts(&out);
+            let text_top = |name| {
+                out.shapes
+                    .iter()
+                    .find_map(|painted| match &painted.shape {
+                        egui::Shape::Text(run) if run.galley.text() == name => Some(run.pos.y),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("{name} label must render at ppp={ppp}"))
+            };
+            let file_y = text_top("File");
+            // Flex centers these boxes independently. They inherit the same font
+            // and line metrics (menu-bar.css:28-43,61-65 and button.css:6-9).
+            for name in [
+                "Settings",
+                "Edit",
+                "Addons",
+                "Advanced",
+                "See Project Page",
+                "RustWarp GitHub",
+                "1 block",
+            ] {
+                assert_eq!(text_top(name), file_y, "{name} at ppp={ppp}");
+            }
             out.drop_without_applying_deltas();
             let (_, rect) = texts
                 .iter()
