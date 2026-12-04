@@ -94,6 +94,13 @@ const TOO_BIG_OPACITY: f32 = 0.8;
 const MAX_SAFE_VALUE_LENGTH: usize = 1_000_000;
 const MAX_SAFE_LIST_LENGTH: usize = 5_000_000;
 
+/// `newValue.length` in `updateValue()` (userscript.js:99-103) is a JavaScript string length,
+/// i.e. UTF-16 code units, not UTF-8 bytes. A value of 600_000 `😀` is 600_000 in JS but
+/// 2_400_000 bytes in UTF-8, so the byte check would wrongly flag it as oversized.
+fn js_string_length(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
 /// Chrome's default `::placeholder` foreground in both themes; the addon never overrides it
 /// (style.css:26-37) — measured rgb(117,117,117) on Reference TurboWarp light and dark.
 const PLACEHOLDER: Color32 = Color32::from_rgb(0x75, 0x75, 0x75);
@@ -812,20 +819,20 @@ impl Addons {
         } else {
             MAX_SAFE_VALUE_LENGTH
         };
-        if text.len() > limit && !self.variables.revealed.contains(key) {
-            // `.sa-var-manager-too-big` — style.css:89-111. `font-style: italic` has no face in
-            // `rw_theme`'s stack, so only the opacity and hover underline are reproduced (same
-            // limitation as `settings_ui`'s `.no-results`).
+        if js_string_length(text) > limit && !self.variables.revealed.contains(key) {
+            // `.sa-var-manager-too-big` — style.css:89-111: `font: inherit; font-style: italic;
+            // opacity: 0.8; text-align: left`.
             let label = rw_i18n::addon_msg_or(
                 "variable-manager/too-big",
                 "Click to display very large value.",
             );
+            let too_big_style = row_style.italic();
             let resp = ui
                 .interact(rect, Id::unique(("sa-vm-too-big", key)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             let text_rect = content.shrink(CELL_PADDING);
             let clip = ui.painter_at(text_rect);
-            let layout = text::layout(ui.ctx(), label, row_style, Overflow::Visible);
+            let layout = text::layout(ui.ctx(), label, too_big_style, Overflow::Visible);
             let position = pos2(
                 if rtl {
                     text_rect.right() - layout.size.x
@@ -1102,5 +1109,26 @@ mod tests {
             [255, 255, 255, 38]
         );
         assert_eq!(PANEL_RADIUS, 8);
+    }
+
+    /// `.sa-var-manager-too-big` measures the value length in JavaScript string units, not bytes
+    /// (`updateValue()`, userscript.js:99-103): a run of N astral characters is 2N code units.
+    #[test]
+    fn too_big_guard_counts_utf16_code_units_like_javascript() {
+        assert_eq!(js_string_length("abc"), 3);
+        // U+1F600 is one char, two UTF-16 code units, four UTF-8 bytes.
+        assert_eq!(js_string_length("😀"), 2);
+        assert_eq!("😀".len(), 4);
+        let emoji = "😀".repeat(MAX_SAFE_VALUE_LENGTH / 2);
+        assert_eq!(js_string_length(&emoji), MAX_SAFE_VALUE_LENGTH);
+        assert!(emoji.len() > MAX_SAFE_VALUE_LENGTH);
+        // A list uses the 5,000,000 limit (userscript.js:101).
+        assert_eq!(MAX_SAFE_LIST_LENGTH, 5_000_000);
+    }
+
+    /// `.sa-var-manager-too-big { opacity: 0.8 }` — style.css:99.
+    #[test]
+    fn too_big_button_uses_authored_opacity() {
+        assert_eq!(TOO_BIG_OPACITY, 0.8);
     }
 }

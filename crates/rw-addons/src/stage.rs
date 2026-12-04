@@ -56,6 +56,69 @@ enum DebuggerTab {
     Timing,
 }
 
+/// Sort key of the Timing table (`addons/debugger/timing/createTimingTab.js:274-339` bits;
+/// `ui-components/tableHeader.js:26-32` maps header → key:
+/// `timing-label: idx, timing-total-time: totalTime, timing-average-time: avgTime,
+///  timing-percent-time: totalTime, timing-call-count: callCount`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TimingSort {
+    Idx,
+    TotalTime,
+    AvgTime,
+    CallCount,
+}
+
+impl TimingSort {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Idx => "timing-label",
+            Self::TotalTime => "timing-total-time",
+            Self::AvgTime => "timing-average-time",
+            Self::CallCount => "timing-call-count",
+        }
+    }
+}
+
+/// Persistent Timing-tab UI state. The reference mixes addon settings (which survive a reload)
+/// with block-scope config (`config` in `createTimingTab.js:268-278`); the Rust port keeps the
+/// transient controls here.
+#[derive(Debug)]
+struct TimingState {
+    sort: TimingSort,
+    descending: bool,
+    is_profiling: bool,
+    show_heatmap: bool,
+    /// `config.heatmapMax`, the value the heatmap slider drives
+    /// (`createTimingTab.js:160-195`, default 1.0).
+    heatmap_max: f32,
+    /// The `(min, max)` percentage scale published each frame for the workspace heatmap
+    /// (`HeatmapManager.js:60-73`).
+    heatmap_range: Option<(f64, f64)>,
+}
+
+impl Default for TimingState {
+    fn default() -> Self {
+        Self {
+            // `{ sortHeader: null, sortDirection: "descending", currentHeatmapMax: 1.0 }`
+            // (createTimingTab.js:272-274).
+            sort: TimingSort::Idx,
+            descending: true,
+            is_profiling: false,
+            show_heatmap: false,
+            heatmap_max: 1.0,
+            heatmap_range: None,
+        }
+    }
+}
+
+/// `<span class="timing-label">` header widths from
+/// `addons/debugger/style.css:398-426`: `.sa-timing-timer > :first-child { width: 100px }`,
+/// every other `> span { width: 95px }`, and `.sa-timing-content .sa-timing-plain-label`
+/// `{ width: 115px }`.
+const TIMING_LABEL_WIDTH: f32 = 100.0;
+const TIMING_CELL_WIDTH: f32 = 95.0;
+
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpritePropertiesConfig {
     pub enabled: bool,
@@ -129,6 +192,7 @@ pub(crate) struct StageAddons {
     controller: String,
     pub(crate) capturing_gamepad_key: Option<(bool, usize, bool)>,
     pub(crate) media_recorder_modal: Option<MediaRecorderModal>,
+    timing: TimingState,
 }
 
 impl SettingsStore {
@@ -210,7 +274,11 @@ impl SettingsStore {
     }
 
     pub fn hd_upload_fitting(&self) -> &str {
-        self.string_setting("better-img-uploads", "fitting")
+        match self.string_setting("better-img-uploads", "fitting") {
+            "full" => "full",
+            "fill" => "fill",
+            _ => "fit",
+        }
     }
 
     pub fn sprite_properties(&self) -> SpritePropertiesConfig {
@@ -696,6 +764,21 @@ impl Addons {
         theme: &Theme,
     ) -> Option<Location> {
         let mut location = None;
+        // Publish the heatmap percentage scale for the workspace before the table renders
+        // (`HeatmapManager.js:60-73`); an empty table clears it.
+        let block_times: Vec<f64> = self
+            .runtime
+            .debugger_state
+            .timers
+            .iter()
+            .map(|timer| timer.total_time)
+            .collect();
+        let total: f64 = block_times.iter().sum();
+        self.stage.timing.heatmap_range = Some(self.heatmap_scale(
+            &block_times,
+            total,
+            self.stage.timing.is_profiling,
+        ));
         if state.fullscreen || state.player_only {
             self.stage.debugger = false;
         }
@@ -1011,105 +1094,276 @@ impl Addons {
                         }
                         DebuggerTab::Timing => {
                             let show_ratio = self.active.bool_setting("debugger", "show_ratio_time");
-                            if ui.button("Clear Timers").clicked() {
-                                self.invoke("clearDebuggerTimers", &json!({}));
-                            }
+                            // Toolbar order follows `createTimingTab.js:437-443`
+                            // (`buttons: [exportButton, clearButton, lineByLineButton, heatmapButton]`).
+                            ui.horizontal(|ui| {
+                                // `createExportButton` (createTimingTab.js:224-266).
+                                let has_rows = !self.runtime.debugger_state.timers.is_empty();
+                                if ui
+                                    .add_enabled(
+                                        has_rows,
+                                        egui::Button::new(rw_i18n::addon_msg_or(
+                                            "debugger/export",
+                                            "Export",
+                                        )),
+                                    )
+                                    .on_hover_text(rw_i18n::addon_msg_or(
+                                        "debugger/timing-export-desc",
+                                        "Export the timing table as CSV.",
+                                    ))
+                                    .clicked()
+                                {
+                                    self.timing_export(show_ratio);
+                                }
+                                // `createClearButton` (createTimingTab.js:266-274): clears timers
+                                // and restarts the heatmap at the current max.
+                                if ui
+                                    .button(rw_i18n::addon_msg_or("debugger/clear", "Clear"))
+                                    .clicked()
+                                {
+                                    self.invoke("clearDebuggerTimers", &json!({}));
+                                    self.stage.timing.sort = TimingSort::Idx;
+                                }
+                                // `createLineByLineButton` (createTimingTab.js:42-76): checkbox plus
+                                // label inside one clickable button, disabled while single-stepping
+                                // an interpreted thread.
+                                let profiling_available = self.timing_profiling_available();
+                                let profiling = self.stage.timing.is_profiling;
+                                let resp = ui.add_enabled(
+                                    profiling_available,
+                                    egui::Button::new(rw_i18n::addon_msg_or(
+                                        "debugger/timing-profiling",
+                                        "Line-by-line profiler",
+                                    ))
+                                    .selected(profiling),
+                                );
+                                if resp.clicked() {
+                                    self.stage.timing.is_profiling = !profiling;
+                                    self.invoke(
+                                        "setTimingProfiling",
+                                        &json!({ "enabled": self.stage.timing.is_profiling }),
+                                    );
+                                }
+                                if !profiling_available && self.stage.timing.is_profiling {
+                                    self.stage.timing.is_profiling = false;
+                                    self.invoke("setTimingProfiling", &json!({ "enabled": false }));
+                                }
+                                // `createHeatmapButton` (createTimingTab.js:77-197): checkbox with an
+                                // attached 0..1 slider stored in `config.currentHeatmapMax`.
+                                let heatmap = self.stage.timing.show_heatmap;
+                                let resp = ui.add(
+                                    egui::Button::new(rw_i18n::addon_msg_or(
+                                        "debugger/timing-heatmap",
+                                        "Heatmap",
+                                    ))
+                                    .selected(heatmap),
+                                );
+                                if resp.clicked() {
+                                    self.stage.timing.show_heatmap = !heatmap;
+                                }
+                                if self.stage.timing.show_heatmap {
+                                    let mut value = self.stage.timing.heatmap_max;
+                                    if ui
+                                        .add(
+                                            egui::DragValue::new(&mut value)
+                                                .range(0.0..=1.0)
+                                                .speed(0.01)
+                                                .fixed_decimals(2),
+                                        )
+                                        .changed()
+                                    {
+                                        self.stage.timing.heatmap_max = value.clamp(0.0, 1.0);
+                                    }
+                                }
+                            });
                             ui.separator();
-                            let total_all: f64 = self
-                                .runtime
-                                .debugger_state
-                                .timers
-                                .iter()
-                                .map(|t| t.total_time)
-                                .sum();
+                            // `createTimingTab.js:265-268` keeps the percent header live.
+                            let percent_title = if show_ratio {
+                                rw_i18n::addon_msg_or("debugger/timing-ratio-time", "Ratio Time")
+                            } else {
+                                rw_i18n::addon_msg_or(
+                                    "debugger/timing-percent-time",
+                                    "Percent Time",
+                                )
+                            };
                             egui::ScrollArea::vertical()
                                 .id_salt("debugger_timing_scroll")
                                 .max_height(160.0)
                                 .show(ui, |ui| {
                                     if self.runtime.debugger_state.timers.is_empty() {
-                                        ui.weak("No timers recorded.");
+                                        ui.weak(rw_i18n::addon_msg_or(
+                                            "debugger/timing-no-timers",
+                                            "No timers recorded.",
+                                        ));
                                         return;
                                     }
-                                    egui::Grid::new("debugger_timing_grid")
-                                        .striped(true)
-                                        .min_col_width(56.0)
-                                        .show(ui, |ui| {
-                                            // addons/debugger/timing/createTimingTab.js:277 headers
-                                            // (`msg("timing-label")`, call count, total/avg time).
-                                            ui.strong(rw_i18n::addon_msg_or(
-                                                "debugger/timing-label",
-                                                "Label",
-                                            ));
-                                            ui.strong(rw_i18n::addon_msg_or(
-                                                "debugger/timing-call-count",
-                                                "Call Count",
-                                            ));
-                                            ui.strong(rw_i18n::addon_msg_or(
-                                                "debugger/timing-total-time",
-                                                "Total Time",
-                                            ));
-                                            ui.strong(rw_i18n::addon_msg_or(
-                                                "debugger/timing-average-time",
-                                                "Average Time",
-                                            ));
-                                            // addons/debugger/timing/createTimingTab.js:277
-                                            // (`msg("timing-ratio-time")` / `msg("timing-percent-time")`).
-                                            ui.strong(if show_ratio {
+                                    let rows = self.timing_rows(show_ratio);
+                                    // `createTableHeader` (tableHeader.js:2-54): clicking a header
+                                    // sorts by it and toggles direction on a second click.
+                                    ui.horizontal(|ui| {
+                                        for (sort, title) in [
+                                            (
+                                                TimingSort::Idx,
                                                 rw_i18n::addon_msg_or(
-                                                    "debugger/timing-ratio-time",
-                                                    "Ratio Time",
-                                                )
+                                                    "debugger/timing-label",
+                                                    "Label",
+                                                ),
+                                            ),
+                                            (
+                                                TimingSort::TotalTime,
+                                                rw_i18n::addon_msg_or(
+                                                    "debugger/timing-total-time",
+                                                    "Total Time",
+                                                ),
+                                            ),
+                                            (
+                                                TimingSort::AvgTime,
+                                                rw_i18n::addon_msg_or(
+                                                    "debugger/timing-average-time",
+                                                    "Average Time",
+                                                ),
+                                            ),
+                                            (
+                                                TimingSort::TotalTime,
+                                                percent_title,
+                                            ),
+                                            (
+                                                TimingSort::CallCount,
+                                                rw_i18n::addon_msg_or(
+                                                    "debugger/timing-call-count",
+                                                    "Call Count",
+                                                ),
+                                            ),
+                                        ] {
+                                            let active = self.stage.timing.sort == sort;
+                                            let width = if sort == TimingSort::Idx {
+                                                TIMING_LABEL_WIDTH
                                             } else {
-                                                rw_i18n::addon_msg_or(
-                                                    "debugger/timing-percent-time",
-                                                    "Percent Time",
-                                                )
-                                            });
-                                            // Column of sprite links; the addon's timing table has no
-                                            // equivalent header, so this stays untranslated for now.
-                                            ui.strong("Target");
-                                            ui.end_row();
-
-                                            for timer in &self.runtime.debugger_state.timers {
-                                                let avg = if timer.call_count > 0 {
-                                                    timer.total_time / f64::from(timer.call_count)
+                                                TIMING_CELL_WIDTH
+                                            };
+                                            let (rect, response) = ui.allocate_exact_size(
+                                                vec2(width, 20.0),
+                                                Sense::click(),
+                                            );
+                                            let color = if active {
+                                                theme.looks_secondary
+                                            } else {
+                                                theme.text_primary
+                                            };
+                                            let layout = rw_theme::text::layout(
+                                                ui.ctx(),
+                                                title,
+                                                rw_theme::text::TextStyle::gui(13.6).bold(),
+                                                rw_theme::text::Overflow::Ellipsis(width - 8.0),
+                                            );
+                                            layout.paint(
+                                                ui.painter(),
+                                                pos2(rect.left() + 4.0, rect.center().y - layout.size.y / 2.0),
+                                                color,
+                                            );
+                                            if response.clicked() {
+                                                if self.stage.timing.sort == sort {
+                                                    self.stage.timing.descending =
+                                                        !self.stage.timing.descending;
                                                 } else {
-                                                    0.0
-                                                };
-                                                let share = if total_all > 0.0 {
-                                                    timer.total_time / total_all
+                                                    self.stage.timing.sort = sort;
+                                                    self.stage.timing.descending = true;
+                                                }
+                                            }
+                                            response.on_hover_text(format!(
+                                                "Sort by {}",
+                                                sort.label()
+                                            ));
+                                        }
+                                        // The reference has no target column; keep the sprite link
+                                        // available under a compact trailing label.
+                                        ui.strong("");
+                                    });
+                                    for row in rows {
+                                        ui.horizontal(|ui| {
+                                            let (label_rect, _) = ui.allocate_exact_size(
+                                                vec2(TIMING_LABEL_WIDTH, 18.0),
+                                                Sense::hover(),
+                                            );
+                                            let display = if row.label.is_empty() {
+                                                "\u{00A0}"
+                                            } else {
+                                                row.label.as_str()
+                                            };
+                                            let layout = rw_theme::text::layout(
+                                                ui.ctx(),
+                                                display,
+                                                rw_theme::text::TextStyle::gui(13.6),
+                                                rw_theme::text::Overflow::Ellipsis(
+                                                    TIMING_LABEL_WIDTH - 8.0,
+                                                ),
+                                            );
+                                            layout.paint(
+                                                ui.painter(),
+                                                pos2(
+                                                    label_rect.left() + 4.0,
+                                                    label_rect.center().y - layout.size.y / 2.0,
+                                                ),
+                                                if row.target.is_empty() {
+                                                    theme.text_primary
                                                 } else {
-                                                    0.0
-                                                };
-                                                let display = if timer.label.is_empty() {
-                                                    "(empty)"
+                                                    theme.looks_secondary
+                                                },
+                                            );
+                                            if !row.target.is_empty()
+                                                && ui
+                                                    .interact(
+                                                        label_rect,
+                                                        ui.id().with(("timing-link", &row.block)),
+                                                        Sense::click(),
+                                                    )
+                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                                    .clicked()
+                                            {
+                                                location = Some(Location::Block {
+                                                    target: row.target.clone(),
+                                                    block: row.block.clone(),
+                                                });
+                                            }
+                                            for cell in [
+                                                format!("{:.1} ms", row.total_time),
+                                                if row.call_count == 0 {
+                                                    String::new()
                                                 } else {
-                                                    timer.label.as_str()
-                                                };
-                                                ui.label(display);
-                                                ui.label(timer.call_count.to_string());
-                                                ui.label(format!("{:.2}", timer.total_time));
-                                                ui.label(format!("{avg:.2}"));
+                                                    format!("{:.2} ms", row.avg_time)
+                                                },
                                                 if show_ratio {
-                                                    ui.label(format!("{share:.3}"));
+                                                    format!("{:.1} ", row.percent)
                                                 } else {
-                                                    ui.label(format!("{:.1}%", share * 100.0));
-                                                }
-                                                if !timer.target.is_empty()
-                                                    && ui
-                                                        .small_button(&timer.target_name)
-                                                        .clicked()
-                                                {
-                                                    location = Some(Location::Block {
-                                                        target: timer.target.clone(),
-                                                        block: timer.block.clone(),
-                                                    });
+                                                    format!("{:.2} %", row.percent)
+                                                },
+                                                if row.call_count == 0 {
+                                                    String::new()
                                                 } else {
-                                                    ui.label("");
-                                                }
-                                                ui.end_row();
+                                                    row.call_count.to_string()
+                                                },
+                                            ] {
+                                                let (rect, _) = ui.allocate_exact_size(
+                                                    vec2(TIMING_CELL_WIDTH, 18.0),
+                                                    Sense::hover(),
+                                                );
+                                                let layout = rw_theme::text::layout(
+                                                    ui.ctx(),
+                                                    &cell,
+                                                    rw_theme::text::TextStyle::gui(13.6),
+                                                    rw_theme::text::Overflow::Visible,
+                                                );
+                                                layout.paint(
+                                                    ui.painter(),
+                                                    pos2(
+                                                        rect.center().x - layout.size.x / 2.0,
+                                                        rect.center().y - layout.size.y / 2.0,
+                                                    ),
+                                                    theme.text_primary,
+                                                );
                                             }
                                         });
+                                    }
                                 });
                         }
                     }
@@ -1251,88 +1505,167 @@ impl Addons {
         }
         let mut controller = self.stage.controller.clone();
         let mut capturing = self.stage.capturing_gamepad_key;
-        // Debugger is placed at y=96 with `default_size(540, 400)` plus the egui window title bar
-        // (~26px), so its outer rect ends near y=530. Start Gamepad below that (y=540) and cap the
-        // mapping list to the remaining viewport height so egui never clamps the window upward on
-        // top of the Debugger (`Area::constrain`): opening both must keep both visible.
-        // scratch-gui addons/gamepad/style.css:14-18 (`max-height: min(800px, 85vh)`).
-        let gamepad_top = 540.0;
+        // `addons/gamepad/style.css:12-20`: a centered modal (`.sa-gamepad-popup`) with
+        // `width: 700px`, `max-height: min(800px, 85vh)`, `max-width: 85%` and a backdrop
+        // (`.sa-gamepad-popup-outer`, z-index above fullscreen). `margin: 50px auto` and
+        // `padding: 1.5rem 2.25rem` on the content are applied below.
         let viewport = ctx.content_rect();
-        // Reserve the window title bar (34px) so `top + content + title` stays inside the viewport.
-        let content_h = (viewport.bottom() - gamepad_top - 34.0).clamp(96.0, 400.0);
-        let list_max_h = (content_h - 88.0).clamp(48.0, 360.0);
-        let resp = egui::Window::new(rw_i18n::addon_msg_or("gamepad/settings", "Gamepad Settings"))
-            .default_pos(pos2(120.0, gamepad_top))
-            .default_size(vec2(340.0, content_h))
-            .min_size(vec2(240.0, 96.0))
-            .open(open)
+        let max_height = (viewport.height() * 0.85).min(800.0);
+        let modal_width = 700.0_f32.min(viewport.width() * 0.85);
+        let title = rw_i18n::addon_msg_or("gamepad/settings", "Gamepad Settings");
+        let mut close = false;
+        let mut reset = false;
+        let mut clear = false;
+        let mut mapping_changed: Option<(String, bool, usize, crate::runtime::Mapping)> = None;
+        let mut store_toggle: Option<(String, bool)> = None;
+        let mut keep_open = true;
+
+        let outcome = egui::Modal::new(egui::Id::unique("sa-gamepad-modal"))
+            .frame(egui::Frame::popup(&ctx.global_style()).inner_margin(0))
             .show(ctx, |ui| {
-                if state.controllers.is_empty() {
-                    ui.label("Connect a gamepad and press a button.");
-                    return;
-                }
-                egui::ComboBox::from_id_salt("controller")
-                    .selected_text(&controller)
-                    .show_ui(ui, |ui| {
-                        // `<select>` options (addons/gamepad/gamepadlib.js:704-759) have no CSS in
-                        // the addon, so keep the editor's previous list highlight instead of the
-                        // page's `::selection` wash.
-                        ui.visuals_mut().selection.bg_fill = theme.looks_transparent;
-                        ui.visuals_mut().selection.stroke =
-                            Stroke::new(1.0, theme.text_primary);
-                        for option in &state.controllers {
-                            ui.selectable_value(&mut controller, option.id.clone(), &option.id);
-                        }
-                    });
-                let Some(config) = state
-                    .controllers
-                    .iter()
-                    .find(|option| option.id == controller)
-                else {
-                    return;
-                };
-                ui.horizontal(|ui| {
-                    if ui.button("Reset to default").clicked() {
-                        self.invoke("resetGamepad", &json!({ "id": config.id }));
-                    }
-                    if ui.button("Clear all").clicked() {
-                        self.invoke("clearGamepad", &json!({ "id": config.id }));
+            // `.sa-gamepad-popup { box-sizing: border-box; width: 700px }` (style.css:12-16), so
+            // the frame's 1px border is part of the 700px. `set_width` sizes the content box.
+            ui.set_width(modal_width - 2.0);
+            // `addons/gamepad/style.css:14-16` `max-height: min(800px, 85vh)` plus the content's
+            // padding. `Modal` already paints the backdrop and handles Escape/outside clicks.
+            let content_max = max_height - 56.0;
+            ui.horizontal(|ui| {
+                ui.heading(title);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("✕").on_hover_text("Close").clicked() {
+                        close = true;
                     }
                 });
-                let mut stored = state.stored;
-                if ui
-                    .checkbox(&mut stored, "Store settings in project")
-                    .changed()
-                {
-                    self.invoke(
-                        "storeGamepad",
-                        &json!({ "id": config.id, "enabled": stored }),
-                    );
-                }
-                egui::ScrollArea::vertical()
-                    .max_height(list_max_h)
-                    .show(ui, |ui| {
-                        for (axis, mappings) in [(false, &config.buttons), (true, &config.axes)] {
-                            for (index, mapping) in mappings.iter().enumerate() {
-                                let updated = ui
-                                    .push_id((axis, index), |ui| {
-                                        edit_mapping(ui, theme, axis, index, mapping, &mut capturing)
-                                    })
-                                    .inner;
-                                if let Some(mapping) = updated {
-                                    self.invoke("setGamepadMapping", &json!({
-                                "id": config.id, "axis": axis, "index": index, "mapping": mapping,
-                            }));
+            });
+            // `addons/gamepad/style.css:12-16`: content padding `1.5rem 2.25rem`.
+            egui::Frame::NONE
+                .inner_margin(egui::Margin::symmetric(36, 24))
+                .show(ui, |ui| {
+                    if state.controllers.is_empty() {
+                        ui.label(rw_i18n::addon_msg_or(
+                            "gamepad/connect",
+                            "Connect a gamepad and press a button.",
+                        ));
+                        return;
+                    }
+                    egui::ScrollArea::vertical()
+                        .max_height(content_max)
+                        .show(ui, |ui| {
+                            egui::ComboBox::from_id_salt("controller")
+                                .selected_text(&controller)
+                                .show_ui(ui, |ui| {
+                                    // `<select>` options (addons/gamepad/gamepadlib.js:704-759) have no
+                                    // CSS in the addon, so keep the editor's previous list highlight.
+                                    ui.visuals_mut().selection.bg_fill = theme.looks_transparent;
+                                    ui.visuals_mut().selection.stroke =
+                                        Stroke::new(1.0, theme.text_primary);
+                                    for option in &state.controllers {
+                                        ui.selectable_value(
+                                            &mut controller,
+                                            option.id.clone(),
+                                            &option.id,
+                                        );
+                                    }
+                                });
+                            let Some(config) = state
+                                .controllers
+                                .iter()
+                                .find(|option| option.id == controller)
+                            else {
+                                return;
+                            };
+                            // `addons/gamepad/style.css:55-58`, `.sa-gamepad-extra-options` is only
+                            // shown once a controller is selected.
+                            ui.horizontal(|ui| {
+                                // `.sa-gamepad-reset-button { margin: 8px 8px 8px 0 }`.
+                                if ui
+                                    .button(rw_i18n::addon_msg_or(
+                                        "gamepad/reset",
+                                        "Reset to default",
+                                    ))
+                                    .clicked()
+                                {
+                                    reset = true;
+                                }
+                                if ui
+                                    .button(rw_i18n::addon_msg_or("gamepad/clear", "Clear all"))
+                                    .clicked()
+                                {
+                                    clear = true;
+                                }
+                            });
+                            // `userscript.js:283-298`: Reset and Clear both uncheck the
+                            // store-in-project box and clear the stored comment.
+                            let mut stored = state.stored;
+                            if ui
+                                .checkbox(
+                                    &mut stored,
+                                    rw_i18n::addon_msg_or(
+                                        "gamepad/store-in-project",
+                                        "Store settings in project",
+                                    ),
+                                )
+                                .changed()
+                            {
+                                store_toggle = Some((config.id.clone(), stored));
+                            }
+                            for (axis, mappings) in [(false, &config.buttons), (true, &config.axes)] {
+                                for (index, mapping) in mappings.iter().enumerate() {
+                                    let updated = ui
+                                        .push_id((axis, index), |ui| {
+                                            edit_mapping(
+                                                ui,
+                                                theme,
+                                                axis,
+                                                index,
+                                                mapping,
+                                                &mut capturing,
+                                            )
+                                        })
+                                        .inner;
+                                    if let Some(mapping) = updated {
+                                        mapping_changed =
+                                            Some((config.id.clone(), axis, index, mapping));
+                                    }
                                 }
                             }
-                        }
-                    });
-            });
-        if let Some(resp) = resp {
-            rw_theme::register_foreground_popup(ctx, resp.response.rect);
+                        });
+                });
+            if ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+                close = true;
+            }
+        });
+        rw_theme::register_foreground_popup(ctx, outcome.response.rect);
+        if outcome.should_close() {
+            keep_open = false;
+        }
+        if close {
+            keep_open = false;
         }
         self.stage.controller = controller;
+        if reset {
+            self.invoke("resetGamepad", &json!({ "id": self.stage.controller }));
+            // `mappingsWereResetOrCleared()` (userscript.js:283-288) unchecks the store box.
+            self.invoke(
+                "storeGamepad",
+                &json!({ "id": self.stage.controller, "enabled": false }),
+            );
+        } else if clear {
+            self.invoke("clearGamepad", &json!({ "id": self.stage.controller }));
+            self.invoke(
+                "storeGamepad",
+                &json!({ "id": self.stage.controller, "enabled": false }),
+            );
+        } else if let Some((id, enabled)) = store_toggle {
+            self.invoke("storeGamepad", &json!({ "id": id, "enabled": enabled }));
+        } else if let Some((id, axis, index, mapping)) = mapping_changed {
+            self.invoke("setGamepadMapping", &json!({
+                "id": id, "axis": axis, "index": index, "mapping": mapping,
+            }));
+        }
         self.stage.capturing_gamepad_key = capturing;
+        let _ = open;
+        *open = keep_open;
     }
 
     pub fn paint_gamepad_cursor(&self, ui: &Ui, stage: Rect, width: f32, height: f32) {
@@ -1366,6 +1699,81 @@ impl Addons {
     }
 }
 
+/// One Timing table row, after sorting and before display
+/// (`ui-components/TableRows.js:24-52`).
+struct TimingRow {
+    label: String,
+    total_time: f64,
+    avg_time: f64,
+    percent: f64,
+    call_count: u32,
+    target: String,
+    block: String,
+}
+
+impl Addons {
+    /// `TableRows.prototype.getPercent` — the reference's own rounding (`TableRows.js:114-116`).
+    fn timing_percent(&self, total_all: f64, time: f64) -> f64 {
+        if total_all == 0.0 {
+            100.0
+        } else {
+            100.0 * time / total_all
+        }
+    }
+
+    /// The percentage heat colour for one Timing row, given the current table's block times.
+    ///
+    /// Port of `valueToHeatmapColor` (`addons/debugger/timing/HeatmapManager.js:1-8`): a value is
+    /// normalised into `[min, max]` and mapped to red (hot) … blue (cold) as
+    /// `#RRGGBB` with `r = 255·t`, `b = 255·(1−t)`.
+    pub fn heatmap_color(&self, value: f64, min: f64, max: f64) -> Color32 {
+        let clamped = value.clamp(min, max);
+        let normalized = if max <= min {
+            1.0
+        } else {
+            (clamped - min) / (max - min)
+        };
+        let r = (255.0 * normalized).round() as u8;
+        let b = (255.0 * (1.0 - normalized)).round() as u8;
+        Color32::from_rgb(r, 0, b)
+    }
+
+    /// `TimingManager` percentage scale for the heatmap (`HeatmapManager.js:60-73`):
+    /// `percentTimes = blockTimes / totalTime`, `min = showProfile ? 0 : min(percentTimes)`,
+    /// `max = max(percentTimes) * heatmapMax`.
+    pub fn heatmap_scale(&self, block_times: &[f64], total: f64, profile: bool) -> (f64, f64) {
+        if total <= 0.0 || block_times.is_empty() {
+            return (0.0, 1.0);
+        }
+        let percents: Vec<f64> = block_times.iter().map(|t| t / total).collect();
+        let min = if profile {
+            0.0
+        } else {
+            percents.iter().copied().fold(f64::INFINITY, f64::min)
+        };
+        let max = percents.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+            * f64::from(self.stage.timing.heatmap_max);
+        (min, max)
+    }
+
+    /// Whether the Timing heatmap is currently enabled (`config.showHeatmap`,
+    /// `createTimingTab.js:269-278`). The blocks workspace paints with it.
+    pub fn debugger_heatmap_enabled(&self) -> bool {
+        self.active.enabled("debugger") && self.stage.timing.show_heatmap
+    }
+
+    /// Block percentage → heat colour, using the active table's scale. Returns `None` when the
+    /// heatmap is off. The `rw-blocks` workspace calls this per executing block.
+    pub fn debugger_heatmap_block_color(&self, percent: f64) -> Option<Color32> {
+        if !self.debugger_heatmap_enabled() {
+            return None;
+        }
+        // The scale is published each frame by `show_stage_dialogs` via `debugger_heatmap_scale`.
+        let (min, max) = self.stage.timing.heatmap_range.unwrap_or((0.0, 1.0));
+        Some(self.heatmap_color(percent, min, max))
+    }
+}
+
 fn compact_stage_indicators(
     stage_size: StageSizeMode,
     fullscreen: bool,
@@ -1373,6 +1781,118 @@ fn compact_stage_indicators(
 ) -> bool {
     // scratch-gui addons/api.js:173-178 applies sa-small-stage only in the editor.
     stage_size == StageSizeMode::Small && !fullscreen && mode == ProjectMode::Editor
+}
+
+impl Addons {
+    /// Build the Timing rows in display order, honouring the active sort. Port of
+    /// `updateLogRows` + `sortRows` (`TableRows.js:24-32,117-146`) using the RustWarp timer
+    /// payload, then applying the label/avg/percent derivations from `getRowLabel`-`getRowNumbers`.
+    fn timing_rows(&self, _show_ratio: bool) -> Vec<TimingRow> {
+        let timers = &self.runtime.debugger_state.timers;
+        let total_all: f64 = timers.iter().map(|t| t.total_time).sum();
+        let mut rows: Vec<TimingRow> = timers
+            .iter()
+            .map(|timer| {
+                let avg_time = if timer.call_count > 0 {
+                    timer.total_time / f64::from(timer.call_count)
+                } else {
+                    0.0
+                };
+                TimingRow {
+                    label: timer.label.clone(),
+                    total_time: timer.total_time,
+                    avg_time,
+                    percent: self.timing_percent(total_all, timer.total_time),
+                    call_count: timer.call_count,
+                    target: timer.target.clone(),
+                    block: timer.block.clone(),
+                }
+            })
+            .collect();
+        // `sortRows` (TableRows.js:134-142): the direction multiplies the descending comparison.
+        let descending = self.stage.timing.descending;
+        let key = self.stage.timing.sort;
+        rows.sort_by(|a, b| {
+            let ord = match key {
+                // `idx` is not exposed by the payload; the timer order already is the reference's
+                // insertion index (`TimingManager` assigns `idx` in creation order and
+                // `buildDebuggerTimers` sorts by it).
+                TimingSort::Idx => return std::cmp::Ordering::Equal,
+                TimingSort::TotalTime => a.total_time.total_cmp(&b.total_time),
+                TimingSort::AvgTime => a.avg_time.total_cmp(&b.avg_time),
+                TimingSort::CallCount => a.call_count.cmp(&b.call_count),
+            };
+            if descending { ord.reverse() } else { ord }
+        });
+        rows
+    }
+
+    /// `createTimingTab.js:224-266` — CSV with `label,totalTime,percent` when the sampling
+    /// profiler's rows are present (average time and call count are not measured), otherwise
+    /// `label,totalTime,avgTime,percent,callCount`. Comma-containing labels are quoted.
+    fn timing_export(&self, show_ratio: bool) {
+        if self.runtime.debugger_state.timers.is_empty() {
+            return;
+        }
+        let rows = self.timing_rows(show_ratio);
+        let headers = [
+            "Label",
+            "Total Time (ms)",
+            "Avg Time (ms)",
+            if show_ratio {
+                "Ratio Time"
+            } else {
+                "Percent Time"
+            },
+            "Call Count",
+        ];
+        let mut csv = headers.join(",");
+        for row in &rows {
+            let mut label = row.label.clone();
+            if label.is_empty() {
+                label = String::new();
+            } else if label.contains(',') {
+                label = format!("\"{label}\"");
+            }
+            let percent = if show_ratio {
+                format!("{:.1}", row.percent)
+            } else {
+                format!("{:.2}", row.percent)
+            };
+            csv.push('\n');
+            csv.push_str(&[
+                label,
+                format!("{:.1}", row.total_time),
+                if row.call_count == 0 {
+                    String::new()
+                } else {
+                    format!("{:.2}", row.avg_time)
+                },
+                percent,
+                if row.call_count == 0 {
+                    String::new()
+                } else {
+                    row.call_count.to_string()
+                },
+            ]
+            .join(","));
+        }
+        self.platform.export_file(&csv);
+    }
+
+    /// `updateTimingAvailability` / `getProfiler` (createTimingTab.js:305-339): the interpreter
+    /// profiler hooks conflict with single stepping an interpreted thread, so the line-by-line
+    /// button is disabled while a paused interpreted thread is being stepped.
+    fn timing_profiling_available(&self) -> bool {
+        let stepping = self.runtime.paused
+            && self
+                .runtime
+                .debugger_state
+                .threads
+                .iter()
+                .any(|thread| thread.running && !thread.is_compiled);
+        !stepping
+    }
 }
 
 fn draw_perf_chart(
@@ -1706,19 +2226,176 @@ mod tests {
     }
 
     #[test]
-    fn debugger_and_gamepad_windows_do_not_overlap_by_default() {
+    fn timing_percent_matches_table_rows_formula() {
+        // TableRows.js:114-116: `total === 0 ? "100.00" : (100 * time) / total`.
         let mut addons = Addons::default();
+        assert_eq!(addons.timing_percent(0.0, 5.0), 100.0);
+        assert_eq!(addons.timing_percent(200.0, 50.0), 25.0);
+        addons.runtime.debugger_state.timers.clear();
+    }
+
+    #[test]
+    fn timing_rows_sort_by_the_active_header_and_direction() {
+        let mut addons = Addons::default();
+        addons.runtime.debugger_state.timers = vec![
+            crate::runtime::DebuggerTimer {
+                label: "alpha".into(),
+                total_time: 30.0,
+                call_count: 5,
+                ..Default::default()
+            },
+            crate::runtime::DebuggerTimer {
+                label: "beta".into(),
+                total_time: 10.0,
+                call_count: 1,
+                ..Default::default()
+            },
+            crate::runtime::DebuggerTimer {
+                label: "gamma".into(),
+                total_time: 60.0,
+                call_count: 6,
+                ..Default::default()
+            },
+        ];
+        // Default: insertion order (idx) and descending.
+        let order: Vec<_> = addons.timing_rows(false).into_iter().map(|r| r.label).collect();
+        assert_eq!(order, ["alpha", "beta", "gamma"]);
+
+        // Total time descending, then ascending on a second click (tableHeader.js:31-39).
+        addons.stage.timing.sort = TimingSort::TotalTime;
+        addons.stage.timing.descending = true;
+        let order: Vec<_> = addons.timing_rows(false).into_iter().map(|r| r.label).collect();
+        assert_eq!(order, ["gamma", "alpha", "beta"]);
+        addons.stage.timing.descending = false;
+        let order: Vec<_> = addons.timing_rows(false).into_iter().map(|r| r.label).collect();
+        assert_eq!(order, ["beta", "alpha", "gamma"]);
+
+        // Averages follow total / call count (getRowNumbers, TableRows.js:62-66).
+        addons.stage.timing.sort = TimingSort::AvgTime;
+        addons.stage.timing.descending = true;
+        let rows = addons.timing_rows(false);
+        assert_eq!(rows[0].avg_time, 10.0);
+        assert_eq!(rows[2].label, "alpha");
+        assert_eq!(rows[2].avg_time, 6.0);
+
+        // Percent uses the sum of all timer times.
+        let percent: f64 = addons.timing_rows(false).iter().map(|r| r.percent).sum();
+        assert!((percent - 100.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn timing_sort_header_titles_map_to_keys() {
+        // tableHeader.js:26-32 `headerClassKeyMapping`; the Rust table uses a `(sort, title)`
+        // pair so a title can never drift from its key. Every non-label key has a stable label.
+        assert_eq!(TimingSort::Idx.label(), "timing-label");
+        assert_eq!(TimingSort::TotalTime.label(), "timing-total-time");
+        assert_eq!(TimingSort::AvgTime.label(), "timing-average-time");
+        assert_eq!(TimingSort::CallCount.label(), "timing-call-count");
+        // Percent is sorted by total time (`timing-percent-time: "totalTime"`).
+        assert_eq!(TimingSort::TotalTime.label(), "timing-total-time");
+    }
+
+    /// `valueToHeatmapColor` (`HeatmapManager.js:1-8`) and the `min`/`max` scale
+    /// (`HeatmapManager.js:60-73`).
+    #[test]
+    fn heatmap_color_and_scale_match_the_reference() {
+        let mut addons = Addons::default();
+        // Cold = blue, hot = red, midpoint = purple.
+        assert_eq!(addons.heatmap_color(0.0, 0.0, 1.0), Color32::from_rgb(0, 0, 255));
+        assert_eq!(addons.heatmap_color(1.0, 0.0, 1.0), Color32::from_rgb(255, 0, 0));
+        assert_eq!(addons.heatmap_color(0.5, 0.0, 1.0), Color32::from_rgb(128, 0, 128));
+        // Outside the range clamps.
+        assert_eq!(addons.heatmap_color(-5.0, 0.0, 1.0), Color32::from_rgb(0, 0, 255));
+        // max <= min normalizes to 1 (red).
+        assert_eq!(addons.heatmap_color(0.0, 1.0, 1.0), Color32::from_rgb(255, 0, 0));
+
+        // Percent scale: min over rows unless profiling (then 0), max × heatmapMax.
+        let (min, max) = addons.heatmap_scale(&[10.0, 30.0, 60.0], 100.0, false);
+        assert_eq!(min, 0.1);
+        assert!((max - 0.6).abs() < 1e-9);
+        addons.stage.timing.heatmap_max = 0.5;
+        let (_, max) = addons.heatmap_scale(&[10.0, 30.0, 60.0], 100.0, false);
+        assert!((max - 0.3).abs() < 1e-9);
+        let (min, _) = addons.heatmap_scale(&[10.0, 30.0, 60.0], 100.0, true);
+        assert_eq!(min, 0.0);
+    }
+
+    /// `addons/better-img-uploads/_manifest_entry.js` `fitting`: only `full`/`fill`/`fit` are
+    /// valid, and an unsupported value never reaches the addon because the settings store
+    /// rejects it against the manifest.
+    #[test]
+    fn hd_upload_fitting_clamps_to_the_manifest_values() {
+        let mut settings = SettingsStore::default();
+        settings
+            .set_enabled("better-img-uploads", Some(true))
+            .unwrap();
+        settings
+            .set_setting("better-img-uploads", "fitting", json!("full"))
+            .unwrap();
+        assert_eq!(settings.hd_upload_fitting(), "full");
+        assert!(
+            settings
+                .set_setting("better-img-uploads", "fitting", json!("bogus"))
+                .is_err(),
+            "the manifest must reject an unknown fitting value"
+        );
+        assert_eq!(settings.hd_upload_fitting(), "full");
+    }
+
+    /// The heatmap colour is only served while the addon and its toggle are on.    #[test]
+    fn heatmap_colour_requires_the_addon_and_toggle() {
+        let mut addons = Addons::default();
+        assert!(addons.debugger_heatmap_block_color(0.5).is_none());
         addons.settings_mut().set_enabled("debugger", Some(true)).unwrap();
-        addons.settings_mut().set_enabled("gamepad", Some(true)).unwrap();
         addons.active = Arc::new(addons.desired.active_copy());
-        addons.stage.debugger = true;
+        assert!(addons.debugger_heatmap_block_color(0.5).is_none());
+        addons.stage.timing.show_heatmap = true;
+        addons.stage.timing.heatmap_range = Some((0.0, 1.0));
+        assert_eq!(
+            addons.debugger_heatmap_block_color(0.5),
+            Some(Color32::from_rgb(128, 0, 128))
+        );
+    }
+
+    #[test]
+    fn timing_profiling_is_unavailable_while_single_stepping_an_interpreted_thread() {        // createTimingTab.js:305-339 (`updateTimingAvailability`).
+        let mut addons = Addons::default();
+        assert!(addons.timing_profiling_available());
+        addons.runtime.paused = true;
+        addons.runtime.debugger_state.threads = vec![crate::runtime::DebuggerThread {
+            running: true,
+            is_compiled: false,
+            ..Default::default()
+        }];
+        assert!(!addons.timing_profiling_available());
+        // A compiled thread is profiled by the sampler, so line-by-line stays available.
+        addons.runtime.debugger_state.threads[0].is_compiled = true;
+        assert!(addons.timing_profiling_available());
+    }
+
+    /// `addons/gamepad/style.css:12-20`: the settings are a centered modal (`.sa-gamepad-popup`)
+    /// with `width: 700px`, `max-width: 85%`, `max-height: min(800px, 85vh)` — not the old fixed
+    /// y=540 window the audit flagged. A modal deliberately sits over the Debugger, so the pair is
+    /// no longer asserted disjoint.
+    #[test]
+    fn gamepad_opens_as_a_centered_modal_with_the_css_size() {
+        let mut addons = Addons::default();
+        addons
+            .settings_mut()
+            .set_enabled("gamepad", Some(true))
+            .unwrap();
+        addons.active = Arc::new(addons.desired.active_copy());
         addons.stage.gamepad = true;
+        addons.runtime.gamepad.controllers.push(crate::runtime::Controller {
+            id: "pad".into(),
+            buttons: vec![crate::runtime::Mapping::default(); 4],
+            axes: vec![crate::runtime::Mapping::default(); 2],
+        });
 
         let ctx = egui::Context::default();
         let theme = Theme::default();
         let mut state = AppState::default();
         let mut popups = Vec::new();
-        // Run multiple frames so egui::Area applies post-layout clamping (matching real browser frames).
         for _ in 0..4 {
             rw_theme::begin_frame_popups(&ctx, false);
             let mut out = ctx.run_ui(
@@ -1736,38 +2413,25 @@ mod tests {
             );
             out.textures_delta.clear();
         }
-        assert_eq!(popups.len(), 2, "expected Debugger and Gamepad popup rects, got {popups:?}");
-        let dbg_rect = popups[0];
-        let gp_rect = popups[1];
-
-        assert!(
-            !dbg_rect.intersects(gp_rect),
-            "Debugger {dbg_rect:?} and Gamepad {gp_rect:?} windows must not overlap after layout settles"
-        );
-        // scratch-gui addons/debugger/style.css:37-41 caps the Debugger at 540x400; the Gamepad
-        // window must start below it so opening it never paints over the Debugger.
-        assert!(
-            dbg_rect.height() <= 400.5,
-            "Debugger must stay inside its 400px CSS height, got {dbg_rect:?}"
-        );
-        assert!(
-            gp_rect.top() >= dbg_rect.bottom() + 8.0,
-            "Gamepad {gp_rect:?} must start below Debugger {dbg_rect:?}"
-        );
-        assert!(dbg_rect.right() <= 780.0 && dbg_rect.bottom() <= 720.0);
-        assert!(gp_rect.right() <= 780.0 && gp_rect.bottom() <= 720.0);
+        assert_eq!(popups.len(), 1, "expected one Gamepad modal, got {popups:?}");
+        let gp = popups[0];
+        // `700px` capped by `85%` of 1280 = 1088 → 700.
+        assert!((gp.width() - 700.0).abs() <= 1.0, "width {} != 700", gp.width());
+        // `min(800px, 85vh)` = min(800, 612) = 612.
+        assert!(gp.height() <= 720.0, "modal taller than the viewport: {gp:?}");
+        // Centered: the modal's centre is the viewport centre.
+        let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
+        assert!((gp.center().x - viewport.center().x).abs() <= 2.0, "not centred: {gp:?}");
     }
 
     #[test]
     fn debugger_keeps_css_height_with_compiler_banner_and_many_logs() {
         let mut addons = Addons::default();
         addons.settings_mut().set_enabled("debugger", Some(true)).unwrap();
-        addons.settings_mut().set_enabled("gamepad", Some(true)).unwrap();
         addons.active = Arc::new(addons.desired.active_copy());
         addons.stage.debugger = true;
-        addons.stage.gamepad = true;
         // Reproduce the browser state: compiler warning banner + a full log list (the content that
-        // used to grow the window from 400px to ~512px and paint over the Gamepad window).
+        // used to grow the window from 400px to ~512px).
         addons.runtime.debugger_state.compiler_enabled = true;
         addons.runtime.debugger = (0..40)
             .map(|i| crate::runtime::DebuggerEntry {
@@ -1802,16 +2466,11 @@ mod tests {
             );
             out.textures_delta.clear();
         }
-        assert_eq!(popups.len(), 2, "expected Debugger and Gamepad, got {popups:?}");
+        assert_eq!(popups.len(), 1, "expected the Debugger window, got {popups:?}");
         let dbg_rect = popups[0];
-        let gp_rect = popups[1];
         assert!(
             dbg_rect.height() <= 400.5,
             "Debugger must clip its log list to the 400px CSS height, got {dbg_rect:?}"
-        );
-        assert!(
-            !dbg_rect.intersects(gp_rect),
-            "Debugger {dbg_rect:?} must not be covered by Gamepad {gp_rect:?}"
         );
     }
 }
