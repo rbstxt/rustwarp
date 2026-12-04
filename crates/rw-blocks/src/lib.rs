@@ -188,10 +188,10 @@ enum Press {
         scroll: f32,
     },
     Scrollbar {
-        track: Rect,
         horizontal: bool,
         flyout: bool,
-        grab: f32,
+        start_mouse: f32,
+        start_handle: f32,
     },
     Comment {
         id: Id,

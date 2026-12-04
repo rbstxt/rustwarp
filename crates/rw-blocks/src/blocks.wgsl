@@ -3,11 +3,11 @@ struct View {
     pan: vec2<f32>,
     zoom: f32,
     srgb: u32,
-    grid_size: f32,
+    grid_spacing: f32,
     ppp: f32,
     grid_color: vec4<f32>,
-    grid_pan: vec2<f32>,
-    grid_zoom: f32,
+    grid_center: vec2<f32>,
+    grid_half_length: f32,
     snap_text: f32,
     grid_workspace: vec4<f32>,
     grid_flyout: vec4<f32>,
@@ -171,27 +171,20 @@ fn overlap1d(d: f32, half_extent: f32, half_px: f32) -> f32 {
 }
 
 @fragment fn fs_grid(input: GridOutput) -> @location(0) vec4<f32> {
-    // Procedural workspace grid matching scratch-blocks `Blockly.Grid.prototype.update`
-    // (scratch-blocks core/grid.js:136-175) and scratch-gui `Blocks.defaultOptions.grid`
-    // (`{ spacing: 40, length: 2, colour: '#ddd' }`, scratch-gui containers/blocks.jsx:787-791).
-    if view.grid_size <= 0.0 || view.grid_color.a <= 0.0 {
+    if view.grid_spacing <= 0.0 || view.grid_color.a <= 0.0 {
         discard;
     }
-    let spacing = view.grid_size * view.grid_zoom;
-    if spacing < 2.0 {
-        discard;
-    }
-    // scratch-blocks core/grid.js:144: `var half = Math.floor(this.spacing_ / 2) + 0.5;`
-    let offset = (floor(view.grid_size * 0.5) + 0.5) * view.grid_zoom;
-    let rel = input.local - view.grid_pan - vec2<f32>(offset, offset);
-    let wrapped = rel - floor(rel / spacing + 0.5) * spacing;
-    let d = abs(wrapped);
+    // The CPU resolves the scaled SVG pattern and its rounded translation
+    // (scratch-blocks/core/grid.js:136-153,183-186).
+    let spacing = view.grid_spacing;
+    let rel = input.local - view.grid_center;
+    let d = abs(rel - floor(rel / spacing + 0.5) * spacing);
 
-    // scratch-gui containers/blocks.jsx:789 (`length: 2`) -> half arm length = 1.0 * scale;
-    // scratch-blocks core/grid.js:152-153,169 (`stroke-width = scale`) -> half stroke = 0.5 * scale.
-    let half_len = view.grid_zoom;
-    let half_w = 0.5 * view.grid_zoom;
-    let half_px = 0.5 / max(view.ppp, 1.0);
+    // Half the 2-unit SVG line equals the stroke width at the workspace scale
+    // (scratch-gui/src/containers/blocks.jsx:789, scratch-blocks/core/grid.js:145-153,169).
+    let half_len = view.grid_half_length;
+    let half_w = half_len / 2.0;
+    let half_px = 0.5 / view.ppp;
 
     // Sequential source-over of two separate SVG `<line>` elements (`line1_` horizontal then
     // `line2_` vertical, scratch-blocks core/grid.js:152-153,216-221). At zoom >= 1 both arms
@@ -203,12 +196,10 @@ fn overlap1d(d: f32, half_extent: f32, half_px: f32) -> f32 {
     let vy = overlap1d(d.y, half_len, half_px);
     let a1 = hx * hy;
     let a2 = vx * vy;
-    let cov = clamp(a1 + a2 - a1 * a2, 0.0, 1.0);
-    if cov <= 0.001 {
+    let coverage = a1 + a2 - a1 * a2;
+    if coverage <= 0.0 {
         discard;
     }
-    let fade = clamp((spacing - 2.0) / 4.0, 0.0, 1.0);
-    let coverage = cov * fade;
     if view.grid_flyout.a > 0.0 {
         // Compose the dot onto the workspace before the .8-opacity SVG
         // flyout path (scratch-blocks/core/css.js:748-751).

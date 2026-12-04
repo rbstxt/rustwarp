@@ -402,6 +402,30 @@ pub(crate) struct GridSpec {
     pub cover: Option<GridCover>,
 }
 
+pub(crate) const GRID_SPACING: f32 = 40.0; // scratch-gui/src/containers/blocks.jsx:788
+
+struct GridGeometry {
+    period: f32,
+    center: Pos2,
+    half_length: f32,
+    half_stroke: f32,
+}
+
+impl GridSpec {
+    fn geometry(self) -> GridGeometry {
+        let scale = self.view.zoom;
+        // scratch-blocks/core/grid.js:136-153,167-174.
+        let offset = ((self.size / 2.0).floor() + 0.5) * scale;
+        let length = 2.0; // scratch-gui/src/containers/blocks.jsx:789
+        GridGeometry {
+            period: self.size * scale,
+            center: self.view.origin + egui::Vec2::splat(offset),
+            half_length: length / 2.0 * scale,
+            half_stroke: scale / 2.0,
+        }
+    }
+}
+
 /// The flyout path lies over the main workspace's SVG grid and background
 /// (scratch-blocks/core/flyout_base.js:294-298, core/workspace_svg.js:448-454).
 #[derive(Clone, Copy)]
@@ -703,7 +727,7 @@ pub(crate) fn draw(
     } else {
         // Software / test fallback (no wgpu device).
         if let Some(g) = grid {
-            draw_grid_fallback(&painter, clip, g.view, g);
+            draw_grid_fallback(&painter, clip, g);
         }
         let px_per_wu = (view.zoom * painter.pixels_per_point()).max(0.001);
         let emit_solid_mesh = |batch: &SolidBatch, ranges: &[Range<u32>]| {
@@ -1043,49 +1067,40 @@ fn draw_script_text_fallback(
     }
 }
 
-fn draw_grid_fallback(painter: &Painter, rect: Rect, view: View, grid: GridSpec) {
-    // Matches scratch-blocks `Blockly.Grid.prototype.update` (core/grid.js:136-175)
-    // and scratch-gui `Blocks.defaultOptions.grid` (`{ spacing: 40, length: 2, colour: '#ddd' }`,
-    // containers/blocks.jsx:787-791).
-    let spacing = grid.size * view.zoom;
-    if spacing < 2.0 {
+fn draw_grid_fallback(painter: &Painter, rect: Rect, grid: GridSpec) {
+    let GridGeometry {
+        period,
+        center,
+        half_length,
+        half_stroke,
+    } = grid.geometry();
+    if period <= 0.0 {
         return;
     }
-    // scratch-gui containers/blocks.jsx:789 (`length: 2`) -> half arm = 1.0 * scale;
-    // scratch-blocks core/grid.js:152-153,169 (`stroke-width = scale`) -> half stroke = 0.5 * scale.
-    let half_len = view.zoom;
-    let half_w = 0.5 * view.zoom;
-    // scratch-blocks core/grid.js:144: `var half = Math.floor(this.spacing_ / 2) + 0.5;`
-    let offset = ((grid.size * 0.5).floor() + 0.5) * view.zoom;
     let color = grid
         .cover
         .map_or(grid.color, |cover| cover.color_at_coverage(grid.color, 1.0));
-    // SVG clips the pattern at the background edge, including marks
-    // centered just outside it (scratch-blocks/core/grid.js:136-153).
-    let bounds = rect.expand(half_len);
-    let mut x = bounds.left() + (view.origin.x - bounds.left() + offset).rem_euclid(spacing);
-    let start_y = bounds.top() + (view.origin.y - bounds.top() + offset).rem_euclid(spacing);
+    // The 100% SVG background clips the pattern, including strokes centered just
+    // outside it (scratch-blocks/core/workspace_svg.js:448-454, core/grid.js:136-153).
+    let bounds = rect.expand(half_length);
+    let mut x = bounds.left() + (center.x - bounds.left()).rem_euclid(period);
+    let start_y = bounds.top() + (center.y - bounds.top()).rem_euclid(period);
+    let horizontal = vec2(half_length, half_stroke);
+    let vertical = vec2(half_stroke, half_length);
     while x < bounds.right() {
         let mut y = start_y;
         while y < bounds.bottom() {
-            painter.rect_filled(
-                Rect::from_min_max(pos2(x - half_len, y - half_w), pos2(x + half_len, y + half_w)),
-                0.0,
-                color,
-            );
-            painter.rect_filled(
-                Rect::from_min_max(pos2(x - half_w, y - half_len), pos2(x + half_w, y - half_w)),
-                0.0,
-                color,
-            );
-            painter.rect_filled(
-                Rect::from_min_max(pos2(x - half_w, y + half_w), pos2(x + half_w, y + half_len)),
-                0.0,
-                color,
-            );
-            y += spacing;
+            let center = pos2(x, y);
+            // Two butt-capped SVG lines (scratch-blocks/core/grid.js:152-153,215-221).
+            for half_size in [horizontal, vertical] {
+                let arm = Rect::from_min_max(center - half_size, center + half_size);
+                painter.add(
+                    egui::epaint::RectShape::filled(arm, 0.0, color).with_round_to_pixels(false),
+                );
+            }
+            y += period;
         }
-        x += spacing;
+        x += period;
     }
 }
 
@@ -1243,11 +1258,11 @@ struct Uniform {
     pan: [f32; 2],
     zoom: f32,
     srgb: u32,
-    grid_size: f32,
+    grid_spacing: f32,
     ppp: f32,
     grid_color: [f32; 4],
-    grid_pan: [f32; 2],
-    grid_zoom: f32,
+    grid_center: [f32; 2],
+    grid_half_length: f32,
     snap_text: f32,
     grid_workspace: [f32; 4],
     grid_flyout: [f32; 4],
@@ -1685,20 +1700,21 @@ impl CallbackTrait for PaintWorkspace {
         let vp_min = pos2(left / ppp, top / ppp);
         let vp_size = [(right - left).max(1.0) / ppp, (bottom - top).max(1.0) / ppp];
         let pan = self.view.origin - vp_min;
-        let (grid_size, grid_color, grid_pan, grid_zoom) = match self.grid {
+        let (grid_spacing, grid_color, grid_center, grid_half_length) = match self.grid {
             Some(g) => {
                 let c = g.color.to_array();
-                let gp = g.view.origin - vp_min;
+                let geometry = g.geometry();
+                let center = geometry.center - vp_min;
                 (
-                    g.size,
+                    geometry.period,
                     [
                         f32::from(c[0]) / 255.0,
                         f32::from(c[1]) / 255.0,
                         f32::from(c[2]) / 255.0,
                         f32::from(c[3]) / 255.0,
                     ],
-                    [gp.x, gp.y],
-                    g.view.zoom,
+                    [center.x, center.y],
+                    geometry.half_length,
                 )
             }
             None => (0.0, [0.0; 4], [0.0, 0.0], 1.0),
@@ -1718,11 +1734,11 @@ impl CallbackTrait for PaintWorkspace {
             pan: [pan.x, pan.y],
             zoom: self.view.zoom,
             srgb: flags,
-            grid_size,
+            grid_spacing,
             ppp,
             grid_color,
-            grid_pan,
-            grid_zoom,
+            grid_center,
+            grid_half_length,
             snap_text: if snap_text { 1.0 } else { 0.0 },
             grid_workspace,
             grid_flyout,
@@ -3176,6 +3192,61 @@ mod tests {
         assert_eq!(text_x_phase(x), 3);
         assert_eq!(text_x_phase(x - f64::from(BLOCK_BASE_FONT_SIZE_WU)), 3);
         assert_eq!(text_x_phase(x + 0.25), 0);
+    }
+
+    #[test]
+    fn workspace_grid_uses_svg_geometry_and_theme_colors_at_each_zoom() {
+        use super::*;
+        use crate::{Editor, Palette};
+        use rw_theme::{Mode, Theme};
+
+        // Default and terminal zooms: scratch-gui/src/lib/layout-constants.js:39
+        // and scratch-blocks/core/options.js:183-191.
+        for (zoom, period, half_length, half_stroke, offset) in [
+            (0.3, 12.0, 0.3, 0.15, 6.15),
+            (0.675, 27.0, 0.675, 0.3375, 13.8375),
+            (1.0, 40.0, 1.0, 0.5, 20.5),
+            (2.0, 80.0, 2.0, 1.0, 41.0),
+            (3.0, 120.0, 3.0, 1.5, 61.5),
+        ] {
+            let mut editor = Editor::default();
+            editor.zoom = zoom;
+            let workspace = Rect::from_min_size(pos2(311.0, 93.0), vec2(470.0, 594.0));
+            // Negative ties round toward +infinity (scratch-blocks/core/grid.js:183-186).
+            editor.pan = vec2(-27.5, 12.5);
+            let origin = pos2(284.0, 106.0);
+            let view = editor.view(workspace);
+
+            // scratch-gui/src/containers/blocks.jsx:155-163,787-791,
+            // lib/themes/blocks/three.js:77,83,124, lib/themes/gui/dark.js:51,55,72,
+            // and lib/themes/index.js:49-54,116-122.
+            for (mode, high_contrast, background, flyout, dots) in [
+                (Mode::Light, false, 0xf9, 0xf9, 0xdd),
+                (Mode::Light, true, 0xf9, 0xf9, 0xdd),
+                (Mode::Dark, false, 0x1e, 0x11, 0x48),
+                (Mode::Dark, true, 0x1e, 0x11, 0x48),
+            ] {
+                let theme = Theme {
+                    mode,
+                    ..Theme::default()
+                };
+                let palette = Palette::new(&theme, false, high_contrast);
+                let grid = GridSpec {
+                    color: palette.get("gridColor"),
+                    size: GRID_SPACING,
+                    view,
+                    cover: None,
+                };
+                let g = grid.geometry();
+                assert_eq!(grid.color, Color32::from_gray(dots));
+                assert_eq!(palette.get("workspace"), Color32::from_gray(background));
+                assert_eq!(palette.get("flyout"), Color32::from_gray(flyout));
+                assert_eq!(g.period, period);
+                assert_eq!(g.half_length, half_length);
+                assert_eq!(g.half_stroke, half_stroke);
+                assert_eq!(g.center, origin + egui::Vec2::splat(offset));
+            }
+        }
     }
 
     #[test]

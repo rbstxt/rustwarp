@@ -248,6 +248,7 @@ impl Editor {
     ) {
         let rtl = rw_i18n::is_rtl();
         let painter = ui.painter().clone();
+        // .blocklySvg owns the workspace color (scratch-blocks/core/css.js:131-132).
         painter.rect_filled(workspace, 0.0, palette.get("workspace"));
         let flyout_painter = if self.hide_flyout_active {
             painter.with_clip_rect(toolbox::flyout_slide_clip(self.hide_flyout_open_rect, rtl))
@@ -260,7 +261,7 @@ impl Editor {
             .addon_settings
             .as_deref()
             .and_then(rw_addons::SettingsStore::script_grid)
-            .unwrap_or(40.0);
+            .unwrap_or(render::GRID_SPACING);
         let workspace_grid = (self.options.show_grid && workspace.is_positive()).then_some(
             render::GridSpec {
                 color: palette.get("gridColor"),
@@ -496,6 +497,8 @@ impl Editor {
         if show_flyout {
             let fp = flyout_painter.with_clip_rect(toolbox::flyout_clip(flyout));
             let clip = fp.clip_rect();
+            // Zero-radius flyout path (scratch-blocks/core/flyout_base.js:176,
+            // core/flyout_vertical.js:370-391).
             let cover = render::GridCover {
                 workspace: palette.get("workspace"),
                 flyout: palette.get("flyout"),
@@ -554,8 +557,11 @@ impl Editor {
                 })
                 .collect();
             if flyout_grid.is_some() {
+                // The clip path is on the inner workspace group, leaving the
+                // background path full-size (scratch-blocks/core/flyout_base.js:294-298,
+                // core/flyout_vertical.js:162-174,303-304).
                 render::draw(
-                    &painter,
+                    &flyout_painter,
                     &Layout::default(),
                     flyout,
                     fview,
@@ -734,20 +740,44 @@ impl Editor {
             border,
             StrokeKind::Inside,
         );
-        for bar in self.scrollbars(workspace, flyout) {
-            let hover = ui
-                .ctx()
-                .pointer_hover_pos()
-                .is_some_and(|p| bar.track.contains(p));
-            // The flyout scrollbar is an SVG sibling (scratch-blocks/core/scrollbar.js:627),
-            // so the ordinary themed fill applies (core/css.js:770-777).
-            let color = palette.get(if hover { "scrollbarHover" } else { "scrollbar" });
+        let bars = self.scrollbars(workspace, flyout);
+        let hovered_bar = ui.ctx().pointer_hover_pos().and_then(|pointer| {
+            bars.iter().rposition(|bar| self.scrollbar_track(bar).contains(pointer))
+        });
+        for (index, bar) in bars.into_iter().enumerate() {
+            let hover = hovered_bar == Some(index);
             let bar_painter = if bar.flyout {
                 &flyout_painter
             } else {
                 &painter
             };
-            bar_painter.rect_filled(bar.handle, input::scrollbar_radius(), color);
+            let color = input::Scrollbar::color(palette, hover);
+            let radius = bar.corner_radius();
+            let handle = bar.handle;
+            if !handle.is_positive() {
+                continue;
+            }
+            let bar_painter = bar_painter.with_clip_rect(bar.track);
+            if handle.size().min_elem() >= 2.0 * radius {
+                bar_painter.add(
+                    egui::epaint::RectShape::filled(handle, radius, color)
+                        .with_round_to_pixels(false),
+                );
+            } else {
+                // SVG rx and ry clamp independently to half the corresponding
+                // rect dimension (rx/ry authored in scratch-blocks/core/scrollbar.js:619-626).
+                let scale = (handle.size() / (2.0 * radius)).min(Vec2::splat(1.0));
+                let unscaled = Rect::from_min_size(Pos2::ZERO, handle.size() / scale);
+                let mut outline = Vec::new();
+                egui::epaint::tessellator::path::rounded_rectangle(
+                    &mut outline,
+                    egui::epaint::RoundedRect::new(unscaled, radius),
+                );
+                for point in &mut outline {
+                    *point = handle.min + point.to_vec2() * scale;
+                }
+                bar_painter.add(egui::Shape::convex_polygon(outline, color, Stroke::NONE));
+            }
         }
         // hide-flyout/style.css:105-110 puts the toolbox above the flyout scrollbar.
         self.draw_categories(ui, outer, category_rect, state, palette, theme);
@@ -1783,6 +1813,11 @@ impl Editor {
             let Some(pointer) = ui.ctx().pointer_interact_pos() else {
                 return;
             };
+            // Scrollbar buttons consume right clicks without opening a menu.
+            // scratch-blocks/core/scrollbar.js:704-709,746-751.
+            if self.scrollbar_at(workspace, flyout, pointer).is_some() {
+                return;
+            }
             self.report = None;
             if self.options.show_flyout && self.visible_flyout(flyout).contains(pointer) {
                 let world = self.flyout_view(flyout).world(pointer);

@@ -808,11 +808,11 @@ fn preview_scrollbars(
             )
         };
         let limit = max[axis] - min[axis];
-        let bar = input::Scrollbar::new(
+        let bar = input::Scrollbar::for_track(
             track,
             horizontal,
             false,
-            limit,
+            preview.size()[axis] + limit,
             preview.size()[axis],
             max[axis] - pan[axis],
         );
@@ -840,11 +840,11 @@ fn preview_scrollbars(
         } else {
             "scrollbar"
         });
-        let updated = input::Scrollbar::new(
+        let updated = input::Scrollbar::for_track(
             track,
             horizontal,
             false,
-            limit,
+            preview.size()[axis] + limit,
             preview.size()[axis],
             max[axis] - pan[axis],
         );
