@@ -373,156 +373,162 @@ fn blank_element(svg: &str, tag: &str) -> String {
     out
 }
 
-/// Tags removed from uploaded SVGs. `sanitize-svg.js` uses DOMPurify's SVG profile; the desktop
-/// build cannot run DOMPurify, so this ports the same outcome for the dangerous element set.
-const BLOCKED_ELEMENTS: &[&str] = &[
-    "script",
-    "foreignObject",
-    "iframe",
-    "object",
-    "embed",
-    "audio",
-    "video",
-    "handler",
-    "listener",
-];
+// The native renderer has no browser DOM. Rebuild a passive SVG from parsed nodes;
+// do not pass through raw tags, attribute spellings, or foreign namespaces.
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
+const XLINK_NS: &str = "http://www.w3.org/1999/xlink";
+const SVG_ELEMENTS: &str = "svg a circle clipPath defs desc ellipse filter g image line linearGradient marker mask path pattern polygon polyline radialGradient rect stop switch symbol text textPath title tspan use view feBlend feColorMatrix feComponentTransfer feComposite feConvolveMatrix feDiffuseLighting feDisplacementMap feDistantLight feDropShadow feFlood feFuncA feFuncB feFuncG feFuncR feGaussianBlur feMerge feMergeNode feMorphology feOffset fePointLight feSpecularLighting feSpotLight feTile feTurbulence";
+const SVG_ATTRIBUTES: &str = "alignment-baseline baseline-shift class clip clipPathUnits clip-path clip-rule color color-interpolation color-interpolation-filters cx cy d dx dy direction display dominant-baseline fill fill-opacity fill-rule filter filterUnits flood-color flood-opacity font-family font-size font-stretch font-style font-variant font-weight fx fy fr gradientUnits gradientTransform height id image-rendering letter-spacing marker-end marker-mid marker-start markerHeight markerUnits markerWidth mask maskContentUnits maskUnits mask-type offset opacity orient overflow paint-order pathLength patternContentUnits patternTransform patternUnits pointer-events points preserveAspectRatio r rx ry refX refY rotate shape-rendering stop-color stop-opacity stroke stroke-dasharray stroke-dashoffset stroke-linecap stroke-linejoin stroke-miterlimit stroke-opacity stroke-width text-anchor text-decoration textLength lengthAdjust text-rendering transform vector-effect viewBox visibility width word-spacing x x1 x2 y y1 y2 in in2 result type values mode operator k1 k2 k3 k4 stdDeviation baseFrequency numOctaves seed stitchTiles scale xChannelSelector yChannelSelector primitiveUnits surfaceScale diffuseConstant specularConstant specularExponent lighting-color kernelMatrix kernelUnitLength order targetX targetY divisor bias edgeMode preserveAlpha azimuth elevation z pointsAtX pointsAtY pointsAtZ limitingConeAngle amplitude exponent intercept slope tableValues radius";
 
-fn strip_blocked_elements(svg: &str) -> String {
-    let mut out = svg.to_owned();
-    for tag in BLOCKED_ELEMENTS {
-        out = remove_element(&out, tag);
-    }
-    out
-}
-
-/// Remove `<tag …>…</tag>` and self-closing `<tag …/>` occurrences.
-fn remove_element(svg: &str, tag: &str) -> String {
-    let open = format!("<{tag}");
-    let close = format!("</{tag}>");
-    let mut out = String::with_capacity(svg.len());
-    let mut rest = svg;
-    while let Some(start) = rest.find(&open) {
-        let after = &rest[start + open.len()..];
-        if !(after.starts_with('>')
-            || after.starts_with(' ')
-            || after.starts_with('\t')
-            || after.starts_with('\n')
-            || after.starts_with('\r')
-            || after.starts_with('/'))
-        {
-            out.push_str(&rest[..start + open.len()]);
-            rest = &rest[start + open.len()..];
-            continue;
-        }
-        out.push_str(&rest[..start]);
-        let Some(open_end) = rest[start..].find('>') else {
-            rest = "";
-            break;
-        };
-        let open_end = start + open_end + 1;
-        if rest[start..open_end].ends_with("/>") {
-            rest = &rest[open_end..];
-            continue;
-        }
-        match rest[open_end..].find(&close) {
-            Some(body_end) => rest = &rest[open_end + body_end + close.len()..],
-            None => rest = "",
+fn escape_svg(out: &mut String, value: &str) {
+    for c in value.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(c),
         }
     }
-    out.push_str(rest);
-    out
 }
 
-/// Remove `on*=` event handler attributes and `javascript:` URLs.
-fn strip_script_attributes(svg: &str) -> String {
-    let mut out = String::with_capacity(svg.len());
-    let bytes = svg.as_bytes();
-    let mut index = 0;
-    while index < bytes.len() {
-        // Only attributes starting with `on` after whitespace can be DOM event handlers.
-        let candidate = bytes[index] == b' '
-            && matches!(bytes.get(index + 1), Some(b'o' | b'O'))
-            && matches!(bytes.get(index + 2), Some(b'n' | b'N'));
-        if candidate {
-            let lower = svg[index..].to_ascii_lowercase();
-            let name_len = lower[1..]
-                .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == ':'))
-                .unwrap_or(lower.len().saturating_sub(1));
-            let attr = lower.get(1..1 + name_len).unwrap_or_default();
-            // Only strip attributes that look like DOM event handlers (`onload`, `onclick`, …).
-            let is_handler = attr.starts_with("on")
-                && attr.len() > 2
-                && attr[2..].chars().all(|c| c.is_ascii_alphabetic());
-            if is_handler {
-                let after_name = index + 1 + name_len;
-                let eq = svg[after_name..].find('=').map(|offset| after_name + offset);
-                let Some(eq) = eq else {
-                    index = after_name;
-                    continue;
-                };
-                let value_start = svg[eq + 1..]
-                    .find(|c: char| !c.is_whitespace())
-                    .map(|offset| eq + 1 + offset)
-                    .unwrap_or(eq + 1);
-                let quote = bytes.get(value_start).copied();
-                let end = match quote {
-                    Some(q @ (b'"' | b'\'')) => svg[value_start + 1..]
-                        .find(q as char)
-                        .map(|offset| value_start + 1 + offset + 1)
-                        .unwrap_or(svg.len()),
-                    _ => svg[value_start..]
-                        .find(|c: char| c.is_whitespace() || c == '>')
-                        .map(|offset| value_start + offset)
-                        .unwrap_or(svg.len()),
-                };
-                index = end;
+fn fragment_reference(value: &str) -> bool {
+    value.strip_prefix('#').is_some_and(|id| {
+        !id.is_empty()
+            && id.chars().all(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '(' | ')' | '\' | '<' | '>'))
+    })
+}
+
+fn embedded_bitmap(value: &str) -> bool {
+    let Some((header, data)) = value.split_once(',') else { return false };
+    matches!(header, "data:image/png;base64" | "data:image/jpeg;base64" | "data:image/gif;base64" | "data:image/webp;base64")
+        && !data.is_empty()
+        && data.bytes().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'+' | b'/' | b'=') || c.is_ascii_whitespace())
+}
+
+fn passive_presentation(value: &str) -> bool {
+    // Disallow CSS escaping, comments and indirect substitution. Resource-bearing
+    // presentations only admit a single local fragment, such as a gradient fill.
+    if value.contains(['\', '@', ';', '{', '}']) || value.contains("/*") {
+        return false;
+    }
+    let lower = value.to_ascii_lowercase();
+    if lower.contains("var(") || lower.contains("attr(") {
+        return false;
+    }
+    if lower.contains("url") {
+        return lower.starts_with("url(")
+            && value.ends_with(')')
+            && fragment_reference(value[4..value.len() - 1].trim());
+    }
+    true
+}
+
+fn svg_elements() -> &'static std::collections::HashSet<&'static str> {
+    static ELEMENTS: std::sync::OnceLock<std::collections::HashSet<&str>> = std::sync::OnceLock::new();
+    ELEMENTS.get_or_init(|| SVG_ELEMENTS.split_ascii_whitespace().collect())
+}
+
+fn svg_attributes() -> &'static std::collections::HashSet<&'static str> {
+    static ATTRIBUTES: std::sync::OnceLock<std::collections::HashSet<&str>> = std::sync::OnceLock::new();
+    ATTRIBUTES.get_or_init(|| SVG_ATTRIBUTES.split_ascii_whitespace().collect())
+}
+
+fn write_passive_svg(
+    node: roxmltree::Node<'_, '_>, out: &mut String, depth: usize,
+) -> Result<(), String> {
+    if node.is_text() {
+        escape_svg(out, node.text().unwrap_or_default());
+        return Ok(());
+    }
+    let tag = node.tag_name().name();
+    if !node.is_element()
+        || node.tag_name().namespace().is_some_and(|ns| ns != SVG_NS)
+        || !svg_elements().contains(tag)
+    {
+        return Ok(());
+    }
+    if depth >= 128 {
+        return Err("SVG nesting exceeds the costume editor limit".into());
+    }
+    out.push('<');
+    out.push_str(tag);
+    if depth == 0 {
+        out.push_str(" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"");
+    }
+    for attr in node.attributes() {
+        let name = attr.name();
+        let value = attr.value().trim();
+        let prefix = match (attr.namespace(), name) {
+            (Some("http://www.w3.org/XML/1998/namespace"), "space")
+                if matches!(value, "default" | "preserve") => "xml:",
+            (Some("http://www.w3.org/XML/1998/namespace"), "lang") => "xml:",
+            (None, "href") | (Some(XLINK_NS), "href")
+                if fragment_reference(value) || (tag == "image" && embedded_bitmap(value)) =>
+            {
+                if attr.namespace().is_some() { "xlink:" } else { "" }
+            }
+            (None, _) if svg_attributes().contains(name)
+                && passive_presentation(value) => "",
+            (None, "style") => {
+                // Preserve common inline presentation declarations, but never whole stylesheets.
+                let mut style = String::new();
+                for (property, value) in value.split(';').filter_map(|s| s.split_once(':')) {
+                    let property = property.trim();
+                    let value = value.trim();
+                    if matches!(property, "fill" | "fill-opacity" | "fill-rule" | "stroke" | "stroke-width"
+                        | "stroke-opacity" | "stroke-linecap" | "stroke-linejoin" | "stroke-dasharray"
+                        | "opacity" | "display" | "visibility" | "font-family" | "font-style"
+                        | "font-size" | "font-weight" | "text-anchor" | "stop-color" | "stop-opacity"
+                        | "clip-path" | "mask" | "filter") && passive_presentation(value)
+                    {
+                        style.push_str(property);
+                        style.push(':');
+                        style.push_str(value);
+                        style.push(';');
+                    }
+                }
+                if !style.is_empty() {
+                    out.push_str(" style=\"");
+                    escape_svg(out, &style);
+                    out.push('"');
+                }
                 continue;
             }
-        }
-        let ch = svg[index..].chars().next().unwrap_or('\u{0}');
-        out.push(ch);
-        index += ch.len_utf8();
-    }
-    out
-}
-
-fn strip_javascript_urls(svg: &str) -> String {
-    let mut out = String::with_capacity(svg.len());
-    let mut rest = svg;
-    loop {
-        let lower = rest.to_ascii_lowercase();
-        let Some(index) = lower.find("javascript:") else {
-            out.push_str(rest);
-            return out;
+            _ => continue,
         };
-        // Blank the scheme but keep the attribute so the SVG still parses.
-        out.push_str(&rest[..index]);
-        out.push_str("disabled:");
-        rest = &rest[index + "javascript:".len()..];
+        out.push(' ');
+        out.push_str(prefix);
+        out.push_str(name);
+        out.push_str("=\"");
+        escape_svg(out, value);
+        out.push('"');
     }
+    out.push('>');
+    for child in node.children() {
+        write_passive_svg(child, out, depth + 1)?;
+    }
+    out.push_str("</");
+    out.push_str(tag);
+    out.push('>');
+    Ok(())
 }
 
-/// Port of `sanitize-svg.js` `sanitizeSvgText` for the desktop build.
-///
-/// Keeps TurboWarp's `<!--rotationCenter:x:y-->` metadata comment, which `load-costume.js`
-/// reads back, exactly like upstream.
-pub fn sanitize_svg(input: &str) -> String {
-    let extra_metadata = rotation_center_comment(input);
-    let mut svg = fixup_svg_string(input);
-    svg = strip_blocked_elements(&svg);
-    svg = strip_script_attributes(&svg);
-    svg = strip_javascript_urls(&svg);
-    // DOMPurify leaves a partial XML prolog behind for some malformed files;
-    // `sanitize-svg.js` drops the first five characters in that case.
-    if svg.contains("]&gt;") {
-        svg = svg.chars().skip(5).collect();
+pub fn sanitize_svg(input: &str) -> Result<String, String> {
+    let repaired = fixup_svg_string(input);
+    // DTDs are disabled. A malformed upload fails before entering the VM or asset store.
+    let document = roxmltree::Document::parse(&repaired)
+        .map_err(|error| format!("Invalid SVG: {error}"))?;
+    let root = document.root_element();
+    if root.tag_name().name() != "svg" || root.tag_name().namespace().is_some_and(|ns| ns != SVG_NS) {
+        return Err("SVG root element expected".into());
     }
-    if let Some(comment) = extra_metadata
-        && !svg.contains(&comment)
-    {
-        svg.push_str(&comment);
+    let mut output = String::with_capacity(repaired.len());
+    write_passive_svg(root, &mut output, 0)?;
+    if let Some(comment) = rotation_center_comment(input) {
+        output.push_str(&comment);
     }
-    svg
+    Ok(output)
 }
 
 /// `sanitize-svg.js` keeps a trailing `<!--rotationCenter:x:y-->` comment verbatim.
@@ -719,7 +725,7 @@ pub fn prepare_image_costumes(
     let is_svg = format == "svg";
     if is_svg {
         let text = String::from_utf8_lossy(bytes);
-        let sanitized = sanitize_svg(&text);
+        let sanitized = sanitize_svg(&text)?;
         return Ok(vec![PreparedCostume {
             name: name.to_owned(),
             data_format: "svg",
@@ -1090,9 +1096,26 @@ mod tests {
         assert!(fixed.contains("data:image/png;base64,AA"), "{fixed}");
         // JavaScript URLs are neutralised.
         let sanitized = sanitize_svg(
-            "<svg xmlns=\"http://www.w3.org/2000/svg\"><a xlink:href=\"javascript:alert(1)\"><rect/></a></svg>",
-        );
+            "<svg xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\"><a xlink:href=\"javascript:alert(1)\"><rect/></a></svg>",
+        ).unwrap();
         assert!(!sanitized.contains("javascript:"), "{sanitized}");
+    }
+
+    #[test]
+    fn svg_upload_keeps_local_paint_and_drops_external_resources() {
+        let source = r##"<svg xmlns="http://www.w3.org/2000/svg" xmlns:other="urn:other">
+          <defs><linearGradient id="paint"><stop offset="0" stop-color="red"/></linearGradient></defs>
+          <image href="https://example.invalid/picture.png"/>
+          <other:g><rect id="foreign"/></other:g>
+          <rect id="art" fill="url(#paint)" style="stroke:blue;stroke-width:2"/>
+        </svg><!--rotationCenter:12:34-->"##;
+        let output = sanitize_svg(source).unwrap();
+        assert!(output.contains(r##"fill="url(#paint)""##));
+        assert!(output.contains(r#"style="stroke:blue;stroke-width:2;""#));
+        assert!(!output.contains("example.invalid"));
+        assert!(!output.contains("foreign"));
+        assert!(output.ends_with("<!--rotationCenter:12:34-->"));
+        assert!(sanitize_svg("<svg><g></svg>").is_err());
     }
 
     #[test]
