@@ -143,6 +143,8 @@ fn paint_lcd_aligned(
 extern "C" {
     #[wasm_bindgen(catch, js_name = rustwarpRootFontSize)]
     fn root_font_size() -> Result<f32, wasm_bindgen::JsValue>;
+    #[wasm_bindgen(catch, js_name = rustwarpTakePlayerWheel)]
+    pub(crate) fn take_player_wheel() -> Result<Vec<f32>, wasm_bindgen::JsValue>;
     #[wasm_bindgen(catch, js_name = rustwarpFeaturedScrollOffset)]
     fn featured_scroll_offset() -> Result<f32, wasm_bindgen::JsValue>;
     #[wasm_bindgen(catch, js_name = rustwarpSyncFeaturedScrollbar)]
@@ -1841,7 +1843,9 @@ fn featured_projects(
         } else {
             scroll
         };
-        let _output = scroll.show(&mut child, |ui| {
+        let mut painted_offset = 0.0;
+        let output = scroll.show_viewport(&mut child, |ui, viewport| {
+            painted_offset = viewport.top();
             let top = ui.cursor().top();
             let left = ui.cursor().left();
             if state.featured_projects.is_empty() {
@@ -1903,14 +1907,17 @@ fn featured_projects(
                 ui.allocate_exact_size(vec2(col_w, rows as f32 * CARD_OUTER_H), Sense::hover());
             }
         });
+        if painted_offset != output.state.offset().y {
+            child.request_repaint();
+        }
         #[cfg(target_arch = "wasm32")]
         {
-            let rect = _output.inner_rect;
+            let rect = output.inner_rect;
             let clip = rect.intersect(child.clip_rect());
             // Leave the card hit areas on the canvas. The unused fraction of
             // the inline-block row hosts the browser scrollbar (studioview.css:25-31).
             let left = rect.left() + cols as f32 * CARD_OUTER_W;
-            if clip.is_positive() && left < rect.right() && _output.content_size.y > rect.height() {
+            if clip.is_positive() && left < rect.right() && output.content_size.y > rect.height() {
                 let zoom = ui.ctx().zoom_factor();
                 let geometry = [
                     left,
@@ -1919,8 +1926,8 @@ fn featured_projects(
                     rect.height(),
                     clip.top() - rect.top(),
                     rect.bottom() - clip.bottom(),
-                    _output.content_size.y,
-                    _output.state.offset().y,
+                    output.content_size.y,
+                    output.state.offset().y,
                 ]
                 .map(|value| value * zoom);
                 ui.ctx().data_mut(|data| data.insert_temp(featured_scrollbar_id(), geometry));
@@ -2099,43 +2106,6 @@ fn paint_project_card(
         navigate_project_route(rt, &proj.id);
     }
 }
-
-// ============================================================================
-// ステージ内ローディングスピナー（player / embed 共通）
-// ============================================================================
-
-/// Centered 64×64 dual-arc loading spinner inside Player / Embed stage
-/// (`reference/scratch-gui/src/components/tw-loading-spinner/spinner.css:10-25`).
-pub fn loading_spinner(painter: &egui::Painter, stage_rect: Rect, theme: &Theme, radius: f32) {
-    painter.rect_filled(
-        stage_rect,
-        CornerRadius::same(radius as u8),
-        theme.page_background,
-    );
-    let center = stage_rect.center();
-    // `width: 64px; height: 64px; border: 6px solid;` -> centerline radius = (64 - 6) / 2 = 29px
-    let r = 29.0_f32;
-    let stroke = Stroke::new(6.0, theme.looks_secondary);
-    let time = painter.ctx().input(|i| i.time);
-    // `animation: spinner 1.2s linear infinite` (`spinner.css:16`)
-    let base_angle =
-        ((time / 1.2) as f32 * std::f32::consts::TAU).rem_euclid(std::f32::consts::TAU);
-    for half in 0..2 {
-        let start = base_angle + half as f32 * std::f32::consts::PI - std::f32::consts::FRAC_PI_4;
-        let pts: Vec<Pos2> = (0..=16)
-            .map(|i| {
-                let a = start + std::f32::consts::FRAC_PI_2 * (i as f32 / 16.0);
-                center + egui::Vec2::angled(a) * r
-            })
-            .collect();
-        painter.add(egui::Shape::line(pts, stroke));
-    }
-    painter.ctx().request_repaint();
-}
-
-// ============================================================================
-// プロジェクト ID / URL の抽出
-// ============================================================================
 
 /// `ProjectInput.extractProjectId`（project-input.jsx:65-68）は最初の `\d+` を返す。
 ///
