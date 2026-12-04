@@ -12,6 +12,7 @@ mod vector;
 
 pub use editor::Editor;
 pub use fonts::{install_paint_font, paint_font_bytes};
+pub use toolbar::rtl_vector_editor_preferred_width;
 
 use kurbo::Rect;
 

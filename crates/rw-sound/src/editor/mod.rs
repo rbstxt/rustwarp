@@ -428,11 +428,10 @@ fn measure_icon_button(
     icon_size: f32,
     min_height: f32,
 ) -> (f32, f32, text::TextLayout) {
-    // `.effect-button` / `.tool-button` are `flex-basis: 60px` / `4rem` (`sound-editor.css:170,200`), so
-    // the cell is the basis; `.title` inherits `white-space: normal` (`icon-button.css:18-21`).
-    // Keep word breaks when possible and allow breaking a long label inside its fixed cell.
-    let wrap_limit = (min_width - 4.0).max(1.0);
-    let label_layout = text::layout(ctx, title, FONT_TINY, text::Overflow::Wrap(wrap_limit));
+    // sound-editor.css:169-202 sets vertical padding only, so the centered
+    // title (icon-button.css:18-21) can use the entire cell width. The
+    // tool cell's 4rem image also establishes its automatic minimum width.
+    let label_layout = text::layout(ctx, title, FONT_TINY, text::Overflow::Wrap(min_width));
     // Flex items keep the fractional line box in their intrinsic height
     // (scratch-gui components/sound-editor/sound-editor.css:163-203).
     let cell_h = min_height.max(

@@ -291,6 +291,8 @@ fn show_inner(
     let compact_fixed = editor.document.is_bitmap() || !show_labels;
     let fixed_height = if compact_fixed {
         COMPACT_FIXED_ROW_HEIGHT
+    } else if rtl && wide_fixed {
+        rtl_fixed_tool_height(ui.ctx(), editor_rect.width())
     } else {
         LABELED_HEIGHT
     };
@@ -705,6 +707,144 @@ fn more_button_width(ui: &Ui, label: &str) -> f32 {
     (text::measure(ui.ctx(), label, TextStyle::gui(FONT_SIZE_DROPDOWN)).x + 36.0).max(65.0)
 }
 
+// scratch-paint fixed-tools.jsx:163-219 and input-group.css:9-14.
+const FIXED_GROUP_GAP: f32 = 17.0;
+// scratch-paint labeled-icon-button.css:10-13,19-20,31-32.
+const FIXED_TOOL_PADDING_X: f32 = 0.325 * 16.0;
+const FIXED_TOOL_MIN_WIDTH: f32 = 3.0 * 16.0;
+const FIXED_TOOL_CHROME_HEIGHT: f32 = 2.0 * GRID_UNIT + 24.0 + 0.125 * 16.0;
+
+fn fixed_vector_tools() -> [(u8, Icon, String, Action); 6] {
+    [
+        (
+            0,
+            asset!("fixed-tools/icons/group.svg"),
+            t("paint.paintEditor.group", "Group"),
+            Action::Group,
+        ),
+        (
+            0,
+            asset!("fixed-tools/icons/ungroup.svg"),
+            t("paint.paintEditor.ungroup", "Ungroup"),
+            Action::Ungroup,
+        ),
+        (
+            1,
+            asset!("fixed-tools/icons/send-forward.svg"),
+            t("paint.paintEditor.forward", "Forward"),
+            Action::Order {
+                forward: true,
+                end: false,
+            },
+        ),
+        (
+            1,
+            asset!("fixed-tools/icons/send-backward.svg"),
+            t("paint.paintEditor.backward", "Backward"),
+            Action::Order {
+                forward: false,
+                end: false,
+            },
+        ),
+        (
+            2,
+            asset!("fixed-tools/icons/send-front.svg"),
+            t("paint.paintEditor.front", "Front"),
+            Action::Order {
+                forward: true,
+                end: true,
+            },
+        ),
+        (
+            2,
+            asset!("fixed-tools/icons/send-back.svg"),
+            t("paint.paintEditor.back", "Back"),
+            Action::Order {
+                forward: false,
+                end: true,
+            },
+        ),
+    ]
+}
+
+fn fixed_prefix_width(ctx: &egui::Context) -> f32 {
+    let title = t("paint.paintEditor.costume", "Costume");
+    text::measure_width(ctx, &title, TextStyle::gui(FONT_SIZE_LABEL).bold())
+        + 2.0 * GRID_UNIT
+        + COSTUME_INPUT_WIDTH
+        + 16.0
+        + (SMALL_BUTTON * 2.0 + 1.0)
+        + 8.0
+}
+
+fn fixed_tool_widths(ctx: &egui::Context, labels: &[&str; 6], row_width: f32) -> [f32; 6] {
+    let style = TextStyle::gui(FONT_SIZE_LABEL);
+    let preferred = labels.map(|label| {
+        text::measure_width(ctx, label, style) + 2.0 * FIXED_TOOL_PADDING_X
+    });
+    let available = row_width - fixed_prefix_width(ctx) - 2.0 * FIXED_GROUP_GAP;
+    // A flex row shrinks each item in proportion to its base size, then freezes
+    // items at min-width and redistributes the remaining deficit.
+    let mut widths = preferred.map(|width| width.max(FIXED_TOOL_MIN_WIDTH));
+    loop {
+        let deficit = widths.iter().sum::<f32>() - available;
+        let shrinkable = widths.iter().zip(preferred)
+            .filter(|(width, _)| **width > FIXED_TOOL_MIN_WIDTH)
+            .map(|(_, base)| base)
+            .sum::<f32>();
+        if deficit <= 0.01 || shrinkable <= 0.0 {
+            return widths;
+        }
+        let mut clamped = false;
+        for (width, base) in widths.iter_mut().zip(preferred) {
+            if *width > FIXED_TOOL_MIN_WIDTH {
+                let next = *width - deficit * base / shrinkable;
+                clamped |= next < FIXED_TOOL_MIN_WIDTH;
+                *width = next.max(FIXED_TOOL_MIN_WIDTH);
+            }
+        }
+        if !clamped {
+            return widths;
+        }
+    }
+}
+
+/// Width of the localized fixed toolbar before flex shrinking. The adjacent
+/// costume selector shares the shrink deficit of asset-panel's flex row.
+pub fn rtl_vector_editor_preferred_width(ctx: &egui::Context) -> Option<f32> {
+    let viewport = ctx.content_rect().width();
+    if !rw_i18n::is_rtl() || viewport < FULL_SIZE_EDITOR_MIN_WIDTH || !show_tool_labels() {
+        return None;
+    }
+    let preferred = fixed_vector_tools()
+        .iter()
+        .map(|(_, _, title, _)| {
+            (text::measure_width(ctx, title, TextStyle::gui(FONT_SIZE_LABEL))
+                + 2.0 * FIXED_TOOL_PADDING_X).max(FIXED_TOOL_MIN_WIDTH)
+        })
+        .sum::<f32>();
+    Some(fixed_prefix_width(ctx) + preferred + 2.0 * FIXED_GROUP_GAP
+        + 2.0 * metrics::paint_editor_horizontal_padding(viewport))
+}
+
+fn fixed_tool_label(ctx: &egui::Context, title: &str, width: f32) -> text::TextLayout {
+    text::layout(
+        ctx,
+        title,
+        TextStyle::gui(FONT_SIZE_LABEL),
+        Overflow::WrapWord(width - 2.0 * FIXED_TOOL_PADDING_X),
+    )
+}
+
+fn rtl_fixed_tool_height(ctx: &egui::Context, row_width: f32) -> f32 {
+    let items = fixed_vector_tools();
+    let labels = items.each_ref().map(|(_, _, title, _)| title.as_str());
+    let widths = fixed_tool_widths(ctx, &labels, row_width);
+    labels.iter().zip(widths)
+        .map(|(label, width)| FIXED_TOOL_CHROME_HEIGHT + fixed_tool_label(ctx, label, width).size.y)
+        .fold(LABELED_HEIGHT, f32::max)
+}
+
 fn fixed(
     editor: &mut Editor,
     ui: &mut Ui,
@@ -768,56 +908,53 @@ fn fixed(
         return;
     }
 
-    let items: [(u8, Icon, String, Action); 6] = [
-        (
-            0,
-            asset!("fixed-tools/icons/group.svg"),
-            t("paint.paintEditor.group", "Group"),
-            Action::Group,
-        ),
-        (
-            0,
-            asset!("fixed-tools/icons/ungroup.svg"),
-            t("paint.paintEditor.ungroup", "Ungroup"),
-            Action::Ungroup,
-        ),
-        (
-            1,
-            asset!("fixed-tools/icons/send-forward.svg"),
-            t("paint.paintEditor.forward", "Forward"),
-            Action::Order {
-                forward: true,
-                end: false,
-            },
-        ),
-        (
-            1,
-            asset!("fixed-tools/icons/send-backward.svg"),
-            t("paint.paintEditor.backward", "Backward"),
-            Action::Order {
-                forward: false,
-                end: false,
-            },
-        ),
-        (
-            2,
-            asset!("fixed-tools/icons/send-front.svg"),
-            t("paint.paintEditor.front", "Front"),
-            Action::Order {
-                forward: true,
-                end: true,
-            },
-        ),
-        (
-            2,
-            asset!("fixed-tools/icons/send-back.svg"),
-            t("paint.paintEditor.back", "Back"),
-            Action::Order {
-                forward: false,
-                end: true,
-            },
-        ),
-    ];
+    let items = fixed_vector_tools();
+    if rtl && wide && show_labels {
+        let labels = items.each_ref().map(|(_, _, title, _)| title.as_str());
+        let widths = fixed_tool_widths(ui.ctx(), &labels, row.width());
+        for (i, ((_, icon, title, action), width)) in items.into_iter().zip(widths).enumerate() {
+            if matches!(i, 2 | 4) {
+                divider_cur(ui, row, &mut cur, theme);
+            }
+            let label = fixed_tool_label(ui.ctx(), &title, width);
+            let height = FIXED_TOOL_CHROME_HEIGHT + label.size.y;
+            let x = cur.take(width);
+            let rect = Rect::from_min_size(
+                pos2(x, row.center().y - height / 2.0),
+                vec2(width, height),
+            );
+            let enabled = editor.can(action);
+            let spec = ButtonSpec::new(icon, title).enabled(enabled);
+            let response = button(ui, rect, &spec, theme).on_hover_text(&spec.label);
+            icon.paint_ex_themed(
+                ui,
+                Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0), Vec2::splat(24.0)),
+                Some(theme.looks_secondary),
+                if enabled { 255 } else { 128 },
+                false,
+                theme,
+            );
+            let mut y = rect.top() + FIXED_TOOL_CHROME_HEIGHT - 4.0;
+            let color = chrome_label_color(theme).gamma_multiply(if enabled { 1.0 } else { 0.5 });
+            let background = caption_background(theme, highlighted(&spec, &response));
+            for line in label.lines {
+                paint_opaque_aligned(
+                    ui,
+                    pos2(rect.center().x, y + line.height / 2.0),
+                    Align2::CENTER_CENTER,
+                    &line.text,
+                    label.style,
+                    color,
+                    background,
+                );
+                y += line.height;
+            }
+            if response.clicked() {
+                editor.action(action);
+            }
+        }
+        return;
+    }
 
     // scratch-paint components/fixed-tools/fixed-tools.jsx:163-219
     let label_top = row.center().y - LABELED_HEIGHT / 2.0;

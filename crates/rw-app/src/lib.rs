@@ -1315,8 +1315,19 @@ impl eframe::App for RustWarpApp {
                                 .or_else(|| {
                                     (kind == AssetKind::Sounds).then(|| self.sound.selected_index())
                                 });
-                            let selector_w =
+                            let mut selector_w =
                                 asset_list::selector_width_for(&ctx, kind, inner.width());
+                            if kind == AssetKind::Costumes
+                                && state.editing().is_some_and(|target| {
+                                    target.costumes.get(selected.unwrap_or(target.current_costume))
+                                        .is_some_and(|costume| costume.data_format.eq_ignore_ascii_case("svg"))
+                                })
+                                && let Some(preferred) = rw_paint::rtl_vector_editor_preferred_width(&ctx)
+                            {
+                                selector_w = asset_list::selector_width_for_paint_basis(
+                                    &ctx, inner.width(), selector_w, preferred,
+                                );
+                            }
                             let (selector_rect, detail) = asset_pane_rects(outer, selector_w, rtl);
                             let selected = component_ui(ui, selector_rect, |ui| {
                                 asset_list::show_kind(ui, state, rt, &theme, kind, selected)

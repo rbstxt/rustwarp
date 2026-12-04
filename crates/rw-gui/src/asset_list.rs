@@ -187,6 +187,21 @@ pub fn selector_width_for(ctx: &egui::Context, kind: AssetKind, inner_width: f32
     base.min(inner_width)
 }
 
+/// asset-panel.css:26-32 leaves the selector and the detail pane at
+/// flex-shrink: 1. Their scaled shrink weights therefore follow their bases.
+pub fn selector_width_for_paint_basis(
+    ctx: &egui::Context,
+    inner_width: f32,
+    existing: f32,
+    paint_width: f32,
+) -> f32 {
+    let basis = selector_width(ctx);
+    let total = basis + paint_width + 1.0; // asset-panel.css:34-35 (detail border).
+    (basis * inner_width / total)
+        .max(selector_item_width(ctx).min(basis))
+        .min(existing)
+}
+
 fn selector_item_width(ctx: &egui::Context) -> f32 {
     // scratch-gui components/asset-panel/selector.css:64-77 ties tile width to the viewport.
     if ctx.content_rect().width() <= metrics::FULL_SIZE_PAINT {
