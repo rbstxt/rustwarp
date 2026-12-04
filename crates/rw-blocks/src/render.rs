@@ -3130,7 +3130,7 @@ mod tests {
                 assert_eq!(g.period, period);
                 assert_eq!(g.half_length, half_length);
                 assert_eq!(g.half_stroke, half_stroke);
-                assert_eq!(g.center, origin + Vec2::splat(offset));
+                assert_eq!(g.center, origin + egui::Vec2::splat(offset));
             }
         }
     }
