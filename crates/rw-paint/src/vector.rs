@@ -1757,7 +1757,18 @@ impl Vector {
         (self.root_attrs.is_empty() && self.resources.is_empty()).then(|| Self::new(self.board))
     }
 
-    pub(crate) fn reset_line_preview(&mut self, original: &Self, item: Option<usize>) {
+    pub(crate) fn has_independent_items(&self) -> bool {
+        fn has_references(node: &Element) -> bool {
+            node.tag == "use" || node.tag == "style" || node.children.iter().any(|child| {
+                matches!(child, Content::Element(element) if has_references(element))
+            })
+        }
+        self.root_attrs.is_empty()
+            && !self.resources.iter().any(has_references)
+            && !self.items.iter().any(|item| has_references(&item.node))
+    }
+
+    pub(crate) fn reset_gesture_preview(&mut self, original: &Self, item: Option<usize>) {
         self.items.truncate(original.items.len());
         self.resources.truncate(original.resources.len());
         self.next_gradient = original.next_gradient;

@@ -53,6 +53,10 @@ fn measure_costume_frames(assert_partial: bool) {
             editor.view.zoom = 2.0;
             editor.mode = mode;
             editor.invalidate();
+            if mode == Mode::Reshape {
+                editor.reshape_target = editor.hit_leaf(Point::new(485.0, 341.0));
+                assert!(editor.reshape_target.is_some());
+            }
             let theme = Theme::default();
             let origin = outer.center()
                 + match (bitmap, mode) {

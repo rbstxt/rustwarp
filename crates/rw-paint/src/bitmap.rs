@@ -164,6 +164,9 @@ impl Bitmap {
 
     pub fn restore_rect(&mut self, base: &Self, rect: Rect) {
         let rect = pixel_rect(rect, self.board());
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
         let image = Arc::make_mut(&mut self.pixels);
         let stride = image.width() as usize * 4;
         let start = rect.x0 as usize * 4;
@@ -728,7 +731,7 @@ mod tests {
     #[test]
     fn radial_flood_fill_uses_click_center_and_circular_radius() {
         let mut bitmap = Bitmap::default();
-        bitmap.shape(
+        let _ = bitmap.shape(
             Rect::new(100.0, 100.0, 300.0, 180.0),
             false,
             true,
@@ -749,7 +752,7 @@ mod tests {
     #[test]
     fn outlined_rect_has_rounded_outer_corners() {
         let mut bitmap = Bitmap::default();
-        bitmap.shape(
+        let _ = bitmap.shape(
             Rect::new(100.0, 100.0, 200.0, 200.0),
             false,
             false,
@@ -766,7 +769,7 @@ mod tests {
     #[test]
     fn flip_canvas_mirrors_across_artboard_center() {
         let mut bitmap = Bitmap::default();
-        bitmap.shape(
+        let _ = bitmap.shape(
             Rect::new(100.0, 100.0, 200.0, 200.0),
             false,
             true,

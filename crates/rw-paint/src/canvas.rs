@@ -943,6 +943,38 @@ mod tests {
         measure_costume_frames(true);
     }
     #[test]
+    fn vector_patch_matches_full_render_on_the_same_device_grid() {
+        let board = Rect::new(0.0, 0.0, 160.0, 120.0);
+        let import = |body: &str| {
+            vector::Vector::import(
+                &format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 60'>{body}</svg>"),
+                Point::new(40.0, 30.0),
+                board,
+            )
+            .unwrap()
+            .tree()
+            .unwrap()
+        };
+        let base = import("<path d='M4 4h60v40H4z' fill='#f45'/>");
+        let preview = import("<path d='M10 10h30v18H10z' fill='#237' fill-opacity='0.5'/>");
+        let committed = import(concat!(
+            "<path d='M4 4h60v40H4z' fill='#f45'/>",
+            "<path d='M10 10h30v18H10z' fill='#237' fill-opacity='0.5'/>",
+        ));
+        let size = [256, 192];
+        let scale = 2.25;
+        let origin = Point::new(3.5, 5.25);
+        let expected = render_vector_artwork(&committed, None, size, scale, origin, [0, 0]).unwrap();
+        let patch = render_vector_artwork(&base, Some(&preview), [98, 64], scale, origin, [27, 30])
+            .unwrap();
+        for y in 0..patch.height() {
+            for x in 0..patch.width() {
+                assert_eq!(patch.pixel(x, y), expected.pixel(x + 27, y + 30));
+            }
+        }
+    }
+
+    #[test]
     fn canvas_cursor_defaults_to_arrow_for_bitmap_and_vector_tools() {
         let mut editor = Editor::default();
         let pointer = pos2(40.0, 40.0);
@@ -1236,22 +1268,19 @@ impl Checkerboard {
             self.board.y0..=self.board.y1,
         );
         let mut pixels = Vec::with_capacity(size[0] * size[1]);
-        for (row_visible, row_on_board, y) in rows {
-            for &(column_visible, column_on_board, x) in &columns {
-                if !row_visible || !column_visible {
-                    pixels.push(outside);
-                    continue;
+        let tile = if self.dark { [34; 3] } else { [217, 227, 242] };
+        let row = |row_on_board, y| {
+            columns.iter().map(move |&(column_visible, column_on_board, x)| {
+                if !column_visible {
+                    return outside;
                 }
                 // scratch-paint helper/layer.js:183-186,304-305,320,333
-                let on_board = row_on_board && column_on_board;
-                let light = if self.dark {
-                    if on_board { [17; 3] } else { [51; 3] }
-                } else if on_board {
-                    [255; 3]
-                } else {
-                    [236, 241, 249]
+                let light = match (self.dark, row_on_board && column_on_board) {
+                    (true, true) => [17; 3],
+                    (true, false) => [51; 3],
+                    (false, true) => [255; 3],
+                    (false, false) => [236, 241, 249],
                 };
-                let tile = if self.dark { [34; 3] } else { [217, 227, 242] };
                 let coverage = if self.bitmap {
                     x + y - 2.0 * x * y
                 } else {
@@ -1261,7 +1290,20 @@ impl Checkerboard {
                     let base = f64::from(light[i]);
                     (base + (f64::from(tile[i]) - base) * coverage * CHECKER_OPACITY).round() as u8
                 });
-                pixels.push(Color32::from_rgb(r, g, b));
+                Color32::from_rgb(r, g, b)
+            })
+        };
+        // Only rows that cross a checker edge need unique coverage calculations.
+        let mut repeated = [[None, None], [None, None]];
+        for (visible, on_board, coverage) in rows {
+            if !visible {
+                pixels.resize(pixels.len() + size[0], outside);
+            } else if coverage == 0.0 || coverage == 1.0 {
+                let row = repeated[usize::from(on_board)][coverage as usize]
+                    .get_or_insert_with(|| row(on_board, coverage).collect::<Vec<_>>());
+                pixels.extend_from_slice(row);
+            } else {
+                pixels.extend(row(on_board, coverage));
             }
         }
         let options = TextureOptions {
@@ -1499,12 +1541,14 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                             let sw = x1 - x0;
                             let sh = y1 - y0;
                             let raw = pixels.as_raw();
-                            let mut sub = Vec::with_capacity(sw * sh * 4);
+                            let mut sub = Vec::with_capacity(sw * sh);
                             for row in y0..y1 {
                                 let start = (row * w + x0) * 4;
-                                sub.extend_from_slice(&raw[start..start + sw * 4]);
+                                sub.extend(raw[start..start + sw * 4].chunks_exact(4).map(|rgba| {
+                                    Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
+                                }));
                             }
-                            let sub_img = ColorImage::from_rgba_unmultiplied([sw, sh], &sub);
+                            let sub_img = ColorImage::new([sw, sh], sub);
                             tex.handle.set_partial([x0, y0], sub_img, options);
                         }
                     } else {
@@ -2081,9 +2125,9 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                 let radius = width * 0.5;
                 if points.len() >= 2 {
                     let screen_pts: Vec<Pos2> = points.iter().map(|&p| map.to_screen(p)).collect();
-                    painter.add(egui::Shape::line(screen_pts.clone(), Stroke::new(width, color)));
-                    for &p in &screen_pts {
-                        painter.circle_filled(p, radius, color);
+                    painter.add(egui::Shape::line(screen_pts, Stroke::new(width, color)));
+                    for &p in points {
+                        painter.circle_filled(map.to_screen(p), radius, color);
                     }
                 } else if let Some(&p) = points.first() {
                     painter.circle_filled(map.to_screen(p), radius, color);

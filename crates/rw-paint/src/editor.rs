@@ -1192,7 +1192,8 @@ impl Editor {
             Document::Bitmap(_) => None,
         };
         self.vector_artwork_bounds = self.scene.as_deref().and_then(vector::artwork_bounds);
-        self.can_patch_vector = self.scene.as_deref().is_some_and(vector::supports_partial_render);
+        self.can_patch_vector = matches!(&self.document, Document::Vector(vector) if vector.has_independent_items())
+            && self.scene.as_deref().is_some_and(vector::supports_partial_render);
     }
 
     fn add_vector_damage(&mut self, before: Option<Rect>, after: Option<Rect>) {
@@ -2356,7 +2357,7 @@ impl Editor {
                 if point.distance(*last) >= 0.01 || (modifiers_changed && delta.hypot2() > 0.0) {
                     match (&mut self.document, &gesture.original) {
                         (Document::Vector(vector), Document::Vector(original)) => {
-                            vector.reset_line_preview(original, None);
+                            vector.reset_gesture_preview(original, None);
                             for &index in gesture.selection.items() {
                                 vector.items[index] = original.items[index].clone();
                             }
@@ -2642,7 +2643,8 @@ impl Editor {
                 }
 
                 let start_hit = *line_start_hit;
-                if matches!(self.mode, Mode::Rectangle | Mode::Oval)
+                if self.can_patch_vector
+                    && matches!(self.mode, Mode::Rectangle | Mode::Oval)
                     && let Document::Vector(vector) = &self.document
                     && let Some(mut preview) = vector.new_shape_preview()
                 {
@@ -2663,7 +2665,7 @@ impl Editor {
                 }
                 match (&mut self.document, &gesture.original) {
                     (Document::Vector(vector), Document::Vector(original)) => {
-                        vector.reset_line_preview(original, start_hit.map(|hit| hit.item));
+                        vector.reset_gesture_preview(original, start_hit.map(|hit| hit.item));
                     }
                     (document, original) => *document = original.clone(),
                 }
@@ -3026,12 +3028,7 @@ impl Editor {
             return;
         }
 
-        let (start, end) = if centered && matches!(self.mode, Mode::Oval | Mode::Rectangle) {
-            let half = (end - start) / 2.0;
-            (start - half, start + half)
-        } else {
-            (start, end)
-        };
+        let rect = draw_rect(start, end, centered && matches!(self.mode, Mode::Oval | Mode::Rectangle));
         let item = match &mut self.document {
             Document::Vector(vector) => {
                 let path = match self.mode {
@@ -3052,8 +3049,9 @@ impl Editor {
                         self.invalidate();
                         return;
                     }
-                    Mode::Oval => geometry::ellipse(start, end),
-                    Mode::Rectangle => geometry::rectangle(start, end),
+                    Mode::Oval | Mode::Rectangle => {
+                        shape_path(self.mode, start, current, constrain, centered)
+                    }
                     _ => return,
                 };
                 if matches!(self.mode, Mode::Oval | Mode::Rectangle)
@@ -3086,7 +3084,6 @@ impl Editor {
                         bitmap.brush(&[start, end], self.bitmap_brush, self.fill.colors[0], false)
                     }
                     Mode::Oval | Mode::Rectangle => {
-                        let rect = Rect::from_points(start, end);
                         if finished {
                             if let Some(floating) = FloatingBitmap::new_shape(
                                 bitmap.clone(),
@@ -3746,6 +3743,7 @@ mod tests {
         let start = Point::new(480.0, 360.0);
         let end = Point::new(560.0, 400.0);
         let screen = egui::pos2(120.0, 80.0);
+        editor.invalidate();
         editor.begin(
             start,
             GestureKind::Paint {
