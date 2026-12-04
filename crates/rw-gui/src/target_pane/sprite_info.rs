@@ -834,7 +834,7 @@ fn row_secondary(
         None
     };
     // scratch-gui components/sprite-info/icon--{show,hide}.svg:2 (intrinsic 16x16px, unscaled in toggle-buttons.css:26-30)
-    let clicked = toggle_buttons(ui, toggles, &buttons, 16.0, disabled, theme, captured);
+    let clicked = toggle_buttons(ui, toggles, &buttons, 16.0, disabled, theme, captured, rtl);
     if let Some(clicked) = captured.or(clicked) {
         let visible = if rtl { clicked == 1 } else { clicked == 0 };
         rt.send(raw("postSpriteInfo", format!("{{\"visible\":{visible}}}")));
@@ -1124,7 +1124,7 @@ fn popover(
                 mk("dont-rotate", target.rotation_style == DONT_ROTATE),
             ];
             if let Some(clicked) =
-                toggle_buttons(ui, buttons_rect, &buttons, 20.0, disabled, theme, None)
+                toggle_buttons(ui, buttons_rect, &buttons, 20.0, disabled, theme, None, false)
             {
                 let style = [ALL_AROUND, LEFT_RIGHT, DONT_ROTATE][clicked];
                 rt.send(raw(

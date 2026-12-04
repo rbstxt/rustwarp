@@ -262,10 +262,14 @@ impl Layout {
         let tool_group_left = divider_1_x + ROW_GAP + 0.5;
         let mut tool_rects = [Rect::NOTHING; 3];
         let mut cursor_x = tool_group_left;
+        // The buttons stretch across the cross axis of the nested .input-group;
+        // only the group itself is vertically centered in .row (sound-editor.css:11-29).
+        let group_height = tool_sizes[..3].iter().map(|&(_, h)| h).fold(0.0, f32::max);
+        let top = row1.top() + ((row1_height - group_height) / 2.0).round();
         for i in 0..3 {
-            let (w, h) = tool_sizes[i];
-            let top = row1.top() + ((row1_height - h) / 2.0).round();
-            tool_rects[i] = Rect::from_min_size(Pos2::new(cursor_x, top), Vec2::new(w, h));
+            let w = tool_sizes[i].0;
+            tool_rects[i] =
+                Rect::from_min_size(Pos2::new(cursor_x, top), Vec2::new(w, group_height));
             cursor_x += w;
         }
         let divider_2_x = cursor_x + ROW_GAP + 0.5;
@@ -425,9 +429,9 @@ fn measure_icon_button(
 ) -> (f32, f32, text::TextLayout) {
     // `.effect-button` / `.tool-button` are `flex-basis: 60px` / `4rem` (`sound-editor.css:170,200`), so
     // the cell is the basis; `.title` inherits `white-space: normal` (`icon-button.css:18-21`) and
-    // only breaks inside a word when a single word cannot fit, which is `Overflow::Wrap`.
+    // uses the default CSS wrapping rules without splitting unbreakable words.
     let wrap_limit = (min_width - 4.0).max(1.0);
-    let label_layout = text::layout(ctx, title, FONT_TINY, text::Overflow::Wrap(wrap_limit));
+    let label_layout = text::layout(ctx, title, FONT_TINY, text::Overflow::WrapWord(wrap_limit));
     // Flex items keep the fractional line box in their intrinsic height
     // (scratch-gui components/sound-editor/sound-editor.css:163-203).
     let cell_h = min_height.max(
@@ -2928,6 +2932,23 @@ mod tests {
         // The browser probe only exists on wasm; native keeps the macOS Helvetica Neue value that the
         // committed reference capture was taken with (139px = 20 × 5.65 + 0.75rem×2 padding + 1px×2).
         assert_eq!(name_input_width(), NAME_INPUT_WIDTH);
+    }
+
+    #[test]
+    fn wrapped_tool_label_stretches_its_siblings_to_the_group_height() {
+        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::new(629.0, 592.0));
+        let mut tools = [(TOOL_BUTTON_WIDTH, ROW_HEIGHT_MIN); 4];
+        tools[2].1 += 12.0; // A second line in Copy to New.
+        let effects = [(EFFECT_WIDTH, EFFECT_HEIGHT_MIN); 10];
+        for rtl in [false, true] {
+            let layout = Layout::new(rect, 30.578125, tools, effects, rtl, NAME_INPUT_WIDTH);
+            let group_top = layout.tool_rects[2].top();
+            for button in layout.tool_rects {
+                assert_eq!(button.top(), group_top);
+                assert_eq!(button.height(), tools[2].1);
+            }
+            assert_eq!(layout.delete.height(), tools[3].1);
+        }
     }
 
     #[test]

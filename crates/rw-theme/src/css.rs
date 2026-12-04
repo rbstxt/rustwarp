@@ -20,6 +20,20 @@ pub mod metrics {
     pub const FORM_RADIUS: f32 = SPACE / 2.0; // scratch-gui css/units.css:19 ($form-radius: calc($space / 2) = 4px)
     pub const FULL_SIZE: f32 = 1095.0; // scratch-gui css/units.css:22 ($full-size: 1095px)
     pub const FULL_SIZE_PAINT: f32 = 1249.0; // scratch-gui css/units.css:23 ($full-size-paint: 1249px)
+    pub const PAINT_EDITOR_LAYOUT_BREAKPOINT: f32 = 1256.0; // scratch-paint css/units.css:26
+    pub const PAINT_CANVAS_ROW_MIN_WIDTH: f32 = 524.0; // scratch-paint components/paint-editor/paint-editor.css:29
+
+    /// Horizontal padding on each side of scratch-paint's editor container.
+    pub fn paint_editor_horizontal_padding(viewport_width: f32) -> f32 {
+        // scratch-paint components/paint-editor/paint-editor.css:10,194-197
+        let grid_unit = REM / 4.0; // scratch-paint css/units.css:12
+        if viewport_width > PAINT_EDITOR_LAYOUT_BREAKPOINT {
+            3.0 * grid_unit
+        } else {
+            grid_unit
+        }
+    }
+
     pub const MENU_BAR_STANDARD_FONT_SIZE: f32 = 0.75 * REM; // scratch-gui css/units.css:25 ($menu-bar-standard-font-size: 0.75rem = 12px)
     pub const MENU_BAR_LARGE_FONT_SIZE: f32 = 0.875 * REM; // scratch-gui css/units.css:26 ($menu-bar-large-font-size: 0.875rem = 14px)
     pub const MENU_BAR_BUTTON_SIZE: f32 = 2.0 * REM; // scratch-gui css/units.css:27 ($menu-bar-button-size: 2rem = 32px)

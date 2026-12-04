@@ -6,7 +6,7 @@ use egui::{
 };
 use rw_i18n::t;
 use rw_theme::{
-    TextInput, Theme,
+    TextInput, Theme, metrics,
     text::{self, Overflow, TextStyle},
 };
 
@@ -26,7 +26,6 @@ macro_rules! asset {
 }
 
 const GRID_UNIT: f32 = 4.0; // scratch-paint css/units.css:12 ($grid-unit: .25rem)
-const FULL_SIZE_PAINT: f32 = 1256.0; // scratch-paint css/units.css:26 ($full-size-paint: 1256px)
 const FULL_SIZE_EDITOR_MIN_WIDTH: f32 = 1274.0; // scratch-paint lib/layout-constants.js:2 (fullSizeEditorMinWidth: 1274)
 const BORDER_RADIUS: f32 = 4.0; // scratch-paint components/paint-editor/paint-editor.css:49, components/fixed-tools/fixed-tools.css:28, components/tool-select-base/tool-select-base.css:5 (0.25rem)
 const LABELED_HEIGHT: f32 = 46.0; // scratch-paint components/paint-editor/paint-editor.css:46 (2.85rem), components/labeled-icon-button/labeled-icon-button.css:10,20,31-32
@@ -39,7 +38,6 @@ const COMPACT_RULE_OFFSET: f32 = 0.5;
 const LABELED_RULE_OFFSET: f32 = -0.5;
 
 const SMALL_BUTTON_ICON: f32 = 20.0; // scratch-paint components/paint-editor/paint-editor.css:105-106, components/fixed-tools/fixed-tools.css:84-85 (1.25rem)
-const MIN_EDITOR_WIDTH: f32 = 524.0; // scratch-paint components/paint-editor/paint-editor.css:29 (min-width: 524px)
 const MODE_SELECTOR_WIDE: f32 = 120.0; // scratch-paint components/paint-editor/paint-editor.css:144 (max-width: 7.5rem)
 const MODE_BUTTON_SIZE: f32 = 40.0; // scratch-paint components/tool-select-base/tool-select-base.css:14,28-29 (padding 4px + icon 2rem)
 const CANVAS_CONTROLS_HEIGHT: f32 = 36.0; // scratch-paint components/paint-editor/paint-editor.css:168 (height: 36px)
@@ -252,18 +250,21 @@ pub(crate) fn show(
     };
     ui.painter().rect_filled(content, 0.0, theme.ui_white);
 
-    if content.width() < MIN_EDITOR_WIDTH {
+    let pad = metrics::paint_editor_horizontal_padding(ui.ctx().content_rect().width());
+    let min_editor_width = metrics::PAINT_CANVAS_ROW_MIN_WIDTH + 2.0 * pad;
+    if content.width() < min_editor_width {
         let mut outer = ui.new_child(egui::UiBuilder::new().max_rect(content));
         outer.set_clip_rect(content);
         egui::ScrollArea::horizontal()
-            .id_salt("paint-editor-hscroll")
+            .id_salt(("paint-editor-hscroll", rtl))
+            .stick_to_right(rtl)
             .auto_shrink([false, false])
             .show(&mut outer, |ui| {
                 let (rect, _) = ui.allocate_exact_size(
-                    vec2(MIN_EDITOR_WIDTH, content.height()),
+                    vec2(min_editor_width, content.height()),
                     Sense::hover(),
                 );
-                show_inner(editor, ui, rect, rect, theme, addons, rtl);
+                show_inner(editor, ui, rect, rect.intersect(ui.clip_rect()), theme, addons, rtl);
             });
     } else {
         show_inner(editor, ui, content, content, theme, addons, rtl);
@@ -279,10 +280,9 @@ fn show_inner(
     mut addons: Option<(&rw_addons::SettingsStore, &mut rw_addons::paint::PaintAddons)>,
     rtl: bool,
 ) {
-    let wide_modes = ui.ctx().content_rect().width() > FULL_SIZE_PAINT;
+    let wide_modes = ui.ctx().content_rect().width() > metrics::PAINT_EDITOR_LAYOUT_BREAKPOINT;
     let wide_fixed = ui.ctx().content_rect().width() >= FULL_SIZE_EDITOR_MIN_WIDTH;
-    // scratch-paint components/paint-editor/paint-editor.css:10,195 (padding: calc(3 * $grid-unit), narrow horizontal $grid-unit)
-    let pad = if wide_modes { 3.0 * GRID_UNIT } else { GRID_UNIT };
+    let pad = metrics::paint_editor_horizontal_padding(ui.ctx().content_rect().width());
     let editor_rect = content.shrink2(vec2(pad, 3.0 * GRID_UNIT));
     let mut body = ui.new_child(egui::UiBuilder::new().max_rect(editor_rect));
     body.set_clip_rect(clip);
@@ -618,7 +618,10 @@ fn labeled_fitted(
     show_label: bool,
     max_width: Option<f32>,
 ) -> bool {
-    let single_style = TextStyle::gui(10.0).line_height(12.0);
+    let style = TextStyle::gui(10.0);
+    // labeled-icon-button.css:29-32 inherits normal line height. Keep the
+    // measured Latin strut, and let the RTL fallback font resolve its own strut.
+    let single_style = if rw_i18n::is_rtl() { style } else { style.line_height(12.0) };
     let natural = labeled_width(ui, &spec.label, show_label);
     let width = max_width.map_or(natural, |limit| natural.min(limit.max(36.0)));
     // scratch-paint components/labeled-icon-button/labeled-icon-button.jsx:29-36
@@ -738,6 +741,8 @@ fn fixed(
             &mut editor.name,
             theme,
             Some(theme.input_background),
+            TextStyle::gui(FONT_SIZE_INPUT).bold(),
+            rtl,
         );
     }
     // scratch-paint components/input-group/input-group.css:10 (8px) + components/button-group/button-group.css:6 ($space = 8px) = 16px
@@ -2155,18 +2160,27 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             continue;
         }
         let value = [hsv.h, hsv.s, hsv.v, hsv.a][i];
-        // The popover composites its text with grayscale coverage in Chromium.
+        // color-picker.css:27-30,41-49 and tw-color-readout.css:9-14.
+        // The inline label and its readout follow the row's logical start.
+        let rtl = rw_i18n::is_rtl();
+        let start = if rtl { left + SLIDER_WIDTH } else { left };
+        let align = if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
         text::paint_aligned(
             ui.painter(),
-            pos2(left, y + COLOR_READOUT_HEIGHT / 2.0),
-            Align2::LEFT_CENTER,
+            pos2(start, y + COLOR_READOUT_HEIGHT / 2.0),
+            align,
             &title,
             header_style,
             theme.paint_text_primary,
         );
         let width = text::measure(ui.ctx(), &title, header_style).x;
+        let readout_x = if rtl {
+            start - width - COLOR_READOUT_MARGIN - COLOR_READOUT_WIDTH
+        } else {
+            start + width + COLOR_READOUT_MARGIN
+        };
         let readout = Rect::from_min_size(
-            pos2(left + width + COLOR_READOUT_MARGIN, y),
+            pos2(readout_x, y),
             vec2(COLOR_READOUT_WIDTH, COLOR_READOUT_HEIGHT),
         );
         let readout_id = id.with(("readout", i));
@@ -2189,7 +2203,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 TextInput::unframed(
                     &mut draft,
                     readout.translate(vec2(0.0, -0.5)),
-                    header_style,
+                    header_style.direction(text::TextDirection::Ltr),
                     theme.text_primary,
                 )
                 .centered(true)
@@ -2326,11 +2340,14 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         let [r, g, b, _] = color.to_srgba_unmultiplied();
         Color32::from_rgb(r, g, b)
     });
-    let chip_outer = Rect::from_min_size(pos2(left, hex_y), vec2(34.61, 32.0));
+    let rtl = rw_i18n::is_rtl();
+    // color-picker.css:123-152 (.picker-row is a flex row inheriting direction).
+    let chip_x = if rtl { left + SLIDER_WIDTH - 34.61 } else { left };
+    let chip_outer = Rect::from_min_size(pos2(chip_x, hex_y), vec2(34.61, 32.0));
     // scratch-paint components/color-picker/color-picker.css:131-140 (`.picker-color` keeps the
     // browser's own 1px swatch border and fills the content box). Reference capture: the box is
     // 31x24 at (126,515), border rgb(119,119,119), color pixels 29x22.
-    let chip_swatch = Rect::from_min_size(pos2(left + 2.17, hex_y + 4.0), vec2(31.0, 24.0));
+    let chip_swatch = Rect::from_min_size(pos2(chip_x + 2.17, hex_y + 4.0), vec2(31.0, 24.0));
     ui.painter().rect(
         chip_swatch,
         0.0,
@@ -2357,20 +2374,30 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         hsv = initial_picker_hsv(Some(opaque));
         discrete_commit = true;
     }
-    let rect = Rect::from_min_size(pos2(chip_outer.right(), hex_y), vec2(115.39, 32.0));
+    let hex_x = if rtl { left } else { chip_outer.right() };
+    let rect = Rect::from_min_size(pos2(hex_x, hex_y), vec2(115.39, 32.0));
     input_frame(
         ui,
         rect,
         hex_id,
         theme,
         CornerRadius {
-            nw: 0,
-            sw: 0,
-            ne: 16,
-            se: 16,
+            nw: if rtl { 16 } else { 0 },
+            sw: if rtl { 16 } else { 0 },
+            ne: if rtl { 0 } else { 16 },
+            se: if rtl { 0 } else { 16 },
         },
     );
-    let response = input_text(ui, rect, hex_id, &mut hex, theme, None);
+    let response = input_text(
+        ui,
+        rect,
+        hex_id,
+        &mut hex,
+        theme,
+        None,
+        TextStyle::gui(FONT_SIZE_INPUT).bold().direction(text::TextDirection::Ltr),
+        rtl,
+    );
     // scratch-paint forms/buffered-input-hoc.jsx:27-50 flushes the draft on
     // Enter or blur. The color-picker addon's paint-editor.js:102-106 uses change.
     let clicked_away = ui.input(|input| {
@@ -2750,14 +2777,17 @@ fn input_text(
     value: &mut String,
     theme: &Theme,
     background: Option<Color32>,
+    style: TextStyle,
+    rtl: bool,
 ) -> Response {
     // scratch-paint components/forms/input.css:14,22 (padding: 0 0.75rem = 12px + 1px border = 13px)
     let input = TextInput::unframed(
         value,
         rect.shrink2(vec2(13.0, 0.0)),
-        TextStyle::gui(FONT_SIZE_INPUT).bold(),
+        style,
         theme.paint_text_primary,
     )
+    .right_aligned(rtl)
     .id(id);
     let input = if let Some(background) = background {
         input.background(background)

@@ -927,9 +927,9 @@ impl Widget for TextInput<'_> {
                 ),
             )
         } else {
-            self.rect.map_or(output.text_clip_rect, |rect| {
-                rect.intersect(output.text_clip_rect)
-            })
+            // An explicitly positioned input supplies its own CSS content box.
+            // egui's text atom may be narrower (for example in a centered readout).
+            self.rect.map_or(output.text_clip_rect, |rect| rect - self.margin)
         };
         let ink = ui.painter_at(clip_rect);
         if output.galley.text().is_empty()
@@ -1142,7 +1142,13 @@ fn set_web_geometry(
 ) {
     use std::sync::Arc;
 
-    let (line_height, baseline) = text::line_metrics(ctx, "Mg", style);
+    // Use the same fallback-font strut for focused and unfocused RTL single-line inputs.
+    let sample = if wrap_width.is_none() && style.resolved_direction().is_rtl() {
+        galley.text()
+    } else {
+        "Mg"
+    };
+    let (line_height, baseline) = text::line_metrics(ctx, sample, style);
     let width_of = |value: &str| text::run_metrics(ctx, value, style).width;
     let mut widest: f32 = 0.0;
     let mut top = 0.0;

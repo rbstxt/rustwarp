@@ -553,6 +553,7 @@ pub fn toggle_buttons(
     disabled: bool,
     theme: &Theme,
     focus: Option<usize>,
+    rtl: bool,
 ) -> Option<usize> {
     let mut clicked = None;
     let mut focused = None;
@@ -600,11 +601,12 @@ pub fn toggle_buttons(
             se: if last { 4 } else { 0 },
         };
         // scratch-gui components/toggle-buttons/toggle-buttons.css:13,32-39,69-81
-        // Non-last buttons have `border-right: none`, so their content box is 33px wide
-        // (left border 1px, right border 0px) while the last button has 1px on both sides (32px).
+        // The interior border belongs to the next button in DOM order.
+        let left_border = !rtl || i == 0;
+        let right_border = rtl || last;
         let inner_b = Rect::from_min_max(
-            Pos2::new(b.left() + 1.0, b.top() + 1.0),
-            Pos2::new(b.right() - if last { 1.0 } else { 0.0 }, b.bottom() - 1.0),
+            Pos2::new(b.left() + if left_border { 1.0 } else { 0.0 }, b.top() + 1.0),
+            Pos2::new(b.right() - if right_border { 1.0 } else { 0.0 }, b.bottom() - 1.0),
         );
         // CSS paints the pressed background under the translucent border
         // (scratch-gui components/toggle-buttons/toggle-buttons.css:13,69-81).
@@ -640,8 +642,8 @@ pub fn toggle_buttons(
         );
         focus_painter.rect_stroke(
             Rect::from_min_max(
-                b.min,
-                Pos2::new(b.right() + if last { 0.0 } else { 1.0 }, b.bottom()),
+                b.min - Vec2::new(if rtl && i != 0 { 1.0 } else { 0.0 }, 0.0),
+                Pos2::new(b.right() + if !rtl && !last { 1.0 } else { 0.0 }, b.bottom()),
             ),
             CornerRadius {
                 nw: if i == 0 { 4 } else { 0 },
@@ -654,8 +656,8 @@ pub fn toggle_buttons(
         );
     }
     for i in 1..buttons.len() {
-        // Next button's 1px `border-left` sits on pixel column `x..x+1` (center at `x + 0.5`).
-        let x = rect.left() + i as f32 * TOGGLE_SIZE + 0.5;
+        // Paint the 1px border over its owner's background.
+        let x = rect.left() + i as f32 * TOGGLE_SIZE + if rtl { -0.5 } else { 0.5 };
         painter.line_segment(
             [
                 Pos2::new(x, rect.top() + 1.0),

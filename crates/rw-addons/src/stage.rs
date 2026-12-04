@@ -502,8 +502,7 @@ impl Addons {
         if small {
             return;
         }
-        // scratch-gui addons/mouse-pos/style.css:1-7 (`padding: 0.25rem`, `width: 45px`;
-        // the box is `content-box` by the page default, so 45 + 4 + 4 = 53px).
+        // mouse-pos/style.css:1-7 and gui/gui.css:16-18 (.body-wrapper * uses border-box).
         if mode == ProjectMode::Editor && self.active.enabled("mouse-pos") {
             let (rect, _) = ui.allocate_exact_size(vec2(MOUSE_POS_WIDTH, 24.0), Sense::hover());
             // addons/mouse-pos/userscript.js:16-30 (`Math.round`, not truncation).
@@ -1863,9 +1862,8 @@ fn compact_stage_indicators(
     stage_size == StageSizeMode::Small && !fullscreen && mode == ProjectMode::Editor
 }
 
-/// `mouse-pos/style.css:4-7`: `width: 45px` plus `padding: 0.25rem` on each side.
-/// The page default is `box-sizing: content-box`, so the flex item is 53px wide.
-const MOUSE_POS_WIDTH: f32 = 53.0;
+/// mouse-pos/style.css:4-7 sets 45px including padding under gui/gui.css:16-18.
+const MOUSE_POS_WIDTH: f32 = 45.0;
 
 /// JS `Math.round`: halves round towards `+∞` (unlike Rust's `f64::round`, which is away
 /// from zero). `mouse-pos/userscript.js:16-30` reports `Math.round(x)`.
@@ -2307,7 +2305,7 @@ mod tests {
         assert_eq!(js_round(-1.5), -1);
         assert_eq!(js_round(2.5), 3);
         // The 45px content box plus 0.25rem padding on each side (style.css:1-7).
-        assert_eq!(MOUSE_POS_WIDTH, 53.0);
+        assert_eq!(MOUSE_POS_WIDTH, 45.0);
     }
 
     /// hide-stage/userscript.js:8-20 always sets `stageHidden = true`; the Hide button is
