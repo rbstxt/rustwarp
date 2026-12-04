@@ -312,45 +312,55 @@ impl Editor {
         self.stack_glow_textures
             .retain(|id, _| self.script_glows.contains(id));
         let mut grouped_glows = Vec::new();
-        let stack_glows: Vec<_> = self
-            .script_glows
-            .iter()
-            .filter_map(|id| {
-                // Flyout-only scripts are drawn by the flyout pass below, which shares this cache.
-                if !self.workspace.blocks.contains_key(id) {
-                    return None;
-                }
-                let blocks = self
-                    .workspace
-                    .descendants(id)
-                    .into_iter()
-                    .filter_map(|desc_id| {
-                        preview
-                            .and_then(|p| p.overlay.block(desc_id))
-                            .or_else(|| self.layout.block(desc_id))
-                    });
-                let cache = self.stack_glow_textures.entry(id.clone()).or_default();
-                let shape = stack_glow::StackGlow::shape(
-                    cache,
-                    &wp,
-                    view,
-                    palette.get("stackGlow"),
-                    stack_glow::StackFilter::Glow,
-                    blocks,
-                    &[],
-                )?;
-                if let Some(&(script, _)) = self.layout.block_index.get(id)
-                    && self.format.is_some()
-                    && self.layout.scripts[script].opacity < 1.0
-                    && !skipped_scripts.contains(&script)
-                    && let Some(glow) = cache.as_ref()
-                {
-                    grouped_glows.push((script, glow.group_image()));
-                    return None;
-                }
-                Some(shape)
-            })
-            .collect();
+        let stack_glows: Vec<_> =
+            self.script_glows
+                .iter()
+                .filter_map(|id| {
+                    // Flyout-only scripts are drawn by the flyout pass below, which shares this cache.
+                    if !self.workspace.blocks.contains_key(id) {
+                        return None;
+                    }
+                    let cache = self.stack_glow_textures.entry(id.clone()).or_default();
+                    let color = palette.get("stackGlow");
+                    let shape =
+                        cache.shape(
+                            preview.is_none().then_some(&self.layout),
+                            id,
+                            &[],
+                            &wp,
+                            view,
+                            color,
+                            |glow| {
+                                let blocks = self.workspace.descendants(id).into_iter().filter_map(
+                                    |desc_id| {
+                                        preview
+                                            .and_then(|p| p.overlay.block(desc_id))
+                                            .or_else(|| self.layout.block(desc_id))
+                                    },
+                                );
+                                stack_glow::StackGlow::shape(
+                                    glow,
+                                    &wp,
+                                    view,
+                                    color,
+                                    stack_glow::StackFilter::Glow,
+                                    blocks,
+                                    &[],
+                                )
+                            },
+                        )?;
+                    if let Some(&(script, _)) = self.layout.block_index.get(id)
+                        && self.format.is_some()
+                        && self.layout.scripts[script].opacity < 1.0
+                        && !skipped_scripts.contains(&script)
+                        && let Some(glow) = cache.glow.as_ref()
+                    {
+                        grouped_glows.push((script, glow.group_image()));
+                        return None;
+                    }
+                    Some(shape)
+                })
+                .collect();
         let workspace_grid = if stack_glows.is_empty() {
             workspace_grid
         } else {
@@ -413,28 +423,40 @@ impl Editor {
             active.dedup();
             for (script, index) in active {
                 let block = &self.layout.scripts[script].blocks[index];
-                let occluders: Vec<_> = self
-                    .layout
-                    .scripts
-                    .iter()
-                    .enumerate()
-                    .skip(script)
-                    .filter(|(i, _)| !skipped_scripts.contains(i))
-                    .flat_map(|(i, script_blocks)| {
-                        script_blocks
-                            .blocks
-                            .iter()
-                            .skip(if i == script { index + 1 } else { 0 })
-                    })
-                    .collect();
-                if let Some(shape) = stack_glow::StackGlow::shape(
-                    self.stepping_textures.entry(block.id.clone()).or_default(),
+                let cache = self.stepping_textures.entry(block.id.clone()).or_default();
+                if let Some(shape) = cache.shape(
+                    Some(&self.layout),
+                    &block.id,
+                    skipped_scripts,
                     &wp,
                     view,
                     color,
-                    stack_glow::StackFilter::PathGlow,
-                    std::iter::once(block),
-                    &occluders,
+                    |glow| {
+                        let occluders: Vec<_> = self
+                            .layout
+                            .scripts
+                            .iter()
+                            .enumerate()
+                            .skip(script)
+                            .filter(|(i, _)| !skipped_scripts.contains(i))
+                            .flat_map(|(i, script_blocks)| {
+                                script_blocks.blocks.iter().skip(if i == script {
+                                    index + 1
+                                } else {
+                                    0
+                                })
+                            })
+                            .collect();
+                        stack_glow::StackGlow::shape(
+                            glow,
+                            &wp,
+                            view,
+                            color,
+                            stack_glow::StackFilter::PathGlow,
+                            std::iter::once(block),
+                            &occluders,
+                        )
+                    },
                 ) {
                     wp.add(shape);
                 }
@@ -503,26 +525,27 @@ impl Editor {
                     // Flyout clicks send a VM-side canonical id (`input.rs`), so resolve it to the
                     // local flyout root before walking the stack.
                     let root = self.flyout_report_map.get(id).unwrap_or(id);
-                    let blocks = self
-                        .flyout
-                        .workspace
-                        .descendants(root)
-                        .into_iter()
-                        .filter_map(|desc_id| self.flyout.layout.block(desc_id));
                     let cache = self.stack_glow_textures.entry(id.clone()).or_default();
-                    let shape = stack_glow::StackGlow::shape(
-                        cache,
+                    let color = palette.get("stackGlow");
+                    let shape = cache.shape(
+                        Some(&self.flyout.layout),
+                        root,
+                        &[],
                         &fp,
                         fview,
-                        palette.get("stackGlow"),
-                        stack_glow::StackFilter::Glow,
-                        blocks,
-                        &[],
+                        color,
+                        |glow| {
+                            let blocks = self.flyout.workspace.descendants(root).into_iter()
+                                .filter_map(|desc_id| self.flyout.layout.block(desc_id));
+                            stack_glow::StackGlow::shape(
+                                glow, &fp, fview, color, stack_glow::StackFilter::Glow, blocks, &[],
+                            )
+                        },
                     )?;
                     if let Some(&(script, _)) = self.flyout.layout.block_index.get(root)
                         && self.format.is_some()
                         && self.flyout.layout.scripts[script].opacity < 1.0
-                        && let Some(glow) = cache.as_ref()
+                        && let Some(glow) = cache.glow.as_ref()
                     {
                         grouped_glows.push((script, glow.group_image()));
                         return None;

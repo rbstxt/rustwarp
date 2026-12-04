@@ -37,6 +37,68 @@ impl StackFilter {
     }
 }
 
+/// Skip the stack walk and clipping on repaints of an unchanged layout and view.
+#[derive(Default)]
+pub(crate) struct SceneGlow {
+    key: Option<SceneGlowKey>,
+    pub(crate) glow: Option<StackGlow>,
+}
+
+struct SceneGlowKey {
+    source: std::sync::Weak<layout::SolidBatch>,
+    revision: u64,
+    root: String,
+    skipped: Vec<usize>,
+    view: View,
+    clip: Rect,
+    pixels_per_point: f32,
+    color: Color32,
+}
+
+impl SceneGlow {
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn shape(
+        &mut self,
+        layout: Option<&layout::Layout>,
+        root: &str,
+        skipped: &[usize],
+        painter: &Painter,
+        view: View,
+        color: Color32,
+        draw: impl FnOnce(&mut Option<StackGlow>) -> Option<Shape>,
+    ) -> Option<Shape> {
+        let clip = painter.clip_rect();
+        let pixels_per_point = painter.pixels_per_point();
+        let source = layout.map(|layout| Arc::downgrade(&layout.solid));
+        if let Some(previous) = &self.key
+            && let Some(source) = &source
+            && previous.source.ptr_eq(source)
+            && layout.is_some_and(|layout| previous.revision == layout.solid.revision)
+            && previous.root == root
+            && previous.skipped == skipped
+            && previous.view.origin == view.origin
+            && previous.view.zoom == view.zoom
+            && previous.clip == clip
+            && previous.pixels_per_point == pixels_per_point
+            && previous.color == color
+        {
+            return self.glow.as_ref().map(StackGlow::as_shape);
+        }
+        let shape = draw(&mut self.glow);
+        self.key = layout.zip(source).map(|(layout, source)| SceneGlowKey {
+            source,
+            revision: layout.solid.revision,
+            root: root.to_owned(),
+            skipped: skipped.to_vec(),
+            view,
+            clip,
+            pixels_per_point,
+            color,
+        });
+        shape
+    }
+}
+
 /// Cached per script. Both the Gaussian and the block outlines are sampled at zoom × DPR.
 pub(crate) struct StackGlow {
     blocks: Vec<(Pos2, Arc<layout::Measure>)>,
@@ -66,6 +128,8 @@ impl StackGlow {
         blocks: impl Iterator<Item = &'a layout::PlacedBlock>,
         occluders: &[&layout::PlacedBlock],
     ) -> Option<Shape> {
+        #[cfg(test)]
+        crate::GLOW_WALKS.with(|count| count.set(count.get() + 1));
         let screen_clip = painter.clip_rect();
         let pixels_per_point = painter.pixels_per_point();
         let sigma = filter.sigma() * view.zoom * pixels_per_point;
@@ -176,7 +240,7 @@ impl StackGlow {
         }
 
         let raster_rect = bounds.expand(kernel_margin).intersect(input_clip);
-        let (rect, uv, image) = rasterize(
+        let Some((rect, uv, image)) = rasterize(
             &visible,
             &occluders,
             view,
@@ -186,7 +250,10 @@ impl StackGlow {
             &gaussian_kernel(sigma, radius),
             color,
             filter,
-        )?;
+        ) else {
+            *cached = None;
+            return None;
+        };
         let image = Arc::new(image);
         let texture = painter.ctx().load_texture(
             "block stack filter",
