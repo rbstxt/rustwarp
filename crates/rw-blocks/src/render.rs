@@ -419,7 +419,7 @@ impl GridSpec {
         let length = 2.0; // scratch-gui/src/containers/blocks.jsx:789
         GridGeometry {
             period: self.size * scale,
-            center: self.view.origin + Vec2::splat(offset),
+            center: self.view.origin + egui::Vec2::splat(offset),
             half_length: length / 2.0 * scale,
             half_stroke: scale / 2.0,
         }
