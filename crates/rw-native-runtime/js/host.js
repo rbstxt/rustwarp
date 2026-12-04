@@ -279,7 +279,14 @@
     });
     vm.on('TURBO_MODE_ON', () => emit('turboModeChanged', {enabled: true}));
     vm.on('TURBO_MODE_OFF', () => emit('turboModeChanged', {enabled: false}));
-    vm.on('FRAMERATE_CHANGED', fps => emit('framerateChanged', {fps}));
+    vm.on('FRAMERATE_CHANGED', fps => {
+        // The native shell owns the tick loop, so `FrameLoop.start()` never runs and cannot
+        // refresh the sequencer's work budget. `tw-frame-loop.js:97-108` sets
+        // `currentStepTime = 1000 / framerate` on every start, which is what a project's
+        // `_twconfig_` framerate (`runtime.js:2904-2906`) must also update here.
+        runtime.currentStepTime = 1000 / (Number(fps) || 60);
+        emit('framerateChanged', {fps});
+    });
     vm.on('INTERPOLATION_CHANGED', enabled => emit('interpolationChanged', {enabled: Boolean(enabled)}));
     vm.on('STAGE_SIZE_CHANGED', (width, height) => emit('stageSizeChanged', {width, height}));
     vm.on('RUNTIME_OPTIONS_CHANGED', options => emit('runtimeOptionsChanged', {
@@ -540,6 +547,12 @@
         refreshWorkspace() {
             vm.refreshWorkspace();
         },
+        // `virtual-machine.js:352-357`: rewrite (or create) the Stage `_twconfig_` comment
+        // and, when the Stage itself is being edited, re-emit the workspace so the comment
+        // shows up. `runtime.js:2959-2975` emits `PROJECT_CHANGED` from the VM.
+        storeProjectOptions() {
+            vm.storeProjectOptions();
+        },
         loadBuiltinExtension(id) {
             if (!builtins.has(id)) {
                 throw new Error(`Extension is unavailable on desktop: ${id}`);
@@ -782,14 +795,11 @@
         case 'setTurboMode':
             vm.setTurboMode(Boolean(cmd.enabled));
             break;
-        case 'setFramerate': {
-            const fps = Number(cmd.fps);
-            vm.setFramerate(fps);
-            // The native shell owns the tick loop, so frameLoop.start() never
-            // sets the sequencer's time budget.
-            runtime.currentStepTime = 1000 / (fps || 60);
+        case 'setFramerate':
+            // `FRAMERATE_CHANGED` (listener above) refreshes `runtime.currentStepTime`, so a
+            // project's stored framerate and a UI change both keep the tick budget in sync.
+            vm.setFramerate(Number(cmd.fps));
             break;
-        }
         case 'setInterpolation':
             vm.setInterpolation(Boolean(cmd.enabled));
             break;
