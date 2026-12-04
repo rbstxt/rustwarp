@@ -2245,9 +2245,28 @@ fn fancy_checkbox(
     if response.clicked() {
         *checked = !*checked;
     }
-    if *checked {
+    // settings.css:423-440 overrides the generic checkbox's idle background with
+    // $input-background. checkbox.css:15-23 supplies the interaction border and checked fill.
+    let theme = colors.theme;
+    let focused_or_active = response.has_focus() || response.is_pointer_button_down_on();
+    let border = if *checked || response.hovered() || focused_or_active {
+        theme.looks_secondary
+    } else {
+        theme.ui_black_transparent
+    };
+    let fill = if *checked {
+        theme.looks_secondary
+    } else {
+        theme.input_background
+    };
+    // settings.css:431-435 and checkbox.css:18-20 (solid 3px focus/active shadow).
+    if focused_or_active {
         ui.painter()
-            .rect_filled(rect, 4, colors.theme.looks_secondary);
+            .rect_filled(rect.expand(3.0), 7, theme.looks_transparent);
+    }
+    paint_bordered_box(ui.painter(), rect, 4, fill, Stroke::new(1.0, border));
+
+    if *checked {
         // checkbox.svg: viewBox 24 scaled to 20px, 2px white stroke with round caps.
         let scale = rect.width() / 24.0;
         let pts = [
@@ -2259,20 +2278,6 @@ fn fancy_checkbox(
             pts.to_vec(),
             Stroke::new(2.0 * scale, Color32::WHITE),
         ));
-    } else {
-        let border = if response.hovered() {
-            colors.theme.looks_secondary
-        } else {
-            colors.border_color()
-        };
-        // `components/tw-fancy-checkbox/checkbox.css:9` (`background-color: $ui-white`)
-        ui.painter().rect(
-            rect,
-            4,
-            colors.page,
-            Stroke::new(1.0, border),
-            StrokeKind::Inside,
-        );
     }
     response.clicked()
 }
@@ -3142,6 +3147,44 @@ fn rank(fields: &SearchFields, terms: &[String]) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unchecked_addon_checkbox_uses_the_input_background() {
+        use rw_theme::Accent;
+
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
+        let rect = Rect::from_min_size(pos2(100.0, 100.0), vec2(20.0, 20.0));
+        // settings.css:423-429 and scratch-gui lib/themes/gui/{light.js:64,dark.js:24}.
+        for (mode, fill) in [(Mode::Light, 0xffffff), (Mode::Dark, 0x1e1e1e)] {
+            let theme = Theme::new(mode, Accent::Red, Default::default());
+            let ctx = egui::Context::default();
+            let mut checked = false;
+            let output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    fancy_checkbox(
+                        ui,
+                        rect,
+                        Id::new("addon-checkbox"),
+                        &mut checked,
+                        &Colors::new(&theme),
+                    );
+                },
+            );
+            let actual = output.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Rect(shape)
+                    if shape.rect == rect && shape.fill != Color32::TRANSPARENT =>
+                {
+                    Some(shape.fill)
+                }
+                _ => None,
+            });
+            assert_eq!(actual, Some(rgb(fill)), "{mode:?}");
+        }
+    }
 
     #[test]
     fn hsv_round_trips_the_reference_colours() {
