@@ -2115,10 +2115,8 @@ fn brush_cursor(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer:
 }
 
 // scratch-paint helper/style-path.js:595-597 fills one opaque white blob.
-fn paint_eraser_blob(painter: &egui::Painter, map: Mapping, points: &[Point], width: f64) {
+fn paint_eraser_blob(painter: &egui::Painter, map: Mapping, brush: &kurbo::BezPath) {
     use resvg::tiny_skia as skia;
-
-    let brush = geometry::brush(points, width);
     let bounds = map
         .rect(brush.bounding_box())
         .intersect(painter.clip_rect());
@@ -2182,9 +2180,9 @@ fn paint_eraser_blob(painter: &egui::Painter, map: Mapping, points: &[Point], wi
     );
 }
 
-fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Option<Pos2>) {
+fn guides(editor: &mut Editor, painter: &egui::Painter, map: Mapping, pointer: Option<Pos2>) {
     let stroke = Stroke::new(GUIDE_STROKE_WIDTH, GUIDE);
-    if let Some(gesture) = &editor.gesture {
+    if let Some(gesture) = &mut editor.gesture {
         if let GestureKind::Marquee { end, .. } = gesture.kind {
             // scratch-paint helper/guides.js:6,9,58-63 (GUIDE_GREY = '#aaaaaa', dashArray = [3, 3])
             paint_dashed_rect(
@@ -2195,7 +2193,7 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                 3.0,
             );
         }
-        // Live Vector Brush & Eraser overlays (zero resvg rebuild per mousemove!).
+        // Draw the live vector brush and eraser over the existing artwork.
         if !editor.document.is_bitmap()
             && let GestureKind::Paint { ref points, current, .. } = gesture.kind
         {
@@ -2214,7 +2212,8 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                     painter.circle_filled(map.to_screen(p), radius, color);
                 }
             } else if editor.mode == Mode::Eraser {
-                paint_eraser_blob(painter, map, points, editor.vector_eraser);
+                let outline = gesture.eraser_outline.get(points, editor.vector_eraser);
+                paint_eraser_blob(painter, map, outline);
                 // scratch-paint helper/blob-tools/blob.js:123-124 keeps the cursor above the blob.
                 brush_cursor(editor, painter, map, map.to_screen(current));
             } else if editor.mode == Mode::Line
