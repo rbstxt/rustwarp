@@ -6,10 +6,10 @@
 use egui::emath::GuiRounding;
 use egui::{
     Align2, Color32, CornerRadius, ImageSource, Pos2, Rect, Response, Sense, Stroke, StrokeKind,
-    Ui, Vec2,
+    Ui, Vec2, vec2,
 };
-use rw_theme::text::{self, Overflow, TextStyle};
 use rw_theme::Theme;
+use rw_theme::text::{self, Overflow, TextStyle};
 
 use super::widgets::{
     self, black_transparent, draw_text, draw_text_truncated_on, looks_transparent,
@@ -28,6 +28,12 @@ pub struct ItemOptions<'a> {
     pub background_tint: Option<Color32>,
     /// Optional 2x2 collage thumbnails for collapsed folder tiles (up to 4 items).
     pub collage: Option<[Option<ImageSource<'static>>; 4]>,
+    /// Backdrop behind the thumbnail only (`.sprite-image-inner`).
+    ///
+    /// `expanded-backpack/backpack.css:26-38` sets `--expandedBackpack-bgcolor` on that box:
+    /// `var(--ui-white)` when `upscale` is on and `transparent` otherwise
+    /// (`expanded-backpack/_manifest_entry.js` `customCssVariables`).
+    pub thumbnail_backdrop: Option<Color32>,
     /// Optional hover fill override (e.g., Backpack keeps `$ui-primary` on hover).
     pub hover_fill: Option<Color32>,
     /// Opaque colour behind an idle (unselected, un-hovered) tile, i.e. the pane the card is
@@ -69,6 +75,18 @@ struct CardColors {
 /// Uses `theme.ui_black_transparent` (`rgba(0,0,0,0.15)` in Light, `#ffffff26` in Dark).
 fn thumbnail_shadow_tint(theme: &Theme) -> Color32 {
     black_transparent(theme).gamma_multiply(0.5)
+}
+
+/// The rect of collage quadrant `index` (0 TL, 1 TR, 2 BL, 3 BR).
+///
+/// `folders/userscript.js:363-395` renders the collapsed preview as an 80px logical SVG whose
+/// four `<image>` children are each `PREVIEW_SIZE / 2` = 40x40, anchored at the fixed top-left
+/// starts `[0,0]`, `[40,0]`, `[0,40]`, `[40,40]`. Scaling that SVG into the tile keeps the four
+/// quadrants flush at the image box's top-left corner.
+fn collage_quadrant(image: Rect, index: usize) -> Rect {
+    let half = vec2(image.width() * 0.5, image.height() * 0.5);
+    let offset = vec2(half.x * (index % 2) as f32, half.y * (index / 2) as f32);
+    Rect::from_min_size(image.min + offset, half)
 }
 
 /// Resolve TurboWarp CSS colors for `.sprite-selector-item` (`sprite-selector-item.css`).
@@ -227,9 +245,8 @@ pub(crate) fn draw_with_thumbnail_limit(
     let info_h = pad * 2.0 + name_line_h + detail_line_h.map_or(0.0, |height| detail_gap + height);
     let detail_line_h = detail_line_h.unwrap_or(0.0);
     // Without a costume URL, there is no preview flex child (sprite-selector-item.jsx:33-46).
-    let has_preview = options.thumbnail.is_some()
-        || options.placeholder.is_some()
-        || options.collage.is_some();
+    let has_preview =
+        options.thumbnail.is_some() || options.placeholder.is_some() || options.collage.is_some();
     let info_top = if has_preview {
         (inner.bottom() - info_h).max(inner.top())
     } else {
@@ -242,21 +259,25 @@ pub(crate) fn draw_with_thumbnail_limit(
         Pos2::new(inner.right(), info_bottom),
     );
 
-    // サムネイル（最大 32x32、中央）または折りたたみフォルダの 2x2 コラージュ
+    // サムネイル（最大 32x32、中央）または折りたたみフォルダの 2x2 コラージュ。
+    //
+    // `folders/userscript.js:363-395` builds the collapsed preview as an 80px logical SVG whose
+    // four `<image>` children are each 40x40 at the fixed top-left starts [0,0], [40,0], [0,40],
+    // [40,40] (`PREVIEW_SIZE / 2`). The SVG then scales uniformly to the tile, so the four quads
+    // start at the image box's top-left corner rather than filling only a centred square.
     let image_size = thumbnail_limit.map_or(image_area.size() * 0.95, |limit| {
         image_area.size().min(Vec2::splat(limit))
     });
     let image_rect = Rect::from_center_size(image_area.center(), image_size);
+    if let Some(backdrop) = options.thumbnail_backdrop {
+        // `.sprite-image-inner` background (`expanded-backpack/backpack.css:26-38`).
+        painter.rect_filled(image_area, 0.0, backdrop);
+    }
     if let Some(collage) = &options.collage {
-        let side = image_rect.width().min(image_rect.height());
-        if side > 1.0 {
-            let grid = Rect::from_center_size(image_area.center(), Vec2::splat(side));
-            let half = side * 0.5;
-            let offsets = [(0.0, 0.0), (half, 0.0), (0.0, half), (half, half)];
-            for (slot, (dx, dy)) in collage.iter().zip(offsets) {
+        if image_rect.width() > 1.0 && image_rect.height() > 1.0 {
+            for (index, slot) in collage.iter().enumerate() {
                 if let Some(source) = slot.clone() {
-                    let quad =
-                        Rect::from_min_size(grid.min + Vec2::new(dx, dy), Vec2::splat(half));
+                    let quad = collage_quadrant(image_rect, index);
                     widgets::paint_image_contained_in(painter, quad, source);
                 }
             }
@@ -269,7 +290,11 @@ pub(crate) fn draw_with_thumbnail_limit(
 
     // 情報行（下部の角丸と 2px 外枠の間に白の AA 隙間が出ないよう 1px 重ねて塗る）
     if let Some(info_bg) = colors.info_bg {
-        let fill_bottom = if has_preview { info_bottom + 1.0 } else { info_bottom };
+        let fill_bottom = if has_preview {
+            info_bottom + 1.0
+        } else {
+            info_bottom
+        };
         let info_fill = Rect::from_min_max(
             Pos2::new(rect.left() + 1.0, info_top),
             Pos2::new(rect.right() - 1.0, fill_bottom),
@@ -285,7 +310,12 @@ pub(crate) fn draw_with_thumbnail_limit(
             info_bg,
         );
     }
-    painter.rect_stroke(rect, 8.0, Stroke::new(2.0, colors.border), StrokeKind::Inside);
+    painter.rect_stroke(
+        rect,
+        8.0,
+        Stroke::new(2.0, colors.border),
+        StrokeKind::Inside,
+    );
 
     let name_rect = Rect::from_min_max(
         Pos2::new(info_area.left() + pad, info_area.top() + pad),
@@ -353,9 +383,15 @@ pub(crate) fn draw_with_thumbnail_limit(
     // LTR は左、RTL は右（sprite-selector-item.css:117-123 `left/right: 0.15rem`）。
     if let Some(number) = options.number {
         let (pos, align) = if rtl {
-            (Pos2::new(rect.right() - 4.4, rect.top() + 4.4), Align2::RIGHT_TOP)
+            (
+                Pos2::new(rect.right() - 4.4, rect.top() + 4.4),
+                Align2::RIGHT_TOP,
+            )
         } else {
-            (Pos2::new(rect.left() + 4.4, rect.top() + 4.4), Align2::LEFT_TOP)
+            (
+                Pos2::new(rect.left() + 4.4, rect.top() + 4.4),
+                Align2::LEFT_TOP,
+            )
         };
         draw_text(
             painter,
@@ -403,11 +439,21 @@ pub(crate) fn draw_with_thumbnail_limit(
         }
         painter.circle_filled(visible.center(), radius + 2.0, looks_transparent(theme));
         painter.circle_filled(visible.center(), radius, theme.looks_secondary);
-        widgets::paint_icon_in(
-            painter,
-            Rect::from_center_size(visible.center(), Vec2::splat(icon_size)),
-            rw_theme::gui_asset!("components/delete-button/icon--delete.svg"),
-        );
+        if compact.active {
+            // `editor-compact/userstyle.css:184-196`: the delete glyph is hidden and `close.svg`
+            // (a white plus) is rotated 45deg into an ×.
+            widgets::paint_icon_in(
+                painter,
+                Rect::from_center_size(visible.center(), Vec2::splat(icon_size)),
+                rw_theme::gui_asset!("addons/editor-compact/delete-close.svg"),
+            );
+        } else {
+            widgets::paint_icon_in(
+                painter,
+                Rect::from_center_size(visible.center(), Vec2::splat(icon_size)),
+                rw_theme::gui_asset!("components/delete-button/icon--delete.svg"),
+            );
+        }
     }
 
     ItemResponse {
@@ -451,7 +497,9 @@ mod tests {
                 let shadow = sel.thumbnail_shadow.expect("selected card has drop-shadow");
                 assert_eq!(shadow, theme.ui_black_transparent.gamma_multiply(0.5));
                 match mode {
-                    Mode::Light => assert_eq!(shadow, Color32::from_rgba_premultiplied(0, 0, 0, 19)),
+                    Mode::Light => {
+                        assert_eq!(shadow, Color32::from_rgba_premultiplied(0, 0, 0, 19))
+                    }
                     Mode::Dark => {
                         assert_eq!(shadow, Color32::from_rgba_premultiplied(19, 19, 19, 19))
                     }
@@ -508,6 +556,7 @@ mod tests {
                 placeholder: None,
                 background_tint: None,
                 collage: None,
+                thumbnail_backdrop: None,
                 hover_fill: None,
                 pane_background: None,
             };
@@ -545,7 +594,27 @@ mod tests {
             }
         }
         assert!(saw_card_fill, "expected #111111 ($ui-white) dark card fill");
-        assert!(saw_footer_fill, "expected $looks-secondary selected footer fill");
+        assert!(
+            saw_footer_fill,
+            "expected $looks-secondary selected footer fill"
+        );
         assert!(saw_white_label, "expected white \"Intro\" text shape");
+    }
+
+    /// `folders/userscript.js:363-395`: four 40x40 quadrants at fixed top-left starts inside the
+    /// 80x80 preview, scaled with the tile.
+    #[test]
+    fn folder_collage_uses_four_flush_quadrants() {
+        let image = Rect::from_min_size(Pos2::new(20.0, 30.0), Vec2::splat(80.0));
+        let quads: Vec<Rect> = (0..4).map(|i| collage_quadrant(image, i)).collect();
+        for (index, quad) in quads.iter().enumerate() {
+            assert_eq!(quad.size(), Vec2::splat(40.0));
+            assert_eq!(quad.min.x, 20.0 + 40.0 * (index % 2) as f32);
+            assert_eq!(quad.min.y, 30.0 + 40.0 * (index / 2) as f32);
+        }
+        // Flush against the image box's top-left corner, not a centred sub-square.
+        assert_eq!(quads[0].min, image.min);
+        assert_eq!(quads[0].max, image.center());
+        assert_eq!(quads[3].max, image.max);
     }
 }

@@ -4,11 +4,20 @@ use egui::{Color32, ImageSource};
 
 use crate::{SettingsStore, settings_ui::color_from_json};
 
+/// Which parts of a menu-bar item are painted.
+///
+/// The base menu bar hides its labels below 1124px
+/// (scratch-gui `components/menu-bar/menu-bar.css:216-226`, `components/settings-menu/settings-menu.css:65-69`).
+/// `custom-menu-bar/menu-labels.css` hides the icons instead, and re-shows them at
+/// `max-width: 1024px` (`custom-menu-bar/menu-labels.css:1-18`). Between 1025px and 1124px
+/// neither side is painted.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum MenuLabels {
-    Both,
-    Icons,
-    Labels,
+pub struct MenuBarVisibility {
+    pub labels: bool,
+    pub icons: bool,
+    /// `custom-menu-bar/menu-labels.css:6-11` zeroes the label span's margin and padding in
+    /// "labels" mode, including the ≤1024px interval where the icons come back.
+    pub labels_plain: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,20 +101,20 @@ impl CompactMetrics {
     pub const NORMAL: Self = Self {
         active: false,
         hide_labels: false,
-        menu_bar_height: 48.0,            // scratch-gui css/units.css:3 (3rem)
-        stage_header_height: 44.0,        // scratch-gui css/units.css:4 (2.75rem)
-        stage_button_size: 34.0,          // scratch-gui components/stage-header/stage-header.css:68-69 (calc(2rem + 2px))
-        stage_control_size: 32.0,         // scratch-gui components/controls/controls.css (2rem)
-        tab_height: 44.0,                 // scratch-gui css/units.css:4 (2.75rem)
-        tab_radius: 16.0,                 // scratch-gui components/gui/gui.css (1rem)
+        menu_bar_height: 48.0,     // scratch-gui css/units.css:3 (3rem)
+        stage_header_height: 44.0, // scratch-gui css/units.css:4 (2.75rem)
+        stage_button_size: 34.0, // scratch-gui components/stage-header/stage-header.css:68-69 (calc(2rem + 2px))
+        stage_control_size: 32.0, // scratch-gui components/controls/controls.css (2rem)
+        tab_height: 44.0,        // scratch-gui css/units.css:4 (2.75rem)
+        tab_radius: 16.0,        // scratch-gui components/gui/gui.css (1rem)
         hide_tab_icons: false,
-        sprite_info_height: 92.0,         // scratch-gui components/sprite-info/sprite-info.css
-        delete_button_size: 28.0,         // scratch-gui components/delete-button/delete-button.css (1.75rem)
-        action_menu_button_size: 44.0,    // scratch-gui components/action-menu/action-menu.css (2.75rem)
-        asset_selector_width: 150.0,      // scratch-gui components/asset-panel/selector.css
-        toolbox_category_padding_y: 5.6,  // scratch-blocks core/css.js (0.35rem)
-        toolbox_bubble_size: 20.0,        // scratch-blocks core/css.js (20px)
-        toolbox_ext_btn_height: 52.0,     // scratch-gui components/gui/gui.css
+        sprite_info_height: 92.0, // scratch-gui components/sprite-info/sprite-info.css
+        delete_button_size: 28.0, // scratch-gui components/delete-button/delete-button.css (1.75rem)
+        action_menu_button_size: 44.0, // scratch-gui components/action-menu/action-menu.css (2.75rem)
+        asset_selector_width: 150.0,   // scratch-gui components/asset-panel/selector.css
+        toolbox_category_padding_y: 5.6, // scratch-blocks core/css.js (0.35rem)
+        toolbox_bubble_size: 20.0,     // scratch-blocks core/css.js (20px)
+        toolbox_ext_btn_height: 52.0,  // scratch-gui components/gui/gui.css
     };
 }
 
@@ -132,16 +141,40 @@ impl SettingsStore {
         color_from_json(self.setting(addon, setting)?)
     }
 
-    pub fn menu_labels(&self, viewport_width: f32) -> MenuLabels {
+    /// Resolve which parts of the menu bar are painted.
+    ///
+    /// Base CSS hides labels at `max-width: 1124px`
+    /// (scratch-gui `components/menu-bar/menu-bar.css:216-226`,
+    /// `components/settings-menu/settings-menu.css:65-69`).
+    /// `custom-menu-bar/menu-labels.css:1-18` hides the icons instead and re-shows them at
+    /// `max-width: 1024px`; `custom-menu-bar/menu-icons.css:1-5` always hides the labels.
+    /// The 1025–1124px interval therefore shows neither for the "labels" mode.
+    pub fn menu_bar_visibility(&self, viewport_width: f32) -> MenuBarVisibility {
+        let base_labels = viewport_width > 1124.0;
         if !self.enabled("custom-menu-bar") {
-            return MenuLabels::Both;
+            return MenuBarVisibility {
+                labels: base_labels,
+                icons: true,
+                labels_plain: false,
+            };
         }
         match self.string_setting("custom-menu-bar", "menu-labels") {
-            "icons" => MenuLabels::Icons,
-            // scratch-gui addons/custom-menu-bar/menu-labels.css:14 (@media (max-width: 1124px))
-            "labels" if viewport_width <= 1124.0 => MenuLabels::Icons,
-            "labels" => MenuLabels::Labels,
-            _ => MenuLabels::Both,
+            "icons" => MenuBarVisibility {
+                labels: false,
+                icons: true,
+                labels_plain: false,
+            },
+            "labels" => MenuBarVisibility {
+                labels: base_labels,
+                // custom-menu-bar/menu-labels.css:14-18 (@media (max-width: 1024px))
+                icons: viewport_width <= 1024.0,
+                labels_plain: true,
+            },
+            _ => MenuBarVisibility {
+                labels: base_labels,
+                icons: true,
+                labels_plain: false,
+            },
         }
     }
 
@@ -152,20 +185,21 @@ impl SettingsStore {
         CompactMetrics {
             active: true,
             hide_labels: self.bool_setting("editor-compact", "hideLabels"),
-            menu_bar_height: 32.0,           // scratch-gui addons/editor-compact/userstyle.css:15 (2rem)
-            stage_header_height: 36.0,       // scratch-gui addons/editor-compact/userstyle.css:54 (2.25rem)
-            stage_button_size: 24.0,         // scratch-gui addons/editor-compact/userstyle.css:62-63 (1.5rem)
-            stage_control_size: 24.0,        // scratch-gui addons/editor-compact/userstyle.css:73-74 (1.5rem)
-            tab_height: 32.0,                // scratch-gui addons/editor-compact/userstyle.css:122 (2rem)
-            tab_radius: 8.0,                 // scratch-gui addons/editor-compact/userstyle.css:131-132 (0.5rem)
-            hide_tab_icons: true,            // scratch-gui addons/editor-compact/userstyle.css:137-139
-            sprite_info_height: 76.0,        // scratch-gui addons/editor-compact/userstyle.css:202 (compact rows)
-            delete_button_size: 16.0,        // scratch-gui addons/editor-compact/userstyle.css:235 (1rem)
-            action_menu_button_size: 32.0,   // scratch-gui addons/editor-compact/userstyle.css:256-257 (2rem)
-            asset_selector_width: 100.0,     // scratch-gui addons/editor-compact/userstyle.css:273 (100px)
+            menu_bar_height: 32.0, // scratch-gui addons/editor-compact/userstyle.css:15 (2rem)
+            stage_header_height: 36.0, // scratch-gui addons/editor-compact/userstyle.css:54 (2.25rem)
+            stage_button_size: 24.0, // scratch-gui addons/editor-compact/userstyle.css:62-63 (1.5rem)
+            stage_control_size: 24.0, // scratch-gui addons/editor-compact/userstyle.css:73-74 (1.5rem)
+            tab_height: 32.0,         // scratch-gui addons/editor-compact/userstyle.css:122 (2rem)
+            tab_radius: 8.0, // scratch-gui addons/editor-compact/userstyle.css:131-132 (0.5rem)
+            hide_tab_icons: true, // scratch-gui addons/editor-compact/userstyle.css:137-139
+            // `editor-compact/userstyle.css:94-97`: `padding: 0.5rem; height: 4.75rem` = 76px.
+            sprite_info_height: 76.0, // scratch-gui addons/editor-compact/userstyle.css:94-97
+            delete_button_size: 16.0, // scratch-gui addons/editor-compact/userstyle.css:235 (1rem)
+            action_menu_button_size: 32.0, // scratch-gui addons/editor-compact/userstyle.css:256-257 (2rem)
+            asset_selector_width: 100.0, // scratch-gui addons/editor-compact/userstyle.css:273 (100px)
             toolbox_category_padding_y: 4.0, // scratch-gui addons/editor-compact/userstyle.css:284 (0.25rem)
-            toolbox_bubble_size: 16.0,       // scratch-gui addons/editor-compact/userstyle.css:288-289 (1rem)
-            toolbox_ext_btn_height: 32.0,    // scratch-gui addons/editor-compact/userstyle.css:300 (2rem)
+            toolbox_bubble_size: 16.0, // scratch-gui addons/editor-compact/userstyle.css:288-289 (1rem)
+            toolbox_ext_btn_height: 32.0, // scratch-gui addons/editor-compact/userstyle.css:300 (2rem)
         }
     }
 
@@ -183,6 +217,40 @@ impl SettingsStore {
             0.0
         } else {
             original
+        }
+    }
+
+    /// Corner rounding of the editor panels next to the stage column.
+    ///
+    /// The base CSS rounds the side facing the stage
+    /// (`components/asset-panel/asset-panel.css:4-11`, `components/backpack/backpack.css:22-28`).
+    /// `editor-stage-left/stageleft.css:30-47` moves the stage column to the other side, so the
+    /// rounding follows: LTR gets `border-bottom-left-radius: 0.5rem` and zero on the right.
+    /// `rtl ^ stage_on_left` is the physical side the editor sits on.
+    pub fn editor_panel_radius(&self, rtl: bool, radius: u8) -> [u8; 4] {
+        let stage_left = self.enabled("editor-stage-left");
+        // Base LTR puts the stage on the right and rounds the panel's right (stage-facing)
+        // side (`components/asset-panel/asset-panel.css:14-20`); RTL mirrors it.
+        // `editor-stage-left` flips which physical side the stage occupies.
+        let stage_right = !(rtl ^ stage_left);
+        // [nw, ne, sw, se]
+        if stage_right {
+            [0, radius, 0, radius]
+        } else {
+            [radius, 0, radius, 0]
+        }
+    }
+
+    /// `editor-stage-left/stageleft.css:30-35,39-44` backpack header corner.
+    pub fn backpack_header_radius(&self, rtl: bool, radius: u8) -> [u8; 4] {
+        let stage_left = self.enabled("editor-stage-left");
+        // `.backpack-header` rounds the top corner on the stage-facing side
+        // (`components/backpack/backpack.css:22-28`).
+        let stage_right = !(rtl ^ stage_left);
+        if stage_right {
+            [0, radius, 0, 0]
+        } else {
+            [radius, 0, 0, 0]
         }
     }
 
@@ -283,7 +351,7 @@ impl SettingsStore {
         };
         let background = match mode {
             // scratch-gui addons/editor-theme3/theme3.js:86-90
-            "colorOnWhite" => Color32::WHITE,       // #ffffff
+            "colorOnWhite" => Color32::WHITE,         // #ffffff
             "colorOnBlack" => Color32::from_gray(40), // #282828 (rgb(40,40,40))
             _ => return Some(normal),
         };
@@ -359,7 +427,10 @@ impl SettingsStore {
             return color;
         }
         let [r, g, b, a] = color.to_srgba_unmultiplied();
-        let p = self.number_setting("zebra-striping", "intensity").clamp(0.0, 100.0) / 100.0;
+        let p = self
+            .number_setting("zebra-striping", "intensity")
+            .clamp(0.0, 100.0)
+            / 100.0;
         let is_darker = self.string_setting("zebra-striping", "shade") == "darker";
         let brightness = if is_darker { 1.0 - p } else { 1.0 + p };
         let saturate = if is_darker { 1.0 + p } else { 1.0 - p };
@@ -413,7 +484,9 @@ mod tests {
         let mut settings = SettingsStore::default();
         assert_eq!(settings.shape_scale(), ShapeScale::DEFAULT);
 
-        settings.set_enabled("custom-block-shape", Some(true)).unwrap();
+        settings
+            .set_enabled("custom-block-shape", Some(true))
+            .unwrap();
         settings
             .set_setting("custom-block-shape", "paddingSize", json!(200))
             .unwrap();
@@ -436,10 +509,53 @@ mod tests {
         settings
             .set_setting("custom-menu-bar", "menu-labels", json!("labels"))
             .unwrap();
-        assert_eq!(settings.menu_labels(1024.0), MenuLabels::Icons);
-        assert_eq!(settings.menu_labels(1124.0), MenuLabels::Icons);
-        assert_eq!(settings.menu_labels(1125.0), MenuLabels::Labels);
-        assert_eq!(settings.menu_labels(1280.0), MenuLabels::Labels);
+        // 1025–1124px keeps no labels (base breakpoint) and no icons (addon rule).
+        let mid = settings.menu_bar_visibility(1100.0);
+        assert!(!mid.labels);
+        assert!(!mid.icons);
+        assert!(mid.labels_plain);
+
+        // `custom-menu-bar/menu-labels.css:14-18` restores the icons at ≤1024px.
+        let narrow = settings.menu_bar_visibility(1024.0);
+        assert!(!narrow.labels);
+        assert!(narrow.icons);
+
+        let wide = settings.menu_bar_visibility(1280.0);
+        assert!(wide.labels);
+        assert!(!wide.icons);
+
+        // "icons" mode always keeps the icon and never shows the label (`menu-icons.css:1-5`).
+        settings
+            .set_setting("custom-menu-bar", "menu-labels", json!("icons"))
+            .unwrap();
+        let icons = settings.menu_bar_visibility(1280.0);
+        assert!(!icons.labels);
+        assert!(icons.icons);
+
+        // Addon off: base breakpoint only.
+        let mut base = SettingsStore::default();
+        assert!(base.menu_bar_visibility(1280.0).labels);
+        assert!(!base.menu_bar_visibility(1124.0).labels);
+        assert!(base.menu_bar_visibility(1124.0).icons);
+    }
+
+    #[test]
+    fn editor_stage_left_moves_the_rounded_panel_side() {
+        let mut settings = SettingsStore::default();
+        // base: LTR rounds the right side, RTL the left side.
+        assert_eq!(settings.editor_panel_radius(false, 8), [0, 8, 0, 8]);
+        assert_eq!(settings.editor_panel_radius(true, 8), [8, 0, 8, 0]);
+        assert_eq!(settings.backpack_header_radius(false, 16), [0, 16, 0, 0]);
+        assert_eq!(settings.backpack_header_radius(true, 16), [16, 0, 0, 0]);
+
+        settings
+            .set_enabled("editor-stage-left", Some(true))
+            .unwrap();
+        // editor-stage-left/stageleft.css:30-47 flips both physical sides.
+        assert_eq!(settings.editor_panel_radius(false, 8), [8, 0, 8, 0]);
+        assert_eq!(settings.editor_panel_radius(true, 8), [0, 8, 0, 8]);
+        assert_eq!(settings.backpack_header_radius(false, 16), [16, 0, 0, 0]);
+        assert_eq!(settings.backpack_header_radius(true, 16), [0, 16, 0, 0]);
     }
 
     #[test]

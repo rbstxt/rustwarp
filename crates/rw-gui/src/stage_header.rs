@@ -5,8 +5,8 @@
 //! Turbo Mode、右にステージサイズのトグルと全画面ボタンを CSS の値どおりに並べる。
 //! 全画面時は `.stage-header-wrapper-overlay`（背景 `$fullscreen-accent`）になる。
 
-use egui::{CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use egui::emath::GuiRounding;
+use egui::{CornerRadius, Rect, Response, Sense, Stroke, StrokeKind, Ui, pos2, vec2};
 use rw_addons::{Addons, stage::ProjectMode};
 use rw_bridge::Runtime;
 use rw_core::{AppState, StageSizeMode};
@@ -63,7 +63,6 @@ pub fn focus_size_toggle_for_capture(ctx: &egui::Context, mode: StageSizeMode) {
         ctx.data_mut(|data| data.insert_temp(id, mode));
     }
 }
-
 
 /// ステージヘッダーを描くための矩形と状態。
 #[derive(Clone, Copy, Debug)]
@@ -141,7 +140,9 @@ fn compute_editor_buttons_sizing(
     layout: StageHeaderLayout,
     addons: Option<&Addons>,
 ) -> EditorButtonsSizing {
-    let compact = addons.map_or(rw_addons::theme::CompactMetrics::NORMAL, |a| a.active().compact());
+    let compact = addons.map_or(rw_addons::theme::CompactMetrics::NORMAL, |a| {
+        a.active().compact()
+    });
     let base_btn = if !layout.overlay && compact.active {
         compact.stage_button_size
     } else {
@@ -168,9 +169,7 @@ fn compute_editor_buttons_sizing(
         ctrl_btn * (2 + usize::from(pause_enabled)) as f32
     };
     let gaps = TOGGLE_GAP + if tools_count > 0 { TOGGLE_GAP } else { 0.0 };
-    let normal_w = base_btn * (1 + toggle_count) as f32
-        + tools_count as f32 * base_tool
-        + gaps;
+    let normal_w = base_btn * (1 + toggle_count) as f32 + tools_count as f32 * base_tool + gaps;
     if primary_w + normal_w <= layout.menu_rect.width() {
         return EditorButtonsSizing {
             btn_w: base_btn,
@@ -247,12 +246,28 @@ fn show_inner(
             .filter(|a| a.show_gamepad_button())
             .map_or(0.0, |a| TOGGLE_GAP + a.gamepad_button_width());
         let right_cluster_w = BUTTON_SIZE + settings_w + gamepad_w;
-        show_controls(ui, state, rt, theme, layout, addons.as_deref(), right_cluster_w);
+        show_controls(
+            ui,
+            state,
+            rt,
+            theme,
+            layout,
+            addons.as_deref(),
+            right_cluster_w,
+        );
         show_overlay_buttons(ui, state, theme, layout, addons);
     } else {
         let sizing = compute_editor_buttons_sizing(layout, addons.as_deref());
         if !addons.as_deref().is_some_and(Addons::stage_hidden) {
-            show_controls(ui, state, rt, theme, layout, addons.as_deref(), sizing.total_w);
+            show_controls(
+                ui,
+                state,
+                rt,
+                theme,
+                layout,
+                addons.as_deref(),
+                sizing.total_w,
+            );
         }
         show_editor_buttons(ui, state, theme, layout, addons.take(), sizing);
     }
@@ -369,12 +384,23 @@ fn show_controls_with_mode(
     let reverse = addons.is_some_and(|addons| addons.active().reverse_stage_controls());
     let flow_rtl = rtl ^ reverse;
     let ctrl_h = if !layout.overlay && mode == ProjectMode::Editor {
-        addons.map_or(controls::HEIGHT, |a| a.active().compact().stage_control_size)
+        addons.map_or(controls::HEIGHT, |a| {
+            a.active().compact().stage_control_size
+        })
     } else {
         controls::HEIGHT
     };
     let controls_rect = shrink_controls_rect(layout.menu_rect, flow_rtl, right_cluster_w, ctrl_h);
-    controls::show_with_addons(ui, state, rt, theme, controls_rect, layout.small, mode, addons);
+    controls::show_with_addons(
+        ui,
+        state,
+        rt,
+        theme,
+        controls_rect,
+        layout.small,
+        mode,
+        addons,
+    );
 }
 
 fn show_overlay_buttons(
@@ -416,7 +442,8 @@ fn show_overlay_buttons(
         } else {
             edge_rect.min.x - TOGGLE_GAP - BUTTON_SIZE
         };
-        let settings_rect = Rect::from_min_size(pos2(settings_x, y), vec2(BUTTON_SIZE, BUTTON_SIZE));
+        let settings_rect =
+            Rect::from_min_size(pos2(settings_x, y), vec2(BUTTON_SIZE, BUTTON_SIZE));
         if stage_button(ui, settings_rect, Icon::Settings, theme, rtl).clicked() {
             state.modals.open(rw_core::ModalKind::Settings);
         }
@@ -582,7 +609,10 @@ fn show_editor_buttons(
         let pressed = response.contains_pointer()
             && ui.input(|input| {
                 input.pointer.primary_down()
-                    && input.pointer.press_origin().is_some_and(|pos| rect.contains(pos))
+                    && input
+                        .pointer
+                        .press_origin()
+                        .is_some_and(|pos| rect.contains(pos))
             });
         if pressed {
             // `.button:active { background-color: $looks-transparent }`
@@ -654,7 +684,8 @@ fn show_editor_buttons(
             match *item {
                 ToggleItem::HideStage => {
                     if let Some(addons) = addons.as_deref_mut() {
-                        addons.set_stage_hidden(!stage_hidden);
+                        // `hide-stage/userscript.js:8-20`: the Hide button is idempotent.
+                        addons.hide_stage();
                     }
                 }
                 ToggleItem::Size(mode, _) => {
@@ -676,7 +707,10 @@ fn show_editor_buttons(
     for i in 1..count {
         let div_x = group_left + btn_w * i as f32 + 0.5;
         ui.painter().line_segment(
-            [pos2(div_x, y + BORDER_WIDTH), pos2(div_x, y + btn_h - BORDER_WIDTH)],
+            [
+                pos2(div_x, y + BORDER_WIDTH),
+                pos2(div_x, y + btn_h - BORDER_WIDTH),
+            ],
             Stroke::new(BORDER_WIDTH, theme.ui_black_transparent),
         );
     }
@@ -710,7 +744,10 @@ fn show_editor_buttons(
         };
         let mut tools = row(
             ui,
-            Rect::from_min_size(pos2(left, menu_y(menu, sizing.tool_w)), vec2(width, sizing.tool_w)),
+            Rect::from_min_size(
+                pos2(left, menu_y(menu, sizing.tool_w)),
+                vec2(width, sizing.tool_w),
+            ),
             flow_rtl,
         );
         addons.show_stage_tools_sized(&mut tools, theme, sizing.tool_w);

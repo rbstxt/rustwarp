@@ -21,8 +21,8 @@ mod file_load;
 mod label_text;
 mod settings;
 
-use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use egui::emath::GuiRounding;
+use egui::{Align2, Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use rw_bridge::Runtime;
 use rw_core::{
     AddonSettingsRequest, AlertIcon, AlertLevel, AlertType, AppState, Command, ConfirmRequest,
@@ -236,8 +236,12 @@ fn centered_bar_child(parent: Rect, left: f32, size: Vec2) -> Rect {
 /// (scratch-gui components/menu-bar/menu-bar.css:31-33); the rainbow accent adds an
 /// `$menu-bar-background-image` gradient over it (lib/themes/accent/rainbow.js:19), which
 /// the opaque tile reproduces in `label_text`.
-fn bar_run_surface(theme: &Theme, foreground: Color32, clip: Rect, bar: Rect) -> label_text::Surface
-{
+fn bar_run_surface(
+    theme: &Theme,
+    foreground: Color32,
+    clip: Rect,
+    bar: Rect,
+) -> label_text::Surface {
     label_text::Surface::on_bar(theme, foreground, clip, bar)
 }
 
@@ -285,7 +289,6 @@ fn paint_run(
     text::paint_aligned(painter, anchor, align, value, style, foreground);
 }
 
-
 pub fn show(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -303,7 +306,10 @@ pub fn show_player(
 ) -> Option<Preferences> {
     let rect = Rect::from_min_size(
         ui.max_rect().min,
-        Vec2::new(ui.max_rect().width(), metrics::MENU_BAR_HEIGHT * rw_theme::player_rem_scale(ui.ctx())),
+        Vec2::new(
+            ui.max_rect().width(),
+            metrics::MENU_BAR_HEIGHT * rw_theme::player_rem_scale(ui.ctx()),
+        ),
     );
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         show_mode(ui, state, rt, theme, true)
@@ -398,16 +404,22 @@ fn show_mode(
     let community_icon = COMMUNITY_ICON_SIZE * rem;
     let font = bar_font(&ctx);
     let fg = theme.menu_bar_foreground;
-    use rw_addons::{Addons, theme::MenuLabels};
+    use rw_addons::Addons;
     let settings = Addons::settings_for(&ctx);
-    let labels_mode = settings.as_ref().map_or(MenuLabels::Both, |settings| {
-        settings.menu_labels(bar_rect.width())
-    });
-    // At the menu bar breakpoint, both the default UI and the addon collapse to icons.
-    // scratch-gui components/menu-bar/menu-bar.css:222-225, settings-menu.css:65-69.
-    let show_labels =
-        labels_mode != MenuLabels::Icons && bar_rect.width() > COLLAPSE_LABELS_MAX_WIDTH;
-    let labels_only = labels_mode == MenuLabels::Labels;
+    let visibility = settings.as_ref().map_or(
+        rw_addons::theme::MenuBarVisibility {
+            labels: bar_rect.width() > COLLAPSE_LABELS_MAX_WIDTH,
+            icons: true,
+            labels_plain: false,
+        },
+        |settings| settings.menu_bar_visibility(bar_rect.width()),
+    );
+    // Base breakpoint (scratch-gui components/menu-bar/menu-bar.css:216-226,
+    // components/settings-menu/settings-menu.css:65-69) plus the `custom-menu-bar`
+    // overrides (menu-labels.css:1-18, menu-icons.css:1-5).
+    let show_labels = visibility.labels;
+    let icons_visible = visibility.icons;
+    let labels_plain = visibility.labels_plain;
     let show_feedback = settings
         .as_ref()
         .is_none_or(|settings| !settings.enabled("tw-remove-feedback"));
@@ -446,12 +458,15 @@ fn show_mode(
         }
         let label =
             (show_labels && kind != BarKind::Compiler).then(|| rw_i18n::t(message, fallback));
-        // custom-menu-bar/menu-labels.css:1-12 hides both images and clears span margins.
-        // Compiler is wrapped in a div (menu-bar.jsx:495-500), outside the child selector.
-        let show_icon = !labels_only || kind == BarKind::Compiler;
+        // custom-menu-bar/menu-labels.css:1-3 hides `[file-group] > [hoverable] > img`.
+        // Compiler is wrapped in a bare `<div>` child (menu-bar.jsx:495-500), so its icon is
+        // outside that child selector and stays visible; every other item loses its icon.
+        // `icons_visible` covers the addon-less base breakpoint, where the base CSS already
+        // hides the labels and keeps the icons.
+        let show_icon = icons_visible || kind == BarKind::Compiler;
         let show_caret = show_icon && kind.menu().is_some();
         let icon_width = if show_icon { BAR_ICON_SIZE } else { 0.0 };
-        let (margin_start, margin_end) = if label.is_some() && !labels_only {
+        let (margin_start, margin_end) = if label.is_some() && !labels_plain {
             let end = if kind == BarKind::Settings {
                 SETTINGS_LABEL_MARGIN_END * rem
             } else {
@@ -464,7 +479,8 @@ fn show_mode(
         let label_offset = BAR_ITEM_PAD_X * rem + icon_width + margin_start;
         let caret_offset =
             label_offset + label.as_ref().map_or(0.0, |label| text_width(&ctx, label)) + margin_end;
-        let width = caret_offset + if show_caret { CARET_WIDTH } else { 0.0 } + BAR_ITEM_PAD_X * rem;
+        let width =
+            caret_offset + if show_caret { CARET_WIDTH } else { 0.0 } + BAR_ITEM_PAD_X * rem;
         let end = cursor + direction * width;
         let rect = Rect::from_min_max(
             Pos2::new(cursor.min(end), bar_rect.top()),
@@ -482,24 +498,27 @@ fn show_mode(
     });
     // TurboWarp appends this text-only button to the file group
     // (addons/mediarecorder/userscript.js:330-348).
-    let recorder = (!player && settings.as_ref().is_some_and(|s| s.enabled("mediarecorder")))
-        .then(|| rt.stage_recording_status())
-        .flatten()
-        .map(|status| {
-            let label = match status.as_str() {
-                "webm" | "mp4" => rw_i18n::addon_msg("mediarecorder/record").to_owned(),
-                "waiting" => rw_i18n::addon_msg("mediarecorder/click-flag").to_owned(),
-                "stop" => rw_i18n::addon_msg("mediarecorder/stop").to_owned(),
-                seconds => rw_i18n::addon_msg_args("mediarecorder/starting-in", &[("secs", seconds)]),
-            };
-            let end = cursor + direction * (text_width(&ctx, &label) + 2.0 * BAR_ITEM_PAD_X * rem);
-            let rect = Rect::from_min_max(
-                Pos2::new(cursor.min(end), bar_rect.top()),
-                Pos2::new(cursor.max(end), bar_rect.bottom()),
-            );
-            cursor = end + direction * gap;
-            (status, label, rect)
-        });
+    let recorder = (!player
+        && settings
+            .as_ref()
+            .is_some_and(|s| s.enabled("mediarecorder")))
+    .then(|| rt.stage_recording_status())
+    .flatten()
+    .map(|status| {
+        let label = match status.as_str() {
+            "webm" | "mp4" => rw_i18n::addon_msg("mediarecorder/record").to_owned(),
+            "waiting" => rw_i18n::addon_msg("mediarecorder/click-flag").to_owned(),
+            "stop" => rw_i18n::addon_msg("mediarecorder/stop").to_owned(),
+            seconds => rw_i18n::addon_msg_args("mediarecorder/starting-in", &[("secs", seconds)]),
+        };
+        let end = cursor + direction * (text_width(&ctx, &label) + 2.0 * BAR_ITEM_PAD_X * rem);
+        let rect = Rect::from_min_max(
+            Pos2::new(cursor.min(end), bar_rect.top()),
+            Pos2::new(cursor.max(end), bar_rect.bottom()),
+        );
+        cursor = end + direction * gap;
+        (status, label, rect)
+    });
     let items_span = (cursor - start).abs();
     crate::perf::span("first-pass-menu-bar-layout", layout_start);
 
@@ -535,7 +554,8 @@ fn show_mode(
         + BUTTON_ICON_GAP * rem
         + text_width(&ctx, &community_label)
         + BUTTON_PAD_X * rem;
-    let feedback_width = BUTTON_PAD_X * rem + text_width(&ctx, &feedback_label) + BUTTON_PAD_X * rem;
+    let feedback_width =
+        BUTTON_PAD_X * rem + text_width(&ctx, &feedback_label) + BUTTON_PAD_X * rem;
 
     // WP-4.4: `AuthorInfo` in Player Mode (scratch-gui components/menu-bar/menu-bar.jsx:943-952).
     let author_name = player
@@ -612,12 +632,7 @@ fn show_mode(
             TextStyle::gui(AUTHOR_TITLE_FONT_SIZE).bold(),
         )
         .x;
-        let by_w = text::measure(
-            &ctx,
-            by_line,
-            TextStyle::gui(AUTHOR_USER_FONT_SIZE).bold(),
-        )
-        .x;
+        let by_w = text::measure(&ctx, by_line, TextStyle::gui(AUTHOR_USER_FONT_SIZE).bold()).x;
         let text_w = title_w
             .max(by_w)
             .min(AUTHOR_MAX_TEXT_WIDTH)
@@ -763,15 +778,25 @@ fn show_mode(
     }
 
     if let Some((status, label, rect)) = recorder {
-        let button = ui.interact(rect, ui.scope_id().with("stage-recording"), Sense::click())
+        let button = ui
+            .interact(rect, ui.scope_id().with("stage-recording"), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         let surface = if button.hovered() {
-            ui.painter().rect_filled(rect, 0.0, theme.ui_black_transparent);
+            ui.painter()
+                .rect_filled(rect, 0.0, theme.ui_black_transparent);
             hover_surface(theme, fg, rect)
         } else {
             Some(bar_run_surface(theme, fg, rect, bar_rect))
         };
-        paint_run(ui.painter(), rect.center(), Align2::CENTER_CENTER, &label, font, fg, surface);
+        paint_run(
+            ui.painter(),
+            rect.center(),
+            Align2::CENTER_CENTER,
+            &label,
+            font,
+            fg,
+            surface,
+        );
         let button = if status == "waiting" {
             button.on_hover_text(rw_i18n::addon_msg("mediarecorder/click-flag-description"))
         } else {
@@ -798,10 +823,10 @@ fn show_mode(
     let right_start = crate::perf::start();
     let community_rect = centered_bar_child(
         bar_rect,
-        community_x,
-        Vec2::new(community_width, metrics::MENU_BAR_BUTTON_SIZE * rem),
+        community_x,        Vec2::new(community_width, metrics::MENU_BAR_BUTTON_SIZE * rem),
     );
-    let community_surface = bar_run_surface(theme, theme.menu_bar_foreground, community_rect, bar_rect);
+    let community_surface =
+        bar_run_surface(theme, theme.menu_bar_foreground, community_rect, bar_rect);
     draw_community(
         ui,
         community_rect,
@@ -858,8 +883,7 @@ fn show_mode(
         paint_run(
             ui.painter(),
             Pos2::new(anchor_x, bar_rect.center().y),
-            text_align,
-            label,
+            text_align,            label,
             font,
             fg,
             Some(bar_run_surface(theme, fg, count_rect, bar_rect)),
@@ -995,7 +1019,10 @@ fn show_mode(
             .find(|(kind, ..)| kind.menu() == Some(top))
             .map(|(_, rect, ..)| *rect)
             .unwrap_or(bar_rect);
-        let pos = Pos2::new(if rtl { anchor.right() } else { anchor.left() }, bar_rect.bottom());
+        let pos = Pos2::new(
+            if rtl { anchor.right() } else { anchor.left() },
+            bar_rect.bottom(),
+        );
         let layout = dropdown::layout_aligned(&ctx, pos, &entries, style, max_height, rtl);
 
         // サブメニューはホバーでも開く（menu.css の :hover ルール）。
@@ -1161,9 +1188,8 @@ fn settings_entries(menu: &MenuBarState) -> Vec<Entry> {
     // menu-settings/layout.json`: ul `[0,48,188,138]`、行は 49/83/117/151）。ここに About を
     // 足すとメニューが 42px 伸びて 5 行目の About が丸ごと差分になるので、ネイティブだけで出す。
     #[cfg(not(target_arch = "wasm32"))]
-    entries.push(
-        Entry::action(rw_i18n::t("gui.menuBar.about", "About"), Action::OpenAbout).section(),
-    );
+    entries
+        .push(Entry::action(rw_i18n::t("gui.menuBar.about", "About"), Action::OpenAbout).section());
     entries
 }
 
@@ -1174,7 +1200,10 @@ fn compiler_entries(state: &AppState) -> Vec<Entry> {
             "Some scripts encountered errors.",
         )),
         Entry::action(
-            rw_i18n::t("tw.menuBar.reportError2", "This is a bug. Please report it."),
+            rw_i18n::t(
+                "tw.menuBar.reportError2",
+                "This is a bug. Please report it.",
+            ),
             Action::OpenFeedback,
         ),
     ];
@@ -1423,10 +1452,11 @@ fn run_action(
         Action::SetLanguage(code) => {
             ms.locale = code;
             rw_i18n::set_locale_code(code);
-            let messages: serde_json::Map<String, serde_json::Value> = rw_i18n::extension_messages()
-                .into_iter()
-                .map(|(k, v)| (k.to_owned(), serde_json::Value::String(v.to_owned())))
-                .collect();
+            let messages: serde_json::Map<String, serde_json::Value> =
+                rw_i18n::extension_messages()
+                    .into_iter()
+                    .map(|(k, v)| (k.to_owned(), serde_json::Value::String(v.to_owned())))
+                    .collect();
             let args = serde_json::json!([code, messages]).to_string();
             raw(rt, "tw.setLocale", &args);
             if state.is_default_title {
@@ -1556,17 +1586,16 @@ fn draw_title(
         );
     } else {
         let border_box = input_rect.round_to_pixels(ui.painter().pixels_per_point());
-        dashed_rounded_rect(
-            ui.painter(),
-            border_box,
-            4.0,
-            theme.ui_black_transparent,
-        );
+        dashed_rounded_rect(ui.painter(), border_box, 4.0, theme.ui_black_transparent);
     }
 
     // 1px border + 8px (`0.5rem`) horizontal padding (`project-title-input.css:12,20`).
     // Compact uses 4px padding plus the 1px border (editor-compact/userstyle.css:71-75).
-    let padding = if compact { Vec2::splat(5.0) } else { Vec2::new(9.0, 6.0) };
+    let padding = if compact {
+        Vec2::splat(5.0)
+    } else {
+        Vec2::new(9.0, 6.0)
+    };
     let content = input_rect.shrink2(padding);
     let text_color = if focused {
         theme.text_primary
@@ -1628,18 +1657,13 @@ fn draw_title(
     let title_style = TextStyle::gui(font_size).bold();
     let response = if focused {
         ui.add(
-            TextInput::unframed(
-                &mut state.project_title,
-                content,
-                title_style,
-                text_color,
-            )
-            .id(id)
-            .right_aligned(rtl)
-            .char_limit(100)
-            // `project-title-input.css:45-46` (`:focus { background-color: $ui-white }`): the
-            // focused field is opaque, so Chromium keeps LCD coverage for the value.
-            .background(theme.ui_white),
+            TextInput::unframed(&mut state.project_title, content, title_style, text_color)
+                .id(id)
+                .right_aligned(rtl)
+                .char_limit(100)
+                // `project-title-input.css:45-46` (`:focus { background-color: $ui-white }`): the
+                // focused field is opaque, so Chromium keeps LCD coverage for the value.
+                .background(theme.ui_white),
         )
     } else {
         hit
@@ -1659,7 +1683,11 @@ fn draw_title(
             text::Overflow::Ellipsis(content.width()),
         );
         let position = Pos2::new(
-            if rtl { content.right() - layout.size.x } else { content.left() },
+            if rtl {
+                content.right() - layout.size.x
+            } else {
+                content.left()
+            },
             content.center().y - layout.size.y * 0.5,
         );
         // `background-clip: padding-box` composites the fill (which may be the translucent
@@ -1670,14 +1698,9 @@ fn draw_title(
         let surface = label_text::Surface::new(text_color, flat_background, padding_box)
             .with_bar_gradient(theme, bar)
             .with_veil(field_background);
-        let painted = label_text::paint_opaque_at(
-            ui.painter(),
-            position,
-            &layout,
-            title_style,
-            surface,
-        )
-        .is_some();
+        let painted =
+            label_text::paint_opaque_at(ui.painter(), position, &layout, title_style, surface)
+                .is_some();
         if !painted {
             // Native builds have no opaque LCD tile; the unfocused `TextEdit` used to paint
             // this run itself, so paint it here.
@@ -1775,13 +1798,21 @@ fn draw_author_info(
             Pos2::new(rect.right() - AUTHOR_AVATAR_SIZE, avatar_y),
             Vec2::splat(AUTHOR_AVATAR_SIZE),
         );
-        (av, rect.left(), (av.left() - AUTHOR_AVATAR_GAP).max(rect.left()))
+        (
+            av,
+            rect.left(),
+            (av.left() - AUTHOR_AVATAR_GAP).max(rect.left()),
+        )
     } else {
         let av = Rect::from_min_size(
             Pos2::new(rect.left(), avatar_y),
             Vec2::splat(AUTHOR_AVATAR_SIZE),
         );
-        (av, (av.right() + AUTHOR_AVATAR_GAP).min(rect.right()), rect.right())
+        (
+            av,
+            (av.right() + AUTHOR_AVATAR_GAP).min(rect.right()),
+            rect.right(),
+        )
     };
 
     ui.painter()
@@ -1907,8 +1938,9 @@ fn draw_author_info(
     if response.clicked()
         && let Some(id) = project_id
     {
-        ui.ctx()
-            .open_url(egui::OpenUrl::new_tab(format!("https://scratch.mit.edu/projects/{id}")));
+        ui.ctx().open_url(egui::OpenUrl::new_tab(format!(
+            "https://scratch.mit.edu/projects/{id}"
+        )));
     }
 }
 
@@ -1955,8 +1987,7 @@ fn draw_community(
             ui,
             centered_bar_child(
                 rect,
-                rect.right() - padding - icon_size,
-                Vec2::splat(icon_size),
+                rect.right() - padding - icon_size,                Vec2::splat(icon_size),
             ),
             None,
         );
@@ -1975,8 +2006,7 @@ fn draw_community(
     } else {
         Icon::Community.paint(
             ui,
-            centered_bar_child(rect, rect.left() + padding, Vec2::splat(icon_size)),
-            None,
+            centered_bar_child(rect, rect.left() + padding, Vec2::splat(icon_size)),            None,
         );
         paint_run(
             ui.painter(),
@@ -2019,7 +2049,10 @@ fn draw_feedback(ui: &mut egui::Ui, rect: Rect, label: &str, theme: &Theme) {
     // on the opaque white button, so Chromium rasterizes it with LCD subpixel antialiasing.
     paint_run(
         ui.painter(),
-        Pos2::new(rect.left() + BUTTON_PAD_X * rw_theme::player_rem_scale(ui.ctx()), rect.center().y),
+        Pos2::new(
+            rect.left() + BUTTON_PAD_X * rw_theme::player_rem_scale(ui.ctx()),
+            rect.center().y,
+        ),
         Align2::LEFT_CENTER,
         label,
         bar_font(ui.ctx()),
@@ -2098,8 +2131,7 @@ fn dashed_rounded_rect(painter: &egui::Painter, rect: Rect, radius: f32, color: 
     let corner_centers = rect.shrink(radius);
     let inset = |point: Pos2| point + (corner_centers.clamp(point) - point).normalized();
     let mut quads = Vec::new();
-    for shape in egui::Shape::dashed_line(&points, Stroke::new(1.0, color), DASH_LENGTH, gap)
-    {
+    for shape in egui::Shape::dashed_line(&points, Stroke::new(1.0, color), DASH_LENGTH, gap) {
         let egui::Shape::LineSegment { points: [a, b], .. } = shape else {
             continue;
         };
@@ -2290,8 +2322,10 @@ mod tests {
         let mut file_top = Vec::new();
         for ppp in [1.0_f32, 2.0] {
             let mut raw = egui::RawInput::default();
-            raw.viewports.entry(egui::ViewportId::ROOT).or_default().native_pixels_per_point =
-                Some(ppp);
+            raw.viewports
+                .entry(egui::ViewportId::ROOT)
+                .or_default()
+                .native_pixels_per_point = Some(ppp);
             let out = run_bar_width(&ctx, 1280.0, raw, &mut state, &mut rt, &theme, false);
             let texts = painted_texts(&out);
             let text_top = |name| {
@@ -2347,11 +2381,20 @@ mod tests {
 
         // No block-count addon: no label, and the Feedback button keeps its reference position
         // (reference `menu-file` layout: +8px after the see-project-page item ends at 832.5).
-        let plain = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let plain = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
         let plain_texts = painted_texts(&plain);
         plain.drop_without_applying_deltas();
         assert!(
-            !plain_texts.iter().any(|(t, _)| t.ends_with("block") || t.ends_with("blocks")),
+            !plain_texts
+                .iter()
+                .any(|(t, _)| t.ends_with("block") || t.ends_with("blocks")),
             "block-count label must not render while the addon is disabled"
         );
         let (_, plain_feedback) = plain_texts
@@ -2362,7 +2405,14 @@ mod tests {
         // Enabled addon: `msg("blocks", {num})` -> "{num, plural, one {1 block} other {# blocks}}"
         // (addons/block-count/blockcount.js:35, addons-l10n/en.json:112).
         install_block_count(&ctx, 1);
-        let one = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let one = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
         let one_texts = painted_texts(&one);
         one.drop_without_applying_deltas();
         let (count_text, count_rect) = one_texts
@@ -2378,7 +2428,8 @@ mod tests {
         // `gap: 0.5rem` (8px) to the right of that item, whose button label starts `.75rem` inside
         // the button (`button.css:10-11`); `.main-menu { flex-grow: 1 }` keeps the trailing buttons
         // where they were (components/menu-bar/menu-bar.css:5-11,38-46).
-        let feedback_item_right = feedback_one.left() + text_width(&ctx, "RustWarp GitHub") + BUTTON_PAD_X;
+        let feedback_item_right =
+            feedback_one.left() + text_width(&ctx, "RustWarp GitHub") + BUTTON_PAD_X;
         assert!(
             (count_rect.left() - (feedback_item_right + GAP)).abs() < 0.01,
             "block count must start one gap after the Feedback item: count={count_rect:?} \
@@ -2395,7 +2446,14 @@ mod tests {
 
         // Plural form and Japanese message: addons-l10n/ja.json:91 `{num, plural, other {# ブロック}}`.
         install_block_count(&ctx, 3);
-        let three = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let three = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
         let three_texts = painted_texts(&three);
         three.drop_without_applying_deltas();
         assert!(
@@ -2404,7 +2462,14 @@ mod tests {
         );
 
         assert!(rw_i18n::set_locale_code("ja"));
-        let ja = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let ja = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
         let ja_texts = painted_texts(&ja);
         ja.drop_without_applying_deltas();
         assert!(
@@ -2435,25 +2500,43 @@ mod tests {
         let mut rt = RecordingRuntime::default();
 
         // Clean state: TWSaveStatus is hidden.
-        let clean_out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let clean_out = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
         let clean_texts = painted_texts(&clean_out);
         clean_out.drop_without_applying_deltas();
         assert!(
-            !clean_texts.iter().any(|(t, _)| t == "Save to your computer"),
+            !clean_texts
+                .iter()
+                .any(|(t, _)| t == "Save to your computer"),
             "TWSaveStatus should not render when project_changed == false"
         );
 
         // Dirty state: TWSaveStatus renders on the right side of the 1280px menu bar.
         state.apply(&Event::ProjectChanged);
         assert!(state.project_changed);
-        let dirty_out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let dirty_out = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
         let dirty_texts = painted_texts(&dirty_out);
         dirty_out.drop_without_applying_deltas();
 
         let (_, save_rect) = dirty_texts
             .iter()
             .find(|(t, _)| t == "Save to your computer")
-            .expect("TWSaveStatus 'Save to your computer' must render when project_changed == true");
+            .expect(
+                "TWSaveStatus 'Save to your computer' must render when project_changed == true",
+            );
         assert!(
             save_rect.left() > 1050.0 && save_rect.right() <= 1280.0,
             "TWSaveStatus should render at the right edge of the 1280px menu bar, got {save_rect:?}"
@@ -2482,11 +2565,20 @@ mod tests {
 
         // menu-bar.jsx:1037-1041 renders TWSaveStatus in the player menu too.
         state.modals.alerts.clear();
-        let player_out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, true);
+        let player_out = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            true,
+        );
         let player_texts = painted_texts(&player_out);
         player_out.drop_without_applying_deltas();
         assert!(
-            player_texts.iter().any(|(t, _)| t == "Save to your computer"),
+            player_texts
+                .iter()
+                .any(|(t, _)| t == "Save to your computer"),
             "TWSaveStatus should render in player mode when dirty"
         );
     }
@@ -2500,7 +2592,14 @@ mod tests {
         let mut state = AppState::default();
         let mut rt = RecordingRuntime::default();
 
-        let out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let out = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
         let texts = painted_texts(&out);
         out.drop_without_applying_deltas();
 
@@ -2524,8 +2623,18 @@ mod tests {
         );
 
         // Clicking 'See Project Page' switches to player mode and sends tw.setInEditor([false]).
-        click_bar(&ctx, Pos2::new(767.0, 24.0), &mut state, &mut rt, &theme, false);
-        assert!(state.player_only, "Clicking 'See Project Page' must set state.player_only = true");
+        click_bar(
+            &ctx,
+            Pos2::new(767.0, 24.0),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
+        assert!(
+            state.player_only,
+            "Clicking 'See Project Page' must set state.player_only = true"
+        );
         assert!(
             rt.commands.iter().any(|cmd| matches!(
                 cmd,
@@ -2537,16 +2646,36 @@ mod tests {
 
         // In player mode, clicking 'See inside' switches back to editor mode and sends tw.setInEditor([true]).
         rt.commands.clear();
-        let player_out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, true);
+        let player_out = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            true,
+        );
         let player_texts = painted_texts(&player_out);
         player_out.drop_without_applying_deltas();
         let (_, see_inside_rect) = player_texts
             .iter()
             .find(|(t, _)| t == "See inside")
             .expect("'See inside' button must render in player mode");
-        click_bar(&ctx, see_inside_rect.center(), &mut state, &mut rt, &theme, true);
-        assert!(!state.player_only, "Clicking 'See inside' must set state.player_only = false");
-        assert!(state.has_started, "Clicking 'See inside' must set state.has_started = true");
+        click_bar(
+            &ctx,
+            see_inside_rect.center(),
+            &mut state,
+            &mut rt,
+            &theme,
+            true,
+        );
+        assert!(
+            !state.player_only,
+            "Clicking 'See inside' must set state.player_only = false"
+        );
+        assert!(
+            state.has_started,
+            "Clicking 'See inside' must set state.has_started = true"
+        );
         assert!(
             rt.commands.iter().any(|cmd| matches!(
                 cmd,
@@ -2574,7 +2703,14 @@ mod tests {
         };
         let mut rt = RecordingRuntime::default();
 
-        let out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, true);
+        let out = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            true,
+        );
         let texts = painted_texts(&out);
         out.drop_without_applying_deltas();
 
@@ -2627,28 +2763,77 @@ mod tests {
         let mut rt = RecordingRuntime::default();
 
         // Warm up frame so title input is laid out.
-        run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false)
-            .drop_without_applying_deltas();
+        run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        )
+        .drop_without_applying_deltas();
 
         // Click inside title input (x=560, y=24) and blur without editing -> must not emit tw.setProjectTitle.
-        click_bar(&ctx, Pos2::new(560.0, 24.0), &mut state, &mut rt, &theme, false);
-        run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false)
-            .drop_without_applying_deltas();
-        click_bar(&ctx, Pos2::new(10.0, 46.0), &mut state, &mut rt, &theme, false);
-        run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false)
-            .drop_without_applying_deltas();
+        click_bar(
+            &ctx,
+            Pos2::new(560.0, 24.0),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
+        run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        )
+        .drop_without_applying_deltas();
+        click_bar(
+            &ctx,
+            Pos2::new(10.0, 46.0),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
+        run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        )
+        .drop_without_applying_deltas();
         assert!(
-            !rt.commands
-                .iter()
-                .any(|c| matches!(c, Command::Raw { method, .. } if method == "tw.setProjectTitle")),
+            !rt.commands.iter().any(
+                |c| matches!(c, Command::Raw { method, .. } if method == "tw.setProjectTitle")
+            ),
             "Clean blur without edit must not emit tw.setProjectTitle, got {:?}",
             rt.commands
         );
 
         // Focus again and type 'Q' -> select-all replaces "Project" with "Q".
-        click_bar(&ctx, Pos2::new(560.0, 24.0), &mut state, &mut rt, &theme, false);
-        run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false)
-            .drop_without_applying_deltas();
+        click_bar(
+            &ctx,
+            Pos2::new(560.0, 24.0),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
+        run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        )
+        .drop_without_applying_deltas();
         let mut type_q = egui::RawInput::default();
         type_q.events.push(egui::Event::Text("Q".into()));
         run_bar(&ctx, type_q, &mut state, &mut rt, &theme, false).drop_without_applying_deltas();
@@ -2672,15 +2857,29 @@ mod tests {
         };
         let mut rt = RecordingRuntime::default();
 
-        run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false)
-            .drop_without_applying_deltas();
+        run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        )
+        .drop_without_applying_deltas();
         assert_eq!(state.project_title, "プロジェクト");
         assert!(rt.commands.is_empty());
 
         state.project_title = "Project".into();
         state.is_default_title = false;
-        run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false)
-            .drop_without_applying_deltas();
+        run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        )
+        .drop_without_applying_deltas();
         assert_eq!(state.project_title, "Project");
     }
 
@@ -2697,7 +2896,14 @@ mod tests {
         };
         let mut rt = RecordingRuntime::default();
 
-        let out = run_bar(&ctx, egui::RawInput::default(), &mut state, &mut rt, &theme, false);
+        let out = run_bar(
+            &ctx,
+            egui::RawInput::default(),
+            &mut state,
+            &mut rt,
+            &theme,
+            false,
+        );
         let padding_box = out.shapes.iter().find_map(|cs| match &cs.shape {
             egui::epaint::Shape::Rect(r) if r.fill == theme.project_title_inactive => Some(r.rect),
             _ => None,
@@ -2742,9 +2948,15 @@ mod tests {
         );
         assert_eq!(entries[2].action, Some(Action::SaveAsNew));
         assert_eq!(entries[3].action, Some(Action::SaveProject));
-        assert!(!entries[2].section, "save items share the load item's MenuSection");
+        assert!(
+            !entries[2].section,
+            "save items share the load item's MenuSection"
+        );
         assert!(!entries[3].section);
-        assert!(entries[4].section, "Package project starts a new MenuSection");
+        assert!(
+            entries[4].section,
+            "Package project starts a new MenuSection"
+        );
     }
 
     #[test]
@@ -2795,7 +3007,10 @@ mod tests {
         assert_eq!(entries.len(), 5);
         assert_eq!(entries[0].label, "Language");
         assert_eq!(entries[4].label, "About");
-        assert!(entries[4].section, "About entry should have a top section divider");
+        assert!(
+            entries[4].section,
+            "About entry should have a top section divider"
+        );
         assert_eq!(entries[4].action, Some(Action::OpenAbout));
 
         let run_full_screen = |input: egui::RawInput,
@@ -2985,12 +3200,17 @@ mod tests {
         };
         let entries_unavailable = edit_entries(&unavailable_state, &menu_state, false);
         assert!(
-            entries_unavailable.iter().any(|e| e.label == "Cloud Variables are not Available"
-                && e.disabled
-                && e.action.is_none()),
+            entries_unavailable
+                .iter()
+                .any(|e| e.label == "Cloud Variables are not Available"
+                    && e.disabled
+                    && e.action.is_none()),
             "Edit menu must keep a disabled Cloud Variables row when the project cannot use \
              cloud variables (scratch-gui components/menu-bar/menu-bar.jsx:814-841), got {:?}",
-            entries_unavailable.iter().map(|e| &e.label).collect::<Vec<_>>()
+            entries_unavailable
+                .iter()
+                .map(|e| &e.label)
+                .collect::<Vec<_>>()
         );
 
         unavailable_state.can_use_cloud_variables = true;

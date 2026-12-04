@@ -79,6 +79,10 @@ export function installAddons(vm, host) {
     scripts.set("editor-stepping", ({ addon }) => runtime.enableStepping(addon));
     scripts.set("folders", ({ addon }) => runtime.enableFolders(addon));
     scripts.set("remove-sprite-confirm", ({ addon }) => {
+        // remove-sprite-confirm/userscript.js:3-21 wraps the VM's delete entry point so both the
+        // delete badge and the context menu go through one confirmation. On cancel the
+        // restore-deletion state is kept exactly as it was (the source re-dispatches the saved
+        // state after 100ms; nothing changes it in between here, so leaving it alone matches).
         const remove = vm.deleteSprite;
         vm.deleteSprite = function (...args) {
             if (!addon.self.disabled && addon.tab.editorMode === "editor"
@@ -90,22 +94,31 @@ export function installAddons(vm, host) {
         };
     });
     scripts.set("tw-disable-cloud-variables", () => {
-        if (host.setCloudEnabled) host.setCloudEnabled(false, { forceDisable: true });
+        // `tw-disable-cloud-variables/userscript.js:1-6` dispatches `tw/SET_CLOUD {cloud: false}`
+        // a single time. `forceDisable` disables the *capability* too
+        // (`containers/tw-cloud-toggler.jsx:57`), which would hide the Edit > Enable entry;
+        // the manifest promises it stays available. Only turn the cloud state off.
+        if (host.setCloudEnabled) host.setCloudEnabled(false);
         else vm.setCloudProvider(null);
     });
     scripts.set("disable-stage-drag-select", ({ addon }) => {
+        // disable-stage-drag-select/userscript.js:4-13 samples Shift on captured `mousedown`
+        // and keeps it until the next mousedown. The value is never reset by a project load.
         let shiftPressed = false;
-        globalThis.document?.addEventListener("pointerdown", event => {
+        globalThis.document?.addEventListener("mousedown", event => {
             shiftPressed = event.shiftKey;
         }, true);
+        // userscript.js:20,33 reads `scratchGui.vmStatus.running`, which follows
+        // `PROJECT_RUN_START` / `PROJECT_RUN_STOP` (lib/vm-listener-hoc.jsx:330-331), not a
+        // private flag that `PROJECT_LOADED` clears.
         let vmRunning = false;
         vm.on("PROJECT_RUN_START", () => { vmRunning = true; });
         vm.on("PROJECT_RUN_STOP", () => { vmRunning = false; });
-        vm.runtime?.on("PROJECT_LOADED", () => { vmRunning = false; });
         const allowDrag = () => addon.self.disabled
             || shiftPressed
             || (addon.settings.get("drag_while_stopped") && !vmRunning);
 
+        // userscript.js:15-26: stopDrag must not focus the sprite.
         const oldStopDrag = vm.stopDrag;
         vm.stopDrag = function (...args) {
             if (allowDrag()) return oldStopDrag.call(this, ...args);
@@ -118,6 +131,7 @@ export function installAddons(vm, host) {
             }
         };
 
+        // userscript.js:28-43: only sprites marked draggable can be dragged.
         const oldGetTargetId = vm.getTargetIdForDrawableId;
         vm.getTargetIdForDrawableId = function (...args) {
             const targetId = oldGetTargetId.call(this, ...args);
@@ -235,11 +249,13 @@ export function installAddons(vm, host) {
         });
     }
     page.addEventListener?.("keydown", event => {
+        // scratch-gui addons/pause/userscript.js:21-33 toggles on every matching keydown,
+        // including auto-repeat, in the capture phase.
         if (event.altKey && (event.key.toLowerCase() === "x" || event.keyCode === 88)
             && records.get("pause").enabled) {
             event.preventDefault();
             event.stopImmediatePropagation();
-            if (!event.repeat) runtime.invoke("togglePause", "{}");
+            runtime.invoke("togglePause", "{}");
             return;
         }
         // scratch-gui addons/editor-devtools/DevTools.js:620-660: the handler only checks

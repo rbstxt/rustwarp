@@ -27,6 +27,14 @@ const ROW_HEIGHT: f32 = TILE_HEIGHT + MARGIN * 2.0;
 /// (`sprite-selector.css:124-127`): 15% of 255, `round(0.15 * 255) = 38`.
 const PLACEHOLDER_ALPHA: u8 = 38;
 
+/// Persistent-data key holding the `search-sprites` query.
+///
+/// A stable id (not a scoped `make_persistent_id`) so the addon runtime can clear it when the
+/// editor re-mounts after leaving the player (search-sprites/userscript.js:54-65).
+pub fn search_sprites_id() -> egui::Id {
+    egui::Id::unique("rw_sprite_list_search_query")
+}
+
 #[derive(Clone, Default)]
 struct ScrollState {
     offset: f32,
@@ -63,7 +71,9 @@ pub fn show(
     let folders_enabled = settings
         .as_deref()
         .is_some_and(|settings| settings.enabled("folders"));
-    let search_id = ui.make_persistent_id("sprite-list-search");
+    // search-sprites/userscript.js:54-65 re-mounts the box and calls `reset()` on every
+    // editor mount after the player; a frame-stable id lets `Addons`/`App` clear it.
+    let search_id = search_sprites_id();
     let search_enabled = settings
         .as_deref()
         .is_some_and(|settings| settings.enabled("search-sprites"));
@@ -81,7 +91,6 @@ pub fn show(
         String::new()
     };
     let query = query.to_lowercase();
-
     let selected_folder = state
         .editing()
         .filter(|target| !target.is_stage)
@@ -355,9 +364,7 @@ pub fn show(
         let display_item = &display_items[disp_idx];
         let rect = tile_rect(pos);
         let is_drag_source = preview_drag && drag_source_vis == Some(vis_idx);
-        if !is_drag_source
-            && (rect.bottom() < list_rect.top() || rect.top() > list_rect.bottom())
-        {
+        if !is_drag_source && (rect.bottom() < list_rect.top() || rect.top() > list_rect.bottom()) {
             continue;
         }
 
@@ -391,6 +398,7 @@ pub fn show(
                     placeholder: None,
                     background_tint: Some(folders::folder_color(name)),
                     collage,
+                    thumbnail_backdrop: None,
                     hover_fill: None,
                     pane_background,
                 };
@@ -599,6 +607,7 @@ pub fn show(
                         in_folder.as_deref().map(folders::folder_color)
                     },
                     collage: None,
+                    thumbnail_backdrop: None,
                     hover_fill: raised_hovered.then_some(theme.drop_highlight),
                     pane_background,
                 };
@@ -643,11 +652,10 @@ pub fn show(
                             badge_size * 0.5,
                             theme.looks_secondary,
                         );
-                        rw_addons::stage::sprite_info_icon()
-                            .paint_at(
-                                ui,
-                                Rect::from_center_size(badge_rect.center(), Vec2::splat(10.0)),
-                            );
+                        rw_addons::stage::sprite_info_icon().paint_at(
+                            ui,
+                            Rect::from_center_size(badge_rect.center(), Vec2::splat(10.0)),
+                        );
                         if badge_resp.clicked() {
                             *props_open = true;
                             info_badge_clicked = true;
@@ -659,6 +667,12 @@ pub fn show(
                 }
 
                 if item.delete_clicked {
+                    // move-to-top-layer/userscript.js:5-13 listens on `document.body` and matches
+                    // the enclosing `sprite-wrapper`, so a Shift-click on a descendant control
+                    // (the delete badge here) also raises the sprite.
+                    if ui.input(|input| input.modifiers.shift) {
+                        rw_addons::Addons::move_sprite_to_front(ui.ctx(), &sprite.id);
+                    }
                     rt.send(raw(
                         "deleteSprite",
                         format!("[{}]", json_string(&sprite.id)),
@@ -700,13 +714,19 @@ pub fn show(
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
                 }
                 if !info_badge_clicked && item.response.clicked() && !item.response.dragged() {
+                    // move-to-top-layer/userscript.js:5-13 raises the sprite on any Shift-click
+                    // inside its `sprite-wrapper`. `Addons::move_sprite_to_front` is itself a
+                    // no-op unless the addon is enabled.
                     if ui.input(|input| input.modifiers.shift) {
                         rw_addons::Addons::move_sprite_to_front(ui.ctx(), &sprite.id);
                     }
                     rt.send(Command::SetEditingTarget {
                         id: sprite.id.clone(),
                     });
-                    rt.send(raw("highlightTarget", format!("[{}]", json_string(&sprite.id))));
+                    rt.send(raw(
+                        "highlightTarget",
+                        format!("[{}]", json_string(&sprite.id)),
+                    ));
                 }
                 if visible_rect.is_positive() {
                     drop_targets.push((
@@ -773,7 +793,10 @@ pub fn show(
         let thumb_h = (track.height() * ratio).max(20.0).min(track.height());
         let travel = (track.height() - thumb_h).max(1.0);
         let thumb_y = track.top() + (scroll.offset / max_scroll) * travel;
-        let thumb = Rect::from_min_size(Pos2::new(track.left(), thumb_y), Vec2::new(track_w, thumb_h));
+        let thumb = Rect::from_min_size(
+            Pos2::new(track.left(), thumb_y),
+            Vec2::new(track_w, thumb_h),
+        );
         let bar_resp = ui.interact(
             track.expand2(Vec2::new(3.0, 0.0)),
             scroll_id.with("scrollbar"),
@@ -1190,9 +1213,15 @@ fn index_for_position(pos: Pos2, boxes: &[Rect], rtl: bool) -> Option<usize> {
         return None;
     }
     let left_edge = boxes.iter().map(|b| b.left()).fold(f32::INFINITY, f32::min);
-    let right_edge = boxes.iter().map(|b| b.right()).fold(f32::NEG_INFINITY, f32::max);
+    let right_edge = boxes
+        .iter()
+        .map(|b| b.right())
+        .fold(f32::NEG_INFINITY, f32::max);
     let top_edge = boxes.iter().map(|b| b.top()).fold(f32::INFINITY, f32::min);
-    let bottom_edge = boxes.iter().map(|b| b.bottom()).fold(f32::NEG_INFINITY, f32::max);
+    let bottom_edge = boxes
+        .iter()
+        .map(|b| b.bottom())
+        .fold(f32::NEG_INFINITY, f32::max);
     for (n, b) in boxes.iter().enumerate() {
         let mut min_x = if b.left() == left_edge {
             f32::NEG_INFINITY

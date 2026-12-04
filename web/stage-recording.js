@@ -25,11 +25,15 @@ export function createStageRecorder(vm, getTitle, wakeEditor, reportError) {
 
     function stop() {
         if (!session) return;
-        if (session.recorder) {
-            if (session.recorder.state !== 'inactive') session.recorder.stop();
-        } else {
+        // `userscript.js:218-226`: a stop while waiting for the green flag aborts and disposes.
+        if (!session.recorder) {
             cleanup(session);
+            return;
         }
+        // `userscript.js:227`: a recorder that is still inactive during the countdown ignores
+        // the stop; it keeps waiting for the fractional remainder to start it.
+        if (session.recorder.state === 'inactive') return;
+        session.recorder.stop();
     }
 
     async function start(options) {
@@ -38,23 +42,33 @@ export function createStageRecorder(vm, getTitle, wakeEditor, reportError) {
             Number.isFinite(value) ? Math.min(600, Math.max(min, value)) : fallback;
         const duration = bounded(options.duration, 30, 1);
         const delay = bounded(options.delay, 0, 0);
+        // mediarecorder/userscript.js:236-263: the countdown uses `Math.floor(delay)` whole
+        // labels of 975ms each, followed by the fractional remainder.
+        const roundedDelay = Math.floor(delay);
         const recording = {
             status: 'waiting',
-            title: getTitle() || 'video',
             begin() {
                 if (options.afterFlag && options.untilStop) runtime.once('PROJECT_STOP_ALL', stop);
-                const deadline = Date.now() + delay * 1000;
-                const tick = () => {
-                    const remaining = deadline - Date.now();
-                    if (remaining > 0) {
-                        recording.status = String(Math.ceil(remaining / 1000));
-                        recording.timer = setTimeout(tick, remaining % 1000 || 1000);
+                // `userscript.js:305-338` builds the stream, constructs the MediaRecorder and arms
+                // the `secs * 1000` timeout BEFORE the delay countdown; `recorder.start(1000)` runs
+                // only after the fractional remainder.
+                if (!prepare()) return;
+                const countdown = async () => {
+                    for (let index = 0; index < roundedDelay; index++) {
+                        if (session !== recording) return;
+                        recording.status = String(roundedDelay - index);
                         wakeEditor();
-                    } else {
-                        capture();
+                        await new Promise(resolve => setTimeout(resolve, 975));
                     }
+                    if (session !== recording) return;
+                    setTimeout(() => {
+                        if (session !== recording) return;
+                        recording.status = 'stop';
+                        recording.recorder.start(1000);
+                        wakeEditor();
+                    }, (delay - roundedDelay) * 1000);
                 };
-                tick();
+                countdown();
             },
         };
         session = recording;
@@ -65,7 +79,7 @@ export function createStageRecorder(vm, getTitle, wakeEditor, reportError) {
             reportError(error, 'Project video recorder');
         }
 
-        function capture() {
+        function prepare() {
             try {
                 const stream = recording.stream = runtime.renderer.canvas.captureStream();
                 const engine = recording.engine = runtime.audioEngine;
@@ -81,7 +95,7 @@ export function createStageRecorder(vm, getTitle, wakeEditor, reportError) {
                 const audio = recording.audioDestination?.stream ?? recording.mic;
                 if (audio) stream.addTrack(audio.getAudioTracks()[0]);
 
-                const chunks = [];
+                const chunks = recording.chunks = [];
                 const recorder = new MediaRecorder(stream, {mimeType});
                 recorder.ondataavailable = event => {
                     if (event.data.size) chunks.push(event.data);
@@ -93,17 +107,20 @@ export function createStageRecorder(vm, getTitle, wakeEditor, reportError) {
                 recorder.onstop = () => {
                     cleanup(recording);
                     if (chunks.length) {
+                        // mediarecorder/userscript.js:222-224: the file name uses the current
+                        // project title at download time, falling back to "video".
                         download(new Blob(chunks, {type: recorder.mimeType}),
-                            withExtension(recording.title, `.${extension}`));
+                            withExtension(getTitle() || 'video', `.${extension}`));
                     }
                 };
-                recorder.start(1000);
                 recording.recorder = recorder;
-                recording.status = 'stop';
+                // `userscript.js:314-315`: the timeout starts when the recorder is constructed,
+                // i.e. before the countdown, not after `recorder.start`.
                 recording.timer = setTimeout(stop, duration * 1000);
-                wakeEditor();
+                return true;
             } catch (error) {
                 fail(error);
+                return false;
             }
         }
 
