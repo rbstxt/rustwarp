@@ -735,6 +735,32 @@ fn decimal(value: &str) -> Option<(i128, u32)> {
     Some((value.replacen('.', "", 1).parse().ok()?, decimal_places))
 }
 
+const FIND_INPUT_RADIUS: u8 = 4; // scratch-gui addons/find-bar/userstyle.css:62 (0.25rem)
+const FIND_INPUT_BORDER: f32 = 1.0; // scratch-gui components/forms/input.css:14
+
+fn find_input_frame(rect: Rect, theme: &Theme, active: bool) -> egui::Shape {
+    // find-bar/userscript.js:39-45 applies the standard input class.
+    // components/forms/input.css:12-17,35-41 sets the fill and the idle/hover/focus
+    // border. find-bar/userstyle.css:67-70 removes the focus shadow.
+    let color = if active {
+        theme.looks_secondary
+    } else {
+        theme.ui_black_transparent
+    };
+    // The input's background extends beneath its translucent border (CSS background-clip:
+    // border-box). Paint the fill first so the 1px stroke blends with the input's own fill.
+    let radius = CornerRadius::same(FIND_INPUT_RADIUS);
+    egui::Shape::Vec(vec![
+        egui::Shape::rect_filled(rect, radius, theme.input_background),
+        egui::Shape::rect_stroke(
+            rect,
+            radius,
+            Stroke::new(FIND_INPUT_BORDER, color),
+            StrokeKind::Inside,
+        ),
+    ])
+}
+
 fn find_placeholder_color(_ctx: &Context, theme: &Theme) -> Color32 {
     #[cfg(target_arch = "wasm32")]
     {
@@ -889,11 +915,9 @@ impl BlockAddons {
         const CARD_PAD: f32 = 4.0; // scratch-gui addons/find-bar/userstyle.css:32 (`padding: 4px`)
         const CARD_RADIUS: u8 = 4; // scratch-gui addons/find-bar/userstyle.css:34 (`border-radius: 4px`)
         const INPUT_HEIGHT: f32 = 24.0; // scratch-gui addons/find-bar/userstyle.css:59 (`height: 1.5rem`)
-        const INPUT_RADIUS: u8 = 4; // scratch-gui addons/find-bar/userstyle.css:62 (`border-radius: 0.25rem`)
         const INPUT_FONT_SIZE: f32 = 12.0; // scratch-gui addons/find-bar/userstyle.css:63 (`font-size: 0.75rem`)
         const INPUT_PAD_START: f32 = 4.8; // scratch-gui addons/find-bar/userstyle.css:64 (`padding-left: 0.4em` at 12px)
         const INPUT_PAD_END: f32 = 12.0; // scratch-gui components/forms/input.css:6, the right padding is inherited
-        const INPUT_BORDER: f32 = 1.0; // scratch-gui components/forms/input.css:14
         const DROPDOWN_MARGIN_TOP: f32 = 6.0; // scratch-gui addons/find-bar/userstyle.css:83 (`margin-top: 6px`)
         const DROPDOWN_PAD_Y: f32 = 2.4; // scratch-gui addons/find-bar/userstyle.css:75-76 (`padding: 0.2em 0` at 0.75rem)
         const DROPDOWN_MAX_VH: f32 = 0.65; // scratch-gui addons/find-bar/userstyle.css:80 (`max-height: 65vh`)
@@ -1069,11 +1093,11 @@ impl BlockAddons {
             let bg_slot = ui.painter().add(egui::Shape::Noop);
             // .sa-find-input overrides physical padding-left only.
             let text_rect = Rect::from_min_max(
-                input_rect.min + vec2(INPUT_BORDER + INPUT_PAD_START, INPUT_BORDER),
+                input_rect.min + vec2(FIND_INPUT_BORDER + INPUT_PAD_START, FIND_INPUT_BORDER),
                 pos2(
-                    (input_rect.right() - INPUT_PAD_END - INPUT_BORDER)
-                        .max(input_rect.left() + INPUT_BORDER + INPUT_PAD_START),
-                    input_rect.bottom() - INPUT_BORDER,
+                    (input_rect.right() - INPUT_PAD_END - FIND_INPUT_BORDER)
+                        .max(input_rect.left() + FIND_INPUT_BORDER + INPUT_PAD_START),
+                    input_rect.bottom() - FIND_INPUT_BORDER,
                 ),
             );
             let search = ui
@@ -1086,26 +1110,13 @@ impl BlockAddons {
                 )
                 .on_hover_cursor(egui::CursorIcon::Text);
 
-            let input_hovered = search.hovered()
-                || ui
-                    .ctx()
-                    .pointer_hover_pos()
-                    .is_some_and(|p| input_rect.contains(p));
-            let focused = search.has_focus();
-            let border_color = if focused || input_hovered {
-                theme.looks_secondary
-            } else {
-                theme.ui_black_transparent
-            };
             ui.painter().set(
                 bg_slot,
-                egui::Shape::Rect(egui::epaint::RectShape::new(
+                find_input_frame(
                     input_rect,
-                    CornerRadius::same(INPUT_RADIUS),
-                    theme.input_background,
-                    Stroke::new(INPUT_BORDER, border_color),
-                    StrokeKind::Inside,
-                )),
+                    theme,
+                    search.has_focus() || ui.rect_contains_pointer(input_rect),
+                ),
             );
 
             if query.is_empty() {
@@ -3005,6 +3016,43 @@ mod tests {
             "expected 8-costume dropdown >= 220px, got {}",
             c_full.height()
         );
+    }
+
+    #[test]
+    fn find_input_border_paints_over_its_own_background_in_both_themes() {
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 24.0));
+        // lib/themes/gui/light.js:19,64 and gui/dark.js:16,24.
+        for (mode, fill, idle_border) in [
+            (Mode::Light, Color32::WHITE, Color32::from_black_alpha(38)),
+            (
+                Mode::Dark,
+                Color32::from_gray(30),
+                Color32::from_white_alpha(38),
+            ),
+        ] {
+            let theme = Theme::new(mode, rw_theme::Accent::Red, BlockTheme::Three);
+            for active in [false, true] {
+                let egui::Shape::Vec(shapes) = find_input_frame(rect, &theme, active) else {
+                    panic!("expected separate fill and stroke");
+                };
+                let [egui::Shape::Rect(background), egui::Shape::Rect(border)] = shapes.as_slice()
+                else {
+                    panic!("expected a background under a border");
+                };
+                assert_eq!(background.rect, rect);
+                assert_eq!(background.fill, fill);
+                assert_eq!(border.rect, rect);
+                assert_eq!(border.corner_radius, CornerRadius::same(4));
+                assert_eq!(border.stroke_kind, StrokeKind::Inside);
+                // forms/input.css:14,16,35-41 and lib/themes/accent/red.js:6.
+                let expected = if active {
+                    Color32::from_rgb(255, 76, 76)
+                } else {
+                    idle_border
+                };
+                assert_eq!(border.stroke, Stroke::new(1.0, expected));
+            }
+        }
     }
 
     #[test]

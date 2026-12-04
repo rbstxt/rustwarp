@@ -160,6 +160,7 @@ pub struct DesktopRuntimeState {
     pointer_down_on_monitor: bool,
     pressed_keys: HashSet<&'static str>,
     project_title: String,
+    default_project: Rc<[u8]>,
     current_file_path: Option<PathBuf>,
     pending_events: Vec<Event>,
     open_dialog_pending: bool,
@@ -271,6 +272,41 @@ pub struct DesktopNativeRuntime {
     inner: Rc<RefCell<DesktopRuntimeState>>,
 }
 
+fn default_project_sb3() -> Result<Vec<u8>, NativeError> {
+    use rw_i18n::{t, t_args};
+
+    let mut project: serde_json::Value =
+        serde_json::from_str(include_str!("../../../web/default-project/project.json"))
+            .map_err(|err| NativeError::InvalidJson(err.to_string()))?;
+    // scratch-gui lib/default-project/project-data.js:29-33,42,54,64 and
+    // lib/shared-messages.js:4-18. The stored Stage name stays literal (line 28).
+    let first = &[("index", "1")];
+    let stage = &mut project["targets"][0];
+    stage["variables"]["`jEk@4|i[#Fk?(8x)AV.-my variable"][0] =
+        t("gui.defaultProject.variable", "my variable").into();
+    stage["costumes"][0]["name"] =
+        t_args("gui.sharedMessages.backdrop", "backdrop{index}", first).into();
+    let sprite = &mut project["targets"][1];
+    sprite["name"] = t_args("gui.sharedMessages.sprite", "Sprite{index}", first).into();
+    sprite["costumes"][0]["name"] =
+        t_args("gui.sharedMessages.costume", "costume{index}", first).into();
+
+    let json =
+        serde_json::to_vec(&project).map_err(|err| NativeError::InvalidJson(err.to_string()))?;
+    Ok(rw_native_runtime::sb3::build_sb3_zip(&[
+        ("project.json", &json),
+        // scratch-gui lib/default-project/index.js:5-6,35-43 and project-data.js:43,66.
+        (
+            "cd21514d0531fdffb22204e0ec5ed84a.svg",
+            include_bytes!("../../../web/default-project/cd21514d0531fdffb22204e0ec5ed84a.svg"),
+        ),
+        (
+            "927d672925e7b99f7813735c484c6922.svg",
+            include_bytes!("../../../web/default-project/dango-cat.svg"),
+        ),
+    ]))
+}
+
 impl DesktopRuntimeState {
     fn new(
         interactive_dialogs: bool,
@@ -341,6 +377,8 @@ impl DesktopRuntimeState {
 
         Ok(Self {
             vm,
+            // scratch-gui lib/project-fetcher-hoc.jsx:55-64, lib/storage.js:71-83.
+            default_project: default_project_sb3()?.into(),
             media,
             security,
             restore,
@@ -617,10 +655,9 @@ impl DesktopRuntimeState {
         });
     }
 
-    /// Load a minimal valid default Scratch 3 project (Stage + visible Sprite) so the native
-    /// editor starts with a live, drawable stage even when no `.sb3` path is passed on the CLI.
+    /// Load the localized TurboWarp template cached when the host was created.
     pub fn load_default_project(&mut self) -> Result<(), String> {
-        let sb3 = rw_native_runtime::sb3::build_svg_sprite_sb3();
+        let sb3 = Rc::clone(&self.default_project);
         self.load_sb3_bytes(&sb3)
     }
 
@@ -3978,6 +4015,38 @@ mod tests {
         frame(vec![]);
         let moved = bounds();
         assert_eq!((moved.x, moved.y), (original.x + 70.0, original.y + 50.0));
+    }
+
+    #[test]
+    fn default_project_uses_localized_turbowarp_names_and_assets() {
+        // lib/shared-messages.js:4-18 and @turbowarp/scratch-l10n
+        // (scratch-gui package-lock.json:2255-2257), locales/editor-msgs.js:29969,30037-30039.
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        for (code, sprite, backdrop, costume, variable) in [
+            ("en", "Sprite1", "backdrop1", "costume1", "my variable"),
+            ("ja", "スプライト1", "背景1", "コスチューム1", "変数"),
+        ] {
+            assert!(rw_i18n::init_locale_code(code));
+            let bytes = default_project_sb3().unwrap();
+            let project = Sb3Project::from_zip_bytes(&bytes).unwrap();
+            let targets = &project.project_json["targets"];
+            assert_eq!(targets[0]["name"], "Stage"); // lib/default-project/project-data.js:28.
+            assert_eq!(targets[0]["costumes"][0]["name"], backdrop);
+            assert_eq!(targets[1]["name"], sprite);
+            assert_eq!(targets[1]["costumes"][0]["name"], costume);
+            assert_eq!(
+                targets[0]["variables"]["`jEk@4|i[#Fk?(8x)AV.-my variable"][0],
+                variable
+            );
+            for target in targets.as_array().unwrap() {
+                let costume = &target["costumes"][0];
+                assert!(
+                    project
+                        .assets
+                        .contains_key(costume["md5ext"].as_str().unwrap())
+                );
+            }
+        }
     }
 
     #[test]

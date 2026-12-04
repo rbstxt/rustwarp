@@ -64,13 +64,23 @@ pub fn show(
         .as_deref()
         .is_some_and(|settings| settings.enabled("folders"));
     let search_id = ui.make_persistent_id("sprite-list-search");
-    let (list_rect, query) =
-        if settings.as_deref().is_some_and(|settings| settings.enabled("search-sprites")) {
-            show_search(ui, list_rect, search_id, theme)
-        } else {
-            ui.data_mut(|data| data.remove::<String>(search_id));
-            (list_rect, String::new())
-        };
+    let search_enabled = settings
+        .as_deref()
+        .is_some_and(|settings| settings.enabled("search-sprites"));
+    let search = search_enabled.then(|| {
+        let font = sprite_search_font();
+        // search-sprites/search-bar.css:7-15 leaves the native input line height at normal.
+        let line_height = rw_theme::text::measure(ui.ctx(), "Mg", font).y;
+        (font, search_height(line_height))
+    });
+    let query = if search_enabled {
+        ui.data(|data| data.get_temp::<String>(search_id))
+            .unwrap_or_default()
+    } else {
+        ui.data_mut(|data| data.remove::<String>(search_id));
+        String::new()
+    };
+    let query = query.to_lowercase();
 
     let selected_folder = state
         .editing()
@@ -167,7 +177,8 @@ pub fn show(
     let step_x = tile_w + MARGIN * 2.0;
     let rows = count.div_ceil(columns);
     // `sprite-selector.css:67-70`: padding-top 4px, padding-bottom 8px.
-    let content_h = MARGIN + rows as f32 * ROW_HEIGHT + 8.0;
+    let search_h = search.map_or(0.0, |(_, height)| height);
+    let content_h = search_h + MARGIN + rows as f32 * ROW_HEIGHT + 8.0;
 
     let mut scroll = ui
         .data(|d| d.get_temp::<ScrollState>(scroll_id))
@@ -183,11 +194,36 @@ pub fn show(
     scroll.offset = scroll.offset.clamp(0.0, max_scroll).round();
     ui.data_mut(|d| d.insert_temp(scroll_id, scroll.clone()));
 
-    let visible_slots = visible_slots(count, columns, scroll.offset, list_rect.height());
+    // search-sprites/userscript.js:61-63 puts the field immediately before the grid
+    // inside .scroll-wrapper, which scrolls both (sprite-selector.css:45-56).
+    let scroll_window = list_rect;
+    let content_top = scroll_window.top() - scroll.offset;
+    let grid_top = content_top + search_h;
+    if let Some((font, height)) = search {
+        let field = Rect::from_min_size(
+            Pos2::new(scroll_window.left(), content_top),
+            Vec2::new(scroll_window.width(), height),
+        );
+        if scroll_window.intersects(field) {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(field), |ui| {
+                ui.shrink_clip_rect(scroll_window);
+                show_search(ui, field, search_id, theme, font);
+            });
+        }
+    }
+    let list_rect = Rect::from_min_max(
+        Pos2::new(
+            scroll_window.left(),
+            grid_top.clamp(scroll_window.top(), scroll_window.bottom()),
+        ),
+        scroll_window.max,
+    );
+    let grid_offset = (list_rect.top() - grid_top).max(0.0);
+    let visible_slots = visible_slots(count, columns, grid_offset, list_rect.height());
     // The host pops the newest queued job first. Submit prefetch work before
     // visible tiles and submit the visible tiles from bottom to top.
-    let first_row = ((scroll.offset - MARGIN) / ROW_HEIGHT).floor().max(0.0) as usize;
-    let last_row = (((scroll.offset + list_rect.height()) / ROW_HEIGHT)
+    let first_row = ((grid_offset - MARGIN) / ROW_HEIGHT).floor().max(0.0) as usize;
+    let last_row = (((grid_offset + list_rect.height()) / ROW_HEIGHT)
         .ceil()
         .max(0.0) as usize)
         .min(rows);
@@ -277,7 +313,7 @@ pub fn show(
         } else {
             list_rect.left() + 2.0 * MARGIN + col as f32 * step_x
         };
-        let y = list_rect.top() + 2.0 * MARGIN + row as f32 * ROW_HEIGHT - scroll.offset;
+        let y = grid_top + 2.0 * MARGIN + row as f32 * ROW_HEIGHT;
         Rect::from_min_size(Pos2::new(x, y), Vec2::new(tile_w, TILE_HEIGHT))
     };
     let mouse_over = |pos: Pos2| {
@@ -722,18 +758,18 @@ pub fn show(
     }
 
     // 可視スクロールバー（100 スプライト等でスクロール位置とドラッグ操作を提供）
-    if max_scroll > 0.0 && list_rect.height() > 16.0 {
+    if max_scroll > 0.0 && scroll_window.height() > 16.0 {
         let track_w = 6.0;
         let track_x = if rtl {
-            list_rect.left() + 2.0
+            scroll_window.left() + 2.0
         } else {
-            list_rect.right() - track_w - 2.0
+            scroll_window.right() - track_w - 2.0
         };
         let track = Rect::from_min_size(
-            Pos2::new(track_x, list_rect.top() + 4.0),
-            Vec2::new(track_w, (list_rect.height() - 8.0).max(16.0)),
+            Pos2::new(track_x, scroll_window.top() + 4.0),
+            Vec2::new(track_w, (scroll_window.height() - 8.0).max(16.0)),
         );
-        let ratio = (list_rect.height() / content_h).clamp(0.1, 1.0);
+        let ratio = (scroll_window.height() / content_h).clamp(0.1, 1.0);
         let thumb_h = (track.height() * ratio).max(20.0).min(track.height());
         let travel = (track.height() - thumb_h).max(1.0);
         let thumb_y = track.top() + (scroll.offset / max_scroll) * travel;
@@ -762,7 +798,8 @@ pub fn show(
         } else {
             Color32::from_black_alpha(thumb_alpha)
         };
-        painter.rect_filled(thumb, 3.0, thumb_color);
+        ui.painter_at(scroll_window)
+            .rect_filled(thumb, 3.0, thumb_color);
     }
 
     // The dragged sprite itself follows the pointer as `DragLayer`'s bordered card
@@ -866,74 +903,105 @@ fn sprite_menu_items(id: &str) -> Vec<ContextMenuItem> {
     ]
 }
 
-fn show_search(ui: &mut Ui, list: Rect, id: egui::Id, theme: &Theme) -> (Rect, String) {
+// search-sprites/search-bar.css:12,14.
+const SEARCH_BORDER: f32 = 1.0;
+const SEARCH_PAD_Y: f32 = 5.0;
+const SEARCH_PAD_LEFT: f32 = 10.0;
+const SEARCH_PAD_RIGHT: f32 = 20.0;
+// search-sprites/search-bar.css:26-28 and userscript.js:45-48.
+const SEARCH_RESET_PAD_RIGHT: f32 = 5.0;
+const SEARCH_RESET_FONT_SIZE: f32 = 25.0;
+const SEARCH_RESET_TEXT: &str = "×";
+
+fn sprite_search_font() -> rw_theme::text::TextStyle {
     // search-sprites/search-bar.css:7-15 leaves font and color to the browser.
-    // Chromium html.css:415-423 uses -webkit-small-control (13.3333px Arial,
-    // 15px normal line box) and FieldText.
-    let font = rw_theme::text::TextStyle::custom_family("Arial", 40.0 / 3.0).line_height(15.0);
+    // Chromium html.css:415-423 uses -webkit-small-control (13.3333px Arial) and FieldText.
+    rw_theme::text::TextStyle::custom_family("Arial", 40.0 / 3.0)
+}
+
+fn search_height(line_height: f32) -> f32 {
+    line_height + 2.0 * SEARCH_PAD_Y + SEARCH_BORDER
+}
+
+fn show_search(
+    ui: &mut Ui,
+    field: Rect,
+    id: egui::Id,
+    theme: &Theme,
+    font: rw_theme::text::TextStyle,
+) {
     // lib/themes/global-styles.css:6-8 sets the color scheme used by native form controls.
     let value_color = if theme.mode == rw_theme::Mode::Dark {
         Color32::WHITE
     } else {
         Color32::BLACK
     };
-    // search-sprites/search-bar.css:12-14 adds 5px padding on each side of the
-    // line box and a 1px bottom border.
-    const PAD_Y: f32 = 5.0;
-    const BORDER: f32 = 1.0;
-    const HEIGHT: f32 = 15.0 + 2.0 * PAD_Y + BORDER;
     let mut query = ui
         .data(|data| data.get_temp::<String>(id))
         .unwrap_or_default();
-    let field = Rect::from_min_size(
-        list.min,
-        egui::vec2(list.width(), HEIGHT.min(list.height())),
-    );
-    let input = Rect::from_min_max(
-        field.min + egui::vec2(10.0, PAD_Y),
-        field.right_bottom() - egui::vec2(20.0, PAD_Y + BORDER),
-    );
-    ui.add(
-        rw_theme::TextInput::unframed(&mut query, input, font, value_color)
-            .id(id.with("input"))
-            // scratch-gui addons/addons-l10n/en.json:150 and ja.json:129.
-            .hint_text(rw_i18n::addon_msg_or(
-                "search-sprites/placeholder",
-                "Search sprites...",
-            ))
-            .hint_when_focused() // search-sprites/userscript.js:11-18 uses a native input.
-            // Chromium html.css:573-575 (input placeholder color).
-            .hint_color(Color32::from_gray(117))
-            .hint_alpha(1.0),
-    );
+    let input_changed = ui
+        .add(
+            rw_theme::TextInput::unframed(&mut query, field, font, value_color)
+                .margin(egui::Margin {
+                    left: SEARCH_PAD_LEFT as i8,
+                    right: SEARCH_PAD_RIGHT as i8,
+                    top: SEARCH_PAD_Y as i8,
+                    bottom: (SEARCH_PAD_Y + SEARCH_BORDER) as i8,
+                })
+                .width(field.width())
+                .right_aligned(rw_i18n::is_rtl())
+                .id(id.with("input"))
+                // scratch-gui addons/addons-l10n/en.json:150 and ja.json:129.
+                .hint_text(rw_i18n::addon_msg_or(
+                    "search-sprites/placeholder",
+                    "Search sprites...",
+                ))
+                .hint_when_focused() // search-sprites/userscript.js:11-18 uses a native input.
+                // Chromium html.css:573-575 (input placeholder color).
+                .hint_color(Color32::from_gray(117))
+                .hint_alpha(1.0),
+        )
+        .changed();
+    let mut cleared = false;
     if !query.is_empty() {
-        let clear =
-            Rect::from_min_max(field.right_top() - egui::vec2(20.0, 0.0), field.right_bottom());
+        let style = rw_theme::text::TextStyle::custom_family("Arial", SEARCH_RESET_FONT_SIZE);
+        let reset_size = rw_theme::text::measure(ui.ctx(), SEARCH_RESET_TEXT, style);
+        let clear = Rect::from_center_size(
+            egui::pos2(
+                field.right() - (reset_size.x + SEARCH_RESET_PAD_RIGHT) * 0.5,
+                field.center().y,
+            ),
+            egui::vec2(reset_size.x + SEARCH_RESET_PAD_RIGHT, reset_size.y),
+        );
         if ui
             .interact(clear, id.with("clear"), egui::Sense::click())
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .clicked()
         {
             query.clear();
+            cleared = true;
         }
-        widgets::draw_text(
+        rw_theme::text::paint_aligned(
             ui.painter(),
-            clear.center(),
-            egui::Align2::CENTER_CENTER,
-            "×",
-            25.0,
+            egui::pos2(field.right() - SEARCH_RESET_PAD_RIGHT, field.center().y),
+            egui::Align2::RIGHT_CENTER,
+            SEARCH_RESET_TEXT,
+            style,
             value_color,
-            false,
         );
     }
     ui.painter().rect_filled(
-        Rect::from_min_max(field.left_bottom() - egui::vec2(0.0, BORDER), field.max),
+        Rect::from_min_max(
+            field.left_bottom() - egui::vec2(0.0, SEARCH_BORDER),
+            field.max,
+        ),
         0.0,
         theme.ui_black_transparent,
     );
-    let matching = query.to_lowercase();
-    ui.data_mut(|data| data.insert_temp(id, query));
-    (Rect::from_min_max(field.left_bottom(), list.max), matching)
+    if input_changed || cleared {
+        ui.data_mut(|data| data.insert_temp(id, query));
+        ui.ctx().request_repaint();
+    }
 }
 
 struct DisplayLayout {
@@ -1268,6 +1336,35 @@ mod tests {
     }
 
     #[test]
+    fn sprite_search_uses_a_full_width_border_box() {
+        // search-sprites/search-bar.css:7-14,26-28 and userscript.js:45-48.
+        assert_eq!(SEARCH_PAD_Y, 5.0);
+        assert_eq!(SEARCH_PAD_LEFT, 10.0);
+        assert_eq!(SEARCH_PAD_RIGHT, 20.0);
+        assert_eq!(SEARCH_RESET_PAD_RIGHT, 5.0);
+        assert_eq!(SEARCH_RESET_FONT_SIZE, 25.0);
+        assert_eq!(SEARCH_RESET_TEXT, "×");
+        assert_eq!(search_height(15.0), 26.0);
+
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let field = Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(200.0, 26.0));
+        let id = egui::Id::new("sprite-search-geometry");
+        let out = ctx.run_ui(Default::default(), |ui| {
+            show_search(ui, field, id, &theme, sprite_search_font());
+        });
+        let border = Rect::from_min_max(egui::pos2(20.0, 45.0), egui::pos2(220.0, 46.0));
+        assert!(
+            out.shapes
+                .iter()
+                .any(|shape| matches!(&shape.shape, egui::Shape::Rect(r)
+            if r.rect == border && r.fill == theme.ui_black_transparent))
+        );
+        out.drop_without_applying_deltas();
+    }
+
+    #[test]
     fn sprite_search_paints_the_japanese_hint_while_focused() {
         let _locale = rw_i18n::test_util::locale_guard("ja");
         let ctx = egui::Context::default();
@@ -1286,7 +1383,10 @@ mod tests {
                     ui.memory_mut(|memory| memory.request_focus(id.with("input")));
                 }
                 let bounds = ui.max_rect();
-                show_search(ui, bounds, id, &theme);
+                let font = sprite_search_font();
+                let height = search_height(rw_theme::text::measure(ui.ctx(), "Mg", font).y);
+                let field = Rect::from_min_size(bounds.min, egui::vec2(bounds.width(), height));
+                show_search(ui, field, id, &theme, font);
             });
             let hint_is_visible = out.shapes.iter().any(|shape| {
                 matches!(&shape.shape, egui::Shape::Text(run)
