@@ -90,6 +90,7 @@ fn measure_costume_frames(assert_partial: bool) {
                         }
                     }
                 }
+                output.drop_without_applying_deltas();
                 let gesture = editor.gesture.as_ref().map(|gesture| &gesture.kind);
                 let active = match mode {
                     Mode::Select => matches!(gesture, Some(GestureKind::Transform { .. })),
@@ -170,6 +171,7 @@ fn measure_view_changes() {
                 .flatten()
                 .map(|delta| delta.image.width() * delta.image.height())
                 .sum();
+            output.drop_without_applying_deltas();
             (ms, pixels, editor.view.zoom, editor.view.center)
         };
         frame(vec![]);
