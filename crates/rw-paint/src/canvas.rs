@@ -1764,13 +1764,11 @@ fn artwork_crop(
     [w, h]: [u32; 2],
 ) -> Option<([u32; 2], [usize; 2])> {
     // Match patch_vector_texture's antialiasing fringe.
-    let x0 = ((bounds.x0 - origin.x) * scale - 2.0).floor();
-    let y0 = ((bounds.y0 - origin.y) * scale - 2.0).floor();
-    let x1 = ((bounds.x1 - origin.x) * scale + 2.0).ceil();
-    let y1 = ((bounds.y1 - origin.y) * scale + 2.0).ceil();
-    // Preserve resvg's existing treatment of art clipped by the render boundary.
-    (x0 >= 0.0 && y0 >= 0.0 && x1 <= f64::from(w) && y1 <= f64::from(h)
-        && x1 > x0 && y1 > y0)
+    let x0 = ((bounds.x0 - origin.x) * scale - 2.0).floor().clamp(0.0, f64::from(w));
+    let y0 = ((bounds.y0 - origin.y) * scale - 2.0).floor().clamp(0.0, f64::from(h));
+    let x1 = ((bounds.x1 - origin.x) * scale + 2.0).ceil().clamp(0.0, f64::from(w));
+    let y1 = ((bounds.y1 - origin.y) * scale + 2.0).ceil().clamp(0.0, f64::from(h));
+    (x1 > x0 && y1 > y0 && (x0 > 0.0 || y0 > 0.0 || x1 < f64::from(w) || y1 < f64::from(h)))
         .then_some(([(x1 - x0) as u32, (y1 - y0) as u32], [x0 as usize, y0 as usize]))
 }
 

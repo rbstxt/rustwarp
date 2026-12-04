@@ -395,7 +395,7 @@ fn escape_svg(out: &mut String, value: &str) {
 fn fragment_reference(value: &str) -> bool {
     value.strip_prefix('#').is_some_and(|id| {
         !id.is_empty()
-            && id.chars().all(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '(' | ')' | '\' | '<' | '>'))
+            && id.chars().all(|c| !c.is_whitespace() && !matches!(c, '"' | '\'' | '(' | ')' | '\\' | '<' | '>'))
     })
 }
 
@@ -409,7 +409,7 @@ fn embedded_bitmap(value: &str) -> bool {
 fn passive_presentation(value: &str) -> bool {
     // Disallow CSS escaping, comments and indirect substitution. Resource-bearing
     // presentations only admit a single local fragment, such as a gradient fill.
-    if value.contains(['\', '@', ';', '{', '}']) || value.contains("/*") {
+    if value.contains(['\\', '@', ';', '{', '}']) || value.contains("/*") {
         return false;
     }
     let lower = value.to_ascii_lowercase();
