@@ -32,7 +32,7 @@ mod fonts;
 mod frame;
 pub mod stage_recording;
 mod library;
-mod loader;
+pub mod loader;
 pub mod project_load_error;
 mod prompt;
 mod security_manager;
@@ -79,7 +79,11 @@ pub fn show(ctx: &egui::Context, state: &mut AppState, rt: &mut dyn Runtime, the
     #[cfg(not(target_arch = "wasm32"))]
     open_debug_modal_if_requested(state);
     alerts::show(ctx, state, rt, theme);
-    loader::show(ctx, state, theme);
+    // scratch-gui components/gui/gui.jsx:211-218,248-256 and
+    // components/stage-wrapper/stage-wrapper.jsx:54-56.
+    if (!state.player_only && !state.embedded) || state.fullscreen {
+        loader::show(ctx, state, theme);
+    }
 
     for kind in state.modals.stack() {
         match kind {

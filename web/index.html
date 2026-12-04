@@ -43,76 +43,52 @@
         html[data-theme="dark"], html[data-theme="dark"] body { background: #111111; }
         #stage-canvas, #rustwarp-canvas { user-select: none; -webkit-user-select: none; }
         <% if (!isAddons) { %>
-        /* scratch-gui components/loader/loader.css:5-25 (.background, .fullscreen). */
+        /* scratch-gui playground/index.ejs:14-51,132-142; playground/embed.ejs:9-40. */
         .splash-screen {
-            position: fixed;
-            inset: 0;
-            z-index: 3; /* above #rustwarp-canvas, below #startup-error in style.css */
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            top: 0;
+            left: 0;
+            z-index: 3; /* Above the egui canvas until its first frame. */
             display: flex;
+            flex-direction: column;
+            gap: 1rem;
             align-items: center;
             justify-content: center;
-            background-color: var(--splash-accent, #ff4c4c); /* playground/index.ejs:101 */
-            font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
             text-align: center;
-            color: white;
-            pointer-events: none;
+            font-family: "Helvetica Neue", Helvetica, Arial, sans-serif;
+            background: white;
+            color: var(--splash-accent, #ff4c4c);
         }
         html[data-theme="dark"] .splash-screen {
-            background-color: #333; /* scratch-gui lib/themes/gui/dark.js:20 */
+            background: #333;
+            color: white;
         }
-        .splash-screen[hidden], html[data-splash="off"] .splash-screen { display: none; }
-
-        /* scratch-gui components/loader/loader.css:28-63 (block animation) */
-        .splash-blocks {
-            width: 125px;
-            height: 150px;
-            margin: 50px auto 0;
+        html[data-splash-route="editor"]:not([data-theme="dark"]) .splash-screen {
+            background: var(--splash-accent, #ff4c4c);
+            color: white;
         }
-        .splash-blocks img {
+        html[data-splash-route="embed"] .splash-screen {
+            background: #ff4c4c;
+            color: white;
+            gap: 0;
+        }
+        .splash-screen[hidden], html[data-splash="off"] .splash-screen,
+        html[data-splash-route="addons"] .splash-screen { display: none; }
+        .splash-spinner::after {
+            content: " ";
             display: block;
-            position: relative;
-            height: 30%;
-            margin-top: -4px;
-            animation-duration: 1.5s;
-            animation-timing-function: ease;
-            animation-iteration-count: infinite;
+            width: 64px;
+            height: 64px;
+            border-radius: 50%;
+            border: 6px solid;
+            border-color: currentColor transparent currentColor transparent;
+            animation: splash-spinner 1.2s linear infinite;
         }
-        .splash-blocks img:nth-child(1) { animation-name: splash-top; }
-        .splash-blocks img:nth-child(2) { animation-name: splash-middle; }
-        .splash-blocks img:nth-child(3) { animation-name: splash-bottom; }
-        .splash-screen[dir="rtl"] img { scale: -1 1; }
-
-        /* scratch-gui components/loader/loader.css:65-163 (slide keyframes) */
-        @keyframes splash-top {
-            0% { transform: translateY(50px); opacity: 0; }
-            33%, 100% { transform: translateY(0); opacity: 1; }
-        }
-        @keyframes splash-middle {
-            0%, 33% { transform: translateY(50px); opacity: 0; }
-            66%, 100% { transform: translateY(0); opacity: 1; }
-        }
-        @keyframes splash-bottom {
-            0%, 66% { transform: translateY(50px); opacity: 0; }
-            100% { transform: translateY(0); opacity: 1; }
-        }
-
-        /* scratch-gui components/loader/loader.css:165-192 (title, message, bar) */
-        .splash-title {
-            font-size: 2rem;
-            font-weight: bold;
-            margin: 0.75rem 0;
-        }
-        .splash-message {
-            height: 20px;
-            margin: 5px 0;
-        }
-        .splash-progress {
-            width: 250px;
-            height: 8px;
-            border-radius: 8px;
-            /* scratch-gui lib/themes/gui/light.js:16 (default white at 25% opacity) */
-            background-color: hsla(0, 100%, 100%, 0.25);
-            margin: auto;
+        @keyframes splash-spinner {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
         }
         <% } %>
     </style>
@@ -120,17 +96,30 @@
         (function(){try{
             // Pixeltest pages drive the editor frame by frame from the first pass;
             // capture tools must never see the splash.
-            if (new URLSearchParams(location.search).get('pixeltest') === '1') {
-                document.documentElement.dataset.splash = 'off';
-            }
-            if (location.pathname.endsWith('/embed.html') || /[?&]embed(?:=|&|$)/.test(location.search)) return;
+            const params = new URLSearchParams(location.search);
+            const root = document.documentElement;
+            if (params.get('pixeltest') === '1') root.dataset.splash = 'off';
+            // scratch-gui webpack.config.js:45-52,189-223 selects the document
+            // by pathname. Resolve it here too because Pages serves nested routes
+            // through index.html. Keep routing.js's existing root query aliases.
+            const path = location.pathname.replace(/\/+$/, '');
+            const segment = path.replace(/^\/(?:\d+\/)?/, '').split('/')[0]
+                .toLowerCase().replace(/\.html$/, '');
+            const enabled = key => params.has(key) &&
+                !['0', 'false', 'no', 'off'].includes(params.get(key).toLowerCase());
+            const embedded = segment === 'embed' || (!path && !enabled('fullscreen') && enabled('embed'));
+            root.dataset.splashRoute = embedded ? 'embed' : segment;
+            if (embedded) return; // playground/embed.ejs:15-16 uses fixed colors.
             var accent = '#ff4c4c'; // scratch-gui src/playground/index.ejs:101
-            var raw = localStorage.getItem('tw:theme');
+            var raw;
+            try { raw = localStorage.getItem('tw:theme'); } catch {}
             var gui = null;
             if (raw === 'dark' || raw === 'light') {
                 gui = raw;
             } else if (raw) {
-                var parsed = JSON.parse(raw);
+                var parsed;
+                try { parsed = JSON.parse(raw); } catch {}
+                parsed ||= {};
                 gui = parsed.gui;
                 // scratch-gui src/playground/index.ejs:115-119
                 if (parsed.accent === 'purple') accent = '#855cd6';
@@ -150,50 +139,11 @@
     <% if (isAddons) { %>
     <canvas id="rustwarp-canvas" aria-label="Addon Settings"></canvas>
     <% } else { %>
+    <!-- scratch-gui playground/index.ejs:88-89 and playground/embed.ejs:50-52. -->
     <div class="splash-screen" id="rustwarp-splash">
-        <div>
-            <div class="splash-blocks" aria-hidden="true">
-                <% for (const block of loaderBlocks) { %>
-                    <img src="<%= block %>" alt="" draggable="false">
-                <% } %>
-            </div>
-            <div class="splash-title">Creating Project</div>
-            <div class="splash-message" role="status">Loading project …</div>
-            <div class="splash-progress" aria-hidden="true"></div>
-            <noscript><p>RustWarp requires JavaScript.</p></noscript>
-        </div>
+        <div class="splash-spinner" aria-hidden="true"></div>
+        <noscript><h1>RustWarp requires JavaScript</h1></noscript>
     </div>
-    <script>
-        (() => {
-            const messages = <%= loaderMessages %>;
-            const params = new URLSearchParams(location.search);
-            let stored;
-            try { stored = localStorage.getItem('tw:language'); } catch {}
-            // Match rw-i18n/src/detect.rs before external-assets.js is available.
-            const normalize = value => value?.trim().replace(/_/g, '-').toLowerCase();
-            const candidates = [
-                normalize(params.get('locale')),
-                normalize(params.get('lang')),
-                Object.hasOwn(messages, normalize(stored)) ? normalize(stored) : null,
-                ...(navigator.languages?.length ? navigator.languages : [navigator.language]).map(normalize),
-            ];
-            const match = value => Object.hasOwn(messages, value) ? value : value?.split('-')[0];
-            const locale = candidates.map(match).find(value => Object.hasOwn(messages, value)) || 'en';
-            const splash = document.getElementById('rustwarp-splash');
-            splash.lang = locale;
-            splash.dir = /^(ar|ckb|fa|he)(-|$)/.test(locale) ? 'rtl' : 'ltr';
-            // Initial project id from the document path or the legacy hash route.
-            const id = location.hash.match(/^#\/?(?:[a-z]+\/)?(\d+)/i)?.[1] ??
-                location.pathname.match(/^\/(\d+)(?:\/|$)/)?.[1];
-            const loading = Boolean(params.get('project_url') || (id && id !== '0'));
-            const titleId = loading ? 'gui.loader.headline' : 'gui.loader.creating';
-            // scratch-gui components/loader/loader.jsx:12-32.
-            splash.querySelector('.splash-title').textContent = messages[locale][titleId] ||
-                messages[locale.split('-')[0]]?.[titleId] || (loading ? 'Loading Project' : 'Creating Project');
-            splash.querySelector('.splash-message').textContent = messages[locale]['tw.loader.projectData'] ||
-                messages[locale.split('-')[0]]?.['tw.loader.projectData'] || 'Loading project …';
-        })();
-    </script>
     <div id="stage" hidden>
         <canvas id="stage-canvas" aria-label="Scratch stage"></canvas>
     </div>

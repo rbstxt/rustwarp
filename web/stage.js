@@ -104,6 +104,7 @@ export function connectStage(vm, editorCanvas, emit, reportError, wakeEditor) {
     });
 
     let rect;
+    let renderedSize;
     let monitorRecords = [];
     let editorDragStyle = true;
     let press;
@@ -559,10 +560,15 @@ export function connectStage(vm, editorCanvas, emit, reportError, wakeEditor) {
         const dpr = window.devicePixelRatio || 1;
         if (dpr === lastDpr) return;
         lastDpr = dpr;
-        if (rect) {
-            renderer.resize(rect[2], rect[3]);
-            renderer.draw();
-        }
+        renderedSize = null;
+        if (rect) resizeStage();
+    };
+    const resizeStage = () => {
+        const [, , width, height] = rect;
+        if (renderedSize?.[0] === width && renderedSize[1] === height) return;
+        renderer.resize(width, height);
+        renderer.draw();
+        renderedSize = [width, height];
     };
     let dprMedia = null;
     const onDprChange = () => {
@@ -676,6 +682,7 @@ export function connectStage(vm, editorCanvas, emit, reportError, wakeEditor) {
             const dpr = window.devicePixelRatio || 1;
             const dprChanged = dpr !== lastDpr;
             lastDpr = dpr;
+            if (dprChanged) renderedSize = null;
             if (!dprChanged && (next ? next.every((value, index) => value === rect?.[index]) : !rect)) return;
             if (!next) {
                 finishPress(press?.point, true);
@@ -691,13 +698,13 @@ export function connectStage(vm, editorCanvas, emit, reportError, wakeEditor) {
             if (!rect) return;
             const [left, top, width, height] = rect;
             const style = {left: `${left}px`, top: `${top}px`, width: `${width}px`, height: `${height}px`};
+            // scratch-gui components/stage-wrapper/stage-wrapper.css:5-7,13-20.
+            // The stage and all overlays move together in viewport coordinates.
+            // Scrolling either changes their origin or hides them until visible again.
             Object.assign(stage.style, style);
             Object.assign(overlays.style, style);
-            if (dprChanged || !previous || width !== previous[2] || height !== previous[3]) {
-                renderer.resize(width, height);
-                renderer.draw();
-            }
-            resizeMonitors();
+            resizeStage();
+            if (!previous || width !== previous[2] || height !== previous[3]) resizeMonitors();
             if (!previous) monitors.update(monitorRecords);
             focusVisibleAnswer();
         },

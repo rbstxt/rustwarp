@@ -54,17 +54,11 @@ pub fn show(
     rt: &mut dyn Runtime,
     theme: &Theme,
 ) -> f32 {
-    if rect.width() <= 1.0 || rect.height() <= 1.0 {
+    if rect.width() <= 1.0 || (fill_height && rect.height() <= 1.0) {
         return 0.0;
     }
 
     let bg = theme.menu_bar_background;
-    // Block clicks from passing through to anything behind the error surface.
-    ui.interact(
-        rect,
-        ui.scope_id().with("tw_project_load_error_bg"),
-        Sense::click(),
-    );
 
     // `project-load-error.css:24-25` (`.body { max-width: 36rem = 576px;
     // padding: 1rem }`) — the body is centred inside the wrapper, so the text column
@@ -191,7 +185,11 @@ pub fn show(
         + if ends_with_button { 0.0 } else { gap };
     // `.body { padding: 1rem }`（project-load-error.css:24-31）。プレイヤー画面は
     // 本文の高さだけ伸びるので、伸びた高さを返して次の `.section` を続けて置く。
-    let body_h = (content_h + 32.0).min(rect.height());
+    let body_h = if fill_height {
+        (content_h + 32.0).min(rect.height())
+    } else {
+        content_h + 32.0
+    };
     // `.wrapper { height: 100%; display: flex }` + `.body { margin: auto }`
     // (project-load-error.css:3-9, 17-26) in the editor/fullscreen documents: the wrapper is the
     // viewport and `.body` is centred (measured 1280x720: `.body` 576x283 at y=218.5, i.e.
@@ -200,6 +198,7 @@ pub fn show(
     let surface_h = if fill_height { rect.height() } else { body_h };
     let surface = Rect::from_min_size(rect.min, vec2(rect.width(), surface_h));
 
+    ui.interact(surface, ui.scope_id().with("tw_project_load_error_bg"), Sense::click());
     ui.painter().rect_filled(surface, 0.0, bg);
 
     // `.body { margin: auto; width: 100%; max-width: 36rem }` を wrapper 内で中央寄せ。
@@ -320,14 +319,9 @@ pub fn show_crash(
     rt: &mut dyn Runtime,
     theme: &Theme,
 ) -> f32 {
-    if rect.width() <= 1.0 || rect.height() <= 1.0 {
+    if rect.width() <= 1.0 {
         return 0.0;
     }
-    ui.interact(
-        rect,
-        ui.scope_id().with("tw_crash_message_bg"),
-        Sense::click(),
-    );
 
     // `.crash-wrapper { background-color: $menu-bar-background; width: 100%; height: 100%;
     // display: flex; justify-content: center; align-items: center }` — プレイヤー画面では
@@ -362,8 +356,9 @@ pub fn show_crash(
         + desc_layout.size.y
         + error_layout.size.y
         + btn_size.y;
-    let surface_h = content_h.min(rect.height());
+    let surface_h = content_h;
     let surface = Rect::from_min_size(rect.min, vec2(rect.width(), surface_h));
+    ui.interact(surface, ui.scope_id().with("tw_crash_message_bg"), Sense::click());
     ui.painter()
         .rect_filled(surface, 0.0, theme.menu_bar_background);
 

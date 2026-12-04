@@ -323,6 +323,8 @@ pub enum Event {
     ProjectLoadStart {
         #[serde(default)]
         creating: bool,
+        #[serde(default)]
+        remote: bool,
     },
     ProjectLoadEnd,
     ExtensionLoadError { message: String },
@@ -841,7 +843,7 @@ impl AppState {
             Event::UnknownPlatformClose { id } => {
                 self.modals.close_unknown_platform(*id);
             }
-            Event::ProjectLoadStart { creating } => {
+            Event::ProjectLoadStart { creating, remote } => {
                 // 新しい読み込みは前回の失敗表示を消す（TurboWarp は新しいエラーが
                 // 来るまで前の画面を残さない）。
                 self.player_document_error = None;
@@ -852,6 +854,7 @@ impl AppState {
                         LoaderTitle::LoadingProject
                     };
                     self.modals.show_loader(title, "", 0.0);
+                    self.modals.loader.remote = *remote;
                 }
             }
             Event::ProjectLoadEnd => {
@@ -862,10 +865,14 @@ impl AppState {
                 self.modals.alert(Alert::warn(format!("Could not load extension: {message}")));
             }
             Event::AssetProgress { loaded, total } => {
-                if self.modals.loader.visible && *total > 0 {
-                    let frac = (*loaded as f32 / *total as f32).clamp(0.0, 1.0);
-                    self.modals.loader.progress = frac;
-                    self.modals.loader.message = format!("({loaded}/{total})");
+                if self.modals.loader.visible {
+                    // scratch-gui components/loader/loader.jsx:75-93.
+                    self.modals.loader.progress = if *total == 0 {
+                        0.0
+                    } else {
+                        (*loaded as f32 / *total as f32).clamp(0.0, 1.0)
+                    };
+                    self.modals.loader.asset_counts = (*total > 0).then_some((*loaded, *total));
                 }
             }
             Event::CompileError { sprite, error } => {
@@ -1201,7 +1208,7 @@ mod tests {
         );
 
         // A retry clears the previous surface, a successful load too.
-        state.apply(&Event::ProjectLoadStart { creating: false });
+        state.apply(&Event::ProjectLoadStart { creating: false, remote: false });
         assert_eq!(state.player_document_error, None);
         state.player_document_error = Some("boom".into());
         state.apply(&Event::ProjectLoaded);

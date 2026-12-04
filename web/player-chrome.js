@@ -13,6 +13,28 @@ const wake = () => window.dispatchEvent(new Event('rustwarp-player-chrome'));
 rail.addEventListener('scroll', () => {
     if (rail.scrollTop !== mirroredOffset) wake();
 });
+// scratch-gui playground/render-interface.jsx:234-301 puts both the monitor
+// overlays and the studio list inside the scrolling document. Our DOM overlays
+// are siblings of the canvas, so wheel events at their edges need to cross it.
+const documentWheel = [];
+const takeWheel = event => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || !event.deltaY) return;
+    event.preventDefault();
+    documentWheel.push(event.clientX, event.clientY, event.deltaY, event.deltaMode);
+    wake();
+};
+window.rustwarpTakePlayerWheel = () => documentWheel.splice(0);
+const canScroll = (element, delta) => delta < 0 ? element.scrollTop > 0 :
+    Math.ceil(element.scrollTop + element.clientHeight) < element.scrollHeight;
+rail.addEventListener('wheel', event => {
+    if (!canScroll(rail, event.deltaY)) takeWheel(event);
+}, {passive: false});
+document.getElementById('stage-overlays')?.addEventListener('wheel', event => {
+    if (!window.rustwarpHost?.scrollsPlayerDocument) return;
+    const list = event.target.closest('.monitor-list-body');
+    if (!list || !canScroll(list, event.deltaY)) takeWheel(event);
+}, {passive: false});
+
 window.rustwarpFeaturedScrollOffset = () =>
     !rail.hidden && rail.scrollTop !== mirroredOffset ? rail.scrollTop : NaN;
 

@@ -764,6 +764,12 @@ export function createHost(editorCanvas) {
             emit('projectLoadEnd');
         }
 
+        // scratch-gui containers/gui.jsx:114 displays Loader while fetching,
+        // before project-fetcher-hoc.jsx:137-140 has data to install in the VM.
+        if (!isPixelTest && opts.fetching) {
+            projectLoading = true;
+            emit('projectLoadStart', {remote: true}, load);
+        }
         return enqueue(async () => {
             if (!loads.isCurrent(load)) return;
             loads.activate(load);
@@ -871,9 +877,9 @@ export function createHost(editorCanvas) {
         load.previousSettings = urlSettingsFromRuntime(vm);
         load.previousVmOwner = loads.deserialize(load);
         load.previousStage = load.previousVmOwner ? previousStage : null;
-        if (!isPixelTest && !creating) {
+        if (!isPixelTest && !creating && !projectLoading) {
             projectLoading = true;
-            emit('projectLoadStart', {creating}, load);
+            emit('projectLoadStart', {remote: false}, load);
         }
         if (precompileTimer !== null) {
             clearTimeout(precompileTimer);
@@ -1486,7 +1492,7 @@ export function createHost(editorCanvas) {
         loadProjectUrl: ({url}) => {
             clearFileHandle();
             return requestProject(async load => ({data: await loadProjectUrl(url, load.abort.signal)}),
-                {origin: 'document'}, 'Load project URL');
+                {origin: 'document', fetching: true}, 'Load project URL');
         },
         loadProjectId: ({id}) => {
             clearFileHandle();
@@ -1497,6 +1503,7 @@ export function createHost(editorCanvas) {
                 id: normalizedId,
                 origin: 'document',
                 updateHistory: true,
+                fetching: true,
             }, 'Load project ID');
         },
         saveProject: () => saveProject(),
@@ -1607,6 +1614,9 @@ export function createHost(editorCanvas) {
         },
         get playerOnly() {
             return playerOnly;
+        },
+        get scrollsPlayerDocument() {
+            return playerOnly && !isFullscreenState && !isEmbedded;
         },
         /**
          * `tw-state-manager-hoc.jsx:401-481`: whenever a runtime setting changes,
@@ -1722,14 +1732,22 @@ export function createHost(editorCanvas) {
         if (url) {
             // project-fetcher-hoc.jsx gives project_url precedence over the path ID.
             return {
-                opts: {...opts, key: JSON.stringify(['url', url])},
+                opts: {...opts, fetching: true, key: JSON.stringify(['url', url])},
                 read: async load => ({data: await loadProjectUrl(url, load.abort.signal)}),
             };
         }
         const id = route.projectId;
         const token = projectToken(location.hash);
         return {
-            opts: {...opts, key: scratchRouteKey(id, token), id},
+            // reducers/project-state.js:54-66 includes the default project
+            // in the editor and fullscreen/embed project-loading phase. The
+            // default homepage keeps its startup spinner (playground/index.ejs:88-89).
+            opts: {
+                ...opts,
+                fetching: Boolean(id || !route.playerOnly || route.fullscreen || route.embedded),
+                key: scratchRouteKey(id, token),
+                id,
+            },
             read: id ? load => readScratchProject(load, id, id, token) : () => ({data: defaultProject}),
         };
     }

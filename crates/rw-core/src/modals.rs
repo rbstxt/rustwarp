@@ -627,6 +627,8 @@ pub struct LoaderState {
     pub visible: bool,
     pub title: LoaderTitle,
     pub message: String,
+    pub remote: bool,
+    pub asset_counts: Option<(usize, usize)>,
     /// 0.0..=1.0
     pub progress: f32,
     /// `components/loader/loader.css` の `.fullscreen`
@@ -639,6 +641,8 @@ impl Default for LoaderState {
             visible: false,
             title: LoaderTitle::LoadingProject,
             message: String::new(),
+            remote: false,
+            asset_counts: None,
             progress: 0.0,
             fullscreen: false,
         }
@@ -1128,6 +1132,8 @@ impl Modals {
         self.loader.visible = true;
         self.loader.title = title;
         self.loader.message = message.into();
+        self.loader.remote = false;
+        self.loader.asset_counts = None;
         self.loader.progress = progress.clamp(0.0, 1.0);
     }
 

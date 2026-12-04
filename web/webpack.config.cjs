@@ -23,43 +23,6 @@ const STATIC_ASSETS = [
 const I18N_DATA_DIR = path.resolve(__dirname, '..', 'crates', 'rw-i18n', 'data');
 const PAINT_FONTS_DIR = path.resolve(__dirname, '..', 'crates', 'rw-paint', 'assets', 'fonts');
 
-// Inline the loader's messages and images so they can paint before any bundle loads.
-const loaderMessages = (() => {
-    const directory = path.join(I18N_DATA_DIR, 'gui');
-    const keys = fs.readFileSync(path.join(directory, 'keys.bin'));
-    const ids = ['gui.loader.creating', 'gui.loader.headline', 'tw.loader.projectData'];
-    const selected = new Map();
-    // Binary format documented in crates/rw-i18n/src/table.rs.
-    for (let index = 0, offset = 4; index < keys.readUInt32LE(0); index++) {
-        const length = keys.readUInt16LE(offset);
-        offset += 2;
-        const id = keys.toString('utf8', offset, offset + length);
-        if (ids.includes(id)) selected.set(index, id);
-        offset += length;
-    }
-
-    const messages = {};
-    for (const filename of fs.readdirSync(directory)) {
-        if (!filename.endsWith('.bin') || filename === 'keys.bin') continue;
-        const table = fs.readFileSync(path.join(directory, filename));
-        const locale = {};
-        for (let index = 0, offset = 4; index < table.readUInt32LE(0); index++) {
-            const id = selected.get(table.readUInt16LE(offset));
-            const length = table.readUInt16LE(offset + 2);
-            offset += 4;
-            if (id) locale[id] = table.toString('utf8', offset, offset + length);
-            offset += length;
-        }
-        messages[path.basename(filename, '.bin')] = locale;
-    }
-    return JSON.stringify(messages).replace(/</g, '\\u003c');
-})();
-
-const loaderBlocks = ['top', 'middle', 'bottom'].map(position => {
-    const asset = path.join(__dirname, '../assets/gui/components/loader', `${position}-block.svg`);
-    return 'data:image/svg+xml;base64,' + fs.readFileSync(asset).toString('base64');
-});
-
 function packLocaleBundle(slug) {
     const gui = fs.readFileSync(path.join(I18N_DATA_DIR, 'gui', `${slug}.bin`));
     const blocks = fs.readFileSync(path.join(I18N_DATA_DIR, 'blocks', `${slug}.bin`));
@@ -203,8 +166,6 @@ module.exports = (_env, argv = {}) => ({
                     wasmUrl: assets.publicPath + wasm.name,
                     title: PAGE_TITLES[filename],
                     isAddons: filename === 'addons.html',
-                    loaderBlocks,
-                    loaderMessages,
                 };
             },
         })),

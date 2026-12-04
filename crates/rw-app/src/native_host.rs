@@ -533,7 +533,7 @@ impl DesktopRuntimeState {
         if self.sb3_load.is_some() {
             return Err("A project is already loading".to_owned());
         }
-        self.pending_events.push(Event::ProjectLoadStart { creating: false });
+        self.pending_events.push(Event::ProjectLoadStart { creating: false, remote: false });
         let validate_blocks = if self.in_editor {
             rw_host_core::ProjectLoadMode::Editor.validate_blocks()
         } else {
@@ -1202,7 +1202,7 @@ impl DesktopRuntimeState {
             return;
         }
         let input = input.trim().to_owned();
-        self.pending_events.push(Event::ProjectLoadStart { creating: false });
+        self.pending_events.push(Event::ProjectLoadStart { creating: false, remote: false });
         let spawn = std::thread::Builder::new()
             .name("rustwarp-project-fetch".into())
             .spawn(move || {

@@ -1401,6 +1401,57 @@ async function main() {
                 });
         }
 
+        await add('Loading', 'document_splashes',
+            'each route shows its upstream spinner before either runtime bundle loads', async () => {
+                const splashContext = await browser.newContext({serviceWorkers: 'block'});
+                const page = await splashContext.newPage();
+                // Keep the document in its pre-GUI phase.
+                await page.route('**/*.js', route => route.abort());
+                try {
+                    // scratch-gui webpack.config.js:45-52,189-223,
+                    // playground/index.ejs:31-46,132-142 and playground/embed.ejs:15-35.
+                    const palette = {
+                        '/': ['rgb(255, 255, 255)', 'rgb(76, 151, 255)'],
+                        '/200': ['rgb(255, 255, 255)', 'rgb(76, 151, 255)'],
+                        '/editor': ['rgb(76, 151, 255)', 'rgb(255, 255, 255)'],
+                        '/200/editor': ['rgb(76, 151, 255)', 'rgb(255, 255, 255)'],
+                        '/fullscreen': ['rgb(255, 255, 255)', 'rgb(76, 151, 255)'],
+                        '/200/fullscreen': ['rgb(255, 255, 255)', 'rgb(76, 151, 255)'],
+                        '/embed': ['rgb(255, 76, 76)', 'rgb(255, 255, 255)'],
+                        '/200/embed': ['rgb(255, 76, 76)', 'rgb(255, 255, 255)'],
+                    };
+                    await page.addInitScript(() => {
+                        const gui = new URLSearchParams(location.search).get('splashTheme');
+                        if (gui) localStorage.setItem('tw:theme', JSON.stringify({gui, accent: 'blue'}));
+                    });
+                    for (const gui of ['light', 'dark']) {
+                        for (const [path, light] of Object.entries(palette)) {
+                            await page.goto(site.origin + path + '?locale=ja&splashTheme=' + gui,
+                                {waitUntil: 'domcontentloaded'});
+                            const splash = await page.locator('#rustwarp-splash').evaluate(element => {
+                                const style = getComputedStyle(element);
+                                const spinner = getComputedStyle(element.querySelector('.splash-spinner'), '::after');
+                                return {
+                                    colors: [style.backgroundColor, spinner.borderTopColor],
+                                    display: style.display,
+                                    text: element.innerText.trim(),
+                                    ring: [spinner.width, spinner.borderTopWidth, spinner.animationDuration],
+                                };
+                            });
+                            const colors = gui === 'dark' && !path.endsWith('/embed')
+                                ? ['rgb(51, 51, 51)', 'rgb(255, 255, 255)'] : light;
+                            assert.deepEqual(splash, {
+                                colors, display: 'flex', text: '', ring: ['64px', '6px', '1.2s'],
+                            }, gui + ' ' + path);
+                        }
+                    }
+                    await page.goto(site.origin + '/addons', {waitUntil: 'domcontentloaded'});
+                    assert.equal(await page.locator('#rustwarp-splash').count(), 0);
+                } finally {
+                    await splashContext.close();
+                }
+            });
+
         await add('Titles', 'shell_titles',
             'every document starts with the TurboWarp-shaped `<title>`', async () => {
                 const expected = {

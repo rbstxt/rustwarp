@@ -160,6 +160,8 @@ pub struct RustWarpApp {
     #[cfg(target_arch = "wasm32")]
     canvas: Option<web_sys::HtmlCanvasElement>,
     #[cfg(target_arch = "wasm32")]
+    player_wheel_delta: egui::Vec2,
+    #[cfg(target_arch = "wasm32")]
     pending_system_prefs: std::rc::Rc<std::cell::Cell<Option<Preferences>>>,
     #[cfg(target_arch = "wasm32")]
     _system_pref_listener: Option<rw_theme::preferences::SystemPreferenceListener>,
@@ -343,6 +345,8 @@ impl RustWarpApp {
             pixel_test: pixel_test::Driver::register(&cc.egui_ctx),
             #[cfg(target_arch = "wasm32")]
             canvas: None,
+            #[cfg(target_arch = "wasm32")]
+            player_wheel_delta: egui::Vec2::ZERO,
             #[cfg(target_arch = "wasm32")]
             pending_system_prefs,
             #[cfg(target_arch = "wasm32")]
@@ -791,6 +795,32 @@ fn fullscreen_stage_dimensions(
     (width.round(), height.round())
 }
 
+/// The player uses ordinary document scrolling (scratch-gui playground/interface.css:40-63).
+/// Pass CSS-pixel deltas straight through to the nested scroll areas. Keeping
+/// them out of egui's smoothing queue lets a reverse notch work immediately
+/// after a large delta has already reached either end.
+#[cfg(any(target_arch = "wasm32", test))]
+fn take_player_point_wheel(events: &mut Vec<egui::Event>) -> egui::Vec2 {
+    let mut sum = egui::Vec2::ZERO;
+    events.retain(|event| {
+        if let egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            phase: egui::TouchPhase::Move,
+            modifiers,
+            ..
+        } = event
+            && *modifiers == egui::Modifiers::NONE
+        {
+            sum += *delta;
+            false
+        } else {
+            true
+        }
+    });
+    sum
+}
+
 /// egui low-pass filters a discrete mouse-wheel notch over roughly 0.2 s: a `Point` wheel event
 /// whose length is >= 8 goes to `unprocessed_wheel_delta` and only ~32 % of the remainder is
 /// applied per 60 Hz frame (`egui-0.37 src/input_state/wheel_state.rs:154-180,187-211`). TurboWarp
@@ -900,11 +930,38 @@ impl RustWarpApp {
 
 impl eframe::App for RustWarpApp {
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
-        split_wheel_events(&mut input.events);
         #[cfg(target_arch = "wasm32")]
-        self.web_input_hook(ctx, input);
+        {
+            self.web_input_hook(ctx, input);
+            if let Ok(wheel) = project_page::take_player_wheel()
+                && homepage::is_player_document(&self.state)
+            {
+                for event in wheel.chunks_exact(4) {
+                    let unit = match event[3] as u32 {
+                        0 => egui::MouseWheelUnit::Point,
+                        1 => egui::MouseWheelUnit::Line,
+                        2 => egui::MouseWheelUnit::Page,
+                        _ => continue,
+                    };
+                    input.events.push(egui::Event::PointerMoved(
+                        pos2(event[0], event[1]) / ctx.zoom_factor(),
+                    ));
+                    input.events.push(egui::Event::MouseWheel {
+                        unit,
+                        delta: vec2(0.0, -event[2]),
+                        phase: egui::TouchPhase::Move,
+                        source: egui::MouseWheelSource::Unknown,
+                        modifiers: egui::Modifiers::default(),
+                    });
+                }
+            }
+            if homepage::is_player_document(&self.state) {
+                self.player_wheel_delta = take_player_point_wheel(&mut input.events) / ctx.zoom_factor();
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         let _ = ctx;
+        split_wheel_events(&mut input.events);
     }
 
     fn persist_egui_memory(&self) -> bool {
@@ -931,6 +988,13 @@ impl eframe::App for RustWarpApp {
             startup_mark("first-egui-begin");
         }
         self.pump_events();
+        #[cfg(target_arch = "wasm32")]
+        {
+            let delta = std::mem::take(&mut self.player_wheel_delta);
+            if homepage::is_player_document(&self.state) {
+                ctx.input_mut(|input| input.smooth_scroll_delta += delta);
+            }
+        }
         rw_theme::text::set_rtl(rw_i18n::is_rtl());
         let viewport_size = ctx.content_rect().size();
         let resized = self
@@ -1443,6 +1507,11 @@ impl eframe::App for RustWarpApp {
         }
         #[cfg(target_arch = "wasm32")]
         project_page::sync_featured_scrollbar(&ctx, &theme, state.modals.any_modal_open());
+        #[cfg(target_arch = "wasm32")]
+        rt.set_stage_rect(
+            state.stage_rect.map(|rect| rect.map(|value| value * ctx.zoom_factor())),
+        );
+        #[cfg(not(target_arch = "wasm32"))]
         rt.set_stage_rect(state.stage_rect);
         let paint_eyedropper = self.paint.is_eyedropper_active();
         if paint_eyedropper != self.paint_eyedropper {
@@ -1856,11 +1925,18 @@ fn show_embed(
         if use_addons {
             addons.paint_gamepad_cursor(ui, frame.shrink(STAGE_BORDER), custom.width, custom.height);
         }
-        state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
-
+        state.stage_rect = None;
         if state.modals.loader.visible {
-            project_page::loading_spinner(ui.painter(), frame.shrink(STAGE_BORDER), theme, stage_radius);
+            if !state.fullscreen {
+                // scratch-gui components/stage-wrapper/stage-wrapper.css:5-7,40-42.
+                let stage_wrapper = Rect::from_min_max(
+                    pos2(viewport.left(), header_rect.top()),
+                    pos2(viewport.right(), frame.bottom()),
+                );
+                rw_gui::modals::loader::show_in(ui, stage_wrapper, state, theme);
+            }
         } else {
+            state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
             draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
         }
     }
@@ -1941,70 +2017,66 @@ fn show_player(
             let frame_x = (menu.min.x + (menu.width() - frame_w) / 2.0).floor();
             let frame = Rect::from_min_size(pos2(frame_x, menu.bottom()), vec2(frame_w, height + 2.0));
 
-            // エラー時はステージの位置（`.menu` の直後）にエラー面を出す
-            // （`containers/gui.jsx:79-91` が GUI 全体を差し替える）。
-            let surface_bottom = if let Some((err_kind, more_url)) = load_error.clone() {
+            // The menu is a sibling of GUI, including when GUI renders an error
+            // (scratch-gui playground/render-interface.jsx:234-259).
+            if menu_bar.intersects(visible) {
+                component_ui(ui, menu_bar, |ui| {
+                    changed_theme = rw_gui::menu_bar::show_player(ui, state, rt, theme);
+                });
+            }
+            let has_error = load_error.is_some() || document_error.is_some();
+            let page_bg = Rect::from_min_max(
+                pos2(page.left(), menu_bar.bottom()),
+                pos2(page.right(), page.bottom()),
+            );
+            if has_error {
+                ui.painter().rect_filled(page_bg, 0, theme.page_background);
+            } else if page_bg.intersects(visible) {
+                paint_stage_surround(ui, page_bg, frame, theme.page_background, stage_radius);
+            }
+
+            // The error uses its own content height, including below the viewport.
+            let error_anchor = Rect::from_min_size(menu.min, vec2(menu.width(), 0.0));
+            let surface_bottom = if let Some((err_kind, more_url)) = load_error.as_ref() {
                 rw_gui::modals::project_load_error::show(
                     ui,
-                    Rect::from_min_max(menu.min, pos2(menu.max.x, visible.bottom())),
-                    err_kind,
+                    error_anchor,
+                    *err_kind,
                     more_url.as_deref(),
                     false,
                     rt,
                     theme,
                 ) + menu.min.y
-            } else if let Some(message) = document_error.clone() {
+            } else if let Some(message) = document_error.as_deref() {
                 rw_gui::modals::project_load_error::show_crash(
-                    ui,
-                    Rect::from_min_max(menu.min, pos2(menu.max.x, visible.bottom())),
-                    &message,
-                    rt,
-                    theme,
+                    ui, error_anchor, message, rt, theme,
                 ) + menu.min.y
             } else {
-                // `.container { background-color: $page-background }`（interface.css:46-50）
-                // — ページ全体の地色。ステージの位置だけ穴を残す（egui の canvas は
-                // scratch-render の canvas の上にあるので、塗るとステージが隠れる）。
-                let page_bg = Rect::from_min_max(
-                    pos2(page.left(), menu_bar.bottom()),
-                    pos2(page.right(), page.bottom()),
-                );
-                if page_bg.intersects(visible) {
-                    paint_stage_surround(ui, page_bg, frame, theme.page_background, stage_radius);
-                }
-                if menu_bar.intersects(visible) {
-                    component_ui(ui, menu_bar, |ui| {
-                        changed_theme = rw_gui::menu_bar::show_player(ui, state, rt, theme);
-                    });
-                }
-                if menu.intersects(visible) {
-                    component_ui(ui, menu, |ui| {
-                        rw_gui::stage_header::show_player_with_addons(
-                            ui, state, rt, theme, menu, addons,
-                        );
-                    });
-                }
-                if frame.intersects(visible) {
-                    draw_stage_frame(ui, frame, theme, stage_radius);
-                    addons.paint_gamepad_cursor(
-                        ui,
-                        frame.shrink(STAGE_BORDER),
-                        state.custom_stage_size.width,
-                        state.custom_stage_size.height,
-                    );
-                    if state.modals.loader.visible {
-                        project_page::loading_spinner(
-                            ui.painter(),
-                            frame.shrink(STAGE_BORDER),
-                            theme,
-                            stage_radius,
-                        );
-                    } else {
-                        draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
+                if state.modals.loader.visible {
+                    // scratch-gui playground/render-interface.jsx:246-259 and
+                    // components/stage-wrapper/stage-wrapper.jsx:25-56.
+                    let wrapper = Rect::from_min_max(menu.min, pos2(menu.right(), frame.bottom()));
+                    rw_gui::modals::loader::show_in(ui, wrapper, state, theme);
+                } else {
+                    if menu.intersects(visible) {
+                        component_ui(ui, menu, |ui| {
+                            rw_gui::stage_header::show_player_with_addons(
+                                ui, state, rt, theme, menu, addons,
+                            );
+                        });
                     }
-                    // JS は `position: fixed` の canvas をこの矩形へ置く。egui の
-                    // 座標系はすでにスクロール後（画面座標）なので、そのまま渡す。
-                    stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
+                    if frame.intersects(visible) {
+                        draw_stage_frame(ui, frame, theme, stage_radius);
+                        let stage = frame.shrink(STAGE_BORDER);
+                        addons.paint_gamepad_cursor(
+                            ui,
+                            stage,
+                            state.custom_stage_size.width,
+                            state.custom_stage_size.height,
+                        );
+                        draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
+                        stage_rect = player_stage_rect(stage, visible);
+                    }
                 }
                 frame.bottom()
             };
@@ -2055,10 +2127,15 @@ fn player_document_scroll(
     ui: &mut Ui,
     paint_document: impl FnOnce(&mut Ui) -> f32,
 ) -> egui::scroll_area::ScrollAreaOutput<()> {
-    egui::ScrollArea::vertical()
+    let mut painted_offset = 0.0;
+    let output = egui::ScrollArea::vertical()
         .id_salt("tw_player_document_scroll")
+        .content_margin(egui::Margin::ZERO)
+        .min_scrolled_height(0.0)
         .auto_shrink([false, false])
-        .show(ui, |scroll_ui| {
+        .animated(false)
+        .show_viewport(ui, |scroll_ui, viewport| {
+            painted_offset = viewport.top();
             let page = scroll_ui.max_rect();
             // Child widgets may reserve their own layout space. Only the document's
             // absolute bounds count toward the outer scroll range.
@@ -2068,7 +2145,19 @@ fn player_document_scroll(
                 page.min,
                 pos2(page.right(), bottom),
             ));
-        })
+        });
+    // egui commits wheel, scrollbar and content-size clamps after painting.
+    // The DOM stage and links use the offset that was actually painted above.
+    if painted_offset != output.state.offset().y {
+        ui.request_repaint();
+    }
+    output
+}
+
+// scratch-gui components/stage-wrapper/stage-wrapper.jsx:44-53 keeps the
+// whole stage in the document. Only visibility is clipped by the viewport.
+fn player_stage_rect(stage: Rect, viewport: Rect) -> Option<[f32; 4]> {
+    stage.intersect(viewport).is_positive().then(|| rect_to_array(stage))
 }
 
 /// 全画面表示を描き、`state.stage_rect` を全画面のステージに更新する。
@@ -2507,6 +2596,130 @@ mod tests {
             );
             output.textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn player_wheel_and_resize_clamp_to_the_current_footer() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let scroll = |height, section_end, mut events| {
+            let delta = take_player_point_wheel(&mut events);
+            let mut measured = None;
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(viewport(1280.0, height)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.input_mut(|input| input.smooth_scroll_delta += delta);
+                    let mut origin = 0.0;
+                    let mut footer_end = 0.0;
+                    let output = player_document_scroll(ui, |document| {
+                        let page = document.max_rect();
+                        origin = page.top();
+                        footer_end = homepage::footer(
+                            document, &theme, page.left(), page.width(), origin + section_end,
+                        );
+                        footer_end
+                    });
+                    measured = Some((output.state.offset().y, output.content_size.y, footer_end));
+                },
+            )
+            .drop_without_applying_deltas();
+            measured.unwrap()
+        };
+
+        for height in [240.0, 480.0, 720.0] {
+            let section_end = 880.0;
+            let _ = scroll(height, section_end, vec![]);
+            let events = vec![
+                egui::Event::PointerMoved(pos2(16.0, height / 2.0)),
+                wheel(vec2(0.0, -100_000.0)),
+            ];
+            let (offset, content_height, _) = scroll(height, section_end, events);
+            assert_close(offset, content_height - height);
+            let (_, _, bottom) = scroll(height, section_end, vec![]);
+            // egui snaps the painted origin to a physical pixel.
+            assert!((bottom - height).abs() <= 1.0, "footer bottom {bottom}, viewport {height}");
+            let (reversed, _, _) = scroll(height, section_end, vec![wheel(vec2(0.0, 5.0))]);
+            assert_close(reversed, offset - 5.0);
+
+            // A collapsed section shrinks the range. Expanding it again preserves
+            // the offset instead of pulling the reader to the new bottom.
+            let (offset, content_height, _) = scroll(height, 725.0, vec![]);
+            assert_close(offset, content_height - height);
+            let (expanded_offset, _, _) = scroll(height, section_end, vec![]);
+            assert_close(expanded_offset, offset);
+        }
+    }
+
+    #[test]
+    fn player_footer_link_hit_testing_moves_with_the_document() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        let link = egui::Id::new(("tw_homepage_footer_column_link", 5usize));
+        let draw = |mut events| {
+            let delta = take_player_point_wheel(&mut events);
+            let mut interact_rect = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(viewport(1280.0, 480.0)),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.input_mut(|input| input.smooth_scroll_delta += delta);
+                    player_document_scroll(ui, |document| {
+                        let page = document.max_rect();
+                        homepage::footer(
+                            document, &theme, page.left(), page.width(), page.top() + 880.0,
+                        )
+                    });
+                    // Read the current pass before egui swaps its widget buffers.
+                    interact_rect = ctx.read_response(link).map(|response| response.interact_rect);
+                },
+            );
+            output.textures_delta.clear();
+            (output, interact_rect.unwrap())
+        };
+
+        let (_, interact_rect) = draw(vec![]);
+        assert!(!interact_rect.is_positive());
+        let events = vec![
+            egui::Event::PointerMoved(pos2(16.0, 240.0)),
+            wheel(vec2(0.0, -100_000.0)),
+        ];
+        let _ = draw(events);
+        let (_, interact_rect) = draw(vec![]);
+        assert!(interact_rect.is_positive());
+        let position = interact_rect.center();
+        assert!(viewport(1280.0, 480.0).contains(position));
+        let button = |pressed| egui::Event::PointerButton {
+            pos: position,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let (hover, _) = draw(vec![egui::Event::PointerMoved(position)]);
+        assert_eq!(hover.platform_output.cursor_icon, egui::CursorIcon::PointingHand);
+        let _ = draw(vec![button(true)]);
+        let (click, _) = draw(vec![button(false)]);
+        assert!(click.platform_output.commands.iter().any(|command| matches!(
+            command, egui::OutputCommand::OpenUrl(url) if url.url == "https://docs.turbowarp.org/"
+        )));
+    }
+
+    #[test]
+    fn player_stage_scroll_does_not_resize_the_canvas() {
+        let viewport = viewport(1280.0, 480.0);
+        let stage = Rect::from_min_size(pos2(400.0, 101.0), vec2(480.0, 360.0));
+        assert_eq!(player_stage_rect(stage, viewport), Some([400.0, 101.0, 480.0, 360.0]));
+        assert_eq!(
+            player_stage_rect(stage.translate(vec2(0.0, -200.0)), viewport),
+            Some([400.0, -99.0, 480.0, 360.0]),
+        );
+        assert_eq!(player_stage_rect(stage.translate(vec2(0.0, -461.0)), viewport), None);
     }
 
     fn assert_close(actual: f32, expected: f32) {
