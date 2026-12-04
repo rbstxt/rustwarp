@@ -1,5 +1,5 @@
 // Preloaded with `node --import ./scenarios-gpu.mjs <tool>.mjs` by
-// `tools/pixeldiff/scenarios-ci.mjs` (and only by it).
+// the scenario runner and the costume latency benchmark in CI.
 //
 // `tools/pixeldiff/common.mjs` launches Chromium with
 // `--enable-unsafe-swiftshader --enable-unsafe-webgpu` only, which is enough on a developer machine
