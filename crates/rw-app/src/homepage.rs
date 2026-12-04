@@ -151,12 +151,12 @@ pub fn footer(ui: &mut Ui, theme: &Theme, x: f32, width: f32, y: f32) -> f32 {
         theme.ui_black_transparent,
     );
     y += FOOTER_BORDER + FOOTER_PADDING_Y;
-    y += footer_content(ui, theme, x, width, y);
-    y + FOOTER_PADDING_Y
+    footer_content_bottom(ui, theme, x, width, y) + FOOTER_PADDING_Y
 }
 
 /// `.footer-content { max-width: 600px; margin: auto }` の中身。
-fn footer_content(ui: &mut Ui, theme: &Theme, x: f32, width: f32, y: f32) -> f32 {
+/// Returns the bottom edge in the same screen coordinates as `y`.
+fn footer_content_bottom(ui: &mut Ui, theme: &Theme, x: f32, width: f32, y: f32) -> f32 {
     let content_w = width.min(FOOTER_CONTENT_MAX_W);
     let content_x = x + ((width - content_w) / 2.0).floor();
     // `.footer-text` は `<div>` なので、`p` の `line-height: 1.5em` ではなく
