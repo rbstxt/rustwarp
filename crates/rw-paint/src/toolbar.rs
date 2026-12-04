@@ -2119,21 +2119,25 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                     header_style,
                     theme.paint_text_primary,
                 );
-                text::paint_aligned(
-                    ui.painter(),
-                    center + vec2(label_size.x + 10.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    format!("{:.0}, {:.0}", hsv.s * 100.0, hsv.v * 100.0),
-                    readout_style,
-                    theme.paint_text_primary,
-                );
                 const SHADE_SIZE: f32 = 150.0; // 2d-color-picker/style.css:2-3
                 const SHADE_MARGIN: f32 = 8.0; // 2d-color-picker/style.css:5
                 let rect = Rect::from_min_size(
                     pos2(left, y + label_size.y + SHADE_MARGIN),
                     Vec2::splat(SHADE_SIZE),
                 );
-                let (changed, dragging, stopped) = shade_picker(ui, rect, id.with("shade"), &mut hsv);
+                let (changed, dragging, stopped, live_sv) =
+                    shade_picker(ui, rect, id.with("shade"), &mut hsv);
+                // `updateHandle` writes the label every pointermove (paint-editor.js:177-180), while
+                // only the swatch preview is throttled; show the live values while dragging.
+                let (label_s, label_v) = live_sv.unwrap_or((hsv.s, hsv.v));
+                text::paint_aligned(
+                    ui.painter(),
+                    center + vec2(label_size.x + 10.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    format!("{:.0}, {:.0}", label_s * 100.0, label_v * 100.0),
+                    readout_style,
+                    theme.paint_text_primary,
+                );
                 if changed {
                     if hsv.a == 0.0 {
                         hsv.a = 1.0;
@@ -2413,7 +2417,12 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
     nested_open
 }
 
-fn shade_picker(ui: &Ui, rect: Rect, id: egui::Id, hsv: &mut Hsva) -> (bool, bool, bool) {
+fn shade_picker(
+    ui: &Ui,
+    rect: Rect,
+    id: egui::Id,
+    hsv: &mut Hsva,
+) -> (bool, bool, bool, Option<(f32, f32)>) {
     let response = ui
         .interact(rect, id, Sense::click_and_drag())
         .on_hover_cursor(CursorIcon::PointingHand);
@@ -2432,20 +2441,36 @@ fn shade_picker(ui: &Ui, rect: Rect, id: egui::Id, hsv: &mut Hsva) -> (bool, boo
     rw_addons::paint::shade_gradient()
         .corner_radius(SHADE_RADIUS)
         .paint_at(ui, rect);
+    // `2d-color-picker/paint-editor.js:236-244`: `originalPos` is the *handle* position at
+    // pointerdown (`parseFloat(handle.style.left) + 8`), not the point the pointer went down on.
+    // Shift then locks the axis that moved further from that handle position.
+    let origin_id = id.with("shade-origin");
+    let pressed = response.is_pointer_button_down_on() && !response.drag_stopped();
+    if pressed && !ui.ctx().data(|d| d.get_temp::<(f32, f32)>(origin_id).is_some()) {
+        ui.ctx().data_mut(|d| d.insert_temp(origin_id, (hsv.s, hsv.v)));
+    }
+    if !pressed && response.drag_stopped() {
+        ui.ctx().data_mut(|d| d.remove::<(f32, f32)>(origin_id));
+    }
+    let origin = ui
+        .ctx()
+        .data(|d| d.get_temp::<(f32, f32)>(origin_id))
+        .map(|(s, v)| {
+            pos2(
+                rect.left() + s * rect.width(),
+                rect.bottom() - v * rect.height(),
+            )
+        });
     let mut changed = false;
+    let mut live_sv = None;
     if (response.is_pointer_button_down_on() || response.clicked() || response.drag_stopped())
         && let Some(pointer) = response.interact_pointer_pos()
     {
         let limit = |pos: Pos2| pos.clamp(rect.min, rect.max);
         let mut value = limit(pointer);
-        if let Some(origin) = ui.input(|input| {
-            input
-                .modifiers
-                .shift
-                .then(|| input.pointer.press_origin())
-                .flatten()
-        }) {
-            let origin = limit(origin);
+        if ui.input(|input| input.modifiers.shift)
+            && let Some(origin) = origin.map(limit)
+        {
             let delta = value - origin;
             if delta.x.abs() > delta.y.abs() {
                 value.y = origin.y;
@@ -2455,7 +2480,13 @@ fn shade_picker(ui: &Ui, rect: Rect, id: egui::Id, hsv: &mut Hsva) -> (bool, boo
         }
         hsv.s = (value.x - rect.left()) / rect.width();
         hsv.v = 1.0 - (value.y - rect.top()) / rect.height();
-        changed = true;
+        // `updateHandle` writes the label on every pointermove (paint-editor.js:177-180), while the
+        // swatch preview is throttled to 250 ms. `changed` (the commit) only fires on release
+        // (`updateFinal`, paint-editor.js:196-221).
+        live_sv = Some((hsv.s, hsv.v));
+        changed = response.drag_stopped() || response.clicked();
+    } else {
+        ui.ctx().data_mut(|d| d.remove::<(f32, f32)>(origin_id));
     }
     let handle = pos2(
         rect.left() + hsv.s * rect.width(),
@@ -2473,7 +2504,7 @@ fn shade_picker(ui: &Ui, rect: Rect, id: egui::Id, hsv: &mut Hsva) -> (bool, boo
         .circle_filled(handle, SLIDER_HANDLE_RADIUS, Color32::WHITE);
     let dragging = response.dragged() || (response.is_pointer_button_down_on() && !response.clicked());
     let stopped = response.drag_stopped() || response.clicked();
-    (changed, dragging, stopped)
+    (changed, dragging, stopped, live_sv)
 }
 
 fn composite_over(foreground: Color32, background: Color32) -> Color32 {
