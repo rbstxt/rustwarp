@@ -176,12 +176,30 @@ pub fn selector_width_for(ctx: &egui::Context, kind: AssetKind, inner_width: f32
     if kind == AssetKind::Costumes {
         // scratch-paint components/paint-editor/paint-editor.css:29 plus the detail border
         // (scratch-gui components/asset-panel/asset-panel.css:30-36).
-        const PAINT_MIN_WIDTH: f32 = 524.0 + 1.0;
-        return (inner_width - PAINT_MIN_WIDTH)
-            .clamp(selector_item_width(ctx), base)
+        // The 524px minimum belongs to the inner row. The outer editor adds
+        // 12px per side, or 4px in the narrow media query (paint-editor.css:10,29,194-197).
+        let padding = metrics::paint_editor_horizontal_padding(ctx.content_rect().width());
+        let detail_min = metrics::PAINT_CANVAS_ROW_MIN_WIDTH + 2.0 * padding + 1.0;
+        return (inner_width - detail_min)
+            .clamp(selector_item_width(ctx).min(base), base)
             .min(inner_width);
     }
     base.min(inner_width)
+}
+
+/// asset-panel.css:26-32 leaves the selector and the detail pane at
+/// flex-shrink: 1. Their scaled shrink weights therefore follow their bases.
+pub fn selector_width_for_paint_basis(
+    ctx: &egui::Context,
+    inner_width: f32,
+    existing: f32,
+    paint_width: f32,
+) -> f32 {
+    let basis = selector_width(ctx);
+    let total = basis + paint_width + 1.0; // asset-panel.css:34-35 (detail border).
+    (basis * inner_width / total)
+        .max(selector_item_width(ctx).min(basis))
+        .min(existing)
 }
 
 fn selector_item_width(ctx: &egui::Context) -> f32 {
@@ -1351,6 +1369,24 @@ struct DragState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn costume_selector_shrinks_to_leave_room_for_the_canvas_and_padding() {
+        for (viewport, expected) in [(1256.0, 127.0), (1257.0, 111.0)] {
+            let ctx = egui::Context::default();
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(viewport, 720.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    assert_eq!(selector_width_for(ui.ctx(), AssetKind::Costumes, 660.0), expected);
+                    assert_eq!(selector_width_for(ui.ctx(), AssetKind::Sounds, 660.0), 150.0);
+                },
+            )
+            .drop_without_applying_deltas();
+        }
+    }
 
     #[test]
     fn costume_details_use_ceil_and_resolution() {

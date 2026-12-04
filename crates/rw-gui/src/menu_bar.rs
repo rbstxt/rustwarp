@@ -1630,30 +1630,6 @@ fn draw_title(
             .data_mut(|d| d.insert_temp(pending_select_key, true));
     }
     let rtl = rw_i18n::is_rtl();
-    if rtl && !focused {
-        let (label, style, color) = if state.project_title.is_empty() {
-            (
-                rw_i18n::t("gui.gui.projectTitlePlaceholder", "Project title here"),
-                TextStyle::gui(font_size),
-                Color32::from_rgba_unmultiplied(255, 255, 255, 204),
-            )
-        } else {
-            (
-                state.project_title.clone(),
-                TextStyle::gui(font_size).bold(),
-                text_color,
-            )
-        };
-        text::paint_aligned(
-            &ui.painter().with_clip_rect(input_rect.shrink(1.0)),
-            Pos2::new(content.right(), content.center().y),
-            Align2::RIGHT_CENTER,
-            &label,
-            style,
-            color,
-        );
-        return;
-    }
     let title_style = TextStyle::gui(font_size).bold();
     let response = if focused {
         ui.add(
@@ -1735,13 +1711,22 @@ fn draw_title(
     }
 
     if state.project_title.is_empty() && !focused {
+        // project-title-input.css:29-35 sets an italic placeholder with 0.8 opacity.
+        // The input inherits its starting edge from the document direction.
+        let (x, align) = if rtl {
+            (content.right(), Align2::RIGHT_CENTER)
+        } else {
+            (content.left(), Align2::LEFT_CENTER)
+        };
+        let mut placeholder_style = TextStyle::gui(font_size);
+        placeholder_style.italic = true;
         text::paint_aligned(
-            &ui.painter().with_clip_rect(input_rect.shrink(1.0)),
-            Pos2::new(content.left(), content.center().y),
-            Align2::LEFT_CENTER,
+            &ui.painter().with_clip_rect(content),
+            Pos2::new(x, content.center().y),
+            align,
             rw_i18n::t("gui.gui.projectTitlePlaceholder", "Project title here"),
-            TextStyle::gui(font_size),
-            Color32::from_rgba_unmultiplied(255, 255, 255, 204),
+            placeholder_style,
+            theme.menu_bar_foreground.gamma_multiply(0.8),
         );
     }
 

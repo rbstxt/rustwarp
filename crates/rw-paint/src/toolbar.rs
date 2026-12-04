@@ -6,7 +6,7 @@ use egui::{
 };
 use rw_i18n::t;
 use rw_theme::{
-    TextInput, Theme,
+    TextInput, Theme, metrics,
     text::{self, Overflow, TextStyle},
 };
 
@@ -26,7 +26,6 @@ macro_rules! asset {
 }
 
 const GRID_UNIT: f32 = 4.0; // scratch-paint css/units.css:12 ($grid-unit: .25rem)
-const FULL_SIZE_PAINT: f32 = 1256.0; // scratch-paint css/units.css:26 ($full-size-paint: 1256px)
 const FULL_SIZE_EDITOR_MIN_WIDTH: f32 = 1274.0; // scratch-paint lib/layout-constants.js:2 (fullSizeEditorMinWidth: 1274)
 const BORDER_RADIUS: f32 = 4.0; // scratch-paint components/paint-editor/paint-editor.css:49, components/fixed-tools/fixed-tools.css:28, components/tool-select-base/tool-select-base.css:5 (0.25rem)
 const LABELED_HEIGHT: f32 = 46.0; // scratch-paint components/paint-editor/paint-editor.css:46 (2.85rem), components/labeled-icon-button/labeled-icon-button.css:10,20,31-32
@@ -39,7 +38,6 @@ const COMPACT_RULE_OFFSET: f32 = 0.5;
 const LABELED_RULE_OFFSET: f32 = -0.5;
 
 const SMALL_BUTTON_ICON: f32 = 20.0; // scratch-paint components/paint-editor/paint-editor.css:105-106, components/fixed-tools/fixed-tools.css:84-85 (1.25rem)
-const MIN_EDITOR_WIDTH: f32 = 524.0; // scratch-paint components/paint-editor/paint-editor.css:29 (min-width: 524px)
 const MODE_SELECTOR_WIDE: f32 = 120.0; // scratch-paint components/paint-editor/paint-editor.css:144 (max-width: 7.5rem)
 const MODE_BUTTON_SIZE: f32 = 40.0; // scratch-paint components/tool-select-base/tool-select-base.css:14,28-29 (padding 4px + icon 2rem)
 const CANVAS_CONTROLS_HEIGHT: f32 = 36.0; // scratch-paint components/paint-editor/paint-editor.css:168 (height: 36px)
@@ -252,18 +250,21 @@ pub(crate) fn show(
     };
     ui.painter().rect_filled(content, 0.0, theme.ui_white);
 
-    if content.width() < MIN_EDITOR_WIDTH {
+    let pad = metrics::paint_editor_horizontal_padding(ui.ctx().content_rect().width());
+    let min_editor_width = metrics::PAINT_CANVAS_ROW_MIN_WIDTH + 2.0 * pad;
+    if content.width() < min_editor_width {
         let mut outer = ui.new_child(egui::UiBuilder::new().max_rect(content));
         outer.set_clip_rect(content);
         egui::ScrollArea::horizontal()
-            .id_salt("paint-editor-hscroll")
+            .id_salt(("paint-editor-hscroll", rtl))
+            .stick_to_right(rtl)
             .auto_shrink([false, false])
             .show(&mut outer, |ui| {
                 let (rect, _) = ui.allocate_exact_size(
-                    vec2(MIN_EDITOR_WIDTH, content.height()),
+                    vec2(min_editor_width, content.height()),
                     Sense::hover(),
                 );
-                show_inner(editor, ui, rect, rect, theme, addons, rtl);
+                show_inner(editor, ui, rect, rect.intersect(ui.clip_rect()), theme, addons, rtl);
             });
     } else {
         show_inner(editor, ui, content, content, theme, addons, rtl);
@@ -279,10 +280,9 @@ fn show_inner(
     mut addons: Option<(&rw_addons::SettingsStore, &mut rw_addons::paint::PaintAddons)>,
     rtl: bool,
 ) {
-    let wide_modes = ui.ctx().content_rect().width() > FULL_SIZE_PAINT;
+    let wide_modes = ui.ctx().content_rect().width() > metrics::PAINT_EDITOR_LAYOUT_BREAKPOINT;
     let wide_fixed = ui.ctx().content_rect().width() >= FULL_SIZE_EDITOR_MIN_WIDTH;
-    // scratch-paint components/paint-editor/paint-editor.css:10,195 (padding: calc(3 * $grid-unit), narrow horizontal $grid-unit)
-    let pad = if wide_modes { 3.0 * GRID_UNIT } else { GRID_UNIT };
+    let pad = metrics::paint_editor_horizontal_padding(ui.ctx().content_rect().width());
     let editor_rect = content.shrink2(vec2(pad, 3.0 * GRID_UNIT));
     let mut body = ui.new_child(egui::UiBuilder::new().max_rect(editor_rect));
     body.set_clip_rect(clip);
@@ -291,6 +291,8 @@ fn show_inner(
     let compact_fixed = editor.document.is_bitmap() || !show_labels;
     let fixed_height = if compact_fixed {
         COMPACT_FIXED_ROW_HEIGHT
+    } else if rtl && wide_fixed {
+        rtl_fixed_tool_height(ui.ctx(), editor_rect.width())
     } else {
         LABELED_HEIGHT
     };
@@ -705,68 +707,15 @@ fn more_button_width(ui: &Ui, label: &str) -> f32 {
     (text::measure(ui.ctx(), label, TextStyle::gui(FONT_SIZE_DROPDOWN)).x + 36.0).max(65.0)
 }
 
-fn fixed(
-    editor: &mut Editor,
-    ui: &mut Ui,
-    row: Rect,
-    theme: &Theme,
-    wide: bool,
-    rtl: bool,
-    show_labels: bool,
-) {
-    let mut cur = RowCursor::new(row, rtl);
-    if wide {
-        let title = t("paint.paintEditor.costume", "Costume");
-        let w = text::measure(ui.ctx(), &title, TextStyle::gui(FONT_SIZE_LABEL).bold()).x;
-        let x = cur.take(w);
-        chrome_bold_label(ui, pos2(x, row.center().y), &title, FONT_SIZE_LABEL, theme);
-        cur.skip(2.0 * GRID_UNIT); // scratch-paint components/forms/label.css:16,20 (calc(2 * $grid-unit))
-    }
-    let name_x = cur.take(COSTUME_INPUT_WIDTH);
-    let name = Rect::from_min_size(
-        pos2(name_x, row.center().y - INPUT_HEIGHT / 2.0),
-        vec2(COSTUME_INPUT_WIDTH, INPUT_HEIGHT),
-    );
-    if editor.ready() {
-        let id = name_id();
-        input_frame(ui, name, id, theme, CornerRadius::same(INPUT_RADIUS));
-        // scratch-paint components/forms/input.css:16-20 (opaque input background)
-        input_text(
-            ui,
-            name,
-            id,
-            &mut editor.name,
-            theme,
-            Some(theme.input_background),
-        );
-    }
-    // scratch-paint components/input-group/input-group.css:10 (8px) + components/button-group/button-group.css:6 ($space = 8px) = 16px
-    cur.skip(16.0);
-    let undo = ButtonSpec::new(UNDO, t("paint.paintEditor.undo", "Undo"))
-        .enabled(editor.can(Action::Undo))
-        .flip_x(rtl);
-    let redo = ButtonSpec::new(REDO, t("paint.paintEditor.redo", "Redo"))
-        .enabled(editor.can(Action::Redo))
-        .flip_x(rtl);
-    let group_w = SMALL_BUTTON * 2.0 + 1.0;
-    let group_x = cur.take(group_w);
-    let ordered = if rtl { [redo, undo] } else { [undo, redo] };
-    if let Some(index) = group(
-        ui,
-        pos2(group_x, row.center().y - (SMALL_BUTTON + 1.0) / 2.0),
-        &ordered,
-        theme,
-        true,
-    ) {
-        let is_undo = if rtl { index == 1 } else { index == 0 };
-        editor.action(if is_undo { Action::Undo } else { Action::Redo });
-    }
-    cur.skip(8.0);
-    if editor.document.is_bitmap() {
-        return;
-    }
+// scratch-paint fixed-tools.jsx:163-219 and input-group.css:9-14.
+const FIXED_GROUP_GAP: f32 = 17.0;
+// scratch-paint labeled-icon-button.css:10-13,19-20,31-32.
+const FIXED_TOOL_PADDING_X: f32 = 0.325 * 16.0;
+const FIXED_TOOL_MIN_WIDTH: f32 = 3.0 * 16.0;
+const FIXED_TOOL_CHROME_HEIGHT: f32 = 2.0 * GRID_UNIT + 24.0 + 0.125 * 16.0;
 
-    let items: [(u8, Icon, String, Action); 6] = [
+fn fixed_vector_tools() -> [(u8, Icon, String, Action); 6] {
+    [
         (
             0,
             asset!("fixed-tools/icons/group.svg"),
@@ -815,7 +764,197 @@ fn fixed(
                 end: true,
             },
         ),
-    ];
+    ]
+}
+
+fn fixed_prefix_width(ctx: &egui::Context) -> f32 {
+    let title = t("paint.paintEditor.costume", "Costume");
+    text::measure_width(ctx, &title, TextStyle::gui(FONT_SIZE_LABEL).bold())
+        + 2.0 * GRID_UNIT
+        + COSTUME_INPUT_WIDTH
+        + 16.0
+        + (SMALL_BUTTON * 2.0 + 1.0)
+        + 8.0
+}
+
+fn fixed_tool_widths(ctx: &egui::Context, labels: &[&str; 6], row_width: f32) -> [f32; 6] {
+    let style = TextStyle::gui(FONT_SIZE_LABEL);
+    let preferred = labels.map(|label| {
+        text::measure_width(ctx, label, style) + 2.0 * FIXED_TOOL_PADDING_X
+    });
+    let available = row_width - fixed_prefix_width(ctx) - 2.0 * FIXED_GROUP_GAP;
+    // A flex row shrinks each item in proportion to its base size, then freezes
+    // items at min-width and redistributes the remaining deficit.
+    let mut widths = preferred.map(|width| width.max(FIXED_TOOL_MIN_WIDTH));
+    loop {
+        let deficit = widths.iter().sum::<f32>() - available;
+        let shrinkable = widths.iter().zip(preferred)
+            .filter(|(width, _)| **width > FIXED_TOOL_MIN_WIDTH)
+            .map(|(_, base)| base)
+            .sum::<f32>();
+        if deficit <= 0.01 || shrinkable <= 0.0 {
+            return widths;
+        }
+        let mut clamped = false;
+        for (width, base) in widths.iter_mut().zip(preferred) {
+            if *width > FIXED_TOOL_MIN_WIDTH {
+                let next = *width - deficit * base / shrinkable;
+                clamped |= next < FIXED_TOOL_MIN_WIDTH;
+                *width = next.max(FIXED_TOOL_MIN_WIDTH);
+            }
+        }
+        if !clamped {
+            return widths;
+        }
+    }
+}
+
+/// Width of the localized fixed toolbar before flex shrinking. The adjacent
+/// costume selector shares the shrink deficit of asset-panel's flex row.
+pub fn rtl_vector_editor_preferred_width(ctx: &egui::Context) -> Option<f32> {
+    let viewport = ctx.content_rect().width();
+    if !rw_i18n::is_rtl() || viewport < FULL_SIZE_EDITOR_MIN_WIDTH || !show_tool_labels() {
+        return None;
+    }
+    let preferred = fixed_vector_tools()
+        .iter()
+        .map(|(_, _, title, _)| {
+            (text::measure_width(ctx, title, TextStyle::gui(FONT_SIZE_LABEL))
+                + 2.0 * FIXED_TOOL_PADDING_X).max(FIXED_TOOL_MIN_WIDTH)
+        })
+        .sum::<f32>();
+    Some(fixed_prefix_width(ctx) + preferred + 2.0 * FIXED_GROUP_GAP
+        + 2.0 * metrics::paint_editor_horizontal_padding(viewport))
+}
+
+fn fixed_tool_label(ctx: &egui::Context, title: &str, width: f32) -> text::TextLayout {
+    text::layout(
+        ctx,
+        title,
+        TextStyle::gui(FONT_SIZE_LABEL),
+        Overflow::WrapWord(width - 2.0 * FIXED_TOOL_PADDING_X),
+    )
+}
+
+fn rtl_fixed_tool_height(ctx: &egui::Context, row_width: f32) -> f32 {
+    let items = fixed_vector_tools();
+    let labels = items.each_ref().map(|(_, _, title, _)| title.as_str());
+    let widths = fixed_tool_widths(ctx, &labels, row_width);
+    labels.iter().zip(widths)
+        .map(|(label, width)| FIXED_TOOL_CHROME_HEIGHT + fixed_tool_label(ctx, label, width).size.y)
+        .fold(LABELED_HEIGHT, f32::max)
+}
+
+fn fixed(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    row: Rect,
+    theme: &Theme,
+    wide: bool,
+    rtl: bool,
+    show_labels: bool,
+) {
+    let mut cur = RowCursor::new(row, rtl);
+    if wide {
+        let title = t("paint.paintEditor.costume", "Costume");
+        let w = text::measure(ui.ctx(), &title, TextStyle::gui(FONT_SIZE_LABEL).bold()).x;
+        let x = cur.take(w);
+        chrome_bold_label(ui, pos2(x, row.center().y), &title, FONT_SIZE_LABEL, theme);
+        cur.skip(2.0 * GRID_UNIT); // scratch-paint components/forms/label.css:16,20 (calc(2 * $grid-unit))
+    }
+    let name_x = cur.take(COSTUME_INPUT_WIDTH);
+    let name = Rect::from_min_size(
+        pos2(name_x, row.center().y - INPUT_HEIGHT / 2.0),
+        vec2(COSTUME_INPUT_WIDTH, INPUT_HEIGHT),
+    );
+    if editor.ready() {
+        let id = name_id();
+        input_frame(ui, name, id, theme, CornerRadius::same(INPUT_RADIUS));
+        // scratch-paint components/forms/input.css:16-20 (opaque input background)
+        input_text(
+            ui,
+            name,
+            id,
+            &mut editor.name,
+            theme,
+            Some(theme.input_background),
+            TextStyle::gui(FONT_SIZE_INPUT).bold(),
+            rtl,
+        );
+    }
+    // scratch-paint components/input-group/input-group.css:10 (8px) + components/button-group/button-group.css:6 ($space = 8px) = 16px
+    cur.skip(16.0);
+    let undo = ButtonSpec::new(UNDO, t("paint.paintEditor.undo", "Undo"))
+        .enabled(editor.can(Action::Undo))
+        .flip_x(rtl);
+    let redo = ButtonSpec::new(REDO, t("paint.paintEditor.redo", "Redo"))
+        .enabled(editor.can(Action::Redo))
+        .flip_x(rtl);
+    let group_w = SMALL_BUTTON * 2.0 + 1.0;
+    let group_x = cur.take(group_w);
+    let ordered = if rtl { [redo, undo] } else { [undo, redo] };
+    if let Some(index) = group(
+        ui,
+        pos2(group_x, row.center().y - (SMALL_BUTTON + 1.0) / 2.0),
+        &ordered,
+        theme,
+        true,
+    ) {
+        let is_undo = if rtl { index == 1 } else { index == 0 };
+        editor.action(if is_undo { Action::Undo } else { Action::Redo });
+    }
+    cur.skip(8.0);
+    if editor.document.is_bitmap() {
+        return;
+    }
+
+    let items = fixed_vector_tools();
+    if rtl && wide && show_labels {
+        let labels = items.each_ref().map(|(_, _, title, _)| title.as_str());
+        let widths = fixed_tool_widths(ui.ctx(), &labels, row.width());
+        for (i, ((_, icon, title, action), width)) in items.into_iter().zip(widths).enumerate() {
+            if matches!(i, 2 | 4) {
+                divider_cur(ui, row, &mut cur, theme);
+            }
+            let label = fixed_tool_label(ui.ctx(), &title, width);
+            let height = FIXED_TOOL_CHROME_HEIGHT + label.size.y;
+            let x = cur.take(width);
+            let rect = Rect::from_min_size(
+                pos2(x, row.center().y - height / 2.0),
+                vec2(width, height),
+            );
+            let enabled = editor.can(action);
+            let spec = ButtonSpec::new(icon, title).enabled(enabled);
+            let response = button(ui, rect, &spec, theme).on_hover_text(&spec.label);
+            icon.paint_ex_themed(
+                ui,
+                Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0), Vec2::splat(24.0)),
+                Some(theme.looks_secondary),
+                if enabled { 255 } else { 128 },
+                false,
+                theme,
+            );
+            let mut y = rect.top() + FIXED_TOOL_CHROME_HEIGHT - 4.0;
+            let color = chrome_label_color(theme).gamma_multiply(if enabled { 1.0 } else { 0.5 });
+            let background = caption_background(theme, highlighted(&spec, &response));
+            for line in label.lines {
+                paint_opaque_aligned(
+                    ui,
+                    pos2(rect.center().x, y + line.height / 2.0),
+                    Align2::CENTER_CENTER,
+                    &line.text,
+                    label.style,
+                    color,
+                    background,
+                );
+                y += line.height;
+            }
+            if response.clicked() {
+                editor.action(action);
+            }
+        }
+        return;
+    }
 
     // scratch-paint components/fixed-tools/fixed-tools.jsx:163-219
     let label_top = row.center().y - LABELED_HEIGHT / 2.0;
@@ -1914,6 +2053,15 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         .data(|data| data.get_temp::<usize>(id).unwrap_or(0));
     let left = ui.cursor().min.x + 2.0 * GRID_UNIT; // scratch-paint components/color-picker/color-picker.css:44,53,62,108 (margin: 8px)
     let top = ui.cursor().min.y + 2.0 * GRID_UNIT;
+    let rtl = rw_i18n::is_rtl();
+    let right = left + SLIDER_WIDTH;
+    // color-picker.jsx:87-90 applies direction to the popover's content.
+    let logical_start = if rtl { right } else { left };
+    let label_align = if rtl {
+        Align2::RIGHT_CENTER
+    } else {
+        Align2::LEFT_CENTER
+    };
     ui.set_width(POPOVER_INNER_WIDTH);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let border_color = composite_over(theme.ui_black_transparent, theme.paint_popover_background);
@@ -1983,8 +2131,11 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         .enumerate()
         {
             // scratch-paint components/color-picker/color-picker.jsx:103-104 (20x20), color-picker.css:107,113 (8px gap; 4*20 + 3*8 = 104 centered in 150 -> 23px)
-            let rect =
-                Rect::from_min_size(pos2(left + 23.0 + i as f32 * 28.0, y), Vec2::splat(20.0));
+            let column = if rtl { 3 - i } else { i };
+            let rect = Rect::from_min_size(
+                pos2(left + 23.0 + column as f32 * 28.0, y),
+                Vec2::splat(20.0),
+            );
             icon.paint(
                 ui,
                 rect,
@@ -2110,11 +2261,11 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                     FONT_SIZE_PICKER_HEADER,
                 );
                 let label_size = text::measure(ui.ctx(), title, header_style);
-                let center = pos2(left, y + label_size.y / 2.0);
+                let center = pos2(logical_start, y + label_size.y / 2.0);
                 text::paint_aligned(
                     ui.painter(),
                     center,
-                    Align2::LEFT_CENTER,
+                    label_align,
                     title,
                     header_style,
                     theme.paint_text_primary,
@@ -2130,10 +2281,13 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 // `updateHandle` writes the label every pointermove (paint-editor.js:177-180), while
                 // only the swatch preview is throttled; show the live values while dragging.
                 let (label_s, label_v) = live_sv.unwrap_or((hsv.s, hsv.v));
+                // In RTL the addon's physical margin-left is on the trailing side
+                // of the value, so it adds no gap between the label and value.
+                let value_offset = if rtl { -label_size.x } else { label_size.x + 10.0 };
                 text::paint_aligned(
                     ui.painter(),
-                    center + vec2(label_size.x + 10.0, 0.0),
-                    Align2::LEFT_CENTER,
+                    center + vec2(value_offset, 0.0),
+                    label_align,
                     format!("{:.0}, {:.0}", label_s * 100.0, label_v * 100.0),
                     readout_style,
                     theme.paint_text_primary,
@@ -2155,18 +2309,24 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             continue;
         }
         let value = [hsv.h, hsv.s, hsv.v, hsv.a][i];
-        // The popover composites its text with grayscale coverage in Chromium.
+        // color-picker.css:27-30,41-49 and tw-color-readout.css:9-14.
+        // The inline label and its readout follow the row's logical start.
         text::paint_aligned(
             ui.painter(),
-            pos2(left, y + COLOR_READOUT_HEIGHT / 2.0),
-            Align2::LEFT_CENTER,
+            pos2(logical_start, y + COLOR_READOUT_HEIGHT / 2.0),
+            label_align,
             &title,
             header_style,
             theme.paint_text_primary,
         );
         let width = text::measure(ui.ctx(), &title, header_style).x;
+        let readout_x = if rtl {
+            right - width - COLOR_READOUT_MARGIN - COLOR_READOUT_WIDTH
+        } else {
+            left + width + COLOR_READOUT_MARGIN
+        };
         let readout = Rect::from_min_size(
-            pos2(left + width + COLOR_READOUT_MARGIN, y),
+            pos2(readout_x, y),
             vec2(COLOR_READOUT_WIDTH, COLOR_READOUT_HEIGHT),
         );
         let readout_id = id.with(("readout", i));
@@ -2189,7 +2349,7 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 TextInput::unframed(
                     &mut draft,
                     readout.translate(vec2(0.0, -0.5)),
-                    header_style,
+                    header_style.direction(text::TextDirection::Ltr),
                     theme.text_primary,
                 )
                 .centered(true)
@@ -2274,8 +2434,10 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         if !visible {
             continue;
         }
+        // color-picker.css:35-38 lays out the two footer swatches in a flex row.
+        let column = if rtl { 1 - i } else { i };
         let rect = Rect::from_min_size(
-            pos2(left + i as f32 * (SLIDER_WIDTH - SWATCH_OUTER_SIZE), hex_y + 48.0),
+            pos2(left + column as f32 * (SLIDER_WIDTH - SWATCH_OUTER_SIZE), hex_y + 48.0),
             Vec2::splat(SWATCH_OUTER_SIZE),
         );
         if active_swatch {
@@ -2326,11 +2488,13 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         let [r, g, b, _] = color.to_srgba_unmultiplied();
         Color32::from_rgb(r, g, b)
     });
-    let chip_outer = Rect::from_min_size(pos2(left, hex_y), vec2(34.61, 32.0));
+    // color-picker.css:123-152 (.picker-row is a flex row inheriting direction).
+    let chip_x = if rtl { right - 34.61 } else { left };
+    let chip_outer = Rect::from_min_size(pos2(chip_x, hex_y), vec2(34.61, 32.0));
     // scratch-paint components/color-picker/color-picker.css:131-140 (`.picker-color` keeps the
     // browser's own 1px swatch border and fills the content box). Reference capture: the box is
     // 31x24 at (126,515), border rgb(119,119,119), color pixels 29x22.
-    let chip_swatch = Rect::from_min_size(pos2(left + 2.17, hex_y + 4.0), vec2(31.0, 24.0));
+    let chip_swatch = Rect::from_min_size(pos2(chip_x + 2.17, hex_y + 4.0), vec2(31.0, 24.0));
     ui.painter().rect(
         chip_swatch,
         0.0,
@@ -2357,20 +2521,30 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         hsv = initial_picker_hsv(Some(opaque));
         discrete_commit = true;
     }
-    let rect = Rect::from_min_size(pos2(chip_outer.right(), hex_y), vec2(115.39, 32.0));
+    let hex_x = if rtl { left } else { chip_outer.right() };
+    let rect = Rect::from_min_size(pos2(hex_x, hex_y), vec2(115.39, 32.0));
     input_frame(
         ui,
         rect,
         hex_id,
         theme,
         CornerRadius {
-            nw: 0,
-            sw: 0,
-            ne: 16,
-            se: 16,
+            nw: if rtl { 16 } else { 0 },
+            sw: if rtl { 16 } else { 0 },
+            ne: if rtl { 0 } else { 16 },
+            se: if rtl { 0 } else { 16 },
         },
     );
-    let response = input_text(ui, rect, hex_id, &mut hex, theme, None);
+    let response = input_text(
+        ui,
+        rect,
+        hex_id,
+        &mut hex,
+        theme,
+        None,
+        TextStyle::gui(FONT_SIZE_INPUT).bold().direction(text::TextDirection::Ltr),
+        rtl,
+    );
     // scratch-paint forms/buffered-input-hoc.jsx:27-50 flushes the draft on
     // Enter or blur. The color-picker addon's paint-editor.js:102-106 uses change.
     let clicked_away = ui.input(|input| {
@@ -2750,14 +2924,17 @@ fn input_text(
     value: &mut String,
     theme: &Theme,
     background: Option<Color32>,
+    style: TextStyle,
+    rtl: bool,
 ) -> Response {
     // scratch-paint components/forms/input.css:14,22 (padding: 0 0.75rem = 12px + 1px border = 13px)
     let input = TextInput::unframed(
         value,
         rect.shrink2(vec2(13.0, 0.0)),
-        TextStyle::gui(FONT_SIZE_INPUT).bold(),
+        style,
         theme.paint_text_primary,
     )
+    .right_aligned(rtl)
     .id(id);
     let input = if let Some(background) = background {
         input.background(background)

@@ -187,11 +187,24 @@ jobs:
           fi
           node tools/pixeldiff/scenarios-ci.mjs "${args[@]}"
 
+      - name: Capture Arabic editor comparisons
+        if: github.event_name == 'pull_request'
+        env:
+          RUSTWARP_BUILD: ${{ github.workspace }}/web/dist
+          REFERENCE_BUILD: ${{ github.workspace }}/tools/pixeldiff/out/scratch-gui
+        run: |
+          node tools/pixeldiff/scenarios-ci.mjs --profile=ar --no-ceilings \
+            --out=tools/pixeldiff/out/scenarios-ar \
+            --scenarios=costumes-vector,costumes-vector-fill-picker,sounds,sprite-info-focus-name,sprite-info-focus-show
+
       - name: Append scenario pixeldiff summary
         if: always()
         run: |
           if [ -f "${SCENARIOS_OUT}/summary.md" ]; then
             cat "${SCENARIOS_OUT}/summary.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ -f tools/pixeldiff/out/scenarios-ar/summary.md ]; then
+            cat tools/pixeldiff/out/scenarios-ar/summary.md >> "$GITHUB_STEP_SUMMARY"
           fi
 
       # Uploading the whole tree keeps report.json + summary.md + every reference/rustwarp/diff PNG
@@ -204,6 +217,8 @@ jobs:
           name: pixeldiff-scenarios
           path: |
             tools/pixeldiff/out/scenarios
+            tools/pixeldiff/out/scenarios-ar
+            tools/pixeldiff/out/ar
             tools/pixeldiff/out/canonical
             tools/pixeldiff/out/reference
             tools/pixeldiff/scenario_ceilings.json

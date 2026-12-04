@@ -198,6 +198,7 @@ fn capture_locale(options: &JsValue) -> Option<String> {
         "canonical" => ("en", 1.0),
         "dpr2" => ("en", 2.0),
         "ja" => ("ja", 1.0),
+        "ar" => ("ar", 1.0),
         _ => return None,
     };
     let window = web_sys::window()?;
