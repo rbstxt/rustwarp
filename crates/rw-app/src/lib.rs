@@ -2661,6 +2661,7 @@ mod tests {
         let link = egui::Id::new(("tw_homepage_footer_column_link", 5usize));
         let draw = |mut events| {
             let delta = take_player_point_wheel(&mut events);
+            let mut interact_rect = None;
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(viewport(1280.0, 480.0)),
@@ -2675,21 +2676,24 @@ mod tests {
                             document, &theme, page.left(), page.width(), page.top() + 880.0,
                         )
                     });
+                    // Read the current pass before egui swaps its widget buffers.
+                    interact_rect = ctx.read_response(link).map(|response| response.interact_rect);
                 },
             );
             output.textures_delta.clear();
-            output
+            (output, interact_rect.unwrap())
         };
 
-        let _ = draw(vec![]);
-        assert!(!ctx.read_response(link).unwrap().interact_rect.is_positive());
+        let (_, interact_rect) = draw(vec![]);
+        assert!(!interact_rect.is_positive());
         let events = vec![
             egui::Event::PointerMoved(pos2(16.0, 240.0)),
             wheel(vec2(0.0, -100_000.0)),
         ];
         let _ = draw(events);
-        let _ = draw(vec![]);
-        let position = ctx.read_response(link).unwrap().interact_rect.center();
+        let (_, interact_rect) = draw(vec![]);
+        assert!(interact_rect.is_positive());
+        let position = interact_rect.center();
         assert!(viewport(1280.0, 480.0).contains(position));
         let button = |pressed| egui::Event::PointerButton {
             pos: position,
@@ -2697,10 +2701,10 @@ mod tests {
             pressed,
             modifiers: egui::Modifiers::NONE,
         };
-        let hover = draw(vec![egui::Event::PointerMoved(position)]);
+        let (hover, _) = draw(vec![egui::Event::PointerMoved(position)]);
         assert_eq!(hover.platform_output.cursor_icon, egui::CursorIcon::PointingHand);
         let _ = draw(vec![button(true)]);
-        let click = draw(vec![button(false)]);
+        let (click, _) = draw(vec![button(false)]);
         assert!(click.platform_output.commands.iter().any(|command| matches!(
             command, egui::OutputCommand::OpenUrl(url) if url.url == "https://docs.turbowarp.org/"
         )));
