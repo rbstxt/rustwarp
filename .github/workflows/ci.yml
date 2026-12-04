@@ -153,9 +153,16 @@ jobs:
       - name: Guard the wasm build SHA
         run: sh tools/ci/check-build-sha.sh "${{ github.sha }}" web/dist
       # Pure-Node unit tests (no browser, no webpack). The guard file covers malicious-project
-      # ceilings. The latch file covers workspaceRejected across a project load.
+      # ceilings. The latch file covers workspaceRejected across a project load. The tw-config
+      # file pins the `_twconfig_` Stage-comment read/write contract against the pinned
+      # TurboWarp scratch-vm in `web/node_modules`.
       - name: Web unit tests
-        run: node --test web/tests/project-guard.test.mjs web/tests/workspace-rejection-latch.test.mjs web/tests/default-project-names.test.mjs
+        run: >-
+          node --test
+          web/tests/project-guard.test.mjs
+          web/tests/workspace-rejection-latch.test.mjs
+          web/tests/default-project-names.test.mjs
+          web/tests/tw-config.test.mjs
       - name: Check wasm size limit
         run: |
           ls -l web/dist/*.wasm

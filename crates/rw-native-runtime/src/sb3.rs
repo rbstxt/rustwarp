@@ -305,6 +305,85 @@ pub fn build_movement_and_math_sb3(steps: u32) -> Vec<u8> {
     ])
 }
 
+/// The marker `scratch-vm` appends to a stored-settings Stage comment
+/// (`reference/scratch-vm/src/engine/runtime.js:59`).
+pub const CONFIG_MAGIC: &str = " // _twconfig_";
+
+/// The two human-readable lines of a stored-settings comment
+/// (`reference/scratch-vm/src/engine/runtime.js:2962`).
+pub fn stored_settings_comment_text(json: &str) -> String {
+    format!(
+        "Configuration for https://turbowarp.org/\n\
+         You can move, resize, and minimize this comment, but don't edit it by hand. \
+         This comment can be deleted to remove the stored settings.\n\
+         {json}{CONFIG_MAGIC}"
+    )
+}
+
+/// Construct an `.sb3` whose Stage carries one stored-settings comment
+/// (`json` is the `_twconfig_` payload the VM's `ExtendedJSON` produced).
+///
+/// The comment geometry is the one `storeProjectOptions` creates
+/// (`runtime.js:2969`: `createComment(uid(), null, text, 50, 50, 350, 170, false)`).
+pub fn build_stored_settings_sb3(json: &str) -> Vec<u8> {
+    let project_json = serde_json::json!({
+        "targets": [
+            {
+                "isStage": true,
+                "name": "Stage",
+                "variables": {},
+                "lists": {},
+                "broadcasts": {},
+                "blocks": {},
+                "comments": {
+                    "stored-settings": {
+                        "id": "stored-settings",
+                        "blockId": null,
+                        "text": stored_settings_comment_text(json),
+                        "x": 50,
+                        "y": 50,
+                        "width": 350,
+                        "height": 170,
+                        "minimized": false
+                    }
+                },
+                "currentCostume": 0,
+                "costumes": [
+                    {
+                        "assetId": BLANK_SVG_MD5,
+                        "name": "backdrop1",
+                        "md5ext": format!("{BLANK_SVG_MD5}.svg"),
+                        "dataFormat": "svg",
+                        "rotationCenterX": 240,
+                        "rotationCenterY": 180
+                    }
+                ],
+                "sounds": [],
+                "volume": 100,
+                "layerOrder": 0,
+                "tempo": 60,
+                "videoTransparency": 50,
+                "videoState": "on",
+                "textToSpeechLanguage": null
+            }
+        ],
+        "monitors": [],
+        "extensions": [],
+        "meta": {
+            "semver": "3.0.0",
+            "vm": "2.1.46",
+            "agent": "RustWarp stored settings"
+        }
+    });
+
+    let json_bytes = serde_json::to_vec(&project_json).expect("serialize project.json");
+    let svg_name = format!("{BLANK_SVG_MD5}.svg");
+    build_sb3_zip(&[
+        ("project.json", &json_bytes),
+        (&svg_name, BLANK_SVG.as_bytes()),
+    ])
+}
+
 /// Construct a real `.sb3` compute benchmark that runs a `warp` custom block
 /// executing `iterations` loop steps (e.g., 1,000,000 iterations) computing
 /// `acc = acc + (i * 3 - 1)` inside TurboWarp's JS compiler + V8 JIT!

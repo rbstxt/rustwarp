@@ -364,23 +364,6 @@ export function runtimeSearchParams({
     return next;
 }
 
-/** Same as `runtimeSearchParams`, but only with the values worth rewriting. */
-export function urlSettingsFromRuntime(vm) {
-    const runtime = vm?.runtime;
-    if (!runtime) return {};
-    return {
-        framerate: runtime.frameLoop?.framerate ?? 30,
-        interpolation: Boolean(runtime.interpolationEnabled),
-        turbo: Boolean(runtime.turboMode),
-        highQualityPen: Boolean(runtime.renderer?.useHighQualityRender),
-        compilerOptions: runtime.compilerOptions ?? {},
-        runtimeOptions: runtime.runtimeOptions ?? {},
-        customStageSize: (runtime.stageWidth || 480) === 480 && (runtime.stageHeight || 360) === 360
-            ? null
-            : {width: runtime.stageWidth, height: runtime.stageHeight},
-    };
-}
-
 /**
  * `<origin>/<id>` for `link[rel=canonical]`, exactly like
  * `WildcardRouter.generateURL` (tw-state-manager-hoc.jsx:227-228).

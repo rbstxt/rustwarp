@@ -39,8 +39,13 @@ import {
     resolveRoute,
     runtimeSearchParams,
     searchParamsToString,
-    urlSettingsFromRuntime,
 } from './routing.js';
+import {
+    applyUrlSettings,
+    readUrlSettings,
+    restoreRuntimeSettings,
+    snapshotRuntimeSettings,
+} from './tw-config.js';
 import {installSecurityManager} from './security-manager.js';
 import {connectStage} from './stage.js';
 import {VideoProvider} from './video-provider.js';
@@ -605,53 +610,19 @@ export function createHost(editorCanvas) {
     vm.setInEditor(!isPlayerOnly);
     stage.setEditorDragStyle(!isPlayerOnly && !isFullscreenInit);
 
+    // `tw-state-manager-hoc.jsx:285-362` reads every setting from `location.search`
+    // once, when the state manager mounts — before the first project load
+    // (`vm-manager-hoc.jsx:71-79`). The project's `_twconfig_` is applied later by
+    // `installTargets`, so it wins for the keys it stores, exactly like upstream.
+    const urlSettings = isPixelTest ? null : readUrlSettings(urlParams);
+    for (const alert_id of applyUrlSettings(vm, urlSettings, renderer)) {
+        emit('showAlert', {alert_id});
+    }
+    // Compiler options are never stored in `_twconfig_` (`runtime.js:2929-2938`), so the
+    // URL ones are applied once and simply survive every later load.
     if (!isPixelTest) {
-        // `reducers/custom-stage-size.js:8-31` (`getDimensions`): the regex runs on the raw
-        // (untrimmed) value, so `?size=%20480x360` and `?size=480x360%20` alert instead of
-        // parsing, and a bad value falls back to the default 480x360. RustWarp applies the
-        // parsed size through the VM; the UI reads it back from `STAGE_SIZE_CHANGED`.
-        if (urlParams.has('size')) {
-            const match = /^(\d+)[^\d]+(\d+)$/.exec(urlParams.get('size') || '');
-            if (!match) {
-                emit('showAlert', {alert_id: 'twInvalidStageSize'});
-            } else {
-                const w = Math.max(0, Math.min(4096, +match[1]));
-                const h = Math.max(0, Math.min(4096, +match[2]));
-                vm.setStageSize(w, h);
-            }
-        }
-        // `tw-state-manager-hoc.jsx:288-300`: `+urlParams.get('fps')`. Unary `+` maps an
-        // empty value to `0`, so `?fps=` and `?fps=%20` both set 0 fps; `NaN` and negatives
-        // alert instead of being ignored. The VM itself caps the value at 250
-        // (`virtual-machine.js` `setFramerate`).
-        if (urlParams.has('fps')) {
-            const fps = +urlParams.get('fps');
-            if (Number.isNaN(fps) || fps < 0) {
-                emit('showAlert', {alert_id: 'twInvalidFpsParameter'});
-            } else {
-                vm.setFramerate(fps);
-            }
-        } else if (urlParams.has('60fps')) {
-            vm.setFramerate(60);
-        }
-        if (urlParams.has('interpolate')) vm.setInterpolation(true);
-        if (urlParams.has('hqpen')) renderer.setUseHighQualityRender(true);
-        if (urlParams.has('turbo')) vm.setTurboMode(true);
         if (urlParams.has('stuck') || urlParams.has('warp_timer')) vm.setCompilerOptions({warpTimer: true});
         if (urlParams.has('nocompile')) vm.setCompilerOptions({enabled: false});
-        // `tw-state-manager-hoc.jsx:341-350`: `+urlParams.get('clones')`. Only the exact
-        // spelling `Infinity` parses to `Infinity` (`Number('infinity')` is `NaN`), and
-        // it is accepted like upstream's `clones=Infinity`. Everything else is unary `+`.
-        if (urlParams.has('clones')) {
-            const clones = +urlParams.get('clones');
-            if (Number.isNaN(clones) || clones < 0) {
-                emit('showAlert', {alert_id: 'twInvalidClonesParameter'});
-            } else {
-                vm.setRuntimeOptions({maxClones: clones});
-            }
-        }
-        if (urlParams.has('offscreen')) vm.setRuntimeOptions({fencing: false});
-        if (urlParams.has('limitless')) vm.setRuntimeOptions({miscLimits: false});
     }
 
     const security = installSecurityManager(vm, emitVm, isEmbedded, loads.canPrompt);
@@ -844,16 +815,12 @@ export function createHost(editorCanvas) {
     }
 
     function restoreProjectSettings(previous) {
-        // scratch-vm's parseProjectOptions changes shared runtime settings before
-        // loadProject resolves. A later default project may specify none of them.
-        const actual = urlSettingsFromRuntime(vm);
-        if (previous.framerate !== actual.framerate) vm.setFramerate(previous.framerate);
-        if (previous.interpolation !== actual.interpolation) vm.setInterpolation(previous.interpolation);
-        if (previous.turbo !== actual.turbo) vm.setTurboMode(previous.turbo);
-        if (previous.highQualityPen !== actual.highQualityPen) renderer.setUseHighQualityRender(previous.highQualityPen);
-        if (previous.runtimeOptions !== actual.runtimeOptions) vm.setRuntimeOptions(previous.runtimeOptions);
-        const {width = 480, height = 360} = previous.customStageSize ?? {};
-        vm.setStageSize(width, height);
+        // Only a load that failed after `deserializeProject` mutated the VM reaches here
+        // (`load.phase === 'deserializing'`). `parseProjectOptions` (`runtime.js:2883-2926`)
+        // writes only the keys a project names, so a failed or config-less load may have left
+        // the runtime in a half-applied state; put the pre-load settings back, like
+        // `recoverVm` restores the previous targets.
+        restoreRuntimeSettings(vm, previous, renderer);
     }
 
     async function installProject(load, data, nextTitle, opts) {
@@ -874,7 +841,7 @@ export function createHost(editorCanvas) {
         }
 
         const previousStage = vm.runtime.getTargetForStage();
-        load.previousSettings = urlSettingsFromRuntime(vm);
+        load.previousSettings = snapshotRuntimeSettings(vm, renderer);
         load.previousVmOwner = loads.deserialize(load);
         load.previousStage = load.previousVmOwner ? previousStage : null;
         if (!isPixelTest && !creating && !projectLoading) {
@@ -1228,6 +1195,10 @@ export function createHost(editorCanvas) {
         monitorBlockListener: event => dispatchBlock(event, 'monitor'),
         clearFlyoutBlocks: () => vm.clearFlyoutBlocks(),
         refreshWorkspace: () => vm.refreshWorkspace(),
+        // `containers/tw-settings-modal.jsx:84-87` → `virtual-machine.js:352-357`. The VM
+        // rewrites (or creates) the Stage comment, emits `PROJECT_CHANGED`, and re-emits the
+        // workspace itself when the Stage is the editing target; `web/events.js` turns that
+        // into the binary workspace frame the block editor renders.
         storeProjectOptions: () => vm.storeProjectOptions(),
         loadExtensionURL: loadExtension,
         'extensionManager.loadExtensionURL': loadExtension,
