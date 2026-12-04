@@ -937,6 +937,11 @@ mod tests {
 
 
     include!("canvas_bench.rs");
+
+    #[test]
+    fn costume_canvas_hover_and_drag_avoid_full_artwork_uploads() {
+        measure_costume_frames(true);
+    }
     #[test]
     fn canvas_cursor_defaults_to_arrow_for_bitmap_and_vector_tools() {
         let mut editor = Editor::default();
@@ -1482,7 +1487,10 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                     && tex.is_bitmap
                     && tex.pixel_size == [w, h]
                 {
-                    if let Some(rect) = dirty {
+                    if let Some(damage) = dirty
+                        && damage.from_generation == tex.generation
+                    {
+                        let rect = damage.bounds;
                         let x0 = (rect.x0.floor() as isize).clamp(0, w as isize) as usize;
                         let y0 = (rect.y0.floor() as isize).clamp(0, h as isize) as usize;
                         let x1 = (rect.x1.ceil() as isize).clamp(x0 as isize, w as isize) as usize;
@@ -1534,21 +1542,32 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
             let visible = map.visible();
             #[cfg(target_arch = "wasm32")]
             let font_state = crate::text_raster::font_state_for_canvas(ui.ctx());
-            let cache_hit = editor.texture.as_ref().is_some_and(|tex| {
-                !tex.is_bitmap
-                    && tex.generation == editor.generation
-                    && tex.vector_cache.is_some_and(|cache| {
-                        #[cfg(target_arch = "wasm32")]
-                        if cache.font_state != font_state {
-                            return false;
-                        }
-                        let origin = map.to_screen(cache.world_rect.origin()) * dpr;
-                        origin.distance(origin.round()) < 1e-3
-                            && cache.zoom == map.view.zoom
-                            && cache.dpr == dpr
-                            && cache.world_rect.contains_rect(visible)
-                    })
+            let cache_matches_view = editor.texture.as_ref().is_some_and(|tex| {
+                tex.vector_cache.is_some_and(|cache| {
+                    #[cfg(target_arch = "wasm32")]
+                    if cache.font_state != font_state {
+                        return false;
+                    }
+                    let origin = map.to_screen(cache.world_rect.origin()) * dpr;
+                    origin.distance(origin.round()) < 1e-3
+                        && cache.zoom == map.view.zoom
+                        && cache.dpr == dpr
+                        && cache.world_rect.contains_rect(visible)
+                })
             });
+            if cache_matches_view
+                && editor.can_patch_vector
+                && let Some(tex) = &mut editor.texture
+                && let Some(damage) = &editor.vector_damage
+                && tex.generation == damage.from_generation
+                && let Some(tree) = editor.scene.as_deref()
+                && patch_vector_texture(tex, tree, editor.shape_preview.as_deref(), damage.bounds)
+            {
+                tex.generation = editor.generation;
+                editor.vector_damage = None;
+            }
+            let cache_hit = cache_matches_view
+                && editor.texture.as_ref().is_some_and(|tex| tex.generation == editor.generation);
             if !cache_hit {
                 let Some(tree) = editor.scene.as_deref() else {
                     return;
@@ -1586,14 +1605,15 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                 );
                 #[cfg(target_arch = "wasm32")]
                 let tree = viewport_tree.as_ref().unwrap_or(tree);
-                if let Some(pixmap) = vector::render(
+                if let Some(pixmap) = render_vector_artwork(
                     tree,
-                    px_w,
-                    px_h,
-                    scale as f32,
-                    (-world_origin.x * scale) as f32,
-                    (-world_origin.y * scale) as f32,
+                    editor.shape_preview.as_deref(),
+                    [px_w, px_h],
+                    scale,
+                    world_origin,
+                    [0, 0],
                 ) {
+                    editor.vector_damage = None;
                     let pixel_size = [px_w as usize, px_h as usize];
                     let img = ColorImage::from_rgba_premultiplied(pixel_size, pixmap.data());
                     let options = TextureOptions::NEAREST;
@@ -1639,6 +1659,69 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
             }
         }
     }
+}
+
+fn render_vector_artwork(
+    tree: &resvg::usvg::Tree,
+    preview: Option<&resvg::usvg::Tree>,
+    [width, height]: [u32; 2],
+    scale: f64,
+    origin: Point,
+    [x, y]: [usize; 2],
+) -> Option<resvg::tiny_skia::Pixmap> {
+    // Subtract the crop in device pixels so the patch and the full render use the same grid.
+    let tx = (-origin.x * scale) as f32 - x as f32;
+    let ty = (-origin.y * scale) as f32 - y as f32;
+    let mut pixmap = vector::render(tree, width, height, scale as f32, tx, ty)?;
+    if let Some(preview) = preview {
+        let transform = resvg::tiny_skia::Transform::from_scale(scale as f32, scale as f32)
+            .post_translate(tx, ty);
+        resvg::render(preview, transform, &mut pixmap.as_mut());
+    }
+    Some(pixmap)
+}
+
+fn patch_vector_texture(
+    texture: &mut CanvasTexture,
+    tree: &resvg::usvg::Tree,
+    preview: Option<&resvg::usvg::Tree>,
+    bounds: Rect,
+) -> bool {
+    let Some(cache) = texture.vector_cache else {
+        return false;
+    };
+    let scale = cache.zoom * f64::from(cache.dpr);
+    let origin = cache.world_rect.origin();
+    let crop = Rect::new(
+        (bounds.x0 - origin.x) * scale,
+        (bounds.y0 - origin.y) * scale,
+        (bounds.x1 - origin.x) * scale,
+        (bounds.y1 - origin.y) * scale,
+    )
+    // Include the antialiasing fringe outside usvg's geometric bounds.
+    .inflate(2.0, 2.0);
+    let [w, h] = texture.pixel_size;
+    let x0 = crop.x0.floor().clamp(0.0, w as f64) as usize;
+    let y0 = crop.y0.floor().clamp(0.0, h as f64) as usize;
+    let x1 = crop.x1.ceil().clamp(0.0, w as f64) as usize;
+    let y1 = crop.y1.ceil().clamp(0.0, h as f64) as usize;
+    if x0 >= x1 || y0 >= y1 {
+        return true;
+    }
+    let size = [x1 - x0, y1 - y0];
+    let Some(pixmap) = render_vector_artwork(
+        tree,
+        preview,
+        [size[0] as u32, size[1] as u32],
+        scale,
+        origin,
+        [x0, y0],
+    ) else {
+        return false;
+    };
+    let image = ColorImage::from_rgba_premultiplied(size, pixmap.data());
+    texture.handle.set_partial([x0, y0], image, TextureOptions::NEAREST);
+    true
 }
 
 fn drag_crosshair_alpha(editor: &Editor) -> Option<u8> {

@@ -42,15 +42,17 @@ jobs:
           cp "$paint/canvas_bench.rs" "$RUNNER_TEMP/baseline/$paint/canvas_bench.rs"
           sed -i '/^mod tests {/a\    include!("canvas_bench.rs");' "$RUNNER_TEMP/baseline/$paint/canvas.rs"
           export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          printf 'Baseline `%s` and head `%s`\n\n' "$base" "$head" >> "$GITHUB_STEP_SUMMARY"
+          (cd "$RUNNER_TEMP/baseline" && cargo test -p rw-paint --locked costume_canvas_frame_benchmark -- --ignored --nocapture) |& tee "$RUNNER_TEMP/before.log"
+          cargo test -p rw-paint --locked --lib
+          cargo test -p rw-paint --locked costume_canvas_frame_benchmark -- --ignored --nocapture |& tee "$RUNNER_TEMP/after.log"
           {
-            echo "Baseline `$base` and head `$head`"
-            echo
             echo '~~~text'
-            (cd "$RUNNER_TEMP/baseline" && cargo test -p rw-paint --locked costume_canvas_frame_benchmark -- --ignored --nocapture) |& tee "$RUNNER_TEMP/before.log"
-            cargo test -p rw-paint --locked costume_canvas_frame_benchmark -- --ignored --nocapture |& tee "$RUNNER_TEMP/after.log"
+            grep 'p50' "$RUNNER_TEMP/before.log" "$RUNNER_TEMP/after.log"
             echo '~~~'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: costume-canvas-benchmark
           path: |

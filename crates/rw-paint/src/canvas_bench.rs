@@ -1,7 +1,10 @@
-
 #[test]
 #[ignore = "manual native CPU frame benchmark"]
 fn costume_canvas_frame_benchmark() {
+    measure_costume_frames(false);
+}
+
+fn measure_costume_frames(assert_partial: bool) {
     use std::time::Instant;
 
     for (bitmap, mode) in [
@@ -13,7 +16,10 @@ fn costume_canvas_frame_benchmark() {
         (false, Mode::Oval),
         (false, Mode::Reshape),
         (true, Mode::Brush),
+        (true, Mode::Eraser),
+        (true, Mode::Line),
         (true, Mode::Rectangle),
+        (true, Mode::Oval),
         (true, Mode::Select),
     ] {
         for drag in [false, true] {
@@ -48,11 +54,13 @@ fn costume_canvas_frame_benchmark() {
             editor.mode = mode;
             editor.invalidate();
             let theme = Theme::default();
-            let origin = if bitmap {
-                outer.center()
-            } else {
-                outer.center() + vec2(20.0, 20.0)
-            };
+            let origin = outer.center()
+                + match (bitmap, mode) {
+                    (true, _) => ScreenVec::ZERO,
+                    (false, Mode::Select) => vec2(28.0, -16.0),
+                    (false, Mode::Reshape) => vec2(8.0, -40.0),
+                    _ => vec2(20.0, 20.0),
+                };
             let mut frame = |events| {
                 let mut input = egui::RawInput {
                     screen_rect: Some(outer),
@@ -77,7 +85,13 @@ fn costume_canvas_frame_benchmark() {
                         }
                     }
                 }
-                (elapsed, full, pixels)
+                let gesture = editor.gesture.as_ref().map(|gesture| &gesture.kind);
+                let active = match mode {
+                    Mode::Select => matches!(gesture, Some(GestureKind::Transform { .. })),
+                    Mode::Reshape => matches!(gesture, Some(GestureKind::Anchor { .. })),
+                    _ => matches!(gesture, Some(GestureKind::Paint { .. })),
+                };
+                (elapsed, full, pixels, active)
             };
             frame(vec![]);
             frame(vec![egui::Event::PointerMoved(origin)]);
@@ -92,12 +106,24 @@ fn costume_canvas_frame_benchmark() {
             let mut timings = Vec::new();
             let mut full = 0;
             let mut pixels = 0;
-            for i in 0..100 {
+            let frames = if assert_partial { 12 } else { 100 };
+            for i in 0..frames {
                 let p = origin + vec2(12.0 + (i % 31) as f32 * 2.0, 10.0 + i as f32 * 0.8);
-                let (ms, uploads, area) = frame(vec![egui::Event::PointerMoved(p)]);
+                let (ms, uploads, area, active) = frame(vec![egui::Event::PointerMoved(p)]);
+                assert_eq!(active, drag, "{bitmap:?} {mode:?}");
+                if assert_partial {
+                    assert_eq!(uploads, 0, "{bitmap:?} {mode:?}");
+                    assert!(
+                        area < 256 * 256,
+                        "{bitmap:?} {mode:?}: uploaded {area} pixels"
+                    );
+                }
                 timings.push(ms);
                 full += uploads;
                 pixels += area;
+            }
+            if assert_partial {
+                continue;
             }
             timings.sort_by(f64::total_cmp);
             eprintln!(

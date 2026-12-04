@@ -1751,6 +1751,21 @@ impl Vector {
         output
     }
 
+    /// A standalone preview can inherit the renderer defaults when the root has no
+    /// custom style or resources. Shape previews allocate their own gradient IDs.
+    pub(crate) fn new_shape_preview(&self) -> Option<Self> {
+        (self.root_attrs.is_empty() && self.resources.is_empty()).then(|| Self::new(self.board))
+    }
+
+    pub(crate) fn reset_line_preview(&mut self, original: &Self, item: Option<usize>) {
+        self.items.truncate(original.items.len());
+        self.resources.truncate(original.resources.len());
+        self.next_gradient = original.next_gradient;
+        if let Some(index) = item {
+            self.items[index] = original.items[index].clone();
+        }
+    }
+
     pub fn tree(&self) -> Result<usvg::Tree, String> {
         self.tree_with_fonts(&fonts::ProjectFonts::default())
     }
@@ -2765,6 +2780,25 @@ fn point_text_bounds(element: &Element, tree: &usvg::Tree, index: usize) -> Opti
 /// viewport fitting, and hit-test broadphase).
 pub(crate) fn visual_bounds(tree: &usvg::Tree, index: usize) -> Option<Rect> {
     node_bounds(svg_node(tree, index)?, true)
+}
+
+/// Iterate annotated top-level items in one pass. Looking up every ID separately scans
+/// the tree once per item.
+pub(crate) fn artwork_bounds(tree: &usvg::Tree) -> Option<Rect> {
+    union_bounds(tree.root().children().iter().filter_map(|node| node_bounds(node, true)))
+}
+
+/// Cropped rendering changes resvg's layer allocation limits. Keep the viewport-sized
+/// render for SVGs with isolated groups (filters, masks, blend modes, etc.).
+pub(crate) fn supports_partial_render(tree: &usvg::Tree) -> bool {
+    fn simple_group(group: &usvg::Group) -> bool {
+        !group.should_isolate() && group.children().iter().all(|node| match node {
+            usvg::Node::Group(child) => simple_group(child),
+            usvg::Node::Text(_) | usvg::Node::Image(_) => false,
+            usvg::Node::Path(_) => true,
+        })
+    }
+    simple_group(tree.root())
 }
 
 /// Stroke-free geometry bounding box (used for selection box handles, resize pivot/ratio math,
