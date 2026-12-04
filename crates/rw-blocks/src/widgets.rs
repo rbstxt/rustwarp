@@ -1449,22 +1449,45 @@ impl Editor {
             }
         }
         let button = if columns {
-            // columns/style.css:44-89 and userscript.js:59,173-179.
-            // 292×26 content box, a 1px border, and a 28px icon (gui.css:272-276).
-            let button = Rect::from_min_size(
-                pos2(extension.left() + 8.0, extension.bottom() - 33.0),
-                vec2(294.0_f32.min((extension.width() - 16.0).max(0.0)), 28.0),
+            let button = input::columns_button_rect(rect, rtl);
+            // blocks/blocks.css:43-61 uses a content box with a bottom border and an
+            // inline-end border. The horizontal divider is included in the flyout y offset.
+            let border = ui.painter().with_clip_rect(outer);
+            let edge_x = if rtl {
+                rect.left() - input::COLUMNS_BORDER
+            } else {
+                rect.right()
+            };
+            let edge = Rect::from_min_size(
+                pos2(edge_x, rect.top()),
+                vec2(input::COLUMNS_BORDER, rect.height()),
+            );
+            border.rect_filled(edge, 0.0, palette.get("toolbox"));
+            border.rect_filled(edge, 0.0, theme.ui_black_transparent);
+            cp.rect_filled(
+                Rect::from_min_max(
+                    pos2(rect.left(), rect.bottom() - input::COLUMNS_BORDER),
+                    rect.max,
+                ),
+                0.0,
+                theme.ui_black_transparent,
             );
             let hovered = pointer.is_some_and(|p| button.contains(p));
             if hovered {
-                cp.rect_filled(button, 4.0, theme.ui_white);
+                cp.rect_filled(button, 4.0, theme.editor_dark_mode.accent);
             }
-            cp.rect_stroke(button, 4.0, Stroke::new(1.0, theme.ui_black_transparent), StrokeKind::Inside);
+            cp.rect_stroke(
+                button,
+                4.0,
+                Stroke::new(1.0, theme.editor_dark_mode.border),
+                StrokeKind::Inside,
+            );
             // The button keeps the built-in borderless button's 2px block padding.
             let icon_center = if rtl { button.right() - 15.0 } else { button.left() + 15.0 };
             let icon_rect = Rect::from_center_size(pos2(icon_center, button.center().y), Vec2::splat(28.0));
             let icon_painter = cp.with_clip_rect(button.intersect(cp.clip_rect()));
-            let icon_tint = if theme.mode == rw_theme::Mode::Dark { Color32::WHITE } else { Color32::from_gray(102) };
+            // columns/style.css uses brightness(0.4) on the white extension icon.
+            let icon_tint = Color32::from_gray(102);
             let icon = egui::Image::new(rw_theme::gui_asset!("components/gui/icon--extensions.svg"));
             if let Ok(egui::load::TexturePoll::Ready { texture }) =
                 icon.load_for_size(ui.ctx(), icon_rect.size())
@@ -1488,7 +1511,12 @@ impl Editor {
                 align,
                 label,
                 TextStyle::gui(toolbox::CATEGORY_LABEL_FONT_SIZE),
-                if hovered { theme.text_primary } else { palette.get("toolboxText") },
+                // columns/style.css:82,87 and themes/global-styles.css:33-34.
+                if hovered {
+                    theme.editor_dark_mode.accent_text
+                } else {
+                    theme.editor_dark_mode.category_menu_text
+                },
             );
             button
         } else {
