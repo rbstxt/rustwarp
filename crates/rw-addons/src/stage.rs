@@ -91,6 +91,9 @@ struct TimingState {
     /// `config.heatmapMax`, the value the heatmap slider drives
     /// (`createTimingTab.js:160-195`, default 1.0).
     heatmap_max: f32,
+    /// The `(min, max)` percentage scale published each frame for the workspace heatmap
+    /// (`HeatmapManager.js:60-73`).
+    heatmap_range: Option<(f64, f64)>,
 }
 
 impl Default for TimingState {
@@ -103,6 +106,7 @@ impl Default for TimingState {
             is_profiling: false,
             show_heatmap: false,
             heatmap_max: 1.0,
+            heatmap_range: None,
         }
     }
 }
@@ -270,7 +274,11 @@ impl SettingsStore {
     }
 
     pub fn hd_upload_fitting(&self) -> &str {
-        self.string_setting("better-img-uploads", "fitting")
+        match self.string_setting("better-img-uploads", "fitting") {
+            "full" => "full",
+            "fill" => "fill",
+            _ => "fit",
+        }
     }
 
     pub fn sprite_properties(&self) -> SpritePropertiesConfig {
@@ -756,6 +764,21 @@ impl Addons {
         theme: &Theme,
     ) -> Option<Location> {
         let mut location = None;
+        // Publish the heatmap percentage scale for the workspace before the table renders
+        // (`HeatmapManager.js:60-73`); an empty table clears it.
+        let block_times: Vec<f64> = self
+            .runtime
+            .debugger_state
+            .timers
+            .iter()
+            .map(|timer| timer.total_time)
+            .collect();
+        let total: f64 = block_times.iter().sum();
+        self.stage.timing.heatmap_range = Some(self.heatmap_scale(
+            &block_times,
+            total,
+            self.stage.timing.is_profiling,
+        ));
         if state.fullscreen || state.player_only {
             self.stage.debugger = false;
         }
@@ -1698,6 +1721,69 @@ impl Addons {
         }
     }
 
+    /// The percentage heat colour for one Timing row, given the current table's block times.
+    ///
+    /// Port of `valueToHeatmapColor` (`addons/debugger/timing/HeatmapManager.js:1-8`): a value is
+    /// normalised into `[min, max]` and mapped to red (hot) … blue (cold) as
+    /// `#RRGGBB` with `r = 255·t`, `b = 255·(1−t)`.
+    pub fn heatmap_color(&self, value: f64, min: f64, max: f64) -> Color32 {
+        let clamped = value.clamp(min, max);
+        let normalized = if max <= min {
+            1.0
+        } else {
+            (clamped - min) / (max - min)
+        };
+        let r = (255.0 * normalized).round() as u8;
+        let b = (255.0 * (1.0 - normalized)).round() as u8;
+        Color32::from_rgb(r, 0, b)
+    }
+
+    /// `TimingManager` percentage scale for the heatmap (`HeatmapManager.js:60-73`):
+    /// `percentTimes = blockTimes / totalTime`, `min = showProfile ? 0 : min(percentTimes)`,
+    /// `max = max(percentTimes) * heatmapMax`.
+    pub fn heatmap_scale(&self, block_times: &[f64], total: f64, profile: bool) -> (f64, f64) {
+        if total <= 0.0 || block_times.is_empty() {
+            return (0.0, 1.0);
+        }
+        let percents: Vec<f64> = block_times.iter().map(|t| t / total).collect();
+        let min = if profile {
+            0.0
+        } else {
+            percents.iter().copied().fold(f64::INFINITY, f64::min)
+        };
+        let max = percents.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+            * f64::from(self.stage.timing.heatmap_max);
+        (min, max)
+    }
+
+    /// Whether the Timing heatmap is currently enabled (`config.showHeatmap`,
+    /// `createTimingTab.js:269-278`). The blocks workspace paints with it.
+    pub fn debugger_heatmap_enabled(&self) -> bool {
+        self.active.enabled("debugger") && self.stage.timing.show_heatmap
+    }
+
+    /// Block percentage → heat colour, using the active table's scale. Returns `None` when the
+    /// heatmap is off. The `rw-blocks` workspace calls this per executing block.
+    pub fn debugger_heatmap_block_color(&self, percent: f64) -> Option<Color32> {
+        if !self.debugger_heatmap_enabled() {
+            return None;
+        }
+        // The scale is published each frame by `show_stage_dialogs` via `debugger_heatmap_scale`.
+        let (min, max) = self.stage.timing.heatmap_range.unwrap_or((0.0, 1.0));
+        Some(self.heatmap_color(percent, min, max))
+    }
+}
+
+fn compact_stage_indicators(
+    stage_size: StageSizeMode,
+    fullscreen: bool,
+    mode: ProjectMode,
+) -> bool {
+    // scratch-gui addons/api.js:173-178 applies sa-small-stage only in the editor.
+    stage_size == StageSizeMode::Small && !fullscreen && mode == ProjectMode::Editor
+}
+
+impl Addons {
     /// Build the Timing rows in display order, honouring the active sort. Port of
     /// `updateLogRows` + `sortRows` (`TableRows.js:24-32,117-146`) using the RustWarp timer
     /// payload, then applying the label/avg/percent derivations from `getRowLabel`-`getRowNumbers`.
@@ -1807,15 +1893,6 @@ impl Addons {
                 .any(|thread| thread.running && !thread.is_compiled);
         !stepping
     }
-}
-
-fn compact_stage_indicators(
-    stage_size: StageSizeMode,
-    fullscreen: bool,
-    mode: ProjectMode,
-) -> bool {
-    // scratch-gui addons/api.js:173-178 applies sa-small-stage only in the editor.
-    stage_size == StageSizeMode::Small && !fullscreen && mode == ProjectMode::Editor
 }
 
 fn draw_perf_chart(
@@ -2218,9 +2295,70 @@ mod tests {
         assert_eq!(TimingSort::TotalTime.label(), "timing-total-time");
     }
 
+    /// `valueToHeatmapColor` (`HeatmapManager.js:1-8`) and the `min`/`max` scale
+    /// (`HeatmapManager.js:60-73`).
     #[test]
-    fn timing_profiling_is_unavailable_while_single_stepping_an_interpreted_thread() {
-        // createTimingTab.js:305-339 (`updateTimingAvailability`).
+    fn heatmap_color_and_scale_match_the_reference() {
+        let mut addons = Addons::default();
+        // Cold = blue, hot = red, midpoint = purple.
+        assert_eq!(addons.heatmap_color(0.0, 0.0, 1.0), Color32::from_rgb(0, 0, 255));
+        assert_eq!(addons.heatmap_color(1.0, 0.0, 1.0), Color32::from_rgb(255, 0, 0));
+        assert_eq!(addons.heatmap_color(0.5, 0.0, 1.0), Color32::from_rgb(128, 0, 128));
+        // Outside the range clamps.
+        assert_eq!(addons.heatmap_color(-5.0, 0.0, 1.0), Color32::from_rgb(0, 0, 255));
+        // max <= min normalizes to 1 (red).
+        assert_eq!(addons.heatmap_color(0.0, 1.0, 1.0), Color32::from_rgb(255, 0, 0));
+
+        // Percent scale: min over rows unless profiling (then 0), max × heatmapMax.
+        let (min, max) = addons.heatmap_scale(&[10.0, 30.0, 60.0], 100.0, false);
+        assert_eq!(min, 0.1);
+        assert!((max - 0.6).abs() < 1e-9);
+        addons.stage.timing.heatmap_max = 0.5;
+        let (_, max) = addons.heatmap_scale(&[10.0, 30.0, 60.0], 100.0, false);
+        assert!((max - 0.3).abs() < 1e-9);
+        let (min, _) = addons.heatmap_scale(&[10.0, 30.0, 60.0], 100.0, true);
+        assert_eq!(min, 0.0);
+    }
+
+    /// `addons/better-img-uploads/_manifest_entry.js` `fitting`: only `full`/`fill`/`fit` are
+    /// valid, and an unsupported value never reaches the addon because the settings store
+    /// rejects it against the manifest.
+    #[test]
+    fn hd_upload_fitting_clamps_to_the_manifest_values() {
+        let mut settings = SettingsStore::default();
+        settings
+            .set_enabled("better-img-uploads", Some(true))
+            .unwrap();
+        settings
+            .set_setting("better-img-uploads", "fitting", json!("full"))
+            .unwrap();
+        assert_eq!(settings.hd_upload_fitting(), "full");
+        assert!(
+            settings
+                .set_setting("better-img-uploads", "fitting", json!("bogus"))
+                .is_err(),
+            "the manifest must reject an unknown fitting value"
+        );
+        assert_eq!(settings.hd_upload_fitting(), "full");
+    }
+
+    /// The heatmap colour is only served while the addon and its toggle are on.    #[test]
+    fn heatmap_colour_requires_the_addon_and_toggle() {
+        let mut addons = Addons::default();
+        assert!(addons.debugger_heatmap_block_color(0.5).is_none());
+        addons.settings_mut().set_enabled("debugger", Some(true)).unwrap();
+        addons.active = Arc::new(addons.desired.active_copy());
+        assert!(addons.debugger_heatmap_block_color(0.5).is_none());
+        addons.stage.timing.show_heatmap = true;
+        addons.stage.timing.heatmap_range = Some((0.0, 1.0));
+        assert_eq!(
+            addons.debugger_heatmap_block_color(0.5),
+            Some(Color32::from_rgb(128, 0, 128))
+        );
+    }
+
+    #[test]
+    fn timing_profiling_is_unavailable_while_single_stepping_an_interpreted_thread() {        // createTimingTab.js:305-339 (`updateTimingAvailability`).
         let mut addons = Addons::default();
         assert!(addons.timing_profiling_available());
         addons.runtime.paused = true;

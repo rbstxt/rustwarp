@@ -2165,6 +2165,22 @@ mod tests {
         assert_eq!(shadow.to_srgba_unmultiplied(), [0, 0, 0, 31]);
     }
 
+    /// `addons/paint-snap/userscript.js:9-16`: only `guide-color` is live, so a colour change must
+    /// keep the session toggle rather than snapping back to the manifest default.
+    #[test]
+    fn changing_the_guide_colour_keeps_the_session_toggle() {
+        let mut settings = SettingsStore::default();
+        settings.set_enabled("paint-snap", Some(true)).unwrap();
+        let mut paint = PaintAddons::default();
+        paint.sync_snap(&settings).enabled = false; // the user switched snapping off in the popover
+        settings
+            .set_setting("paint-snap", "guide-color", serde_json::json!("#00ff00"))
+            .unwrap();
+        let state = paint.sync_snap(&settings);
+        assert!(!state.enabled, "session toggle must survive a guide-colour change");
+        assert_eq!(state.guide_color, Color32::from_rgb(0, 255, 0));
+    }
+
     /// `TOOL_INFO` in `addons/default-costume-editor-color/userscript.js:56-100`.
     #[test]
     fn tool_color_table_matches_the_reference_flags() {
