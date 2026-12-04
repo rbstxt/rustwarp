@@ -7,6 +7,16 @@ import {out} from './common.mjs';
 export const commit = '28132778f766e97d1cc7553bc5e4f269c6737bb8';
 export const packageVersion = '3.2.37';
 
+// The pinned manifests enable these addons on a fresh profile.
+const enabledByDefault = [
+    'bitmap-copy', 'block-cherry-picking', 'block-switching', 'block-duplicate', 'color-picker',
+    'drag-drop', 'editor-searchable-dropdowns', 'editor-comment-previews', 'editor-devtools',
+    'find-bar', 'folders', 'jump-to-def', 'middle-click-popup', 'move-to-top-bottom', 'pause',
+    'mute-project', 'paint-skew', 'onion-skinning', 'pick-colors-from-stage', 'rename-broadcasts',
+    'reorder-custom-inputs'
+];
+export const disabledAddons = Object.fromEntries(enabledByDefault.map(id => [id, {enabled: false}]));
+
 export async function withReference(callback) {
     const override = process.env.REFERENCE_URL;
     if (override) {

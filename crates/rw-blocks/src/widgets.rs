@@ -4663,9 +4663,9 @@ impl Editor {
                     *local = outcome.scope == VariableScope::Local;
                     *cloud = outcome.is_cloud;
                 }
-                // scratch-gui containers/blocks.jsx:620-625 closes the creation prompt
-                // after scratch-blocks core/variables.js:444-459 handles invalid names.
-                let keep_on_error = id.is_some() || kind == "broadcast_msg";
+                // scratch-gui containers/blocks.jsx:620-625 closes variable and list
+                // prompts after the callback, even when scratch-blocks rejects the name.
+                let keep_on_error = kind == "broadcast_msg";
                 if !self.submit_dialog(&dialog, state, rt) && keep_on_error {
                     self.dialog = Some(dialog);
                 }
@@ -6374,6 +6374,57 @@ mod dropdown_ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn duplicate_variable_or_list_rename_closes_the_prompt() {
+        use rw_core::{PromptOutcome, VariableScope};
+
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        for (kind, expected) in [
+            ("", "A variable named \"taken\" already exists."),
+            ("list", "A list named \"taken\" already exists."),
+        ] {
+            let mut editor = Editor::new(None);
+            let mut state = AppState::default();
+            let mut rt = rw_bridge::NullRuntime::default();
+            for (id, name) in [("original", "original"), ("other", "taken")] {
+                editor.workspace.variables.insert(
+                    id.into(),
+                    Variable {
+                        name: name.into(),
+                        kind: kind.into(),
+                        local: false,
+                        cloud: false,
+                    },
+                );
+            }
+            editor.rename_dialog("original".into());
+            let dialog = editor.dialog.take().unwrap();
+            editor.show_variable_dialog(dialog, &mut state, &mut rt);
+
+            // Activate OK each time a rename prompt is available.
+            for _ in 0..3 {
+                if let Some(prompt) = state.modals.prompt.take() {
+                    state.modals.push_prompt_result(PromptOutcome {
+                        id: prompt.id,
+                        value: "taken".into(),
+                        scope: VariableScope::Global,
+                        is_cloud: false,
+                    });
+                    state.modals.close();
+                }
+                if let Some(dialog) = editor.dialog.take() {
+                    editor.show_variable_dialog(dialog, &mut state, &mut rt);
+                }
+            }
+
+            assert_eq!(editor.pending_alerts, [expected]);
+            assert!(editor.dialog.is_none());
+            assert!(state.modals.prompt.is_none());
+            assert_eq!(editor.workspace.variables["original"].name, "original");
+            assert_eq!(editor.workspace.variables["other"].name, "taken");
+        }
+    }
 
     #[test]
     fn variable_dialog_titles_relocalize_on_a_live_locale_switch() {

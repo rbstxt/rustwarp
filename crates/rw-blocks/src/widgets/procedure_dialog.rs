@@ -691,12 +691,13 @@ impl Editor {
                     ui.memory_mut(|memory| memory.surrender_focus(part_id));
                 }
             }
-            // The remove.svg image is a child of the focused editor, positioned
-            // relative to its padding box. scratch-blocks core/css.js:167-192,
-            // core/field_textinput_removable.js:60-71, media/icons/remove.svg:2
+            // Both controls are absolute children of the WidgetDiv padding box.
+            // Its 1px border and children share the transform in
+            // scratch-blocks core/css.js:166-192 and core/field_textinput.js:506-509.
+            let padding_top_center = widget.center_top() + vec2(0.0, scale);
             if focused {
-                let delete = Rect::from_center_size(
-                    pos2(widget.center().x, widget.top() + (1.0 - 40.0 + 12.0) * scale),
+                let delete = Rect::from_min_size(
+                    padding_top_center + vec2(-12.0, -40.0) * scale,
                     Vec2::splat(24.0 * scale),
                 );
                 render::paint_media(&painter, "icons/remove.svg", delete);
@@ -711,8 +712,8 @@ impl Editor {
                 }
             }
             if reorder_enabled && focused {
-                // reorder-custom-inputs/arrows.css:1-6, userscript.js:4-17,176-180.
-                // The SVGs use fixed CSS pixels relative to WidgetDiv, even at editor zoom.
+                // scratch-gui addons/reorder-custom-inputs/arrows.css:1-6,
+                // userscript.js:4-17,176-180.
                 for (side, offset, target, path) in [
                     ("shift-left", -20.0, index.checked_sub(1), [17.0, 9.0, 17.0]),
                     (
@@ -722,15 +723,15 @@ impl Editor {
                         [9.0, 17.0, 9.0],
                     ),
                 ] {
-                    let origin = pos2(widget.center().x + offset - 12.5, widget.top() - 50.0);
-                    let rect = Rect::from_min_size(origin, vec2(20.0, 40.0));
+                    let origin = padding_top_center + vec2(offset - 12.5, -50.0) * scale;
+                    let rect = Rect::from_min_size(origin, vec2(20.0, 40.0) * scale);
                     painter.add(egui::Shape::line(
                         vec![
-                            origin + vec2(path[0], 13.0),
-                            origin + vec2(path[1], 21.0),
-                            origin + vec2(path[2], 30.0),
+                            origin + vec2(path[0], 13.0) * scale,
+                            origin + vec2(path[1], 21.0) * scale,
+                            origin + vec2(path[2], 30.0) * scale,
                         ],
-                        Stroke::new(2.0, Color32::from_rgb(0xFF, 0x66, 0x1A)),
+                        Stroke::new(2.0 * scale, Color32::from_rgb(0xFF, 0x66, 0x1A)),
                     ));
                     let button = ui
                         .interact(

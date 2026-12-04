@@ -166,6 +166,7 @@ jobs:
           restore-keys: |
             playwright-chromium-${{ runner.os }}-
       - name: Install Playwright Chromium
+        id: playwright
         working-directory: tools/pixeldiff
         run: |
           npm ci
@@ -197,9 +198,28 @@ jobs:
             --out=tools/pixeldiff/out/scenarios-ar \
             --scenarios=costumes-vector,costumes-vector-fill-picker,sounds,sprite-info-focus-name,sprite-info-focus-show
 
+      - name: Compare costume editor browser latency
+        if: ${{ !cancelled() && steps.playwright.outcome == 'success' }}
+        env:
+          RUSTWARP_BUILD: ${{ github.workspace }}/web/dist
+          REFERENCE_BUILD: ${{ github.workspace }}/tools/pixeldiff/out/scratch-gui
+        run: node --import ./tools/pixeldiff/scenarios-gpu.mjs tools/pixeldiff/costume-latency.mjs
+
+      - name: Upload costume latency report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: costume-browser-latency
+          path: tools/pixeldiff/out/costume-latency
+          if-no-files-found: ignore
+          retention-days: 7
+
       - name: Append scenario pixeldiff summary
         if: always()
         run: |
+          if [ -f tools/pixeldiff/out/costume-latency/summary.md ]; then
+            cat tools/pixeldiff/out/costume-latency/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
           if [ -f "${SCENARIOS_OUT}/summary.md" ]; then
             cat "${SCENARIOS_OUT}/summary.md" >> "$GITHUB_STEP_SUMMARY"
           fi
