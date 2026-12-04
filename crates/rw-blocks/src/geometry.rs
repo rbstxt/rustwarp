@@ -394,8 +394,13 @@ impl Outline {
         }
         // Statement notch X = edge + CORNER + STATEMENT_INPUT_INNER_SPACE + NOTCH_PATH_SPAN
         // (scratch-blocks/core/block_render_svg_vertical.js:1555-1579)
-        let mouth_notch_start = CORNER + STATEMENT_INPUT_INNER_SPACE; // 12wu
-        let mouth_notch_end = mouth_notch_start + NOTCH_PATH_SPAN; // 48wu
+        let mouth_notch_start = if self.scale.custom {
+            // scratch-gui addons/addons/custom-block-shape/userscript.js:237
+            corner + GRID_UNIT * (2.8 - 0.9 * self.scale.corner)
+        } else {
+            CORNER + STATEMENT_INPUT_INNER_SPACE
+        };
+        let mouth_notch_end = mouth_notch_start + NOTCH_PATH_SPAN * p;
         for mouth in &self.mouths {
             let y = mouth.top;
             let end = y + mouth.height;
@@ -406,7 +411,7 @@ impl Outline {
             } else {
                 path.push(pos2(w, y));
             }
-            notch_scaled(path, pos2(edge + mouth_notch_end * p, y), -1.0, p, n);
+            notch_scaled(path, pos2(edge + mouth_notch_end, y), -1.0, p, n);
             if mc > 0.01 {
                 arc(path, pos2(edge + mc, y + mc), mc, -FRAC_PI_2, -PI);
                 arc(path, pos2(edge + mc, end - mc), mc, PI, FRAC_PI_2);
@@ -415,7 +420,7 @@ impl Outline {
                 path.push(pos2(edge, end));
             }
             if mouth.bottom_notch {
-                notch_scaled(path, pos2(edge + mouth_notch_start * p, end), 1.0, p, n);
+                notch_scaled(path, pos2(edge + mouth_notch_start, end), 1.0, p, n);
             }
             if mc > 0.01 {
                 arc(path, pos2(w - mc, end + mc), mc, -FRAC_PI_2, 0.0);
