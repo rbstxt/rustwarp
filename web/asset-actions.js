@@ -156,25 +156,67 @@ async function wrapHdSvg(file, fitting = 'fit') {
         bitmap.close();
     }
 
-    const stageW = 480;
-    const stageH = 360;
-    let width = naturalW;
-    let height = naturalH;
-    let scale = 1;
+    // userscript.js:171-218 (`getResizedWidthHeight`) is a 480×360 stage fitted in *integers*:
+    //   ratio = w / h; ratio ≥ 4/3 → 480 × floor(480 / ratio)
+    //                  else      → floor(360 × ratio) × 360
+    // Both dimensions ≤ the stage return the original size untouched.
+    const STAGE_WIDTH = 480;
+    const STAGE_HEIGHT = 360;
+    const STAGE_RATIO = STAGE_WIDTH / STAGE_HEIGHT;
+    let dim = {width: naturalW, height: naturalH};
     if (fitting === 'fit') {
-        if (naturalW > stageW || naturalH > stageH) {
-            scale = Math.min(stageW / naturalW, stageH / naturalH);
-            width = naturalW * scale;
-            height = naturalH * scale;
+        if (naturalW <= STAGE_WIDTH && naturalH <= STAGE_HEIGHT) {
+            dim = {width: naturalW, height: naturalH};
+        } else {
+            const imageRatio = naturalW / naturalH;
+            if (imageRatio >= STAGE_RATIO) {
+                dim = {width: STAGE_WIDTH, height: Math.floor(STAGE_WIDTH / imageRatio)};
+            } else {
+                dim = {width: Math.floor(STAGE_HEIGHT * imageRatio), height: STAGE_HEIGHT};
+            }
         }
     } else if (fitting === 'fill') {
-        scale = Math.max(stageW / naturalW, stageH / naturalH);
-        width = naturalW * scale;
-        height = naturalH * scale;
+        // userscript.js:139-154: fit to width, then to height, then to width again.
+        let h = (naturalH / naturalW) * STAGE_WIDTH;
+        let w = STAGE_WIDTH;
+        if (h < STAGE_HEIGHT) {
+            w = (w / h) * STAGE_HEIGHT;
+            h = STAGE_HEIGHT;
+        }
+        if (w < STAGE_WIDTH) {
+            h = (h / w) * STAGE_WIDTH;
+            w = STAGE_WIDTH;
+        }
+        dim = {width: w, height: h};
     }
-    const offsetX = 240 - width / 2;
-    const offsetY = 180 - height / 2;
-    const svg = `<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="${width}" height="${height}" viewBox="0,0,${width},${height}"><g transform="translate(${-offsetX},${-offsetY})"><g data-paper-data="{&quot;isPaintingLayer&quot;:true}" fill="none" fill-rule="nonzero" stroke="none" stroke-width="0.5" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="10" stroke-dasharray="" stroke-dashoffset="0" style="mix-blend-mode: normal"><image x="${offsetX / scale}" y="${offsetY / scale}" transform="scale(${scale},${scale})" width="${naturalW}" height="${naturalH}" xlink:href="${dataUrl}"/></g></g></svg>`;
+    const width = dim.width;
+    const height = dim.height;
+    // userscript.js:203-259: an SVG sized to the fitted dimensions whose single <image> keeps the
+    // *original* pixel dimensions and is scaled by (dim / original).
+    const svg = `<svg version="1.1" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewbox="0,0,${width},${height}" width="${width}" height="${height}">
+        <g>
+          <g
+              data-paper-data='{"isPaintingLayer":true}'
+              fill="none"
+              fill-rule="nonzero"
+              stroke="none"
+              stroke-width="0.5"
+              stroke-linecap="butt"
+              stroke-linejoin="miter"
+              stroke-miterlimit="10"
+              stroke-dasharray=""
+              stroke-dashoffset="0"
+              style="mix-blend-mode: normal;"
+          >
+            <image
+                width="${naturalW}"
+                height="${naturalH}"
+                transform="scale(${width / naturalW},${height / naturalH})"
+                xlink:href="${dataUrl}"
+            />
+          </g>
+        </g>
+      </svg>`;
     return {
         bytes: new TextEncoder().encode(svg),
         dataFormat: 'svg',

@@ -338,6 +338,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         true,
         editor.board,
         &editor.project_fonts,
+        editor.view.zoom,
+        f64::from(ui.ctx().pixels_per_point()),
         |bounds| mapping.rect(bounds),
     );
     image(editor, ui, &painter, mapping);
@@ -347,6 +349,8 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
         false,
         editor.board,
         &editor.project_fonts,
+        editor.view.zoom,
+        f64::from(ui.ctx().pixels_per_point()),
         |bounds| mapping.rect(bounds),
     );
     if let Some(alpha) = drag_crosshair_alpha(editor) {
@@ -2158,6 +2162,9 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
 
     // Paint-snap guides (`paint-snap` addon)
     if !editor.snap_guides.is_empty() {
+        // Every guide path uses `strokeWidth: 1 / paper.view.zoom`, i.e. a constant 1 screen px
+        // (addons/paint-snap/updateSelectTool.js:27-29, updateScaleTool.js:26-28).
+        let guide_stroke = GUIDE_STROKE_WIDTH * editor.view.zoom as f32;
         for guide in &editor.snap_guides {
             match *guide {
                 SnapGuide::Line {
@@ -2172,13 +2179,21 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                             map.to_screen(Point::new(x0, y0)),
                             map.to_screen(Point::new(x1, y1)),
                         ],
-                        Stroke::new(GUIDE_STROKE_WIDTH, color),
+                        Stroke::new(guide_stroke, color),
                     );
                 }
                 SnapGuide::Point { x, y, color } => {
                     let p = map.to_screen(Point::new(x, y));
-                    painter.circle_filled(p, SCALE_HANDLE_SHADOW_RADIUS, Color32::from_black_alpha(48));
-                    painter.circle_filled(p, SCALE_HANDLE_RADIUS, color);
+                    // paint-snap/updateSelectTool.js:51-70: `fillColor: "black"; opacity: 0.12`
+                    // shadow at 5.5/zoom, then the `radius: 4 / zoom` guide point in the guide
+                    // colour, both scaled by the canvas zoom like the reference paper paths.
+                    let zoom = editor.view.zoom as f32;
+                    painter.circle_filled(
+                        p,
+                        SCALE_HANDLE_SHADOW_RADIUS * zoom,
+                        Color32::from_black_alpha(rw_addons::paint::SNAP_GUIDE_SHADOW_ALPHA),
+                    );
+                    painter.circle_filled(p, SCALE_HANDLE_RADIUS * zoom, color);
                 }
             }
         }

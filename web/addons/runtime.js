@@ -83,6 +83,18 @@ export function installEditorRuntime(vm, host) {
     let debuggerAddon = null;
     let timers = Object.create(null);
     let lastTimerLabel = null;
+    // Debugger Timing profilers (`addons/debugger/timing/InterpreterProfiler.js:1-137`,
+    // `timing/SamplingProfiler.js:1-95`, `timing/createTimingTab.js:277-345`).
+    const profiler = {
+        // Center of the interpreter hook or the sampling worker's sampler, null while off.
+        active: null,
+        // `createTimingTab.js:330-345`: the interpreter profiler must pause while single-stepping a
+        // paused interpreted thread and resume when that step ends.
+        restoreOnResume: false,
+        lastTableUpdate: 0,
+    };
+    // Set by `enableDebugger`; the invoke cases below drive the profilers from the Rust toolbar.
+    const profilerAPI = { setTimingProfiling: () => {}, profilingAvailable: () => false };
     const renderTimes = [];
     const perfFps = [];
     const perfClones = [];
@@ -737,6 +749,11 @@ export function installEditorRuntime(vm, host) {
             lastPollSig = null;
             host?.notify?.();
             break;
+        case "setTimingProfiling":
+            profilerAPI.setTimingProfiling(Boolean(args.enabled));
+            lastPollSig = null;
+            host?.notify?.();
+            break;
         case "exportDebuggerLogs": {
             const text = logs.map(entry => {
                 const prefix = `[${entry.kind}]${entry.targetName ? ` (${entry.targetName})` : ""}`;
@@ -1253,8 +1270,246 @@ export function installEditorRuntime(vm, host) {
                         if (perfClones.length > 20) perfClones.shift();
                     }
                 }
+                // `createTimingTab.js:301-303`: after a VM step, refresh the table at most once
+                // every 100 ms so a running project never repaints faster than the addon does.
+                const after = performance.now();
+                if (after - profiler.lastTableUpdate >= 100) {
+                    profiler.lastTableUpdate = after;
+                    lastPollSig = null;
+                    host?.notify?.();
+                }
                 return result;
             };
+
+            // ---------------------------------------------------------------
+            // Timing profilers (`addons/debugger/timing/*`)
+            // ---------------------------------------------------------------
+            const Sampler = vm.exports?.Sampler;
+            // `InterpreterProfiler`: attribute each block's execution time by hooking the
+            // sequencer (`timing/InterpreterProfiler.js:51-90`). `addProfileTime` mirrors
+            // `TimingManager.addProfileTime` (`timing/TimingManager.js:70-93`).
+            const addProfileTime = (key, time, targetId, blockId, displayLabel, calls = 0) => {
+                if (timers[key]) {
+                    timers[key].totalTime += time;
+                    timers[key].callCount += calls;
+                } else {
+                    timers[key] = {
+                        startTime: 0,
+                        totalTime: time,
+                        callCount: calls,
+                        target: targetId || "",
+                        targetName: "",
+                        block: blockId || "",
+                        idx: Object.keys(timers).length,
+                        isActive: false,
+                        isProfile: true,
+                        displayLabel,
+                    };
+                }
+                lastPollSig = null;
+            };
+            const interpreter = {
+                originalStepThread: null,
+                originalProfilerDescriptor: null,
+                thread: null,
+                currentBlock: null,
+                currentTarget: null,
+                startTime: 0,
+                running: false,
+                start() {
+                    if (this.running) return;
+                    this.running = true;
+                    const sequencer = runtime.sequencer;
+                    this.originalStepThread = sequencer.stepThread;
+                    this.originalProfilerDescriptor = Object.getOwnPropertyDescriptor(runtime, "profiler");
+                    let active = true;
+                    const self = this;
+                    Object.defineProperty(runtime, "profiler", {
+                        get() {
+                            if (active) self.profile();
+                            return null;
+                        },
+                        configurable: true,
+                    });
+                    sequencer.stepThread = function (...a) {
+                        self.thread = this.activeThread;
+                        active = true;
+                        const r = self.originalStepThread.apply(this, a);
+                        active = false;
+                        self.finish();
+                        return r;
+                    };
+                },
+                stop() {
+                    if (!this.running) return;
+                    this.running = false;
+                    this.finish();
+                    if (this.originalStepThread) runtime.sequencer.stepThread = this.originalStepThread;
+                    if (this.originalProfilerDescriptor) {
+                        Object.defineProperty(runtime, "profiler", this.originalProfilerDescriptor);
+                    } else {
+                        delete runtime.profiler;
+                    }
+                },
+                profile() {
+                    const thread = this.thread;
+                    if (!thread) return;
+                    const blockId = thread.peekStack?.() ?? null;
+                    if (blockId === null) return;
+                    if (thread.blockContainer?._blocks?.[blockId]?.isMonitored === true) return;
+                    const now = performance.now();
+                    this.finish(now);
+                    this.currentBlock = blockId;
+                    this.currentTarget = thread.target?.sprite?.clones?.[0]?.id ?? thread.target?.id ?? "";
+                    this.startTime = now;
+                },
+                finish(now = performance.now()) {
+                    if (this.currentBlock === null) return;
+                    addProfileTime(
+                        `interpreter:${this.currentBlock}`,
+                        now - this.startTime,
+                        this.currentTarget,
+                        this.currentBlock,
+                        undefined,
+                        1
+                    );
+                    this.currentBlock = null;
+                },
+            };
+            // `SamplingProfiler`: compiled threads can only be sampled, and only when the VM was
+            // built with SharedArrayBuffer support (`timing/SamplingProfiler.js:10-37,60-62`).
+            const sampling = {
+                worker: null,
+                url: null,
+                running: false,
+                reserved() {
+                    return Sampler
+                        ? new Map([
+                              [Sampler.RUNTIME, "runtime"],
+                              [Sampler.RENDERER, "renderer"],
+                              [Sampler.WARP_TIMER, "warp timer"],
+                          ])
+                        : new Map();
+                },
+                isAvailable() {
+                    return Boolean(Sampler && runtime.sampler?.isAvailable?.());
+                },
+                start() {
+                    if (this.running || !this.isAvailable()) return;
+                    this.running = true;
+                    runtime.sampler.setEnabled(Sampler.LEVEL_COMMANDS);
+                    if (!this.url) {
+                        const SAMPLE_INTERVAL = 0.1;
+                        const REPORT_INTERVAL = 100;
+                        const source = `
+const SAMPLE_INTERVAL = ${SAMPLE_INTERVAL};
+const REPORT_INTERVAL = ${REPORT_INTERVAL};
+onmessage = (e) => {
+  const pc = e.data.pc;
+  const sleep = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
+  let times = new Map();
+  let last = performance.now();
+  let lastReport = last;
+  while (true) {
+    Atomics.wait(sleep, 0, 0, SAMPLE_INTERVAL);
+    const location = Atomics.load(pc, 0);
+    const now = performance.now();
+    times.set(location, (times.get(location) || 0) + now - last);
+    last = now;
+    if (now - lastReport >= REPORT_INTERVAL) {
+      postMessage(times);
+      times = new Map();
+      lastReport = now;
+    }
+  }
+};`;
+                        this.url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+                    }
+                    this.worker = new Worker(this.url);
+                    this.worker.onmessage = e => this.handleSamples(e.data);
+                    this.worker.postMessage({ pc: runtime.sampler.pc });
+                },
+                stop() {
+                    if (!this.running) return;
+                    this.running = false;
+                    this.worker?.terminate();
+                    this.worker = null;
+                    runtime.sampler?.setEnabled?.(0);
+                },
+                handleSamples(times) {
+                    if (!this.running) return;
+                    const reserved = this.reserved();
+                    for (const [location, time] of times) {
+                        if (location >= 0) {
+                            const { spriteId, blockId } = runtime.sampler.locationToBlock(location);
+                            addProfileTime(`profile:${location}`, time, spriteId, blockId);
+                        } else if (reserved.has(location)) {
+                            addProfileTime(`profile:${location}`, time, null, null, reserved.get(location));
+                        }
+                    }
+                },
+            };
+            // `getProfiler` (`createTimingTab.js:307-310`): interpreted scripts use the sequencer
+            // hook; compiled scripts use the sampler if it is available.
+            const interpreterProfiler = () => interpreter;
+            const samplingProfiler = () => (sampling.isAvailable() ? sampling : null);
+            const getProfiler = () =>
+                !runtime.compilerOptions?.enabled
+                    ? interpreterProfiler()
+                    : samplingProfiler();
+            const stopActiveProfiler = () => {
+                if (profiler.active === "interpreter") interpreter.stop();
+                else if (profiler.active === "sampling") sampling.stop();
+                profiler.active = null;
+            };
+            const startActiveProfiler = () => {
+                const chosen = getProfiler();
+                if (chosen === interpreter) {
+                    interpreter.start();
+                    profiler.active = "interpreter";
+                } else if (chosen === sampling) {
+                    sampling.start();
+                    profiler.active = "sampling";
+                } else {
+                    profiler.active = null;
+                }
+            };
+            // `createTimingTab.js:330-345`: pause interpreter profiling while single-stepping, and
+            // restore it when the step completes.
+            const syncProfilerWithStepping = (paused) => {
+                const stepping = Boolean(
+                    paused &&
+                    runtime.threads?.some(t => t.status === 0 || t.status === 2 || t.status === 3)
+                );
+                if (stepping && profiler.active === "interpreter") {
+                    profiler.restoreOnResume = true;
+                    stopActiveProfiler();
+                } else if (!stepping && profiler.restoreOnResume) {
+                    profiler.restoreOnResume = false;
+                    startActiveProfiler();
+                }
+            };
+            pause.onPauseChanged(syncProfilerWithStepping);
+            runtime.on?.("COMPILER_OPTIONS_CHANGED", () => {
+                // `createTimingTab.js:349-356`: switch profilers when the compiler toggles.
+                if (profiler.active) {
+                    stopActiveProfiler();
+                    startActiveProfiler();
+                }
+            });
+            runtime.on?.("PROJECT_LOADED", () => {
+                stopActiveProfiler();
+                profiler.restoreOnResume = false;
+            });
+            addon.self?.addEventListener?.("disabled", () => {
+                stopActiveProfiler();
+            });
+            // Host entry points from the Rust Timing toolbar.
+            profilerAPI.setTimingProfiling = enabled => {
+                if (enabled) startActiveProfiler();
+                else stopActiveProfiler();
+            };
+            profilerAPI.profilingAvailable = () => Boolean(getProfiler());
         },
         enableFolders(addon) {
             foldersAddon = addon;

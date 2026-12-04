@@ -463,6 +463,9 @@ pub struct Editor {
     redo: Vec<Document>,
     clipboard: Option<Clipboard>,
     paste_offset_count: usize,
+    /// Addon presence for `disable-paste-offset`, used to run its CLEAR/INCREMENT transitions
+    /// (`addons/disable-paste-offset/userscript.js:15-22`). `None` = addon not installed.
+    paste_offset_addon: Option<bool>,
     views: HashMap<String, View>,
     awaiting_asset: Option<(CostumeKey, String)>,
     pub(crate) floating: Option<FloatingBitmap>,
@@ -533,6 +536,7 @@ impl Default for Editor {
             redo: Vec::new(),
             clipboard: None,
             paste_offset_count: 0,
+            paste_offset_addon: None,
             views: HashMap::new(),
             awaiting_asset: None,
             floating: None,
@@ -663,6 +667,13 @@ impl Editor {
             .addon_settings
             .as_deref()
             .is_some_and(|s| s.enabled("pick-colors-from-stage"));
+        // `disable-paste-offset` presence: `None` = addon not installed, `Some(bool)` = installed,
+        // enabled or (dynamically) disabled (`addons/disable-paste-offset/userscript.js:15-22`).
+        self.sync_paste_offset_addon(
+            self.addon_settings
+                .as_deref()
+                .map(|s| s.enabled("disable-paste-offset")),
+        );
         self.stage_loupe = None;
         self.popover_open = false;
         self.font_dropdown_active = false;
@@ -708,22 +719,46 @@ impl Editor {
             .addon_settings
             .as_deref()
             .and_then(rw_addons::SettingsStore::paint_defaults);
-        if let Some(defaults) = defaults
-            && (self.addon_defaults != Some(defaults)
-                || (!defaults.persist_last_colors
-                    && previous.as_ref().map(|key| (&key.target, key.index))
-                        != self
-                            .active
-                            .as_ref()
-                            .map(|active| (&active.key.target, active.key.index))))
-        {
-            self.fill = Paint::solid((defaults.fill.a() > 0).then_some(defaults.fill));
-            self.stroke = Paint::solid((defaults.stroke.a() > 0).then_some(defaults.stroke));
-            self.stroke_width = f64::from(defaults.stroke_width).clamp(0.0, 100.0);
+        if let Some(defaults) = defaults {
+            // `userscript.js:148-152` applies the settings once on load; with `persistence` on,
+            // later changes come from the user's own colour picks (`commit_style`), and with it off
+            // only a costume switch re-applies the configured defaults. A settings edit also
+            // replaces the stored defaults.
+            let settings_changed = self
+                .addon_defaults
+                .is_some_and(|current| {
+                    current.fill != defaults.fill
+                        || current.stroke != defaults.stroke
+                        || current.stroke_width != defaults.stroke_width
+                        || current.persist_last_colors != defaults.persist_last_colors
+                });
+            let costume_changed = previous.as_ref().map(|key| (&key.target, key.index))
+                != self
+                    .active
+                    .as_ref()
+                    .map(|active| (&active.key.target, active.key.index));
+            let first_load = self.addon_defaults.is_none();
+            if first_load || settings_changed || (!defaults.persist_last_colors && costume_changed) {
+                self.fill = Paint::solid((defaults.fill.a() > 0).then_some(defaults.fill));
+                self.stroke = Paint::solid((defaults.stroke.a() > 0).then_some(defaults.stroke));
+                self.stroke_width = f64::from(defaults.stroke_width).clamp(0.0, 100.0);
+            }
         }
         self.addon_defaults = defaults;
 
-        // Stage eyedropper (`pick-colors-from-stage`): normal click + live Stage loupe
+        // Stage eyedropper (`pick-colors-from-stage`): normal click + live Stage loupe.
+        //
+        // `addons/pick-colors-from-stage/userscript.js:6-42`: a Stage capture only starts for a
+        // *user-initiated* `ACTIVATE_COLOR_PICKER`, and the paint/Stage pickers stay paired — a
+        // paint selection or cancellation ends Stage sampling. `self.eyedropper` *is* the paint
+        // picker state, so a live addon disable must also stop Stage sampling and clear the
+        // picking cursor (`userscript.js:56-62`: a disable removes `sa-stage-color-picker-picking`
+        // and cancels the scratch-gui picker).
+        let addon_disabled = addons.is_some() && !self.pick_stage_enabled;
+        if addon_disabled {
+            self.eyedropper = None;
+            self.stage_loupe = None;
+        }
         if let Some((field, stop)) = self.eyedropper
             && self.pick_stage_enabled
             && let Some(stage_rect) = self.stage_rect
@@ -1376,6 +1411,27 @@ impl Editor {
         if let Document::Vector(vector) = &mut self.document {
             vector.prune_unused_resources();
         }
+        // `default-costume-editor-color/userscript.js:226-235` persistence: while `persistence` is
+        // on every style change becomes the new default, but only when the colour is valid
+        // (`isValidColorToPersist`: primary set and not MIXED). A stroke width is persisted
+        // whenever it is a number.
+        if let Some(defaults) = &mut self.addon_defaults
+            && defaults.persist_last_colors
+        {
+            if rw_addons::paint::is_valid_color_to_persist(self.fill.colors[0], self.fill_mixed)
+                && let Some(color) = self.fill.colors[0]
+            {
+                defaults.fill = color;
+            }
+            if rw_addons::paint::is_valid_color_to_persist(self.stroke.colors[0], self.stroke_mixed)
+                && let Some(color) = self.stroke.colors[0]
+            {
+                defaults.stroke = color;
+            }
+            if self.stroke_width.is_finite() {
+                defaults.stroke_width = self.stroke_width.clamp(0.0, 100.0) as f32;
+            }
+        }
         if before != self.document {
             self.invalidate();
             self.record(before);
@@ -1430,6 +1486,121 @@ impl Editor {
         self.sync_floating_style();
         if before != self.document {
             self.record(before);
+        }
+    }
+
+    /// The scratch-paint mode name used by `TOOL_INFO`
+    /// (`addons/default-costume-editor-color/userscript.js:56-100`) — raster modes are prefixed
+    /// with `BIT_`.
+    fn addon_mode_name(&self) -> &'static str {
+        let bitmap = self.document.is_bitmap();
+        match self.mode {
+            Mode::Select => {
+                if bitmap {
+                    "BIT_SELECT"
+                } else {
+                    "SELECT"
+                }
+            }
+            Mode::Reshape => "RESHAPE",
+            Mode::Brush => {
+                if bitmap {
+                    "BIT_BRUSH"
+                } else {
+                    "BRUSH"
+                }
+            }
+            Mode::Eraser => {
+                if bitmap {
+                    "BIT_ERASER"
+                } else {
+                    "ERASER"
+                }
+            }
+            Mode::Fill => {
+                if bitmap {
+                    "BIT_FILL"
+                } else {
+                    "FILL"
+                }
+            }
+            Mode::Text => {
+                if bitmap {
+                    "BIT_TEXT"
+                } else {
+                    "TEXT"
+                }
+            }
+            Mode::Line => {
+                if bitmap {
+                    "BIT_LINE"
+                } else {
+                    "LINE"
+                }
+            }
+            Mode::Oval => {
+                if bitmap {
+                    "BIT_OVAL"
+                } else {
+                    "OVAL"
+                }
+            }
+            Mode::Rectangle => {
+                if bitmap {
+                    "BIT_RECT"
+                } else {
+                    "RECT"
+                }
+            }
+        }
+    }
+
+    /// Apply the persisted `default-costume-editor-color` state on a tool activation.
+    ///
+    /// Port of `userscript.js:236-285` (`CHANGE_MODE` handler, which runs in a microtask after
+    /// scratch-paint's own `validateColorState`). `previous` is the colour state before the mode
+    /// change, i.e. redux `detail.prev` in the reference.
+    fn apply_tool_defaults(&mut self, previous: (Option<Color32>, bool), previous_stroke: (Option<Color32>, bool)) {
+        let Some(defaults) = self.addon_defaults else {
+            return;
+        };
+        let tool = rw_addons::paint::tool_color_defaults(self.addon_mode_name());
+        if defaults.persist_last_colors {
+            // `applyFillColor()` / `applyStrokeColor()` (userscript.js:139-146) through
+            // `ColorStyleReducerWrapper.set` (userscript.js:120-137): the secondary colour and
+            // gradient type are only rewritten when the tool supports gradients.
+            if tool.resets_fill {
+                set_primary(&mut self.fill, Some(defaults.fill), tool.supports_gradient);
+                self.fill_mixed = false;
+            }
+            if tool.resets_stroke {
+                self.stroke_width = f64::from(rw_addons::paint::stroke_width_for(
+                    defaults.stroke_width,
+                    tool.requires_non_zero_stroke_width,
+                ));
+                set_primary(&mut self.stroke, Some(defaults.stroke), tool.supports_gradient);
+                self.stroke_mixed = false;
+            }
+            return;
+        }
+        // Non-persistence (`userscript.js:253-284`): only a colour Scratch itself reset to its
+        // built-in default is replaced.
+        let (prev_fill, prev_fill_mixed) = previous;
+        if (prev_fill.is_none() || prev_fill_mixed)
+            && self.fill.gradient == Gradient::Solid
+            && self.fill.colors[0] == Some(SCRATCH_PURPLE)
+        {
+            set_primary(&mut self.fill, Some(defaults.fill), tool.supports_gradient);
+            self.fill_mixed = false;
+        }
+        let (prev_stroke, prev_stroke_mixed) = previous_stroke;
+        if (prev_stroke.is_none() || prev_stroke_mixed)
+            && self.stroke.gradient == Gradient::Solid
+            && self.stroke.colors[0] == Some(Color32::BLACK)
+        {
+            self.stroke_width = f64::from(rw_addons::paint::stroke_width_for(defaults.stroke_width, true));
+            set_primary(&mut self.stroke, Some(defaults.stroke), tool.supports_gradient);
+            self.stroke_mixed = false;
         }
     }
 
@@ -1526,6 +1697,10 @@ impl Editor {
 
     pub(crate) fn set_mode(&mut self, mode: Mode) {
         if self.mode != mode {
+            // `detail.prev` for `default-costume-editor-color` (`userscript.js:246-284`) is the
+            // colour state *before* the switch.
+            let previous_fill = (self.fill.colors[0], self.fill_mixed);
+            let previous_stroke = (self.stroke.colors[0], self.stroke_mixed);
             self.cancel_font_preview();
             self.commit_style();
             self.commit_text();
@@ -1555,6 +1730,7 @@ impl Editor {
                 self.reshape_target = Some(leaf);
             }
             self.validate_color_state();
+            self.apply_tool_defaults(previous_fill, previous_stroke);
         }
     }
 
@@ -1673,16 +1849,46 @@ impl Editor {
     }
 
     fn next_paste_offset(&mut self) -> Vec2 {
-        let disabled = self
-            .addon_settings
-            .as_deref()
-            .is_some_and(|s| s.enabled("disable-paste-offset"));
+        // `disable-paste-offset/userscript.js:3-14` cancels every
+        // `scratch-paint/clipboard/SET` and `INCREMENT_PASTE_OFFSET` with
+        // `CLEAR_PASTE_OFFSET`, so while the addon is on the stored offset never leaves 0 and a
+        // paste must not advance it either. `scratch-paint reducers/clipboard.js:20-32` is the
+        // state machine being cleared: SET → 1, INCREMENT → +1, CLEAR → 0.
+        let disabled = self.paste_offset_addon == Some(true)
+            || self
+                .addon_settings
+                .as_deref()
+                .is_some_and(|s| s.enabled("disable-paste-offset"));
         if disabled {
+            self.paste_offset_count = 0;
             return Vec2::ZERO;
         }
         let step = (self.paste_offset_count as f64) * 10.0;
+        // scratch-paint hocs/copy-paste-hoc.jsx:83-84,97 (`position += 10 * pasteOffset`).
         self.paste_offset_count += 1;
         Vec2::new(step, step)
+    }
+
+    /// Apply the `disable-paste-offset` enable/disable transitions that the addon implements with
+    /// Redux dispatches (`addons/disable-paste-offset/userscript.js:15-22`):
+    ///
+    /// * `disabled` → CLEAR then INCREMENT, i.e. the next paste takes exactly one default 10px
+    ///   step (offset 1), not the stale counter from before the toggle.
+    /// * `reenabled` and a late enable → CLEAR, i.e. offset 0.
+    ///
+    /// `enabled` is `None` when the addon is not installed at all.
+    fn sync_paste_offset_addon(&mut self, enabled: Option<bool>) {
+        if self.paste_offset_addon == enabled {
+            return;
+        }
+        let previous = self.paste_offset_addon;
+        self.paste_offset_addon = enabled;
+        match (previous, enabled) {
+            // Late enable: `if (addon.self.enabledLate) CLEAR_PASTE_OFFSET`.
+            (None, Some(true)) | (Some(false), Some(true)) => self.paste_offset_count = 0,
+            (Some(true), Some(false)) => self.paste_offset_count = 1,
+            _ => {}
+        }
     }
 
     pub(crate) fn can(&self, action: Action) -> bool {
@@ -1760,7 +1966,17 @@ impl Editor {
                 return;
             }
             Action::Copy => {
-                self.paste_offset_count = 1;
+                // `scratch-paint reducers/clipboard.js:20-24`: SET stores `pasteOffset: 1`;
+                // `disable-paste-offset` answers SET with CLEAR_PASTE_OFFSET → 0.
+                self.paste_offset_count = if self
+                    .addon_settings
+                    .as_deref()
+                    .is_some_and(|s| s.enabled("disable-paste-offset"))
+                {
+                    0
+                } else {
+                    1
+                };
                 match &self.document {
                     Document::Vector(vector) => {
                         let all: Vec<usize>;
@@ -1784,6 +2000,12 @@ impl Editor {
                         }
                     }
                     Document::Bitmap(bitmap) => {
+                        // `addons/bitmap-copy/userscript.js:10-17` only reacts to
+                        // `scratch-paint/clipboard/SET` with exactly one `Raster` item; vectors are
+                        // skipped and an empty/multi-item clipboard is ignored. Without a
+                        // selection scratch-paint copies the trimmed raster of the whole artwork
+                        // (`hocs/copy-paste-hoc.jsx:45-47` `getTrimmedRaster`), which `bitmap.bounds`
+                        // is the Rust equivalent of.
                         let rect = match self.selection {
                             Selection::Bitmap(rect) if rect.area() > 0.0 => Some(rect),
                             _ => bitmap.bounds(),
@@ -1796,10 +2018,13 @@ impl Editor {
                             } else {
                                 bitmap.copy(rect)
                             };
-                            if let Some(settings) = self
-                                .addon_settings
-                                .as_deref()
-                                .filter(|settings| settings.enabled("bitmap-copy"))
+                            // The system clipboard write happens *before* the internal clipboard is
+                            // replaced, mirroring the reference's synchronous SET handler.
+                            if !pixels.as_raw().is_empty()
+                                && let Some(settings) = self
+                                    .addon_settings
+                                    .as_deref()
+                                    .filter(|settings| settings.enabled("bitmap-copy"))
                                 && let Ok(png) = bitmap::png_bytes(&pixels)
                             {
                                 settings.copy_selected_bitmap(&png);
@@ -2397,6 +2622,7 @@ impl Editor {
                                 let ([sx, sy], guides) = compute_snap_move(
                                     snap,
                                     [moved.x0, moved.y0, moved.x1, moved.y1],
+                                    [delta.x, delta.y],
                                     [self.board.x0, self.board.y0, self.board.x1, self.board.y1],
                                     &siblings,
                                     self.view.zoom,
@@ -3412,6 +3638,10 @@ impl Editor {
         );
         let handle = area.center()
             + egui::vec2(area.width() * f32::from(x), area.height() * f32::from(y)) / 2.0;
+        // `addons/paint-skew/userscript.js:61-70,77-131`: the shear is recomputed on the original
+        // `skewBounds` with `delta = event.point - this.pivot`, where `pivot` is the original
+        // opposite-corner reference the scale tool captured on mouse down. `bounds` here is the
+        // untouched gesture snapshot and `delta` is measured from the press point.
         let (pivot, shear) = self.addon_settings.as_deref()?.paint_shear(
             area,
             handle,
@@ -3640,8 +3870,17 @@ fn raw(runtime: &mut dyn Runtime, method: &str, args: serde_json::Value) {
     });
 }
 
-fn scale(bounds: Rect, x: i8, y: i8, delta: Vec2, constrain: bool, centered: bool) -> Affine {
-    let anchor = if centered {
+/// `ColorStyleReducerWrapper.set` (`addons/default-costume-editor-color/userscript.js:120-137`):
+/// write the primary colour; only a gradient-supporting tool also rewrites the secondary colour
+/// and gradient type, so a gradient made in the fill tool survives the other tools.
+fn set_primary(paint: &mut Paint, primary: Option<Color32>, supports_gradient: bool) {
+    paint.colors[0] = primary.filter(|color| color.a() > 0);
+    if supports_gradient {
+        paint.colors[1] = None;
+        paint.gradient = Gradient::Solid;
+    }
+}
+fn scale(bounds: Rect, x: i8, y: i8, delta: Vec2, constrain: bool, centered: bool) -> Affine {    let anchor = if centered {
         bounds.center()
     } else {
         Point::new(
@@ -3874,6 +4113,139 @@ mod tests {
         assert!(editor.dirty);
         assert!(editor.undo.is_empty());
         assert!(editor.floating.is_none());
+    }
+
+    #[test]
+    fn paste_offset_follows_the_disable_paste_offset_transitions() {
+        // addons/disable-paste-offset/userscript.js:3-22 against
+        // scratch-paint reducers/clipboard.js:20-32 (SET → 1, INCREMENT → +1, CLEAR → 0) and
+        // hocs/copy-paste-hoc.jsx:83-84,97 (each paste moves the item 10 × pasteOffset px).
+        let mut editor = Editor::default();
+
+        // Addon not installed: ordinary Scratch behaviour, 0 then 10.
+        assert_eq!(editor.next_paste_offset(), Vec2::ZERO);
+        assert_eq!(editor.next_paste_offset(), Vec2::new(10.0, 10.0));
+
+        // Enable: CLEAR → 0 and every paste stays at 0.
+        editor.sync_paste_offset_addon(Some(true));
+        assert_eq!(editor.next_paste_offset(), Vec2::ZERO);
+        assert_eq!(editor.next_paste_offset(), Vec2::ZERO);
+
+        // Disable: CLEAR then INCREMENT → the *next* paste takes exactly one default step.
+        editor.sync_paste_offset_addon(Some(false));
+        assert_eq!(editor.next_paste_offset(), Vec2::new(10.0, 10.0));
+        assert_eq!(editor.next_paste_offset(), Vec2::new(20.0, 20.0));
+
+        // Re-enable: CLEAR → 0 again (no stale counter).
+        editor.sync_paste_offset_addon(Some(true));
+        assert_eq!(editor.next_paste_offset(), Vec2::ZERO);
+
+        // Late enable when the counter was advanced before load: CLEAR.
+        let mut late = Editor {
+            paste_offset_addon: None,
+            paste_offset_count: 3,
+            ..Default::default()
+        };
+        late.sync_paste_offset_addon(Some(true));
+        assert_eq!(late.paste_offset_count, 0);
+        assert_eq!(late.next_paste_offset(), Vec2::ZERO);
+    }
+
+    #[test]
+    fn tool_defaults_apply_only_the_components_the_tool_resets() {
+        // addons/default-costume-editor-color/userscript.js:56-100 (TOOL_INFO) and :236-285.
+        let defaults = rw_addons::paint::PaintDefaults {
+            fill: Color32::from_rgb(0x99, 0x66, 0xFF),
+            stroke: Color32::BLACK,
+            stroke_width: 4.0,
+            persist_last_colors: true,
+        };
+        let mut editor = Editor {
+            addon_defaults: Some(defaults),
+            fill: Paint::solid(Some(Color32::RED)),
+            stroke: Paint::solid(Some(Color32::GREEN)),
+            stroke_width: 9.0,
+            ..Default::default()
+        };
+        // BRUSH resets the fill but leaves the stroke/width alone.
+        editor.mode = Mode::Select;
+        editor.set_mode(Mode::Brush);
+        assert_eq!(editor.fill.colors[0], Some(defaults.fill));
+        assert_eq!(editor.stroke.colors[0], Some(Color32::GREEN));
+        assert_eq!(editor.stroke_width, 9.0);
+
+        // LINE resets the stroke to the default width and colour but keeps the fill.
+        editor.fill = Paint::solid(Some(Color32::BLUE));
+        editor.set_mode(Mode::Line);
+        assert_eq!(editor.fill.colors[0], Some(Color32::BLUE));
+        assert_eq!(editor.stroke.colors[0], Some(defaults.stroke));
+        assert_eq!(editor.stroke_width, f64::from(defaults.stroke_width));
+
+        // ERASER resets nothing.
+        editor.fill = Paint::solid(Some(Color32::RED));
+        editor.stroke = Paint::solid(Some(Color32::GREEN));
+        editor.set_mode(Mode::Eraser);
+        assert_eq!(editor.fill.colors[0], Some(Color32::RED));
+        assert_eq!(editor.stroke.colors[0], Some(Color32::GREEN));
+    }
+
+    #[test]
+    fn zero_stroke_default_becomes_one_for_line_tools() {
+        // applyStrokeWidth(requiresNonZero) — userscript.js:143-147.
+        let defaults = rw_addons::paint::PaintDefaults {
+            fill: Color32::WHITE,
+            stroke: Color32::BLACK,
+            stroke_width: 0.0,
+            persist_last_colors: true,
+        };
+        let mut editor = Editor {
+            addon_defaults: Some(defaults),
+            ..Default::default()
+        };
+        editor.set_mode(Mode::Select);
+        editor.stroke_width = 5.0;
+        editor.set_mode(Mode::Line);
+        assert_eq!(editor.stroke_width, 1.0);
+        // A rectangle is allowed a zero width stroke (it renders fill only), so it keeps 0.
+        editor.set_mode(Mode::Rectangle);
+        editor.stroke_width = 0.0;
+        editor.set_mode(Mode::Rectangle);
+        editor.set_mode(Mode::Select);
+        editor.set_mode(Mode::Rectangle);
+        assert_eq!(editor.stroke_width, 0.0);
+    }
+
+    #[test]
+    fn persistence_records_the_last_valid_colour_and_width() {
+        // addons/default-costume-editor-color/userscript.js:226-235.
+        let defaults = rw_addons::paint::PaintDefaults {
+            fill: Color32::WHITE,
+            stroke: Color32::BLACK,
+            stroke_width: 4.0,
+            persist_last_colors: true,
+        };
+        let mut editor = Editor {
+            addon_defaults: Some(defaults),
+            ..Default::default()
+        };
+        editor.preview_style(ColorField::Fill, Paint::solid(Some(Color32::RED)));
+        editor.commit_style();
+        assert_eq!(editor.addon_defaults.unwrap().fill, Color32::RED);
+
+        // A MIXED colour is not persisted (`isValidColorToPersist`), and neither is a null.
+        editor.fill_mixed = true;
+        editor.preview_style(ColorField::Fill, Paint::solid(Some(Color32::BLUE)));
+        // preview clears mixed, so re-set it before committing to model the mixed state.
+        editor.fill_mixed = true;
+        editor.commit_style();
+        assert_eq!(editor.addon_defaults.unwrap().fill, Color32::RED, "mixed must not persist");
+
+        editor.stroke_width = 12.0;
+        editor.preview_style(ColorField::Stroke, Paint::solid(Some(Color32::GREEN)));
+        editor.commit_style();
+        let stored = editor.addon_defaults.unwrap();
+        assert_eq!(stored.stroke, Color32::GREEN);
+        assert_eq!(stored.stroke_width, 12.0);
     }
 
     #[test]

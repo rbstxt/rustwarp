@@ -198,7 +198,15 @@ impl PaintAddons {
         let fresh = OnionSettings::new(settings);
         if self.onion_snapshot.as_ref() != Some(&fresh) {
             self.onion_snapshot = Some(fresh.clone());
-            self.onion = Some(fresh);
+            // Every onion setting is a reload setting (`_manifest_entry.js`), so a rebuild only
+            // happens on a settings edit; the session toggle and the in-popover values the user
+            // changed stay live (`userscript.js:518-557`).
+            let session = self.onion.take();
+            let mut next = fresh;
+            if let Some(session) = session {
+                next.show = session.show;
+            }
+            self.onion = Some(next);
         }
         self.onion
             .get_or_insert_with(|| OnionSettings::new(settings))
@@ -208,7 +216,17 @@ impl PaintAddons {
         let fresh = PaintSnapState::from_settings(settings);
         if self.snap_snapshot.as_ref() != Some(&fresh) {
             self.snap_snapshot = Some(fresh.clone());
-            self.snap = Some(fresh);
+            // `addons/paint-snap/userscript.js:9-16`: only `guide-color` is a live setting
+            // (`addon.settings.addEventListener("change", () => setGuideColor(...))`); the session
+            // toggle (`enable-default`, reload) and the per-guide switches (reload) are only read
+            // at init. Rebuilding on a guide-colour change must therefore keep the current session
+            // toggle rather than snapping back to the manifest default.
+            let session_enabled = self.snap.as_ref().map(|state| state.enabled);
+            let mut next = fresh;
+            if let Some(enabled) = session_enabled {
+                next.enabled = enabled;
+            }
+            self.snap = Some(next);
         }
         self.snap
             .get_or_insert_with(|| PaintSnapState::from_settings(settings))
@@ -1317,137 +1335,252 @@ fn onion_settings(ui: &mut Ui, onion: &mut OnionSettings, theme: &Theme) {
     }
 }
 
+/// The two snapping priorities from the reference. Point targets beat axis targets, and within
+/// one priority the closest candidate wins (`addons/paint-snap/updateSelectTool.js:161-186`:
+/// `priority = ["point", "itemSideVert", "itemSideHoriz", "xcoord", "ycoord", "generated", undefined]`,
+/// `sortByPrioOrDist`).
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum SnapPriority {
+    /// `type: "point"` — a two-dimensional target; a hit must not slide along a line.
+    Point,
+    /// `xcoord` / `itemSideVert` — a vertical guide line.
+    Vertical,
+    /// `ycoord` / `itemSideHoriz` — a horizontal guide line.
+    Horizontal,
+    /// `width` / `height` — a size match, used only by the scale tool.
+    Size,
+}
+
+/// One candidate of the `snapTo` set as `createSnapPoints` builds it
+/// (`addons/paint-snap/genSnapPoints.js:23-235`).
+#[derive(Clone, Copy, Debug)]
+struct SnapTarget {
+    priority: SnapPriority,
+    /// The snapped position; for `Vertical`/`Horizontal` only one coordinate is read.
+    x: f64,
+    y: f64,
+}
+
+/// One `snapFrom` anchor of the moving selection
+/// (`addons/paint-snap/genSnapPoints.js:4-22`).
+#[derive(Clone, Copy, Debug)]
+struct SnapOrigin {
+    x: f64,
+    y: f64,
+}
+
+/// Build the `snapTo` candidate set for a move drag, in the reference's stable insertion order.
+fn snap_targets(
+    state: &PaintSnapState,
+    board: [f64; 4],
+    siblings: &[[f64; 4]],
+) -> Vec<SnapTarget> {
+    let [bx0, by0, bx1, by1] = board;
+    let bcx = (bx0 + bx1) * 0.5;
+    let bcy = (by0 + by1) * 0.5;
+    let mut targets = Vec::new();
+    // genSnapPoints.js:25-33 — `bounds_c` is a point.
+    if state.page_center {
+        targets.push(SnapTarget {
+            priority: SnapPriority::Point,
+            x: bcx,
+            y: bcy,
+        });
+    }
+    // genSnapPoints.js:35-41 — the two page axes.
+    if state.page_axes {
+        targets.push(SnapTarget {
+            priority: SnapPriority::Vertical,
+            x: bcx,
+            y: 0.0,
+        });
+        targets.push(SnapTarget {
+            priority: SnapPriority::Horizontal,
+            x: 0.0,
+            y: bcy,
+        });
+    }
+    // genSnapPoints.js:43-81 — page edges and their midpoints.
+    if state.page_edges {
+        targets.extend([
+            SnapTarget { priority: SnapPriority::Vertical, x: bx0, y: 0.0 },
+            SnapTarget { priority: SnapPriority::Vertical, x: bx1, y: 0.0 },
+            SnapTarget { priority: SnapPriority::Horizontal, x: 0.0, y: by0 },
+            SnapTarget { priority: SnapPriority::Horizontal, x: 0.0, y: by1 },
+            SnapTarget { priority: SnapPriority::Point, x: bx0, y: bcy },
+            SnapTarget { priority: SnapPriority::Point, x: bx1, y: bcy },
+            SnapTarget { priority: SnapPriority::Point, x: bcx, y: by0 },
+            SnapTarget { priority: SnapPriority::Point, x: bcx, y: by1 },
+        ]);
+    }
+    // genSnapPoints.js:83-96 — page corners.
+    if state.page_corners {
+        targets.extend([
+            SnapTarget { priority: SnapPriority::Point, x: bx0, y: by0 },
+            SnapTarget { priority: SnapPriority::Point, x: bx1, y: by0 },
+            SnapTarget { priority: SnapPriority::Point, x: bx0, y: by1 },
+            SnapTarget { priority: SnapPriority::Point, x: bx1, y: by1 },
+        ]);
+    }
+    // genSnapPoints.js:98-235 — every other painted object, in layer order.
+    for &[sx0, sy0, sx1, sy1] in siblings {
+        let scx = (sx0 + sx1) * 0.5;
+        let scy = (sy0 + sy1) * 0.5;
+        if state.object_edges {
+            targets.extend([
+                SnapTarget { priority: SnapPriority::Vertical, x: sx1, y: 0.0 },
+                SnapTarget { priority: SnapPriority::Vertical, x: sx0, y: 0.0 },
+                SnapTarget { priority: SnapPriority::Horizontal, x: 0.0, y: sy0 },
+                SnapTarget { priority: SnapPriority::Horizontal, x: 0.0, y: sy1 },
+            ]);
+        }
+        if state.object_centers {
+            targets.push(SnapTarget { priority: SnapPriority::Point, x: scx, y: scy });
+        }
+        if state.object_midlines {
+            targets.extend([
+                SnapTarget { priority: SnapPriority::Vertical, x: scx, y: 0.0 },
+                SnapTarget { priority: SnapPriority::Horizontal, x: 0.0, y: scy },
+            ]);
+        }
+        if state.object_corners {
+            targets.extend([
+                SnapTarget { priority: SnapPriority::Point, x: sx0, y: sy0 },
+                SnapTarget { priority: SnapPriority::Point, x: sx1, y: sy0 },
+                SnapTarget { priority: SnapPriority::Point, x: sx0, y: sy1 },
+                SnapTarget { priority: SnapPriority::Point, x: sx1, y: sy1 },
+            ]);
+        }
+    }
+    targets
+}
+
+/// The selected `snapFrom` anchors, in reference insertion order (center, corners, edge mids —
+/// `addons/paint-snap/genSnapPoints.js:4-22`).
+fn snap_origins(state: &PaintSnapState, moving: [f64; 4]) -> Vec<SnapOrigin> {
+    let [mx0, my0, mx1, my1] = moving;
+    let mcx = (mx0 + mx1) * 0.5;
+    let mcy = (my0 + my1) * 0.5;
+    let mut origins = Vec::new();
+    if state.box_center {
+        origins.push(SnapOrigin { x: mcx, y: mcy });
+    }
+    if state.box_corners {
+        origins.extend([
+            SnapOrigin { x: mx0, y: my0 },
+            SnapOrigin { x: mx1, y: my0 },
+            SnapOrigin { x: mx0, y: my1 },
+            SnapOrigin { x: mx1, y: my1 },
+        ]);
+    }
+    if state.box_edge_mids {
+        origins.extend([
+            SnapOrigin { x: mx0, y: mcy },
+            SnapOrigin { x: mx1, y: mcy },
+            SnapOrigin { x: mcx, y: my0 },
+            SnapOrigin { x: mcx, y: my1 },
+        ]);
+    }
+    origins
+}
+
+/// `checkPointsClose` (`addons/paint-snap/helpers.js:6-13`): both offsets must be *strictly* under
+/// the threshold, which is `threshold / paper.view.zoom` (`updateSelectTool.js:100,257`).
+fn points_close(a: (f64, f64), b: (f64, f64), threshold: f64) -> bool {
+    (a.0 - b.0).abs() < threshold && (a.1 - b.1).abs() < threshold
+}
+
 /// Compute `paint-snap` movement adjustment & visual guides for dragging `moving` (`[x0,y0,x1,y1]`).
+///
+/// Port of `updateSelectTool.js:104-198`: every `snapFrom` anchor is moved by the drag vector,
+/// paired with every `snapTo` candidate, filtered by `checkPointsClose`, then sorted by
+/// (`priority`, distance) with the reference's stable ordering. The single best pair wins, so a
+/// point target always beats an axis line even when the axis line is nearer.
 pub fn compute_snap_move(
     state: &PaintSnapState,
     moving: [f64; 4],
+    delta: [f64; 2],
     board: [f64; 4],
     siblings: &[[f64; 4]],
     zoom: f64,
 ) -> ([f64; 2], Vec<SnapGuide>) {
-    let thresh = state.threshold / zoom.max(0.05);
-    let mut from_pts: Vec<[f64; 2]> = Vec::new();
-    let [mx0, my0, mx1, my1] = moving;
-    let mcx = (mx0 + mx1) * 0.5;
-    let mcy = (my0 + my1) * 0.5;
-    if state.box_center {
-        from_pts.push([mcx, mcy]);
-    }
-    if state.box_corners {
-        from_pts.extend([[mx0, my0], [mx1, my0], [mx0, my1], [mx1, my1]]);
-    }
-    if state.box_edge_mids {
-        from_pts.extend([[mcx, my0], [mcx, my1], [mx0, mcy], [mx1, mcy]]);
-    }
-    if from_pts.is_empty() {
+    let threshold = state.threshold / zoom.max(0.05);
+    let origins = snap_origins(state, moving);
+    if origins.is_empty() {
         return ([0.0, 0.0], Vec::new());
     }
-
+    let targets = snap_targets(state, board, siblings);
     let [bx0, by0, bx1, by1] = board;
-    let bcx = (bx0 + bx1) * 0.5;
-    let bcy = (by0 + by1) * 0.5;
 
-    let mut point_targets: Vec<[f64; 2]> = Vec::new();
-    let mut x_targets: Vec<f64> = Vec::new();
-    let mut y_targets: Vec<f64> = Vec::new();
-
-    if state.page_center {
-        point_targets.push([bcx, bcy]);
-    }
-    if state.page_corners {
-        point_targets.extend([[bx0, by0], [bx1, by0], [bx0, by1], [bx1, by1]]);
-    }
-    if state.page_axes {
-        x_targets.push(bcx);
-        y_targets.push(bcy);
-    }
-    if state.page_edges {
-        x_targets.extend([bx0, bx1]);
-        y_targets.extend([by0, by1]);
-    }
-    for &[sx0, sy0, sx1, sy1] in siblings {
-        let scx = (sx0 + sx1) * 0.5;
-        let scy = (sy0 + sy1) * 0.5;
-        if state.object_centers {
-            point_targets.push([scx, scy]);
-        }
-        if state.object_corners {
-            point_targets.extend([[sx0, sy0], [sx1, sy0], [sx0, sy1], [sx1, sy1]]);
-        }
-        if state.object_midlines {
-            x_targets.push(scx);
-            y_targets.push(scy);
-        }
-        if state.object_edges {
-            x_targets.extend([sx0, sx1]);
-            y_targets.extend([sy0, sy1]);
-        }
-    }
-
-    // Priority 1: point targets
-    let mut best_pt: Option<(f64, [f64; 2], [f64; 2])> = None;
-    for &f in &from_pts {
-        for &t in &point_targets {
-            let d = (t[0] - f[0]).hypot(t[1] - f[1]);
-            if d <= thresh && best_pt.is_none_or(|(bd, _, _)| d < bd) {
-                best_pt = Some((d, [t[0] - f[0], t[1] - f[1]], t));
+    // `generatedSnapPoints` (updateSelectTool.js:155-160): the anchor after the drag vector.
+    let mut best: Option<(SnapPriority, f64, usize, [f64; 2])> = None;
+    for (origin_index, origin) in origins.iter().enumerate() {
+        let moved = (origin.x + delta[0], origin.y + delta[1]);
+        for target in &targets {
+            let point = match target.priority {
+                // A `point` target is absolute; an axis target is projected onto the moved anchor
+                // so the guide line always crosses it (updateSelectTool.js:141-152).
+                SnapPriority::Point => (target.x, target.y),
+                SnapPriority::Vertical => (target.x, moved.1),
+                SnapPriority::Horizontal => (moved.0, target.y),
+                SnapPriority::Size => continue,
+            };
+            if !points_close(moved, point, threshold) {
+                continue;
+            }
+            let distance = (point.0 - moved.0).hypot(point.1 - moved.1);
+            let candidate = (target.priority, distance, origin_index, [point.0, point.1]);
+            let better = match best {
+                None => true,
+                Some((priority, best_distance, best_origin, _)) => {
+                    (candidate.0, candidate.2) < (priority, best_origin)
+                        || ((candidate.0, candidate.2) == (priority, best_origin)
+                            && candidate.1 < best_distance)
+                }
+            };
+            if better {
+                best = Some(candidate);
             }
         }
     }
-    if let Some((_, delta, target)) = best_pt {
-        return (
-            delta,
-            vec![SnapGuide::Point {
-                x: target[0],
-                y: target[1],
-                color: state.guide_color,
-            }],
-        );
-    }
 
-    // Priority 2: independent X and Y axis lines
-    let mut best_x: Option<(f64, f64, f64)> = None;
-    let mut best_y: Option<(f64, f64, f64)> = None;
-    for &f in &from_pts {
-        for &tx in &x_targets {
-            let d = (tx - f[0]).abs();
-            if d <= thresh && best_x.is_none_or(|(bd, _, _)| d < bd) {
-                best_x = Some((d, tx - f[0], tx));
-            }
-        }
-        for &ty in &y_targets {
-            let d = (ty - f[1]).abs();
-            if d <= thresh && best_y.is_none_or(|(bd, _, _)| d < bd) {
-                best_y = Some((d, ty - f[1], ty));
-            }
-        }
-    }
-    let mut delta = [0.0, 0.0];
-    let mut guides = Vec::new();
-    if let Some((_, dx, tx)) = best_x {
-        delta[0] = dx;
-        guides.push(SnapGuide::Line {
-            x0: tx,
-            y0: by0 - 2000.0,
-            x1: tx,
-            y1: by1 + 2000.0,
+    let Some((priority, _, origin_index, point)) = best else {
+        return ([0.0, 0.0], Vec::new());
+    };
+    let origin = origins[origin_index];
+    let delta = [point[0] - origin.x, point[1] - origin.y];
+    let guide = match priority {
+        SnapPriority::Point => SnapGuide::Point {
+            x: point[0],
+            y: point[1],
             color: state.guide_color,
-        });
-    }
-    if let Some((_, dy, ty)) = best_y {
-        delta[1] = dy;
-        guides.push(SnapGuide::Line {
-            x0: bx0 - 2000.0,
-            y0: ty,
-            x1: bx1 + 2000.0,
-            y1: ty,
+        },
+        SnapPriority::Vertical => SnapGuide::Line {
+            x0: point[0],
+            y0: by0,
+            x1: point[0],
+            y1: by1,
             color: state.guide_color,
-        });
-    }
-    (delta, guides)
+        },
+        SnapPriority::Horizontal => SnapGuide::Line {
+            x0: bx0,
+            y0: point[1],
+            x1: bx1,
+            y1: point[1],
+            color: state.guide_color,
+        },
+        SnapPriority::Size => return ([0.0, 0.0], Vec::new()),
+    };
+    (delta, vec![guide])
 }
 
 /// Compute `paint-snap` delta adjustment & guides for handle scaling.
+///
+/// Port of `updateScaleTool.js:130-339` plus `genScalePoints.js`. The scale tool measures against
+/// the *corner* position `this.corner` rather than the final selection edge (they are the same
+/// only when the drag follows the handle exactly), and it also snaps to matching *sizes*:
+/// `width` compares |selection width| with the distance between two `ycoord` coordinates, `height`
+/// compares |selection height| with the distance between two `xcoord` coordinates.
 #[allow(clippy::too_many_arguments)]
 pub fn compute_snap_scale(
     state: &PaintSnapState,
@@ -1459,68 +1592,148 @@ pub fn compute_snap_scale(
     siblings: &[[f64; 4]],
     zoom: f64,
 ) -> ([f64; 2], Vec<SnapGuide>) {
-    let thresh = state.threshold / zoom.max(0.05);
+    let threshold = state.threshold / zoom.max(0.05);
     let [bx0, by0, bx1, by1] = board;
     let bcx = (bx0 + bx1) * 0.5;
     let bcy = (by0 + by1) * 0.5;
-    let mut x_targets = Vec::new();
-    let mut y_targets = Vec::new();
-    if state.page_axes || state.page_center {
-        x_targets.push(bcx);
-        y_targets.push(bcy);
+    // `sx`/`sy` in `createScalePoints`: a width guide only exists while the x axis moves, and a
+    // height guide only while the y axis moves (`genScalePoints.js:10,52-88,90-155`).
+    let does_x = handle_x != 0;
+    let does_y = handle_y != 0;
+    // The dragged handle's new position, i.e. `this.corner` after the delta (`updateScaleTool.js:236`).
+    let corner = [
+        if handle_x > 0 { bounds[2] } else { bounds[0] } + delta[0],
+        if handle_y > 0 { bounds[3] } else { bounds[1] } + delta[1],
+    ];
+
+    // (priority, distance, target coordinate, clamp min, clamp max) — clamped ends are the
+    // perpendicular extent a size guide is drawn across.
+    let mut x_candidates: Vec<(SnapPriority, f64, f64)> = Vec::new();
+    let mut y_candidates: Vec<(SnapPriority, f64, f64)> = Vec::new();
+    if state.page_axes {
+        if does_x {
+            x_candidates.push((SnapPriority::Vertical, (corner[0] - bcx).abs(), bcx));
+        }
+        if does_y {
+            y_candidates.push((SnapPriority::Horizontal, (corner[1] - bcy).abs(), bcy));
+        }
     }
-    if state.page_edges || state.page_corners {
-        x_targets.extend([bx0, bx1]);
-        y_targets.extend([by0, by1]);
+    if state.page_edges {
+        if does_x {
+            x_candidates.extend([
+                (SnapPriority::Vertical, (corner[0] - bx0).abs(), bx0),
+                (SnapPriority::Vertical, (corner[0] - bx1).abs(), bx1),
+            ]);
+        }
+        if does_y {
+            y_candidates.extend([
+                (SnapPriority::Horizontal, (corner[1] - by0).abs(), by0),
+                (SnapPriority::Horizontal, (corner[1] - by1).abs(), by1),
+            ]);
+        }
+        // `bounds_w`: matching the page width (bx1 − bx0) against the dragged width.
+        if does_x {
+            let width = (bounds[2] - bounds[0]) + delta[0] * f64::from(handle_x);
+            let target = (bx1 - bx0).abs();
+            x_candidates.push((SnapPriority::Size, (width.abs() - target).abs(), bx1));
+        }
+        // `bounds_h`: matching the page height (by1 − by0) against the dragged height.
+        if does_y {
+            let height = (bounds[3] - bounds[1]) + delta[1] * f64::from(handle_y);
+            let target = (by1 - by0).abs();
+            y_candidates.push((SnapPriority::Size, (height.abs() - target).abs(), by1));
+        }
     }
     for &[sx0, sy0, sx1, sy1] in siblings {
-        if state.object_midlines || state.object_centers {
-            x_targets.push((sx0 + sx1) * 0.5);
-            y_targets.push((sy0 + sy1) * 0.5);
+        if state.object_edges {
+            if does_x {
+                x_candidates.extend([
+                    (SnapPriority::Vertical, (corner[0] - sx1).abs(), sx1),
+                    (SnapPriority::Vertical, (corner[0] - sx0).abs(), sx0),
+                ]);
+            }
+            if does_y {
+                y_candidates.extend([
+                    (SnapPriority::Horizontal, (corner[1] - sy0).abs(), sy0),
+                    (SnapPriority::Horizontal, (corner[1] - sy1).abs(), sy1),
+                ]);
+            }
+            // `item_…_w` (genScalePoints.js:112-119) compares the dragged width with the object's
+            // vertical extent; `item_…_h` compares the dragged height with the horizontal extent.
+            if does_x {
+                let width = (bounds[2] - bounds[0]) + delta[0] * f64::from(handle_x);
+                let target = (sy1 - sy0).abs();
+                x_candidates.push((SnapPriority::Size, (width.abs() - target).abs(), sx1));
+            }
+            if does_y {
+                let height = (bounds[3] - bounds[1]) + delta[1] * f64::from(handle_y);
+                let target = (sx1 - sx0).abs();
+                y_candidates.push((SnapPriority::Size, (height.abs() - target).abs(), sy0));
+            }
         }
-        if state.object_edges || state.object_corners {
-            x_targets.extend([sx0, sx1]);
-            y_targets.extend([sy0, sy1]);
+        if state.object_midlines {
+            let scx = (sx0 + sx1) * 0.5;
+            let scy = (sy0 + sy1) * 0.5;
+            if does_x {
+                x_candidates.push((SnapPriority::Vertical, (corner[0] - scx).abs(), scx));
+            }
+            if does_y {
+                y_candidates.push((SnapPriority::Horizontal, (corner[1] - scy).abs(), scy));
+            }
         }
     }
 
+    // `sortByPrioOrDist` keeps the first candidate of a priority + distance tie, which is the
+    // insertion order above (`updateScaleTool.js:252-257`).
+    let best = |candidates: &[(SnapPriority, f64, f64)]| {
+        candidates
+            .iter()
+            .filter(|&&(_, distance, _)| distance < threshold)
+            .copied()
+            .reduce(|a, b| if b.1 < a.1 || (b.1 == a.1 && b.0 < a.0) { b } else { a })
+    };
+
     let mut out = delta;
     let mut guides = Vec::new();
-    if handle_x != 0 {
-        let edge_x = if handle_x > 0 { bounds[2] } else { bounds[0] } + delta[0];
-        if let Some((_, tx)) = x_targets
-            .iter()
-            .map(|&tx| ((tx - edge_x).abs(), tx))
-            .filter(|&(d, _)| d <= thresh)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-        {
-            out[0] += tx - edge_x;
-            guides.push(SnapGuide::Line {
-                x0: tx,
-                y0: by0 - 2000.0,
-                x1: tx,
-                y1: by1 + 2000.0,
+    if let Some((priority, _, coordinate)) = best(&x_candidates) {
+        out[0] = coordinate - if handle_x > 0 { bounds[2] } else { bounds[0] };
+        guides.push(match priority {
+            // A size match shows the parallel pair of end ticks plus the middle line
+            // (`updateScaleTool.js:349-382`); collapse it to the reference's axis guide line.
+            SnapPriority::Size => SnapGuide::Line {
+                x0: bx0,
+                y0: coordinate,
+                x1: bx1,
+                y1: coordinate,
                 color: state.guide_color,
-            });
-        }
+            },
+            _ => SnapGuide::Line {
+                x0: coordinate,
+                y0: by0,
+                x1: coordinate,
+                y1: by1,
+                color: state.guide_color,
+            },
+        });
     }
-    if handle_y != 0 {
-        let edge_y = if handle_y > 0 { bounds[3] } else { bounds[1] } + delta[1];
-        if let Some((_, ty)) = y_targets
-            .iter()
-            .map(|&ty| ((ty - edge_y).abs(), ty))
-            .filter(|&(d, _)| d <= thresh)
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-        {
-            out[1] += ty - edge_y;
-            guides.push(SnapGuide::Line {
-                x0: bx0 - 2000.0,
-                y0: ty,
-                x1: bx1 + 2000.0,
-                y1: ty,
+    if let Some((priority, _, coordinate)) = best(&y_candidates) {
+        out[1] = coordinate - if handle_y > 0 { bounds[3] } else { bounds[1] };
+        guides.push(match priority {
+            SnapPriority::Size => SnapGuide::Line {
+                x0: coordinate,
+                y0: by0,
+                x1: coordinate,
+                y1: by1,
                 color: state.guide_color,
-            });
-        }
+            },
+            _ => SnapGuide::Line {
+                x0: bx0,
+                y0: coordinate,
+                x1: bx1,
+                y1: coordinate,
+                color: state.guide_color,
+            },
+        });
     }
     (out, guides)
 }
@@ -1578,8 +1791,29 @@ impl SettingsStore {
         }
         let center = bounds.center();
         let relative = handle - center;
-        let pivot = if centered { center } else { center - relative };
+        // `addons/paint-skew/userscript.js:27-47`: the shear anchor is the *group centre* plus or
+        // minus half the original bounds, not the opposite handle:
+        //   topCenter / leftCenter  → position + (bounds.width / 2, bounds.height / 2)
+        //   bottomCenter/rightCenter→ position − (bounds.width / 2, bounds.height / 2)
+        // Alt (`skewCenter`) uses the group centre itself.
+        let pivot = if centered {
+            center
+        } else {
+            let plus = (relative.x == 0.0 && relative.y < 0.0)
+                || (relative.y == 0.0 && relative.x < 0.0);
+            let half = vec2(bounds.width() / 2.0, bounds.height() / 2.0);
+            if plus {
+                center + half
+            } else {
+                center - half
+            }
+        };
+        // `shearMult = this.skewCenter ? 2 : 1` (userscript.js:53).
         let mult = if centered { 2.0 } else { 1.0 };
+        // userscript.js:56-58: `shearX = skx / bounds.height * shearMult`,
+        // `shearY = sky / bounds.width * shearMult` — each axis is divided by the dimension
+        // *perpendicular* to the movement. The signs come from the `doShear` switch
+        // (userscript.js:96-120): top is −dx, bottom +dx, left is −dy, right +dy.
         let shear_x = if relative.y.abs() > 0.0 {
             relative.y.signum() * delta.x * mult / bounds.height()
         } else {
@@ -1592,6 +1826,84 @@ impl SettingsStore {
         };
         Some((pivot, vec2(shear_x, shear_y)))
     }
+}
+
+/// 5.5px outer and 4px inner radius, 1px lines, `rgba(0,0,0,0.12)` shadow
+/// (`addons/paint-snap/updateSelectTool.js:51-70`: `radius: 5.5 / paper.view.zoom`,
+/// `opacity: 0.12`, `radius: 4 / paper.view.zoom`, `strokeWidth: 1 / paper.view.zoom`,
+/// `fillColor: "black"`).
+pub fn snap_guide_colors(color: Color32) -> (Color32, Color32) {
+    (color, Color32::from_black_alpha(SNAP_GUIDE_SHADOW_ALPHA))
+}
+
+/// `opacity: 0.12` on a black fill is `rgba(0, 0, 0, 0.12)` → 0.12 × 255 = 30.6 → 31.
+pub const SNAP_GUIDE_SHADOW_ALPHA: u8 = 31;
+
+/// One row of `TOOL_INFO` in `addons/default-costume-editor-color/userscript.js:56-100`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ToolColorDefaults {
+    /// `resetsFill` — the tool re-applies the persisted fill on activation.
+    pub resets_fill: bool,
+    /// `resetsStroke` — the tool re-applies the persisted stroke (and width) on activation.
+    pub resets_stroke: bool,
+    /// `requiresNonZeroStrokeWidth` — a 0 width is replaced by 1 so the stroke is visible.
+    pub requires_non_zero_stroke_width: bool,
+    /// `supportsGradient` — a gradient survives the switch; otherwise only the primary colour is
+    /// written and the existing gradient type/secondary stay (`userscript.js:120-137`).
+    pub supports_gradient: bool,
+}
+
+/// `TOOL_INFO[state.scratchPaint.mode]` (`addons/default-costume-editor-color/userscript.js:56-100`).
+/// The keys are scratch-paint's mode names (`src/lib/modes.js`), which append `BIT_` in raster
+/// mode. `ERASER` and `BIT_ERASER` are empty objects.
+pub fn tool_color_defaults(mode: &str) -> ToolColorDefaults {
+    let flags = |resets_fill: bool, resets_stroke: bool, non_zero: bool, gradient: bool| {
+        ToolColorDefaults {
+            resets_fill,
+            resets_stroke,
+            requires_non_zero_stroke_width: non_zero,
+            supports_gradient: gradient,
+        }
+    };
+    match mode {
+        "BRUSH" => flags(true, false, false, false),
+        "ERASER" | "BIT_ERASER" => flags(false, false, false, false),
+        "LINE" => flags(false, true, true, true),
+        "FILL" => flags(true, false, false, true),
+        "SELECT" | "RESHAPE" => flags(false, false, false, true),
+        "OVAL" | "RECT" => flags(true, true, false, true),
+        "TEXT" => flags(true, true, false, false),
+        "BIT_BRUSH" => flags(true, false, false, false),
+        "BIT_LINE" => flags(true, false, true, false),
+        "BIT_OVAL" | "BIT_RECT" => flags(true, true, false, true),
+        "BIT_TEXT" => flags(true, true, false, false),
+        "BIT_FILL" => flags(true, false, false, true),
+        "BIT_SELECT" => flags(false, false, false, true),
+        _ => flags(false, false, false, false),
+    }
+}
+
+/// `addons/default-costume-editor-color/userscript.js:120-137` — a tool swap only rewrites the
+/// secondary colour and gradient type when the tool `supportsGradient`.
+pub fn tool_supports_gradient(mode: &str) -> bool {
+    tool_color_defaults(mode).supports_gradient
+}
+
+/// `addons/default-costume-editor-color/userscript.js:143-147`: `width === 0 && mustBeNonZero`
+/// becomes `1`, always clamped by the manifest's 0..100 `strokeSize` range.
+pub fn stroke_width_for(width: f32, requires_non_zero: bool) -> f32 {
+    let width = width.clamp(0.0, 100.0);
+    if width == 0.0 && requires_non_zero {
+        1.0
+    } else {
+        width
+    }
+}
+
+/// `addons/default-costume-editor-color/userscript.js:220-222` `isValidColorToPersist`:
+/// `primary !== null && primary !== MIXED`.
+pub fn is_valid_color_to_persist(primary: Option<Color32>, mixed: bool) -> bool {
+    primary.is_some() && !mixed
 }
 
 pub fn tint_onion_rgba(pixels: &mut [u8], color: Color32) {
@@ -1695,5 +2007,232 @@ impl Addons {
 impl SettingsStore {
     pub fn copy_selected_bitmap(&self, png: &[u8]) -> bool {
         self.enabled("bitmap-copy") && crate::platform::Platform::new().copy_png(png)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state() -> PaintSnapState {
+        PaintSnapState {
+            enabled: true,
+            // paint-snap/_manifest_entry.js: `threshold` default 10, `guide-color` #ff0000.
+            threshold: 10.0,
+            guide_color: Color32::from_rgb(255, 0, 0),
+            page_edges: true,
+            page_center: true,
+            page_axes: true,
+            page_corners: false,
+            object_edges: true,
+            object_centers: true,
+            object_midlines: true,
+            object_corners: false,
+            box_center: true,
+            box_corners: false,
+            box_edge_mids: false,
+        }
+    }
+
+    const BOARD: [f64; 4] = [0.0, 0.0, 960.0, 720.0];
+
+    /// The reference sorts candidates by (`priority`, distance) with the priority list
+    /// `["point", "itemSideVert", "itemSideHoriz", "xcoord", "ycoord", "generated", undefined]`
+    /// (`updateSelectTool.js:161-186`). A nearby axis line must lose to a farther point target.
+    #[test]
+    fn point_target_beats_a_nearer_axis_line() {
+        let mut state = state();
+        // Page centre is a point at (480, 360); page axes add x=480 / y=360 lines.
+        state.page_center = true;
+        state.box_center = true;
+        // Selection centre 6px below the centre: distance to the point is 6, to the y axis 6;
+        // the point wins on priority, not distance.
+        let moving = [470.0, 354.0, 490.0, 366.0]; // centre (480, 360) exactly
+        let _ = moving;
+        // Offset the centre so both a point and an axis are within the 10px threshold.
+        let moving = [478.0, 352.0, 482.0, 356.0]; // centre (480, 354), 6 from the y axis
+        let (delta, guides) = compute_snap_move(&state, moving, [0.0, 0.0], BOARD, &[], 1.0);
+        assert_eq!(delta, [0.0, 6.0]);
+        assert!(matches!(guides.as_slice(), [SnapGuide::Point { x: 480.0, .. }]));
+    }
+
+    /// `checkPointsClose` (`helpers.js:6-13`) uses strict `<` on *both* offsets, and the threshold
+    /// is `threshold / view.zoom` (`updateSelectTool.js:100`).
+    #[test]
+    fn threshold_is_scaled_by_zoom_and_strict() {
+        let base = state();
+        // Centre 9px from the y axis, zoom 1 → within 10, snaps exactly onto the axis.
+        let moving = [469.0, 400.0, 487.0, 420.0]; // centre (478, 410)
+        let (delta, guides) = compute_snap_move(&base, moving, [0.0, 0.0], BOARD, &[], 1.0);
+        assert_eq!(delta, [2.0, 0.0]);
+        assert!(matches!(
+            guides.as_slice(),
+            [SnapGuide::Line { x0: 480.0, x1: 480.0, .. }]
+        ));
+        // A point target needs *both* offsets under the threshold. Centre (475, 375) is 5 from
+        // the page centre horizontally and 15 vertically: 15 ≥ 10 at zoom 1, so no point snap.
+        let moving = [470.0, 370.0, 480.0, 380.0]; // centre (475, 375)
+        let mut point_only = state();
+        point_only.page_axes = false;
+        point_only.page_edges = false;
+        let (delta, guides) = compute_snap_move(&point_only, moving, [0.0, 0.0], BOARD, &[], 1.0);
+        assert_eq!(delta, [0.0, 0.0]);
+        assert!(guides.is_empty());
+        // Zoom 0.5 doubles the world threshold to 20, so the same gap now snaps to the centre.
+        let (delta, _) = compute_snap_move(&point_only, moving, [0.0, 0.0], BOARD, &[], 0.5);
+        assert_eq!(delta, [5.0, -15.0]);
+    }
+
+    /// `boxCenter` / `boxCorners` / `boxEdgeMids` anchor sets
+    /// (`genSnapPoints.js:4-22`). Only the configured anchors participate.
+    #[test]
+    fn from_anchor_selection_controls_the_snap() {
+        let mut state = state();
+        state.box_center = false;
+        state.box_corners = true;
+        // With only corners enabled, a corner landing on the page centre's axes snaps.
+        let moving = [482.0, 0.0, 522.0, 40.0]; // top-left x = 482, 2 from the x axis
+        let (delta, _) = compute_snap_move(&state, moving, [0.0, 0.0], BOARD, &[], 1.0);
+        assert_eq!(delta, [-2.0, 0.0]);
+    }
+
+    /// A click that creates no snap returns the identity and paints nothing.
+    #[test]
+    fn no_candidates_means_no_adjustment_and_no_guides() {
+        let mut state = state();
+        state.page_center = false;
+        state.page_axes = false;
+        state.page_edges = false;
+        let (delta, guides) = compute_snap_move(&state, [100.0, 100.0, 200.0, 200.0], [0.0, 0.0], BOARD, &[], 1.0);
+        assert_eq!(delta, [0.0, 0.0]);
+        assert!(guides.is_empty());
+    }
+
+    /// The scale tool snaps the *corner* to targets (`updateScaleTool.js:236,277-301`); the guide
+    /// must span the page, matching `axisLineX` endpoints (`bounds.top`/`bounds.bottom`).
+    #[test]
+    fn scale_snaps_the_dragged_corner_to_an_axis() {
+        let mut state = state();
+        state.page_axes = true;
+        state.page_edges = false;
+        state.object_edges = false;
+        state.object_midlines = false;
+        state.page_center = false;
+        // Bounds end at x=477; dragging the right edge +5 puts the corner at 482, 2 from the page
+        // x axis at 480, so the snapped x is 480 and the delta adjustment is +3 (480 − 477).
+        let bounds = [400.0, 100.0, 477.0, 200.0];
+        let (delta, guides) = compute_snap_scale(&state, bounds, 1, 0, [5.0, 0.0], BOARD, &[], 1.0);
+        assert_eq!(delta, [3.0, 0.0]);
+        assert!(matches!(
+            guides.as_slice(),
+            [SnapGuide::Line { x0: 480.0, x1: 480.0, y0: 0.0, y1: 720.0, .. }]
+        ));
+    }
+
+    /// `paint-skew/userscript.js:27-47`: the off-centre pivot is the group centre ± half the
+    /// original bounds — plus for top/left, minus for bottom/right.
+    #[test]
+    fn skew_pivot_is_centre_offset_by_half_the_bounds() {
+        let mut settings = SettingsStore::default();
+        settings.set_enabled("paint-skew", Some(true)).unwrap();
+        let bounds = egui::Rect::from_min_size(egui::pos2(100.0, 100.0), egui::vec2(40.0, 20.0));
+        let center = bounds.center();
+        // Left handle → center + (w/2, h/2) = (140, 120).
+        let (pivot, _) = settings
+            .paint_shear(bounds, egui::pos2(80.0, 110.0), egui::vec2(1.0, 0.0), false)
+            .unwrap();
+        assert_eq!(pivot, egui::pos2(140.0, 120.0));
+        // Right handle → center − (w/2, h/2) = (100, 100).
+        let (pivot, _) = settings
+            .paint_shear(bounds, egui::pos2(140.0, 110.0), egui::vec2(1.0, 0.0), false)
+            .unwrap();
+        assert_eq!(pivot, egui::pos2(100.0, 100.0));
+        // Alt uses the centre and doubles the shear (`userscript.js:53`): delta 10 over the 20px
+        // height × 2 = 1.0. Only the top/bottom handles shear horizontally, so use the top one.
+        let (pivot, shear) = settings
+            .paint_shear(bounds, egui::pos2(120.0, 90.0), egui::vec2(10.0, 0.0), true)
+            .unwrap();
+        assert_eq!(pivot, center);
+        assert_eq!(shear.x, -1.0); // top handle: −10 / 20 × 2
+    }
+
+    /// `addons/paint-snap/updateSelectTool.js:51-70`.
+    #[test]
+    fn snap_guide_shadow_uses_the_authored_alpha() {
+        assert_eq!(SNAP_GUIDE_SHADOW_ALPHA, 31); // opacity 0.12 × 255 = 30.6 → 31
+        let (color, shadow) = snap_guide_colors(Color32::from_rgb(255, 0, 0));
+        assert_eq!(color, Color32::from_rgb(255, 0, 0));
+        assert_eq!(shadow.to_srgba_unmultiplied(), [0, 0, 0, 31]);
+    }
+
+    /// `TOOL_INFO` in `addons/default-costume-editor-color/userscript.js:56-100`.
+    #[test]
+    fn tool_color_table_matches_the_reference_flags() {
+        // Vector tools.
+        assert_eq!(
+            tool_color_defaults("BRUSH"),
+            ToolColorDefaults {
+                resets_fill: true,
+                resets_stroke: false,
+                requires_non_zero_stroke_width: false,
+                supports_gradient: false,
+            }
+        );
+        assert_eq!(
+            tool_color_defaults("LINE"),
+            ToolColorDefaults {
+                resets_fill: false,
+                resets_stroke: true,
+                requires_non_zero_stroke_width: true,
+                supports_gradient: true,
+            }
+        );
+        assert_eq!(
+            tool_color_defaults("RECT"),
+            ToolColorDefaults {
+                resets_fill: true,
+                resets_stroke: true,
+                requires_non_zero_stroke_width: false,
+                supports_gradient: true,
+            }
+        );
+        assert_eq!(
+            tool_color_defaults("TEXT"),
+            ToolColorDefaults {
+                resets_fill: true,
+                resets_stroke: true,
+                requires_non_zero_stroke_width: false,
+                supports_gradient: false,
+            }
+        );
+        // Erasers reset nothing.
+        assert_eq!(tool_color_defaults("ERASER"), ToolColorDefaults::default());
+        assert_eq!(tool_color_defaults("BIT_ERASER"), ToolColorDefaults::default());
+        // Raster line/brush have no stroke at all.
+        assert!(tool_color_defaults("BIT_LINE").resets_fill);
+        assert!(!tool_color_defaults("BIT_LINE").resets_stroke);
+        assert!(tool_color_defaults("BIT_LINE").requires_non_zero_stroke_width);
+        // Select/reshape only preserve gradients.
+        for mode in ["SELECT", "RESHAPE", "BIT_SELECT"] {
+            let tool = tool_color_defaults(mode);
+            assert!(!tool.resets_fill && !tool.resets_stroke && tool.supports_gradient);
+        }
+    }
+
+    /// `applyStrokeWidth` (`addons/default-costume-editor-color/userscript.js:143-147`).
+    #[test]
+    fn stroke_width_rule_matches_the_reference() {
+        assert_eq!(stroke_width_for(0.0, true), 1.0);
+        assert_eq!(stroke_width_for(0.0, false), 0.0);
+        assert_eq!(stroke_width_for(4.0, true), 4.0);
+        assert_eq!(stroke_width_for(150.0, false), 100.0); // manifest max 100
+    }
+
+    /// `isValidColorToPersist` (`addons/default-costume-editor-color/userscript.js:220-222`).
+    #[test]
+    fn persistence_rejects_missing_and_mixed_colours() {
+        assert!(is_valid_color_to_persist(Some(Color32::BLACK), false));
+        assert!(!is_valid_color_to_persist(None, false));
+        assert!(!is_valid_color_to_persist(Some(Color32::BLACK), true));
     }
 }
