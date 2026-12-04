@@ -306,37 +306,26 @@ impl Editor {
                     return;
                 }
             }
-            if let Some(bar) = self.scrollbars(workspace, flyout).into_iter().find(|bar| {
-                let track = if bar.flyout {
-                    self.visible_flyout(bar.track)
-                } else {
-                    bar.track
-                };
-                track.contains(pointer)
-            }) {
-                let position = if bar.horizontal {
-                    pointer.x - bar.handle.left()
-                } else {
-                    pointer.y - bar.handle.top()
-                };
-                let length = if bar.horizontal {
-                    bar.handle.width()
-                } else {
-                    bar.handle.height()
-                };
+            if let Some(bar) = self.scrollbar_at(workspace, flyout, pointer) {
                 if bar.flyout {
                     self.flyout_scroll_target = None;
                 }
-                self.press = Some(Press::Scrollbar {
-                    track: bar.track,
-                    horizontal: bar.horizontal,
-                    flyout: bar.flyout,
-                    grab: if (0.0..=length).contains(&position) {
-                        position
-                    } else {
-                        length / 2.0
-                    },
-                });
+                self.report = None;
+                self.press = None;
+                let mouse = bar.axis(pointer.to_vec2());
+                if bar.handle_clip().contains(pointer) {
+                    // scratch-blocks/core/scrollbar.js:752-761 records the handle and mouse.
+                    self.press = Some(Press::Scrollbar {
+                        horizontal: bar.horizontal,
+                        flyout: bar.flyout,
+                        start_mouse: mouse,
+                        start_handle: bar.handle_position(),
+                    });
+                } else {
+                    let position = bar.page_toward(mouse);
+                    self.scroll_from_handle(workspace, &bar, position);
+                }
+                return;
             } else if categories.contains(pointer) {
                 if let Some(index) = self.category_index_at(categories, pointer)
                     && let Some(category) = self.flyout.categories.get(index)
@@ -556,40 +545,25 @@ impl Editor {
                     self.press = Some(Press::FlyoutScroll { start, scroll });
                 }
                 Press::Scrollbar {
-                    track,
                     horizontal,
                     flyout: is_flyout,
-                    grab,
+                    start_mouse,
+                    start_handle,
                 } => {
                     if let Some(bar) = self
                         .scrollbars(workspace, flyout)
                         .into_iter()
                         .find(|bar| bar.horizontal == horizontal && bar.flyout == is_flyout)
                     {
-                        let value = if horizontal {
-                            (pointer.x - track.left() - grab)
-                                / (track.width() - bar.handle.width()).max(1.0)
-                        } else {
-                            (pointer.y - track.top() - grab)
-                                / (track.height() - bar.handle.height()).max(1.0)
-                        };
-                        let t = value.clamp(0.0, 1.0);
-                        if is_flyout {
-                            self.flyout_scroll = t * self.flyout_limit(flyout);
-                        } else {
-                            let (min, max) = self.pan_limits(workspace);
-                            if horizontal {
-                                self.pan.x = egui::lerp(max.x..=min.x, t);
-                            } else {
-                                self.pan.y = egui::lerp(max.y..=min.y, t);
-                            }
-                        }
+                        // scratch-blocks/core/scrollbar.js:780-786.
+                        let delta = bar.axis(pointer.to_vec2()) - start_mouse;
+                        self.scroll_from_handle(workspace, &bar, start_handle + delta);
                     }
                     self.press = Some(Press::Scrollbar {
-                        track,
                         horizontal,
                         flyout: is_flyout,
-                        grab,
+                        start_mouse,
+                        start_handle,
                     });
                 }
                 press @ (Press::Comment { .. }
@@ -1525,8 +1499,21 @@ impl Editor {
     }
 
     fn pan_limits(&self, rect: Rect) -> (Vec2, Vec2) {
-        let bounds = self.layout.bounds.unwrap_or(Rect::from_pos(Pos2::ZERO));
-        let (min, max) = scroll_limits(bounds * self.zoom, rect.size());
+        // Scratch Blocks includes the bounds of free workspace comments along with
+        // scripts (scratch-blocks/core/workspace_svg.js:1477-1510).
+        let bounds = self
+            .workspace
+            .comments
+            .values()
+            .filter(|c| c.block.is_none())
+            .map(comment_rect)
+            .fold(self.layout.bounds.unwrap_or(Rect::NOTHING), Rect::union);
+        let bounds = if bounds == Rect::NOTHING {
+            Rect::from_pos(Pos2::ZERO)
+        } else {
+            bounds
+        };
+        let (min, max) = scroll_limits(bounds * self.zoom, workspace_view_size(rect));
         (
             min - self.hide_flyout_origin_offset,
             max - self.hide_flyout_origin_offset,
@@ -1537,71 +1524,73 @@ impl Editor {
         let rtl = rw_i18n::is_rtl();
         let mut bars = Vec::new();
         let thickness = scrollbar_thickness();
-        let corner_inset = thickness + 0.5; // scratch-blocks/core/scrollbar.js:478-494,547-561
-        if workspace.width() >= 18.0 && workspace.height() >= 18.0 {
-            let (min, max) = self.pan_limits(workspace);
-            let range = max - min;
-            for horizontal in [true, false] {
-                let (track, length, visible, scroll) = if horizontal {
-                    let track = if rtl {
-                        Rect::from_min_max(
-                            workspace.left_bottom() + vec2(corner_inset, -corner_inset),
-                            workspace.right_bottom() - vec2(0.5, 0.5),
-                        )
-                    } else {
-                        Rect::from_min_max(
-                            workspace.left_bottom() + vec2(0.5, -corner_inset),
-                            workspace.right_bottom() - vec2(corner_inset, 0.5),
-                        )
-                    };
-                    (track, range.x, workspace.width(), max.x - self.pan.x)
-                } else {
-                    let track = if rtl {
-                        Rect::from_min_max(
-                            workspace.left_top() + vec2(0.5, 0.5),
-                            workspace.left_bottom() + vec2(corner_inset, -corner_inset),
-                        )
-                    } else {
-                        Rect::from_min_max(
-                            workspace.right_top() + vec2(-corner_inset, 0.5),
-                            workspace.right_bottom() - vec2(0.5, corner_inset),
-                        )
-                    };
-                    (track, range.y, workspace.height(), max.y - self.pan.y)
-                };
-                bars.push(Scrollbar::new(
-                    track, horizontal, false, length, visible, scroll,
-                ));
+        let (min, max) = self.pan_limits(workspace);
+        let view = Rect::from_min_size(workspace.min, workspace_view_size(workspace));
+        let content = view.size() + (max - min);
+        let scroll = max - self.pan;
+        for horizontal in [true, false] {
+            if let Some(bar) =
+                Scrollbar::new(view, horizontal, true, rtl, thickness, content, scroll)
+            {
+                bars.push(bar);
             }
         }
-        let view = toolbox::flyout_clip(flyout);
-        let content_height = self.flyout.scroll_content_height(view.height());
-        // scratch-blocks/core/scrollbar.js:301,547-590. The flyout has an unpaired scrollbar.
-        let track_height = view.height() - 1.0;
-        if self.options.show_flyout && track_height > 0.0 && track_height < content_height {
-            let x = if rtl {
-                view.left() + 0.5
-            } else {
-                view.right() - corner_inset
-            };
-            let y = view.top() + toolbox::FLYOUT_SCROLLBAR_PADDING + 0.5;
-            let track = Rect::from_min_size(pos2(x, y), vec2(thickness, track_height));
-            let ratio = track_height / content_height;
-            let handle_height = (view.height() * ratio).min(track_height);
-            let offset = (self.flyout_scroll * ratio).clamp(0.0, track_height - handle_height);
-            // scratch-blocks/core/scrollbar.js:230-235.
-            let handle = Rect::from_min_size(
-                track.min + vec2(SCROLLBAR_HANDLE_INSET / 2.0, offset),
-                vec2(thickness - SCROLLBAR_HANDLE_INSET, handle_height),
-            );
-            bars.push(Scrollbar {
-                track,
-                handle,
-                horizontal: false,
-                flyout: true,
-            });
+        if self.options.show_flyout && flyout.is_positive() {
+            // scratch-blocks/core/flyout_vertical.js:247-252,269-279.
+            // The clip supplies the metric sizes. The scrollbar starts at absoluteTop.
+            let view = toolbox::flyout_clip(flyout)
+                .translate(vec2(0.0, toolbox::FLYOUT_SCROLLBAR_PADDING));
+            let content_height = self.flyout.scroll_content_height(view.height());
+            if let Some(bar) = Scrollbar::new(
+                view,
+                false,
+                false,
+                rtl,
+                thickness,
+                vec2(view.width(), content_height),
+                vec2(0.0, self.flyout_scroll),
+            ) {
+                bars.push(bar);
+            }
         }
         bars
+    }
+
+    pub(super) fn scrollbar_at(
+        &self,
+        workspace: Rect,
+        flyout: Rect,
+        pointer: Pos2,
+    ) -> Option<Scrollbar> {
+        // The flyout scrollbar is above the main pair (scratch-blocks/core/css.js:753-759).
+        self.scrollbars(workspace, flyout)
+            .into_iter()
+            .rev()
+            .find(|bar| self.scrollbar_track(bar).contains(pointer))
+    }
+
+    pub(super) fn scrollbar_track(&self, bar: &Scrollbar) -> Rect {
+        if bar.flyout {
+            self.visible_flyout(bar.track)
+        } else {
+            bar.track
+        }
+    }
+
+    fn scroll_from_handle(&mut self, workspace: Rect, bar: &Scrollbar, position: f32) {
+        let scroll = bar.scroll_for_position(position);
+        if bar.flyout {
+            // scratch-blocks/core/flyout_vertical.js:291-301.
+            self.flyout_scroll = scroll;
+        } else {
+            // scratch-blocks/core/workspace_svg.js:2165-2176.
+            let (_, max) = self.pan_limits(workspace);
+            if bar.horizontal {
+                self.pan.x = max.x - scroll;
+            } else {
+                self.pan.y = max.y - scroll;
+            }
+        }
     }
 }
 
@@ -1712,36 +1701,87 @@ pub(super) struct Scrollbar {
     pub handle: Rect,
     pub horizontal: bool,
     pub flyout: bool,
+    content_length: f32,
 }
 
 impl Scrollbar {
-    pub(super) fn new(
+    fn new(
+        view: Rect,
+        horizontal: bool,
+        paired: bool,
+        rtl: bool,
+        thickness: f32,
+        content: Vec2,
+        scroll: Vec2,
+    ) -> Option<Self> {
+        // scratch-blocks/core/scrollbar.js:478-494,547-561.
+        let corner = if paired { thickness } else { 0.0 };
+        let track = if horizontal {
+            let x = view.left() + 0.5 + if rtl { corner } else { 0.0 };
+            let y = view.bottom() - thickness - 0.5;
+            Rect::from_min_size(
+                pos2(x, y),
+                vec2((view.width() - 1.0 - corner).max(0.0), thickness),
+            )
+        } else {
+            let x = if rtl {
+                view.left() + 0.5
+            } else {
+                view.right() - thickness - 0.5
+            };
+            let y = view.top() + 0.5;
+            Rect::from_min_size(
+                pos2(x, y),
+                vec2(thickness, (view.height() - 1.0 - corner).max(0.0)),
+            )
+        };
+        let axis = |v: Vec2| if horizontal { v.x } else { v.y };
+        let extent = axis(track.size());
+        let content_length = axis(content);
+        // Paired tracks stay visible. Unpaired tracks hide when their content fits
+        // (scratch-blocks/core/scrollbar.js:508-513,575-578). A zero-sized SVG has no ink or hit area.
+        if extent == 0.0 || (!paired && extent >= content_length) {
+            return None;
+        }
+        Some(Self::for_track(
+            track,
+            horizontal,
+            !paired,
+            content_length,
+            axis(view.size()),
+            axis(scroll),
+        ))
+    }
+
+    pub(super) fn for_track(
         track: Rect,
         horizontal: bool,
         flyout: bool,
-        limit: f32,
+        content_length: f32,
         view: f32,
         scroll: f32,
     ) -> Self {
-        let extent = if horizontal {
-            track.width()
+        let (extent, thickness) = if horizontal {
+            (track.width(), track.height())
         } else {
-            track.height()
+            (track.height(), track.width())
         };
-        // scratch-blocks/core/scrollbar.js:515-526,580-590,824-829.
-        let ratio = extent / (view + limit);
-        let size = view * ratio;
-        let start = (scroll * ratio).clamp(0.0, (extent - size).max(0.0));
+        let ratio = extent / content_length;
+        let ratio = if ratio.is_finite() { ratio } else { 0.0 };
+        // scratch-blocks/core/scrollbar.js:515-526,580-591,824-830.
+        let size = (view * ratio).max(0.0);
+        let start = constrain_handle(scroll * ratio, extent, size);
         let inset = SCROLLBAR_HANDLE_INSET / 2.0;
+        // scratch-blocks/core/scrollbar.js:218-235.
         let handle = if horizontal {
             Rect::from_min_size(
                 track.min + vec2(start, inset),
-                vec2(size, track.height() - SCROLLBAR_HANDLE_INSET),
+                vec2(size, thickness - SCROLLBAR_HANDLE_INSET),
             )
         } else {
             Rect::from_min_size(
                 track.min + vec2(inset, start),
-                vec2(track.width() - SCROLLBAR_HANDLE_INSET, size),
+                vec2(thickness - SCROLLBAR_HANDLE_INSET, size),
             )
         };
         Self {
@@ -1749,15 +1789,74 @@ impl Scrollbar {
             handle,
             horizontal,
             flyout,
+            content_length,
         }
+    }
+
+    fn axis(&self, v: Vec2) -> f32 {
+        if self.horizontal { v.x } else { v.y }
+    }
+
+    pub(super) fn handle_clip(&self) -> Rect {
+        // The handle is inside the outer SVG whose dimension is the track extent
+        // (scratch-blocks/core/scrollbar.js:380-383,614-627).
+        self.handle.intersect(self.track)
+    }
+
+    fn handle_position(&self) -> f32 {
+        self.axis(self.handle.min - self.track.min)
+    }
+
+    fn page_toward(&self, mouse: f32) -> f32 {
+        // scratch-blocks/core/scrollbar.js:714-725.
+        let start = self.axis(self.handle.min.to_vec2());
+        let length = self.axis(self.handle.size());
+        let page = length * 0.95;
+        let step = if mouse <= start {
+            -page
+        } else if mouse >= start + length {
+            page
+        } else {
+            0.0
+        };
+        self.handle_position() + step
+    }
+
+    fn scroll_for_position(&self, position: f32) -> f32 {
+        // scratch-blocks/core/scrollbar.js:824-848.
+        let extent = self.axis(self.track.size());
+        let position = constrain_handle(position, extent, self.axis(self.handle.size()));
+        (position / extent) * self.content_length
+    }
+
+    pub(super) fn corner_radius(&self) -> f32 {
+        let thickness = if self.horizontal {
+            self.track.height()
+        } else {
+            self.track.width()
+        };
+        ((thickness - SCROLLBAR_HANDLE_INSET) / 2.0).floor() // scratch-blocks/core/scrollbar.js:619
+    }
+
+    pub(super) fn color(palette: Palette, hover: bool) -> Color32 {
+        // Both scrollbar SVGs are siblings of their workspace SVG (scratch-blocks/core/scrollbar.js:614-628).
+        // The background and pair's corner rect are transparent (core/scrollbar.js:50-58,
+        // core/css.js:766-768). Hovering either the handle or background selects scrollbarHover.
+        palette.get(if hover { "scrollbarHover" } else { "scrollbar" }) // core/css.js:770-777
     }
 }
 
-const SCROLLBAR_HANDLE_INSET: f32 = 5.0; // scratch-blocks/core/scrollbar.js:218-235
-
-pub(super) fn scrollbar_radius() -> f32 {
-    ((scrollbar_thickness() - SCROLLBAR_HANDLE_INSET) / 2.0).floor() // scratch-blocks/core/scrollbar.js:619
+fn constrain_handle(position: f32, extent: f32, length: f32) -> f32 {
+    // scratch-blocks/core/scrollbar.js:824-830.
+    position.max(0.0).min((extent - length).max(0.0))
 }
+
+fn workspace_view_size(rect: Rect) -> Vec2 {
+    // scratch-blocks/core/blockly.js:130-134,165-173 reads integer offsetWidth/offsetHeight.
+    vec2(js_round(rect.width()), js_round(rect.height()))
+}
+
+const SCROLLBAR_HANDLE_INSET: f32 = 5.0; // scratch-blocks/core/scrollbar.js:218-235
 
 fn scrollbar_thickness() -> f32 {
     // scratch-blocks/core/scrollbar.js:301-304 (CSS pixels, independent of DPR).
@@ -1858,12 +1957,103 @@ mod tests {
     use super::*;
 
     #[test]
-    fn scrollbar_does_not_enforce_a_minimum_thumb_length() {
-        // scratch-blocks/core/scrollbar.js:515-526,580-590.
-        let track = Rect::from_min_size(Pos2::ZERO, vec2(11.0, 100.0));
-        let bar = Scrollbar::new(track, false, false, 900.0, 100.0, 450.0);
-        assert_eq!(bar.handle.min, pos2(2.5, 45.0));
-        assert_eq!(bar.handle.size(), vec2(6.0, 10.0));
+    fn paired_scrollbars_leave_the_corner_in_ltr_and_rtl() {
+        // scratch-blocks/core/scrollbar.js:50-58,128-138,218-235,301-304,478-526,547-591,619-626.
+        let view = Rect::from_min_size(pos2(60.0, 90.0), vec2(212.0, 112.0));
+        let content = view.size() * 2.0;
+        for (rtl, thickness, horizontal_x, vertical_x, length) in [
+            (false, 11.0, 60.5, 260.5, 200.0),
+            (true, 11.0, 71.5, 60.5, 200.0),
+            (true, 14.0, 74.5, 60.5, 197.0),
+        ] {
+            let horizontal =
+                Scrollbar::new(view, true, true, rtl, thickness, content, Vec2::ZERO).unwrap();
+            let vertical =
+                Scrollbar::new(view, false, true, rtl, thickness, content, Vec2::ZERO).unwrap();
+            assert_eq!(horizontal.track.min, pos2(horizontal_x, 201.5 - thickness));
+            assert_eq!(vertical.track.min, pos2(vertical_x, 90.5));
+            assert_eq!(horizontal.track.size(), vec2(length, thickness));
+            assert_eq!(vertical.track.bottom(), horizontal.track.top());
+            if rtl {
+                assert_eq!(vertical.track.right(), horizontal.track.left());
+            } else {
+                assert_eq!(vertical.track.left(), horizontal.track.right());
+            }
+            assert_eq!(
+                horizontal.handle.size(),
+                vec2(length / 2.0, thickness - 5.0)
+            );
+            assert_eq!(horizontal.handle.top(), horizontal.track.top() + 2.5);
+            assert_eq!(vertical.handle.left(), vertical.track.left() + 2.5);
+            assert_eq!(
+                horizontal.corner_radius(),
+                if thickness == 14.0 { 4.0 } else { 3.0 }
+            );
+        }
+    }
+
+    #[test]
+    fn unpaired_scrollbar_visibility_clamping_and_page_steps_match_svg_metrics() {
+        // scratch-blocks/core/scrollbar.js:547-591,714-731,824-848.
+        let view = Rect::from_min_size(pos2(60.0, 92.0), vec2(248.0, 101.0));
+        let flyout = |content, scroll| {
+            Scrollbar::new(
+                view,
+                false,
+                false,
+                false,
+                11.0,
+                vec2(248.0, content),
+                vec2(0.0, scroll),
+            )
+        };
+        assert!(flyout(100.0, 0.0).is_none());
+        let clipped = flyout(100.5, f32::INFINITY).unwrap();
+        assert!(clipped.handle.height() > clipped.track.height());
+        assert_eq!(clipped.handle_clip().height(), clipped.track.height());
+        assert_eq!(clipped.handle_position(), 0.0);
+
+        let thumb = flyout(10_100.0, 5050.0).unwrap();
+        assert_eq!(thumb.track.min, pos2(296.5, 92.5));
+        assert_eq!(thumb.track.height(), 100.0);
+        assert_eq!(thumb.handle.size(), vec2(6.0, 1.0));
+        assert_eq!(thumb.handle_position(), 50.0);
+        assert_eq!(thumb.page_toward(thumb.track.top()), 49.05);
+        assert_eq!(thumb.page_toward(thumb.track.bottom()), 50.95);
+        assert_eq!(thumb.scroll_for_position(50.0), 5050.0);
+        assert_eq!(thumb.scroll_for_position(f32::NAN), 0.0);
+        assert_eq!(thumb.scroll_for_position(f32::INFINITY), 9999.0);
+    }
+
+    #[test]
+    fn scrollbar_colors_follow_gui_mode_and_high_contrast_inheritance() {
+        // scratch-gui/src/lib/themes/blocks/three.js:84-85,
+        // lib/themes/gui/dark.js:56 and lib/themes/index.js:49-54,116-122.
+        for (mode, high_contrast, normal) in [
+            (
+                rw_theme::Mode::Light,
+                false,
+                Color32::from_rgb(0xce, 0xcd, 0xce),
+            ),
+            (
+                rw_theme::Mode::Light,
+                true,
+                Color32::from_rgb(0xce, 0xcd, 0xce),
+            ),
+            (rw_theme::Mode::Dark, false, Color32::from_gray(0x66)),
+            (rw_theme::Mode::Dark, true, Color32::from_gray(0x66)),
+        ] {
+            let theme = Theme {
+                mode,
+                ..Theme::default()
+            };
+            let palette = Palette::new(&theme, false, high_contrast);
+            assert_eq!(Scrollbar::color(palette, false), normal);
+            assert_eq!(
+                Scrollbar::color(palette, true),
+                Color32::from_rgb(0xce, 0xcd, 0xce)
+            );
+        }
     }
 
     #[test]

@@ -409,6 +409,14 @@ impl Palette {
             .unwrap_or(Color32::TRANSPARENT)
     }
 
+    pub fn insertion_marker(self) -> Color32 {
+        // scratch-blocks/core/block.js:681-685, core/colours.js:108-109.
+        // GUI mode and block style resolve through scratch-gui/src/lib/themes/index.js:116-122.
+        let opacity = self.0["insertionMarkerOpacity"].as_f64().unwrap_or(0.2);
+        let [r, g, b, _] = self.get("insertionMarker").to_srgba_unmultiplied();
+        Color32::from_rgba_unmultiplied(r, g, b, (opacity * f64::from(u8::MAX)).round() as u8)
+    }
+
     pub fn drag_shadow_alpha(self) -> u8 {
         // scratch-gui lib/themes/blocks/three.js:90 and high-contrast.js:93
         let opacity = self.0["dragShadowOpacity"].as_f64().unwrap_or(0.6);

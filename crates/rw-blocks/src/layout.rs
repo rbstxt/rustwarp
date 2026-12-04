@@ -638,7 +638,7 @@ impl Layout {
                     &visual.outline,
                     at.to_vec2(),
                     if is_marker {
-                        palette.get("insertionMarker").gamma_multiply(0.2)
+                        palette.insertion_marker()
                     } else {
                         visual.colors[0]
                     },
