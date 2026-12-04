@@ -1673,10 +1673,12 @@ pub(super) fn columns_menu_height(
     categories: &[toolbox::Category],
     compact: rw_addons::theme::CompactMetrics,
 ) -> f32 {
+    // columns/style.css:7-22 gives the extension grid the same top padding as
+    // the primary menu, with its bottom padding accounted for by the footer.
     let extension_padding = if categories.iter().all(|c| is_columns_builtin_category(&c.id)) {
         0.0
     } else {
-        2.0 * COLUMNS_MENU_PADDING
+        COLUMNS_MENU_PADDING
     };
     columns_total_rows(categories) as f32 * columns_row_height(compact)
         + 2.0 * COLUMNS_MENU_PADDING
