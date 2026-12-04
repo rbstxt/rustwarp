@@ -16,7 +16,7 @@ use wgpu::util::DeviceExt;
 
 use crate::{
     geometry::SolidVertex,
-    layout::{Layout, SolidBatch, TextScene},
+    layout::{Layout, PathFills, SolidBatch, TextScene, tint_vertices},
     model::Id,
 };
 
@@ -452,121 +452,91 @@ fn push_coalesced(ranges: &mut Vec<Range<u32>>, range: Range<u32>) {
 /// On WebGPU (`format.is_some()`), panning and zooming perform ZERO CPU iteration over blocks or
 /// text labels: only a 48-byte uniform upload + 1..3 GPU draw calls!
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn draw(
-    painter: &Painter,
-    layout: &Layout,
-    rect: Rect,
-    view: View,
-    format: Option<wgpu::TextureFormat>,
-    slot: egui::Id,
-    grid: Option<GridSpec>,
-    skip_scripts: &[usize],
-    tinted_solid: Option<Arc<SolidBatch>>,
-    glowing_scripts: Option<&BTreeSet<Id>>,
-    group_filters: Vec<(usize, group_opacity::Image)>,
-) {
-    let clip = painter.clip_rect().intersect(rect);
-    if !clip.is_positive() {
-        return;
-    }
-    let painter = painter.with_clip_rect(clip);
-    let solid = tinted_solid.as_ref().unwrap_or(&layout.solid);
-    let world = Rect::from_min_max(view.world(clip.min), view.world(clip.max)).expand(2.0);
-    let pack_world = expand_pack_world(world);
-    let now = painter.ctx().input(|i| i.time);
+#[derive(Default)]
+pub(crate) struct VisibilityCache {
+    last: Option<(Rect, Vec<usize>, Arc<Visibility>)>,
+}
 
-    // Schedule a repaint after the 120 ms atlas debounce window whenever zoom changes on wasm32.
-    // Re-arm remaining delay on intermediate frames (e.g. pointer moves) so the settled crisp
-    // rebuild is always guaranteed to run once zooming stops.
-    #[cfg(target_arch = "wasm32")]
-    {
-        let zoom_q = (view.zoom * painter.pixels_per_point() * 1000.0).round() as u32;
-        let zoom_key = slot.with("rw_zoom_debounce");
-        let prev = painter.ctx().data(|d| d.get_temp::<(u32, f64)>(zoom_key));
-        match prev {
-            Some((prev_q, _)) if prev_q != zoom_q => {
-                painter
-                    .ctx()
-                    .data_mut(|d| d.insert_temp(zoom_key, (zoom_q, now)));
-                painter
-                    .ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(ATLAS_ZOOM_REPAINT_MS));
-            }
-            Some((_, changed_at)) => {
-                let elapsed = now - changed_at;
-                let target = ATLAS_ZOOM_DEBOUNCE_SECS + 0.015;
-                if elapsed >= 0.0 && elapsed < target {
-                    let remaining_ms = ((target - elapsed) * 1000.0).ceil().max(1.0) as u64;
-                    painter
-                        .ctx()
-                        .request_repaint_after(std::time::Duration::from_millis(remaining_ms));
-                }
-            }
-            None => {
-                painter
-                    .ctx()
-                    .data_mut(|d| d.insert_temp(zoom_key, (zoom_q, now - 1.0)));
-            }
+impl VisibilityCache {
+    fn resolve(&mut self, layout: &Layout, world: Rect, skipped: &[usize]) -> Arc<Visibility> {
+        if let Some((previous_world, previous_skipped, visibility)) = &self.last
+            && *previous_world == world
+            && previous_skipped == skipped
+        {
+            return Arc::clone(visibility);
         }
+        let visibility = Arc::new(Visibility::collect(layout, world, skipped));
+        self.last = Some((world, skipped.to_vec(), Arc::clone(&visibility)));
+        visibility
     }
+}
 
-    // Coalesce visible script index ranges into minimal draw ranges (1 range when zoomed out!).
-    // Also collect scripts inside the expanded `pack_world` margin for viewport-culled text
-    // atlas packing, and detect overlapping visible scripts for exact back-to-front Z-order.
-    let mut visible_ranges: Vec<Range<u32>> = Vec::new();
-    let mut visible_scripts: Vec<(usize, Rect)> = Vec::new();
-    let mut pack_script_ids: Vec<usize> = Vec::new();
-    for (idx, script) in layout.scripts.iter().enumerate() {
-        if skip_scripts.contains(&idx) {
-            continue;
+struct Visibility {
+    ranges: Vec<Range<u32>>,
+    scripts: Vec<(usize, Rect)>,
+    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    pack_script_ids: Vec<usize>,
+    overlap_layers: std::sync::OnceLock<Vec<DrawLayer>>,
+}
+
+impl Visibility {
+    fn collect(layout: &Layout, world: Rect, skip_scripts: &[usize]) -> Self {
+        #[cfg(test)]
+        if !layout.scripts.is_empty() {
+            crate::VISIBILITY_BUILDS.with(|count| count.set(count.get() + 1));
         }
-        if script.bounds.intersects(pack_world) {
-            pack_script_ids.push(idx);
-        }
-        if !script.bounds.intersects(world) {
-            continue;
-        }
-        // Only the chunks that intersect the viewport are submitted, so a tall stack that is half
-        // scrolled away never draws its off-screen half. When every block is visible the chunk
-        // ranges coalesce back into one per-script range, preserving the previous draw-call count.
-        let mut any = false;
-        for chunk in &script.chunks {
-            if chunk.indices.is_empty() || !chunk.ink.intersects(world) {
+        // Coalesce visible script index ranges into minimal draw ranges (1 range when zoomed out!).
+        // Also collect scripts inside the expanded `pack_world` margin for viewport-culled text
+        // atlas packing, and detect overlapping visible scripts for exact back-to-front Z-order.
+        let pack_world = expand_pack_world(world);
+        let mut visible_ranges: Vec<Range<u32>> = Vec::new();
+        let mut visible_scripts: Vec<(usize, Rect)> = Vec::new();
+        let mut pack_script_ids: Vec<usize> = Vec::new();
+        for (idx, script) in layout.scripts.iter().enumerate() {
+            if skip_scripts.contains(&idx) {
                 continue;
             }
-            any = true;
-            push_coalesced(&mut visible_ranges, chunk.indices.clone());
+            if script.bounds.intersects(pack_world) {
+                pack_script_ids.push(idx);
+            }
+            if !script.bounds.intersects(world) {
+                continue;
+            }
+            // Only the chunks that intersect the viewport are submitted, so a tall stack that is half
+            // scrolled away never draws its off-screen half. When every block is visible the chunk
+            // ranges coalesce back into one per-script range, preserving the previous draw-call count.
+            let mut any = false;
+            for chunk in &script.chunks {
+                if chunk.indices.is_empty() || !chunk.ink.intersects(world) {
+                    continue;
+                }
+                any = true;
+                push_coalesced(&mut visible_ranges, chunk.indices.clone());
+            }
+            if any {
+                visible_scripts.push((idx, script.bounds));
+            }
         }
-        if any {
-            visible_scripts.push((idx, script.bounds));
+
+        Self {
+            ranges: visible_ranges,
+            scripts: visible_scripts,
+            pack_script_ids,
+            overlap_layers: Default::default(),
         }
     }
+}
 
-    let groups = format
-        .filter(|_| {
-            !group_filters.is_empty() || visible_scripts
-                .iter()
-                .any(|&(idx, _)| layout.scripts[idx].opacity < 1.0)
-        })
-        .map(|_| {
-            group_opacity::Scene::collect(
-                &painter,
-                layout,
-                &visible_scripts,
-                world,
-                view,
-                slot,
-                glowing_scripts,
-                group_filters,
-            )
-        });
-
-    let visible_script_ids: Vec<usize> = visible_scripts.iter().map(|&(idx, _)| idx).collect();
+fn overlap_layers(
+    layout: &Layout,
+    world: Rect,
+    visible_scripts: &[(usize, Rect)],
+) -> Vec<DrawLayer> {
     let mut overlap_layers: Vec<DrawLayer> = Vec::new();
-    if groups.is_none() && visible_scripts.len() > 1 {
+    if visible_scripts.len() > 1 {
         let mut current_bounds: Vec<Rect> = Vec::new();
         let mut layers: Vec<Vec<usize>> = Vec::new();
-        for &(idx, bounds) in &visible_scripts {
+        for &(idx, bounds) in visible_scripts {
             let intersects_current = current_bounds.iter().any(|b| b.intersects(bounds));
             if intersects_current || layers.is_empty() {
                 if intersects_current {
@@ -605,22 +575,109 @@ pub(crate) fn draw(
         }
     }
 
+    overlap_layers
+}
+
+pub(crate) fn draw(
+    painter: &Painter,
+    layout: &Layout,
+    rect: Rect,
+    view: View,
+    format: Option<wgpu::TextureFormat>,
+    slot: egui::Id,
+    grid: Option<GridSpec>,
+    skip_scripts: &[usize],
+    path_fills: Option<PathFills>,
+    glowing_scripts: Option<&BTreeSet<Id>>,
+    group_filters: Vec<(usize, group_opacity::Image)>,
+) {
+    let clip = painter.clip_rect().intersect(rect);
+    if !clip.is_positive() {
+        return;
+    }
+    let painter = painter.with_clip_rect(clip);
+    let solid = &layout.solid;
+    let world = Rect::from_min_max(view.world(clip.min), view.world(clip.max)).expand(2.0);
+    let now = painter.ctx().input(|i| i.time);
+
+    // Schedule a repaint after the 120 ms atlas debounce window whenever zoom changes on wasm32.
+    // Re-arm remaining delay on intermediate frames (e.g. pointer moves) so the settled crisp
+    // rebuild is always guaranteed to run once zooming stops.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let zoom_q = (view.zoom * painter.pixels_per_point() * 1000.0).round() as u32;
+        let zoom_key = slot.with("rw_zoom_debounce");
+        let prev = painter.ctx().data(|d| d.get_temp::<(u32, f64)>(zoom_key));
+        match prev {
+            Some((prev_q, _)) if prev_q != zoom_q => {
+                painter
+                    .ctx()
+                    .data_mut(|d| d.insert_temp(zoom_key, (zoom_q, now)));
+                painter
+                    .ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(ATLAS_ZOOM_REPAINT_MS));
+            }
+            Some((_, changed_at)) => {
+                let elapsed = now - changed_at;
+                let target = ATLAS_ZOOM_DEBOUNCE_SECS + 0.015;
+                if elapsed >= 0.0 && elapsed < target {
+                    let remaining_ms = ((target - elapsed) * 1000.0).ceil().max(1.0) as u64;
+                    painter
+                        .ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(remaining_ms));
+                }
+            }
+            None => {
+                painter
+                    .ctx()
+                    .data_mut(|d| d.insert_temp(zoom_key, (zoom_q, now - 1.0)));
+            }
+        }
+    }
+
+    let visibility = layout
+        .visibility
+        .borrow_mut()
+        .resolve(layout, world, skip_scripts);
+    let groups = format
+        .filter(|_| {
+            !group_filters.is_empty()
+                || visibility
+                    .scripts
+                    .iter()
+                    .any(|&(idx, _)| layout.scripts[idx].opacity < 1.0)
+        })
+        .map(|_| {
+            group_opacity::Scene::collect(
+                &painter,
+                layout,
+                &visibility.scripts,
+                world,
+                view,
+                slot,
+                glowing_scripts,
+                group_filters,
+            )
+        });
+
     if let Some(format) = format {
         let has_grid = grid.is_some();
-        let has_solid = !visible_ranges.is_empty();
+        let has_solid = !visibility.ranges.is_empty();
         let has_text = !layout.text.runs.is_empty() && has_solid;
         let grouped = groups.is_some();
         if has_grid || has_solid || grouped {
+            if !grouped {
+                visibility
+                    .overlap_layers
+                    .get_or_init(|| overlap_layers(layout, world, &visibility.scripts));
+            }
             painter.add(Callback::new_paint_callback(
                 clip,
                 PaintWorkspace {
                     solid: Arc::clone(solid),
-                    visible_ranges,
-                    visible_script_ids,
-                    pack_script_ids,
+                    path_fills,
+                    visibility: Arc::clone(&visibility),
                     world,
-                    pack_world,
-                    overlap_layers,
                     groups,
                     text: Arc::clone(&layout.text),
                     draw_text: has_text && cfg!(target_arch = "wasm32"),
@@ -652,7 +709,17 @@ pub(crate) fn draw(
         let emit_solid_mesh = |batch: &SolidBatch, ranges: &[Range<u32>]| {
             let mut mesh = egui::Mesh::default();
             mesh.vertices.reserve(batch.vertices.len());
-            for v in &batch.vertices {
+            let mut tinted_vertices = Vec::new();
+            let vertices = if let Some(fills) = &path_fills {
+                tinted_vertices.clone_from(&batch.vertices);
+                for (range, fill) in fills.iter() {
+                    tint_vertices(&mut tinted_vertices[range.clone()], *fill);
+                }
+                &tinted_vertices
+            } else {
+                &batch.vertices
+            };
+            for v in vertices {
                 // egui meshes carry no analytic edge coverage, so the CPU fallback reproduces the
                 // pre-AA hard-edged look: fill inset/fringe vertices collapse onto the hard fill
                 // and only the stroke core survives.
@@ -692,8 +759,8 @@ pub(crate) fn draw(
             }
             mesh
         };
-        if !visible_ranges.is_empty() {
-            let mut mesh = emit_solid_mesh(solid, &visible_ranges);
+        if !visibility.ranges.is_empty() {
+            let mut mesh = emit_solid_mesh(solid, &visibility.ranges);
             for (script, range) in layout.scripts.iter().zip(&solid.script_vertex_ranges) {
                 if script.opacity < 1.0 {
                     for vertex in &mut mesh.vertices[range.clone()] {
@@ -725,11 +792,11 @@ pub(crate) fn draw(
         }
     }
 
-    if has_cat_faces(layout, &visible_scripts) {
+    if has_cat_faces(layout, &visibility.scripts) {
         draw_cat_faces(
             &painter,
             layout,
-            &visible_scripts,
+            &visibility.scripts,
             view,
             slot,
             glowing_scripts,
@@ -1197,6 +1264,7 @@ struct TextVertex {
 struct GpuSolidBatch {
     source: Weak<SolidBatch>,
     uploaded_revision: u64,
+    path_fills: Option<PathFills>,
     vertex_len: usize,
     vertices: wgpu::Buffer,
     indices: wgpu::Buffer,
@@ -1273,6 +1341,7 @@ struct Pipelines {
 }
 
 struct Uniforms {
+    uploaded: Option<Uniform>,
     buffer: wgpu::Buffer,
     binding: wgpu::BindGroup,
 }
@@ -1282,7 +1351,7 @@ struct Gpu {
     pipelines: FxHashMap<wgpu::TextureFormat, Pipelines>,
     group_outputs: FxHashMap<egui::Id, group_opacity::Output>,
     group_pipelines: FxHashMap<wgpu::TextureFormat, group_opacity::Pipelines>,
-    solid_batches: FxHashMap<usize, GpuSolidBatch>,
+    solid_batches: FxHashMap<(usize, egui::Id), GpuSolidBatch>,
     uniforms: FxHashMap<(egui::Id, wgpu::TextureFormat), Uniforms>,
     /// Dedicated GPU text atlas per render slot (workspace, flyout, drag, preview) so
     /// separate slots can never clobber or ping-pong reset each other's texture.
@@ -1300,16 +1369,10 @@ struct DrawLayer {
 
 struct PaintWorkspace {
     solid: Arc<SolidBatch>,
-    visible_ranges: Vec<Range<u32>>,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    visible_script_ids: Vec<usize>,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pack_script_ids: Vec<usize>,
+    path_fills: Option<PathFills>,
+    visibility: Arc<Visibility>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     world: Rect,
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pack_world: Rect,
-    overlap_layers: Vec<DrawLayer>,
     groups: Option<group_opacity::Scene>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     text: Arc<TextScene>,
@@ -1322,6 +1385,13 @@ struct PaintWorkspace {
     grid: Option<GridSpec>,
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     now: f64,
+}
+
+impl PaintWorkspace {
+    fn solid_key(&self) -> (usize, egui::Id) {
+        // A slot can tint its own vertex buffer without changing another callback's colors.
+        (Arc::as_ptr(&self.solid) as usize, self.slot)
+    }
 }
 
 impl CallbackTrait for PaintWorkspace {
@@ -1369,7 +1439,7 @@ impl CallbackTrait for PaintWorkspace {
         // 1. Upload unified solid geometry ONCE per Layout, and apply surgical script
         // translations via partial `queue.write_buffer` when `Layout::translate_script` ran.
         if !self.solid.indices.is_empty() {
-            let key = Arc::as_ptr(&self.solid) as usize;
+            let key = self.solid_key();
             let need_recreate = gpu
                 .solid_batches
                 .get(&key)
@@ -1380,6 +1450,7 @@ impl CallbackTrait for PaintWorkspace {
                     GpuSolidBatch {
                         source: Arc::downgrade(&self.solid),
                         uploaded_revision: self.solid.revision,
+                        path_fills: None,
                         vertex_len: self.solid.vertices.len(),
                         vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                             label: Some("RustWarp workspace solid vertices"),
@@ -1393,9 +1464,32 @@ impl CallbackTrait for PaintWorkspace {
                         }),
                     },
                 );
-            } else if let Some(batch) = gpu.solid_batches.get_mut(&key)
-                && batch.uploaded_revision != self.solid.revision
-            {
+            }
+            let batch = gpu
+                .solid_batches
+                .get_mut(&key)
+                .expect("solid buffer initialized");
+            let geometry_changed = batch.uploaded_revision != self.solid.revision;
+            let fills_changed = match (&batch.path_fills, &self.path_fills) {
+                (Some(old), Some(new)) => !Arc::ptr_eq(old, new),
+                (None, None) => false,
+                _ => true,
+            };
+            let write_vertices = |start, vertices: &[SolidVertex]| {
+                queue.write_buffer(
+                    &batch.vertices,
+                    (start * size_of::<SolidVertex>()) as u64,
+                    bytemuck::cast_slice(vertices),
+                );
+            };
+            if fills_changed && let Some(old_fills) = &batch.path_fills {
+                for (range, _) in old_fills.iter() {
+                    if !range.is_empty() {
+                        write_vertices(range.start, &self.solid.vertices[range.clone()]);
+                    }
+                }
+            }
+            if geometry_changed {
                 let first_logged = self
                     .solid
                     .translated_scripts
@@ -1425,8 +1519,20 @@ impl CallbackTrait for PaintWorkspace {
                         bytemuck::cast_slice(&self.solid.vertices),
                     );
                 }
-                batch.uploaded_revision = self.solid.revision;
             }
+            if (geometry_changed || fills_changed)
+                && let Some(new_fills) = &self.path_fills
+            {
+                let mut vertices = Vec::new();
+                for (range, color) in new_fills.iter().filter(|(range, _)| !range.is_empty()) {
+                    vertices.clear();
+                    vertices.extend_from_slice(&self.solid.vertices[range.clone()]);
+                    tint_vertices(&mut vertices, *color);
+                    write_vertices(range.start, &vertices);
+                }
+            }
+            batch.uploaded_revision = self.solid.revision;
+            batch.path_fills.clone_from(&self.path_fills);
         }
 
         // 2. On wasm32, prepare/cache the per-slot world-space GPU Text Atlas & quad buffer!
@@ -1509,7 +1615,7 @@ impl CallbackTrait for PaintWorkspace {
                 .get(&batch_key)
                 .is_some_and(|existing| {
                     existing.zoom_state.packed_world.is_some()
-                        && self.visible_script_ids.iter().any(|&idx| {
+                        && self.visibility.scripts.iter().any(|&(idx, _)| {
                             !self
                                 .text
                                 .script_run_ranges
@@ -1547,8 +1653,8 @@ impl CallbackTrait for PaintWorkspace {
                     mip_bgl,
                     &self.text,
                     self.world,
-                    self.pack_world,
-                    &self.pack_script_ids,
+                    expand_pack_world(self.world),
+                    &self.visibility.pack_script_ids,
                     build_scale,
                     raster_origin_x,
                     self.now,
@@ -1640,9 +1746,12 @@ impl CallbackTrait for PaintWorkspace {
                         resource: buffer.as_entire_binding(),
                     }],
                 });
-                Uniforms { buffer, binding }
+                Uniforms { uploaded: None, buffer, binding }
             });
-        queue.write_buffer(&draw.buffer, 0, bytemuck::bytes_of(&uniform));
+        if draw.uploaded.as_ref().map(bytemuck::bytes_of) != Some(bytemuck::bytes_of(&uniform)) {
+            queue.write_buffer(&draw.buffer, 0, bytemuck::bytes_of(&uniform));
+            draw.uploaded = Some(uniform);
+        }
 
         if let Some(groups) = &self.groups {
             let group_pipelines = gpu
@@ -1666,7 +1775,7 @@ impl CallbackTrait for PaintWorkspace {
                 &draw.binding,
                 uniform,
                 vp_min,
-                gpu.solid_batches.get(&(Arc::as_ptr(&self.solid) as usize)),
+                gpu.solid_batches.get(&self.solid_key()),
                 #[cfg(target_arch = "wasm32")]
                 text,
                 gpu.group_outputs.remove(&self.slot),
@@ -1720,10 +1829,15 @@ impl CallbackTrait for PaintWorkspace {
             return;
         }
 
-        if !self.overlap_layers.is_empty() {
+        if let Some(layers) = self
+            .visibility
+            .overlap_layers
+            .get()
+            .filter(|layers| !layers.is_empty())
+        {
             // Overlapping visible scripts: interleave solid + text per back-to-front layer so
             // lower scripts' text never bleeds through higher scripts' bodies.
-            let solid_batch = gpu.solid_batches.get(&(Arc::as_ptr(&self.solid) as usize));
+            let solid_batch = gpu.solid_batches.get(&self.solid_key());
             #[cfg(target_arch = "wasm32")]
             let text_ready = if self.draw_text {
                 gpu.atlases.get(&self.slot).and_then(|atlas| {
@@ -1738,7 +1852,7 @@ impl CallbackTrait for PaintWorkspace {
             } else {
                 None
             };
-            for layer in &self.overlap_layers {
+            for layer in layers {
                 if !layer.solid_ranges.is_empty()
                     && let Some(batch) = solid_batch
                 {
@@ -1784,14 +1898,14 @@ impl CallbackTrait for PaintWorkspace {
         }
 
         // Pass 2: Unified solid block geometry (1 buffer bind, 1 draw call when zoomed out!)
-        if !self.visible_ranges.is_empty()
-            && let Some(batch) = gpu.solid_batches.get(&(Arc::as_ptr(&self.solid) as usize))
+        if !self.visibility.ranges.is_empty()
+            && let Some(batch) = gpu.solid_batches.get(&self.solid_key())
         {
             pass.set_pipeline(&pipelines.solid);
             pass.set_bind_group(0, &draw.binding, &[]);
             pass.set_vertex_buffer(0, batch.vertices.slice(..));
             pass.set_index_buffer(batch.indices.slice(..), wgpu::IndexFormat::Uint32);
-            for range in &self.visible_ranges {
+            for range in &self.visibility.ranges {
                 pass.draw_indexed(range.clone(), 0, 0..1);
             }
         }
@@ -1807,7 +1921,7 @@ impl CallbackTrait for PaintWorkspace {
             && batch.zoom_state.atlas_generation == atlas.shelf.generation
         {
             let mut text_ranges: Vec<Range<u32>> = Vec::new();
-            for &script_idx in &self.visible_script_ids {
+            for &(script_idx, _) in &self.visibility.scripts {
                 let Some(range) = batch.script_index_ranges.get(script_idx) else {
                     continue;
                 };
