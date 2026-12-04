@@ -153,9 +153,9 @@ impl Editor {
                 let button_ascent = cancel_text.baseline.max(ok_text.baseline - 1.0);
                 let button_descent = (cancel_text.size.y - cancel_text.baseline)
                     .max(ok_text.size.y - ok_text.baseline - 1.0);
-                let default_button = layout("Cancel", style, Overflow::Visible);
-                // The browser gives buttons a 16px primary-font line box in the reference.
-                let button_height = 42.0 + button_ascent + button_descent - default_button.size.y;
+                // custom-procedures.css:80-95: both buttons have 12px vertical
+                // padding. Cancel also has a 1px border on each edge.
+                let button_height = 26.0 + button_ascent + button_descent;
                 let height = 50.0
                     + 200.0
                     + 2.0 * BODY_PADDING
@@ -403,7 +403,7 @@ impl Editor {
 
                 // The borderless OK button sits 1px inside the Cancel box on their
                 // shared baseline (custom-procedures.css and modal-make-a-block/layout.json).
-                // Preserve the existing one-pixel bottom inset of the painted buttons.
+                // Use the CSS box heights so the border adds one pixel on either side.
                 let button_top = content.top() + card_height + ROW_GAP + checkbox_height + ROW_GAP;
                 let baseline = button_top + 14.0 + button_ascent;
                 let ok_rect = Rect::from_min_size(
@@ -411,14 +411,14 @@ impl Editor {
                         content.right() - ok_width,
                         baseline - ok_text.baseline - 12.0,
                     ),
-                    vec2(ok_width, 39.0 + ok_text.size.y - default_button.size.y),
+                    vec2(ok_width, 24.0 + ok_text.size.y),
                 );
                 let cancel_rect = Rect::from_min_size(
                     pos2(
                         ok_rect.left() - 8.0 - cancel_width,
                         baseline - cancel_text.baseline - 13.0,
                     ),
-                    vec2(cancel_width, 41.0 + cancel_text.size.y - default_button.size.y),
+                    vec2(cancel_width, 26.0 + cancel_text.size.y),
                 );
                 ui.painter()
                     .rect_filled(ok_rect, 4.0, theme.looks_secondary);

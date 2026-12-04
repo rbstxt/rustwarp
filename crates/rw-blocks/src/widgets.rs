@@ -3704,6 +3704,13 @@ impl Editor {
                                             .frame(Frame::NONE)
                                             .return_key(None)
                                             .desired_width(search_inner_w)
+                                            // userscript.css:7–12: reserve the 13px font's
+                                            // line box independently of egui's default atom height.
+                                            .min_size(vec2(
+                                                search_inner_w,
+                                                dropdown_ui::SEARCH_RESERVE_H
+                                                    - search_frame.total_margin().sum().y,
+                                            ))
                                             .font(item_style.egui_id())
                                             .text_color(search_fg),
                                     )
