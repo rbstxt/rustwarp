@@ -182,6 +182,20 @@ pub struct BlockAddons {
     insert: Option<InsertPopup>,
     insert_gen: u64,
     generation: u32,
+    /// The block or variable id a modified click asked Find Bar to focus.
+    ///
+    /// `find-bar/userscript.js:748-824` calls `findBar.showDropDown(id)`; the dropdown then hides
+    /// every row whose id does not match and selects the matching one (`:174-206`).
+    focus_request: Option<FindFocus>,
+}
+
+/// The id Find Bar is asked to reveal after a Shift/middle click on the canvas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FindFocus {
+    /// A `procedures_definition`, `procedures_call` or broadcast block id.
+    Block(String),
+    /// The variable/list id from `block.getVars()[0]`.
+    Variable(String),
 }
 
 fn find_input_id() -> Id {
@@ -514,11 +528,25 @@ impl SettingsStore {
             .then(|| self.number_setting("script-snap", "grid").max(1.0) as f32)
     }
 
+    /// `BlockSvg.snapToGrid` from `scratch-blocks/core/block_svg.js:494-523`, whose caller
+    /// `scheduleSnapAndBump` (`:1339-1348`) only moves top-level blocks with no parent and skips
+    /// flyout blocks. The addon supplies the grid spacing
+    /// (`scratch-gui addons/script-snap/userscript.js:18-23`).
+    ///
+    /// Each axis rounds the *distance* from the current origin after computing the nearest
+    /// half-grid coordinate (`block_svg.js:514-522`), so the move is an integral number of
+    /// workspace units. Returning the grid coordinate itself leaves a fractional delta.
     pub fn snap_script(&self, position: Pos2) -> Pos2 {
         let Some(grid) = self.script_grid() else {
             return position;
         };
-        let snap = |coordinate: f32| ((coordinate / grid - 0.5) + 0.5).floor() * grid + grid / 2.0;
+        let half = grid / 2.0;
+        // block_svg.js:514-519
+        let snap = |coordinate: f32| {
+            let nearest = ((coordinate - half) / grid).round() * grid + half;
+            // block_svg.js:520-521 (`dx = Math.round(dx)`)
+            coordinate + (nearest - coordinate).round()
+        };
         pos2(snap(position.x), snap(position.y))
     }
 
@@ -585,9 +613,21 @@ impl SettingsStore {
 
     pub fn step_number(&self, ui: &Ui, value: &mut String) -> bool {
         let addon = "editor-number-arrow-keys";
-        let Some((current, places)) = decimal(value.trim()).filter(|_| self.enabled(addon)) else {
+        if !self.enabled(addon) {
+            return false;
+        }
+        // `editor-number-arrow-keys/userscript.js:97-98`: skip empty values and any value longer
+        // than 30 characters or whose digit string is not a valid `BigInt` (i.e. not a plain
+        // decimal).
+        let trimmed = value.trim();
+        if trimmed.is_empty() || trimmed.len() > 30 {
+            return false;
+        }
+        let Some((current, places)) = decimal(trimmed) else {
             return false;
         };
+        // The addon listens on `document.body` keydown and never filters Ctrl/Meta
+        // (`userscript.js:93-100`), so a modifier-held arrow still steps the focused field.
         let Some((direction, mode)) = ui.input_mut(|input| {
             let mut found: Option<(i128, &'static str)> = None;
             input.events.retain(|event| {
@@ -598,10 +638,10 @@ impl SettingsStore {
                         modifiers,
                         ..
                     } = event
-                    && !modifiers.ctrl
-                    && !modifiers.mac_cmd
                 {
                     let dir = if *key == Key::ArrowUp { 1_i128 } else { -1_i128 };
+                    // `userscript.js:106-128`: Shift overrides Alt, and the plain case uses
+                    // `regular`.
                     let mode = if modifiers.shift {
                         "shift"
                     } else if modifiers.alt {
@@ -619,23 +659,47 @@ impl SettingsStore {
         }) else {
             return false;
         };
-        let step = if self.bool_setting(addon, "useCustom") {
-            let number = self.string_setting(addon, &format!("{mode}Custom"));
-            if number.is_empty() { "0" } else { number }
+        // `userscript.js:106-129`: the step is a float; custom steps go through `parseFloat`,
+        // negative values flip positive, and anything that is neither zero nor strictly inside
+        // `(0.00000099, 100000000)` aborts the edit.
+        let change = if self.bool_setting(addon, "useCustom") {
+            let raw = self.string_setting(addon, &format!("{mode}Custom"));
+            // `userscript.js:112` treats an empty custom string as `0`.
+            let parsed = if raw.trim().is_empty() {
+                0.0
+            } else {
+                raw.trim().parse::<f64>().unwrap_or(f64::NAN)
+            };
+            if parsed.is_nan() {
+                return false;
+            }
+            let magnitude = parsed.abs();
+            if magnitude != 0.0
+                && !(magnitude > 0.000_000_99 && magnitude < 100_000_000.0)
+            {
+                return false;
+            }
+            magnitude
         } else {
             match self.string_setting(addon, mode) {
-                "hundredth" | "0.01" => "0.01",
-                "tenth" | "0.1" => "0.1",
-                "one" | "1" => "1",
-                "ten" | "10" => "10",
-                "none" | "0" => "0",
-                other if decimal(other).is_some() => other,
-                _ => "0",
+                "hundredth" | "0.01" => 0.01,
+                "tenth" | "0.1" => 0.1,
+                "one" | "1" => 1.0,
+                "ten" | "10" => 10.0,
+                "none" | "0" => 0.0,
+                // Legacy persisted values were bare numbers; keep accepting the decimal spelling.
+                other => decimal(other).map_or(0.0, |_| other.parse::<f64>().unwrap_or(0.0)),
             }
         };
-        let Some((step, step_places)) = decimal(step) else {
+        let change = direction as f64 * change;
+        // `Number.prototype.toString` for the values reachable here is plain decimal; Rust's
+        // `Display` for `f64` writes the shortest round-tripping decimal in the same range.
+        let step = format!("{change}");
+        let Some((step, step_places)) = decimal(&step) else {
             return false;
         };
+        // `userscript.js:131-135`: add the two values as scaled integers so the decimal part is
+        // exact. `shiftDecimalPointToRight/Lift` is exactly this fixed-point arithmetic.
         let scale = step_places.max(places);
         let Some(current_factor) = 10_i128.checked_pow(scale - places) else {
             return false;
@@ -1008,12 +1072,43 @@ impl BlockAddons {
             self.show_find_results = false;
             self.selected_find = None;
             self.carousel = None;
+            self.focus_request = None;
         }
 
         let choices = if self.show_find_results {
             matching_find(&self.find_query, items)
         } else {
             Vec::new()
+        };
+        // A modified click on a block/variable asked Find Bar to reveal it
+        // (`find-bar/userscript.js:174-206,748-824`): with an empty query, show only rows whose
+        // location matches the requested id, select the first, and start the carousel. Upstream
+        // keeps the filter until the user types (`prevValue` starts as `""`), so the request is
+        // held until a non-empty query or an explicit close.
+        if !self.find_query.is_empty() && self.focus_request.is_some() {
+            self.focus_request = None;
+        }
+        let choices = if let Some(focus) = self.focus_request.as_ref() {
+            let matching: Vec<FindCandidate<'_>> = choices
+                .into_iter()
+                .filter(|candidate| find_focus_matches(focus, candidate.item))
+                .collect();
+            if let Some(first) = matching.first() {
+                self.selected_find = Some(0);
+                if first.item.instances.len() > 1 {
+                    self.carousel = Some(FindCarousel {
+                        kind: first.item.kind,
+                        label: first.item.label.clone(),
+                        instances: first.item.instances.clone(),
+                        index: 0,
+                    });
+                } else {
+                    self.carousel = None;
+                }
+            }
+            matching
+        } else {
+            choices
         };
         if choices.is_empty() {
             self.selected_find = None;
@@ -1599,6 +1694,7 @@ impl BlockAddons {
             self.show_find_results = false;
             self.selected_find = None;
             self.carousel = None;
+            self.focus_request = None;
             self.find_was_focused = false;
             search.surrender_focus();
             return None;
@@ -1654,6 +1750,19 @@ impl BlockAddons {
     pub fn focus_find(&mut self) {
         self.focus_find = true;
         self.select_all_find = true;
+    }
+
+    /// Record the block/variable a modified click asked Find Bar to reveal
+    /// (`find-bar/userscript.js:748-824`). The next [`Self::show_find_themed`] frame focuses the
+    /// input and selects the matching row.
+    pub fn focus_find_on(&mut self, focus: FindFocus) {
+        self.focus_request = Some(focus);
+        self.focus_find = true;
+        self.select_all_find = false;
+        self.show_find_results = true;
+        self.find_query.clear();
+        self.selected_find = None;
+        self.carousel = None;
     }
 
     pub fn find_is_open(&self) -> bool {
@@ -2254,6 +2363,20 @@ fn matching_find<'a>(query: &str, items: &'a [FindItem]) -> Vec<FindCandidate<'a
         .collect();
     candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
     candidates.into_iter().map(|(c, _, _)| c).collect()
+}
+
+/// Whether a Find row's location matches the id a modified click asked to reveal.
+///
+/// `find-bar/userscript.js:174-206` compares `proc.matchesID(focusID)`; `BlockItem.matchesID`
+/// (`find-bar/blockly/BlockItem.js`) accepts a block id, and variable/list rows carry their
+/// variable id so `block.getVars()[0]` and the broadcast block id both resolve.
+fn find_focus_matches(focus: &FindFocus, item: &FindItem) -> bool {
+    let matches = |location: &Location| match (focus, location) {
+        (FindFocus::Block(id), Location::Block { block, .. }) => block == id,
+        (FindFocus::Variable(id), Location::Block { block, .. }) => block == id,
+        _ => false,
+    };
+    matches(&item.location) || item.instances.iter().any(matches)
 }
 
 fn match_score<'a>(query: &str, values: impl IntoIterator<Item = &'a str>) -> Option<usize> {

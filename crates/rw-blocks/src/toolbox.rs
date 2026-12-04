@@ -243,6 +243,7 @@ impl Flyout {
             })
             .collect();
         let separate_lists = separate_list_category(ctx);
+        let data_tweaks = data_category_tweaks(ctx);
         let mut used = Vec::new();
         for node in builtins
             .root_element()
@@ -260,21 +261,21 @@ impl Flyout {
                 .iter()
                 .find(|n| n.attribute("id") == Some(extension_id))
             {
-                result.add_category(*ext, palette, project, true, defaults.procedure_returns);
+                result.add_category(*ext, palette, project, true, defaults.procedure_returns, data_tweaks);
                 used.push(extension_id);
             } else {
-                result.add_category(node, palette, project, false, defaults.procedure_returns);
+                result.add_category(node, palette, project, false, defaults.procedure_returns, data_tweaks);
             }
         }
         if let Some(turbo) = extended.iter().find(|n| n.attribute("id") == Some("tw")) {
-            result.add_category(*turbo, palette, project, true, defaults.procedure_returns);
+            result.add_category(*turbo, palette, project, true, defaults.procedure_returns, data_tweaks);
             used.push("tw");
         }
         for ext in extended
             .iter()
             .filter(|node| !used.contains(&node.attribute("id").unwrap_or_default()))
         {
-            result.add_category(*ext, palette, project, true, defaults.procedure_returns);
+            result.add_category(*ext, palette, project, true, defaults.procedure_returns, data_tweaks);
         }
         // data-category-tweaks-v2/userscript.js:154-172 replaces the data
         // category with Variables then Lists when `separateListCategory` is on.
@@ -465,6 +466,7 @@ impl Flyout {
         project: &Workspace,
         extension: bool,
         procedure_returns: bool,
+        data_tweaks: DataTweaks,
     ) {
         let id = node.attribute("id").unwrap_or_default().to_owned();
         let name =
@@ -499,7 +501,7 @@ impl Flyout {
         }
         let mut heading_gap = MARGIN;
         match node.attribute("custom") {
-            Some("VARIABLE") => add_variables(&mut self.workspace, &mut entries, project),
+            Some("VARIABLE") => add_variables(&mut self.workspace, &mut entries, project, data_tweaks),
             Some("PROCEDURE") => {
                 let returns_active = procedure_returns
                     || project.blocks.values().any(|block| {
@@ -685,6 +687,22 @@ fn separate_list_category(ctx: &Context) -> bool {
     })
 }
 
+/// `data-category-tweaks-v2/userscript.js:113-132` runs `moveReportersDown` before
+/// `separateLocalVariables`, each gated on its own setting and the addon being enabled.
+fn data_category_tweaks(ctx: &Context) -> DataTweaks {
+    let Some(settings) = rw_addons::Addons::settings_for(ctx) else {
+        return DataTweaks::default();
+    };
+    if !settings.enabled("data-category-tweaks-v2") {
+        return DataTweaks::default();
+    }
+    DataTweaks {
+        move_reporters_down: settings.bool_setting("data-category-tweaks-v2", "moveReportersDown"),
+        separate_local_variables: settings
+            .bool_setting("data-category-tweaks-v2", "separateLocalVariables"),
+    }
+}
+
 fn localize_toolbox_text_fields(workspace: &mut Workspace, root: &str) {
     let mut stack = vec![root.to_owned()];
     let mut visited = BTreeSet::new();
@@ -831,7 +849,12 @@ fn compare_natural_ci(a: &str, b: &str) -> Ordering {
     }
 }
 
-fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &Workspace) {
+fn add_variables(
+    workspace: &mut Workspace,
+    entries: &mut Vec<Entry>,
+    project: &Workspace,
+    tweaks: DataTweaks,
+) {
     let default_item = block_msg_or("DEFAULT_LIST_ITEM", "thing").into_owned();
     for (kind, label, field_name, reporter) in [
         (
@@ -847,11 +870,7 @@ fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &
             "data_listcontents",
         ),
     ] {
-        entries.push(Entry::Button(
-            label,
-            FlyoutAction::Variable(kind.into()),
-            None,
-        ));
+        let button = Entry::Button(label, FlyoutAction::Variable(kind.into()), None);
         let mut vars: Vec<_> = project
             .variables
             .iter()
@@ -868,6 +887,10 @@ fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &
         // Every generated block carries `gap="10"` (scratch-blocks/core/data_category.js:433);
         // `setAttribute('gap', 28)` only follows the last variable/list reporter
         // (core/data_category.js:55,73).
+        //
+        // The reporter section is built first so the `data-category-tweaks-v2` transformations can
+        // reorder it before the command block references the first variable.
+        let mut reporters: Vec<Entry> = Vec::with_capacity(vars.len());
         for (idx, (id, var)) in vars.iter().enumerate() {
             let gap = if idx + 1 == vars.len() {
                 28.0
@@ -876,7 +899,7 @@ fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &
             };
             add_block_with_gap(
                 workspace,
-                entries,
+                &mut reporters,
                 reporter,
                 field_name,
                 field(id, var),
@@ -884,68 +907,186 @@ fn add_variables(workspace: &mut Workspace, entries: &mut Vec<Entry>, project: &
                 Some(gap),
             );
         }
-        let Some((id, first)) = vars.first() else {
-            continue;
-        };
-        let mut add = |opcode, inputs: &[(&str, &str, &str)], gap: f32| {
-            add_block_with_gap(
-                workspace,
-                entries,
-                opcode,
-                field_name,
-                field(id, first),
-                inputs,
-                Some(gap),
-            );
-        };
-        if kind.is_empty() {
-            add(
-                "data_setvariableto",
-                &[("VALUE", "text", "0")],
-                DATA_CATEGORY_BLOCK_GAP,
-            );
-            add(
-                "data_changevariableby",
-                &[("VALUE", "math_number", "1")],
-                DATA_CATEGORY_BLOCK_GAP,
-            );
-            add("data_showvariable", &[], DATA_CATEGORY_BLOCK_GAP);
-            add("data_hidevariable", &[], DATA_CATEGORY_BLOCK_GAP);
+
+        // Build the command section verbatim from `Blockly.DataCategory` so the Entry list can be
+        // reordered by the tweaks without touching the generated geometry.
+        let mut commands: Vec<Entry> = Vec::new();
+        // Reporter entries are keyed by their generator id; the scope split needs the variable's
+        // `isLocal` (`data_category.js:100-107`, `addDataVariable` sets the XML `id`).
+        let scopes: BTreeMap<Id, bool> =
+            vars.iter().map(|(id, var)| ((*id).clone(), var.local)).collect();
+        if let Some((id, first)) = vars.first() {
+            let mut add = |opcode, inputs: &[(&str, &str, &str)], gap: f32| {
+                add_block_with_gap(
+                    workspace,
+                    &mut commands,
+                    opcode,
+                    field_name,
+                    field(id, first),
+                    inputs,
+                    Some(gap),
+                );
+            };
+            if kind.is_empty() {
+                add(
+                    "data_setvariableto",
+                    &[("VALUE", "text", "0")],
+                    DATA_CATEGORY_BLOCK_GAP,
+                );
+                add(
+                    "data_changevariableby",
+                    &[("VALUE", "math_number", "1")],
+                    DATA_CATEGORY_BLOCK_GAP,
+                );
+                add("data_showvariable", &[], DATA_CATEGORY_BLOCK_GAP);
+                add("data_hidevariable", &[], DATA_CATEGORY_BLOCK_GAP);
+            } else {
+                let item = default_item.as_str();
+                // `addSep` after Add/Replace/Contains sets a 36 gap
+                // (scratch-blocks/core/data_category.js:77-88,483-489).
+                add("data_addtolist", &[("ITEM", "text", item)], 36.0);
+                add(
+                    "data_deleteoflist",
+                    &[("INDEX", "math_integer", "1")],
+                    DATA_CATEGORY_BLOCK_GAP,
+                );
+                add("data_deletealloflist", &[], DATA_CATEGORY_BLOCK_GAP);
+                add(
+                    "data_insertatlist",
+                    &[("INDEX", "math_integer", "1"), ("ITEM", "text", item)],
+                    DATA_CATEGORY_BLOCK_GAP,
+                );
+                add(
+                    "data_replaceitemoflist",
+                    &[("INDEX", "math_integer", "1"), ("ITEM", "text", item)],
+                    36.0,
+                );
+                add(
+                    "data_itemoflist",
+                    &[("INDEX", "math_integer", "1")],
+                    DATA_CATEGORY_BLOCK_GAP,
+                );
+                add(
+                    "data_itemnumoflist",
+                    &[("ITEM", "text", item)],
+                    DATA_CATEGORY_BLOCK_GAP,
+                );
+                add("data_lengthoflist", &[], DATA_CATEGORY_BLOCK_GAP);
+                add("data_listcontainsitem", &[("ITEM", "text", item)], 36.0);
+                add("data_showlist", &[], DATA_CATEGORY_BLOCK_GAP);
+                add("data_hidelist", &[], DATA_CATEGORY_BLOCK_GAP);
+            }
+        }
+
+        // data-category-tweaks-v2/userscript.js:83-108 `moveReportersDown`: commands first, then
+        // the reporters and the create button, with a BIG_GAP (24) after the last command.
+        let mut section: Vec<Entry> = Vec::new();
+        if tweaks.move_reporters_down {
+            if let Some(last) = commands.last_mut() {
+                set_entry_gap(last, DATA_CATEGORY_BIG_GAP);
+            }
+            section.extend(commands);
+            section.push(button);
+            section.extend(reporters);
         } else {
-            let item = default_item.as_str();
-            // `addSep` after Add/Replace/Contains sets a 36 gap
-            // (scratch-blocks/core/data_category.js:77-88,483-489).
-            add("data_addtolist", &[("ITEM", "text", item)], 36.0);
-            add(
-                "data_deleteoflist",
-                &[("INDEX", "math_integer", "1")],
-                DATA_CATEGORY_BLOCK_GAP,
-            );
-            add("data_deletealloflist", &[], DATA_CATEGORY_BLOCK_GAP);
-            add(
-                "data_insertatlist",
-                &[("INDEX", "math_integer", "1"), ("ITEM", "text", item)],
-                DATA_CATEGORY_BLOCK_GAP,
-            );
-            add(
-                "data_replaceitemoflist",
-                &[("INDEX", "math_integer", "1"), ("ITEM", "text", item)],
-                36.0,
-            );
-            add(
-                "data_itemoflist",
-                &[("INDEX", "math_integer", "1")],
-                DATA_CATEGORY_BLOCK_GAP,
-            );
-            add(
-                "data_itemnumoflist",
-                &[("ITEM", "text", item)],
-                DATA_CATEGORY_BLOCK_GAP,
-            );
-            add("data_lengthoflist", &[], DATA_CATEGORY_BLOCK_GAP);
-            add("data_listcontainsitem", &[("ITEM", "text", item)], 36.0);
-            add("data_showlist", &[], DATA_CATEGORY_BLOCK_GAP);
-            add("data_hidelist", &[], DATA_CATEGORY_BLOCK_GAP);
+            section.push(button);
+            section.extend(reporters);
+            section.extend(commands);
+        }
+
+        if tweaks.separate_local_variables {
+            entries.extend(split_by_scope(section, &scopes));
+        } else {
+            entries.extend(section);
+        }
+    }
+}
+
+/// Split a Variables or Lists section into scoped groups
+/// (`data-category-tweaks-v2/userscript.js:41-81`).
+///
+/// Entries carrying an `id` (the reporter blocks, matching upstream's `hasAttribute("id")`)
+/// go into the global or local group by their variable's `isLocal`. Once either group is
+/// non-empty, any `id`-less entry is kept in `after`; before that, `id`-less entries stay in
+/// `before`. Each non-empty group gets a localized header, gap `8` inside it (`SMALL_GAP`) and
+/// gap `24` after its last entry (`BIG_GAP`).
+fn split_by_scope(section: Vec<Entry>, scopes: &BTreeMap<Id, bool>) -> Vec<Entry> {
+    let global_label =
+        rw_i18n::addon_msg_or("data-category-tweaks-v2/for-all-sprites", "For all sprites:")
+            .to_owned();
+    let local_label = rw_i18n::addon_msg_or(
+        "data-category-tweaks-v2/for-this-sprite-only",
+        "For this sprite only:",
+    )
+    .to_owned();
+    let mut before = Vec::new();
+    let mut global = Vec::new();
+    let mut local = Vec::new();
+    let mut after = Vec::new();
+    for entry in section {
+        match entry_id(&entry) {
+            Some(id) => {
+                if scopes.get(id).copied().unwrap_or(false) {
+                    local.push(entry);
+                } else {
+                    global.push(entry);
+                }
+            }
+            None if !global.is_empty() || !local.is_empty() => after.push(entry),
+            None => before.push(entry),
+        }
+    }
+    let mut result = before;
+    if !global.is_empty() {
+        result.push(Entry::Label(global_label, None));
+        fix_scoped_gaps(&mut global);
+        result.extend(global);
+    }
+    if !local.is_empty() {
+        result.push(Entry::Label(local_label, None));
+        fix_scoped_gaps(&mut local);
+        result.extend(local);
+    }
+    result.extend(after);
+    result
+}
+
+/// `fixGaps` (`userscript.js:32-39`): gap `8` between entries and `24` after the last one.
+fn fix_scoped_gaps(group: &mut [Entry]) {
+    let Some((last, rest)) = group.split_last_mut() else {
+        return;
+    };
+    for entry in rest {
+        set_entry_gap(entry, DATA_CATEGORY_SMALL_GAP);
+    }
+    set_entry_gap(last, DATA_CATEGORY_BIG_GAP);
+}
+
+/// The variable id a flyout reporter entry was generated for (`addDataVariable` /
+/// `addDataList` set the XML `id` attribute, `data_category.js:100-107`).
+fn entry_id(entry: &Entry) -> Option<&Id> {
+    match entry {
+        Entry::Block(id, _) => Some(id),
+        Entry::Label(_, _) | Entry::Button(_, _, _) => None,
+    }
+}
+
+/// `data-category-tweaks-v2` gaps (`userscript.js:4-5`).
+const DATA_CATEGORY_SMALL_GAP: f32 = 8.0;
+const DATA_CATEGORY_BIG_GAP: f32 = 24.0;
+
+/// The data-category-tweaks-v2 settings that reorder the Variables/Lists flyout
+/// (`userscript.js:83-110,23-81,154-172`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DataTweaks {
+    pub move_reporters_down: bool,
+    pub separate_local_variables: bool,
+}
+
+fn set_entry_gap(entry: &mut Entry, gap: f32) {
+    match entry {
+        Entry::Block(_, entry_gap) | Entry::Label(_, entry_gap) | Entry::Button(_, _, entry_gap) => {
+            *entry_gap = Some(gap)
         }
     }
 }

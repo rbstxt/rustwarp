@@ -3134,7 +3134,14 @@ impl Editor {
             "field_number" | "field_numberdropdown" | "field_angle"
         );
         let settings = self.addon_settings.clone();
-        let touch = numeric && (edit.touch || settings.as_deref().is_some_and(|settings| settings.enabled("number-pad")));
+        // The addon only forces the touch editor on `FieldNumber.prototype.showEditor_`
+        // (`number-pad/userscript.js:4-10`). `field_angle` and `field_numberdropdown` keep their
+        // own editors, so the forced path must not swallow genuine touch handling in those.
+        let number_pad = arg.kind == "field_number"
+            && settings
+                .as_deref()
+                .is_some_and(|settings| settings.enabled("number-pad"));
+        let touch = numeric && (edit.touch || number_pad);
         if menu && edit.cached_options.is_none() {
             let mut opts =
                 toolbox::menu_options_with_runtime(&self.workspace, state, block, arg, Some(rt));
