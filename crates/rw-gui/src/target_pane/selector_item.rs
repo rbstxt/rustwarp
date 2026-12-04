@@ -439,11 +439,21 @@ pub(crate) fn draw_with_thumbnail_limit(
         }
         painter.circle_filled(visible.center(), radius + 2.0, looks_transparent(theme));
         painter.circle_filled(visible.center(), radius, theme.looks_secondary);
-        widgets::paint_icon_in(
-            painter,
-            Rect::from_center_size(visible.center(), Vec2::splat(icon_size)),
-            rw_theme::gui_asset!("components/delete-button/icon--delete.svg"),
-        );
+        if compact.active {
+            // `editor-compact/userstyle.css:184-196`: the delete glyph is hidden and `close.svg`
+            // (a white plus) is rotated 45deg into an ×.
+            widgets::paint_icon_in(
+                painter,
+                Rect::from_center_size(visible.center(), Vec2::splat(icon_size)),
+                rw_theme::gui_asset!("addons/editor-compact/delete-close.svg"),
+            );
+        } else {
+            widgets::paint_icon_in(
+                painter,
+                Rect::from_center_size(visible.center(), Vec2::splat(icon_size)),
+                rw_theme::gui_asset!("components/delete-button/icon--delete.svg"),
+            );
+        }
     }
 
     ItemResponse {
