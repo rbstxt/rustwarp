@@ -4476,7 +4476,10 @@ mod tests {
                 height: 360
             }
         )));
-        assert!(rt.take_last_error().is_none());
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::Error { .. })),
+            "{events:?}"
+        );
     }
 
     /// A project's stored framerate must also refresh the sequencer's work budget.
@@ -4491,7 +4494,7 @@ mod tests {
             r#"{"framerate":20}"#,
         ))
         .unwrap();
-        let _ = rt.poll();
+        let events = rt.poll();
 
         rt.with_state_mut(|state| {
             let step_time = state.vm.eval_json("vm.runtime.currentStepTime").unwrap();
@@ -4502,7 +4505,10 @@ mod tests {
                 .unwrap();
             assert_eq!(framerate.as_f64(), Some(20.0));
         });
-        assert!(rt.take_last_error().is_none());
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::Error { .. })),
+            "{events:?}"
+        );
     }
 
     /// `reference/scratch-vm/src/engine/runtime.js:2956-2975`: the desktop window's
@@ -4522,7 +4528,10 @@ mod tests {
 
         // Writing the comment marks the project changed, exactly like a user edit.
         let events = rt.poll();
-        assert!(rt.take_last_error().is_none(), "{events:?}");
+        assert!(
+            !events.iter().any(|e| matches!(e, Event::Error { .. })),
+            "{events:?}"
+        );
         assert!(
             events
                 .iter()
