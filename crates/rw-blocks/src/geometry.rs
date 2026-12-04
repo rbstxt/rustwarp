@@ -157,6 +157,32 @@ pub(crate) struct Mouth {
     pub bottom_notch: bool,
 }
 
+/// Which cat-block hat variant an outline draws.
+///
+/// `cat-blocks/userscript.js:98-108,118-182` builds the hat body from an up/down pair per ear and
+/// flips one ear at a time for 50 ms on that ear's `mouseenter`. `Up` is the resting shape; the
+/// other variants are the per-ear flick frames.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CatEars {
+    Up,
+    LeftDown,
+    RightDown,
+}
+
+impl CatEars {
+    pub fn is_cat(self) -> bool {
+        true
+    }
+
+    pub fn left_down(self) -> bool {
+        matches!(self, Self::LeftDown)
+    }
+
+    pub fn right_down(self) -> bool {
+        matches!(self, Self::RightDown)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct Outline {
     pub size: Vec2,
@@ -165,19 +191,20 @@ pub(crate) struct Outline {
     pub define_hat: bool,
     pub rtl: bool,
     pub scale: ShapeScale,
-    pub cat_ears: bool,
+    /// `Some` for a cat-block hat (`cat-blocks` addon); `None` otherwise.
+    pub cat_ears: Option<CatEars>,
 }
 
 impl Outline {
     pub fn bounds(&self) -> Rect {
         let top = if self.define_hat {
-            if self.cat_ears {
+            if self.cat_ears.is_some() {
                 CAT_DEFINE_HAT_TOP
             } else {
                 -DEFINE_HAT_CORNER_RADIUS
             }
         } else if self.shape == Shape::Hat {
-            if self.cat_ears { CAT_HAT_TOP } else { -HAT_PEAK }
+            if self.cat_ears.is_some() { CAT_HAT_TOP } else { -HAT_PEAK }
         } else {
             0.0
         };
@@ -195,7 +222,7 @@ impl Outline {
         if !self.bounds().contains(point) {
             return false;
         }
-        if self.cat_ears && point.y < 0.0 {
+        if self.cat_ears.is_some() && point.y < 0.0 {
             return hit(&self.points(), point);
         }
         let point = if self.rtl {
@@ -301,8 +328,8 @@ impl Outline {
         let n = self.scale.notch;
         let corner = (CORNER * self.scale.corner).min(w * 0.5).min(h * 0.5);
         if self.define_hat {
-            if self.cat_ears {
-                define_cat_hat_path(path);
+            if let Some(ears) = self.cat_ears {
+                define_cat_hat_path(path, ears);
                 // scratch-blocks/core/block_render_svg_vertical.js:1632-1633
                 let end_x = path[path.len() - 1].x;
                 let radius = DEFINE_HAT_CORNER_RADIUS.min((w - end_x).max(0.0));
@@ -335,8 +362,8 @@ impl Outline {
             }
         } else {
             if self.shape == Shape::Hat {
-                if self.cat_ears {
-                    cat_hat_path(path);
+                if let Some(ears) = self.cat_ears {
+                    cat_hat_path(path, ears);
                 } else {
                     path.push(Pos2::ZERO);
                     // START_HAT_PATH = 'c 25,-22 71,-22 96,0' (scratch-blocks/core/block_render_svg_vertical.js:155)
@@ -565,7 +592,7 @@ pub(crate) fn triangulate_outline(
         _ => {
             // The band decomposition knows the boundary normals, so it gets the analytic fill
             // fringe. Cat-ear and reshaped (addon) outlines fall back to the hard ear-clipped fill.
-            let analytic_fill = !outline.cat_ears && outline.scale == ShapeScale::DEFAULT;
+            let analytic_fill = outline.cat_ears.is_none() && outline.scale == ShapeScale::DEFAULT;
             if has_fill {
                 if analytic_fill {
                     triangulate_block_fill(outline, offset, fill, vertices, indices, scratch);
@@ -1462,43 +1489,109 @@ fn cubic(path: &mut Vec<Pos2>, p1: Pos2, p2: Pos2, p3: Pos2, steps: usize) {
 }
 
 // scratch-gui/src/addons/addons/cat-blocks/userscript.js:15-19 (START_HAT_PATH)
-fn cat_hat_path(path: &mut Vec<Pos2>) {
+//
+// The resting hat is the authored `START_HAT_PATH`. The two flick frames come from the string
+// replacements at `:146-149` and `:168-171`:
+//   left ear down:  RIGHT_EAR_UP  -> RIGHT_EAR_DOWN  (only when the left ear flicks)
+//                   LEFT_EAR_DOWN -> LEFT_EAR_UP
+//   right ear down: LEFT_EAR_UP   -> LEFT_EAR_DOWN   (only when the right ear flicks)
+//                   RIGHT_EAR_DOWN-> RIGHT_EAR_UP
+// Starting from the resting path (`LEFT_EAR_UP` + `RIGHT_EAR_UP`) the left replacement is a
+// no-op on `LEFT_EAR_DOWN -> LEFT_EAR_UP`, so only `RIGHT_EAR_UP -> RIGHT_EAR_DOWN` applies, and
+// vice versa. Each variant is therefore the resting curve list with one ear's three curves
+// swapped for the *_EAR_DOWN cubics.
+fn cat_hat_path(path: &mut Vec<Pos2>, ears: CatEars) {
     path.push(Pos2::ZERO);
-    cat_hat_curves(
-        path,
-        &[
-            [(2.6, -2.3), (5.5, -4.3), (8.5, -6.2)],
+    // userscript.js:99-102
+    let left = if ears.left_down() {
+        // LEFT_EAR_DOWN: c-5.8,-4.8 -8,-18 -4.9,-19.5 c3.7,-1.8 24.5,11.1 31.7,10.1
+        [
+            [(-5.8, -4.8), (-8.0, -18.0), (-4.9, -19.5)],
+            [(3.7, -1.8), (24.5, 11.1), (31.7, 10.1)],
+        ]
+    } else {
+        // LEFT_EAR_UP: c-1,-12.5 5.3,-23.3 8.4,-24.8 c3.7,-1.8 16.5,13.1 18.4,15.4
+        [
             [(-1.0, -12.5), (5.3, -23.3), (8.4, -24.8)],
             [(3.7, -1.8), (16.5, 13.1), (18.4, 15.4)],
-            [(8.4, -1.3), (17.0, -1.3), (25.4, 0.0)],
+        ]
+    };
+    let right = if ears.right_down() {
+        // RIGHT_EAR_DOWN: c7.2,1 28,-11.9 31.7,-10.1 c3.1,1.5 0.9,14.7 -4.9,19.5
+        [
+            [(7.2, 1.0), (28.0, -11.9), (31.7, -10.1)],
+            [(3.1, 1.5), (0.9, 14.7), (-4.9, 19.5)],
+        ]
+    } else {
+        // RIGHT_EAR_UP: c1.9,-2.3 14.7,-17.2 18.4,-15.4 c3.1,1.5 9.4,12.3 8.4,24.8
+        [
             [(1.9, -2.3), (14.7, -17.2), (18.4, -15.4)],
             [(3.1, 1.5), (9.4, 12.3), (8.4, 24.8)],
-            [(3.0, 1.8), (5.9, 3.9), (8.5, 6.1)],
-        ],
-    );
+        ]
+    };
+    // START_HAT_PATH keeps the leading 8.5,-6.2 nose curve, the 25.4,0 bridge and the trailing
+    // 8.5,6.1 chin curve; the ear replacement only swaps the middle curve band.
+    let mut curves: Vec<[(f32, f32); 3]> = vec![[(2.6, -2.3), (5.5, -4.3), (8.5, -6.2)]];
+    curves.extend(left);
+    curves.push([(8.4, -1.3), (17.0, -1.3), (25.4, 0.0)]);
+    curves.extend(right);
+    curves.push([(3.0, 1.8), (5.9, 3.9), (8.5, 6.1)]);
+    cat_hat_curves(path, &curves);
 }
 
 // scratch-gui/src/addons/addons/cat-blocks/userscript.js:21-24 (TOP_LEFT_CORNER_DEFINE_HAT)
-fn define_cat_hat_path(path: &mut Vec<Pos2>) {
+fn define_cat_hat_path(path: &mut Vec<Pos2>, ears: CatEars) {
     path.push(Pos2::ZERO);
-    cat_hat_curves(
-        path,
-        &[
-            [(0.0, -7.1), (3.7, -13.3), (9.3, -16.9)],
-            [(1.7, -7.5), (5.4, -13.2), (7.6, -14.2)],
-            [(2.6, -1.3), (10.0, 6.0), (14.6, 11.1)],
-        ],
-    );
-    let top = path[path.len() - 1];
-    path.push(top + vec2(33.0, 0.0));
-    cat_hat_curves(
-        path,
-        &[
-            [(4.6, -5.1), (11.9, -12.4), (14.6, -11.1)],
-            [(1.9, 0.9), (4.9, 5.2), (6.8, 11.1)],
-            [(2.6, 0.0), (5.2, 0.0), (7.8, 0.0)],
-        ],
-    );
+    // userscript.js:104-108. The define hat's left ear is a single cubic pair followed by a
+    // horizontal run; its right ear mirrors the `h33` bridge and three cubics.
+    if ears.left_down() {
+        // DEFINE_HAT_LEFT_EAR_DOWN
+        cat_hat_curves(
+            path,
+            &[
+                [(0.0, -4.6), (1.6, -8.9), (4.3, -12.3)],
+                [(-2.4, -5.6), (-2.9, -12.4), (-0.7, -13.4)],
+                [(2.1, -1.0), (9.6, 2.6), (17.0, 5.8)],
+            ],
+        );
+        let top = path[path.len() - 1];
+        path.push(top + vec2(2.6 + 6.2 + 10.9, 0.0));
+    } else {
+        // DEFINE_HAT_LEFT_EAR_UP
+        cat_hat_curves(
+            path,
+            &[
+                [(0.0, -7.1), (3.7, -13.3), (9.3, -16.9)],
+                [(1.7, -7.5), (5.4, -13.2), (7.6, -14.2)],
+                [(2.6, -1.3), (10.0, 6.0), (14.6, 11.1)],
+            ],
+        );
+        let top = path[path.len() - 1];
+        path.push(top + vec2(33.0, 0.0));
+    }
+    if ears.right_down() {
+        // DEFINE_HAT_RIGHT_EAR_DOWN
+        let top = path[path.len() - 1];
+        path.push(top + vec2(25.6, 0.0));
+        path.push(top + vec2(25.6 + 44.0, 0.0));
+        cat_hat_curves(
+            path,
+            &[
+                [(7.4, -3.2), (14.8, -6.8), (16.9, -5.8)],
+                [(1.2, 0.6), (1.6, 2.9), (1.3, 5.8)],
+            ],
+        );
+    } else {
+        // DEFINE_HAT_RIGHT_EAR_UP
+        cat_hat_curves(
+            path,
+            &[
+                [(4.6, -5.1), (11.9, -12.4), (14.6, -11.1)],
+                [(1.9, 0.9), (4.9, 5.2), (6.8, 11.1)],
+                [(2.6, 0.0), (5.2, 0.0), (7.8, 0.0)],
+            ],
+        );
+    }
 }
 
 fn cat_hat_curves(path: &mut Vec<Pos2>, curves: &[[(f32, f32); 3]]) {
@@ -1579,7 +1672,7 @@ mod tests {
             define_hat: false,
             rtl: false,
             scale: ShapeScale::DEFAULT,
-            cat_ears: false,
+            cat_ears: None,
         };
         assert_eq!(
             (GRID_UNIT, CORNER, NOTCH, NOTCH_HEIGHT, NOTCH_PATH_SPAN),
@@ -1622,7 +1715,7 @@ mod tests {
             define_hat: false,
             rtl: false,
             scale: ShapeScale::DEFAULT,
-            cat_ears: false,
+            cat_ears: None,
         };
         let points = hat.points();
         assert_eq!(points[20], pos2(96.0, 0.0));
@@ -1652,7 +1745,7 @@ mod tests {
             define_hat: false,
             rtl: false,
             scale: ShapeScale::DEFAULT,
-            cat_ears: false,
+            cat_ears: None,
         };
         let points = outline.points();
         assert!(hit(&points, pos2(10.0, 62.0)));
@@ -1672,7 +1765,7 @@ mod tests {
             define_hat: false,
             rtl: false,
             scale: ShapeScale::DEFAULT,
-            cat_ears: false,
+            cat_ears: None,
         };
         let mut scratch = TriangulateScratch::default();
         let mut verts = Vec::new();
@@ -1739,7 +1832,7 @@ mod tests {
             define_hat: false,
             rtl: false,
             scale: ShapeScale::DEFAULT,
-            cat_ears: false,
+            cat_ears: None,
         };
         let mut scratch = TriangulateScratch::default();
         let mut verts = Vec::new();
@@ -1785,7 +1878,7 @@ mod tests {
             define_hat: false,
             rtl: false,
             scale: ShapeScale::DEFAULT,
-            cat_ears: false,
+            cat_ears: None,
         };
         let mut scratch = TriangulateScratch::default();
         let mut verts = Vec::new();
@@ -1817,15 +1910,15 @@ mod tests {
     #[test]
     fn analytic_triangulation_covers_all_block_shapes_with_valid_triangles() {
         let shapes = [
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Stack, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: false },
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Hat, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: false },
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Hat, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: true },
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Cap, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: false },
-            Outline { size: vec2(140.0, 56.0), shape: Shape::Hat, mouths: vec![], define_hat: true, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: false },
-            Outline { size: vec2(140.0, 56.0), shape: Shape::Hat, mouths: vec![], define_hat: true, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: true },
-            Outline { size: vec2(80.0, 40.0), shape: Shape::Round, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: false },
-            Outline { size: vec2(80.0, 40.0), shape: Shape::Boolean, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: false },
-            Outline { size: vec2(80.0, 32.0), shape: Shape::Square, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: false },
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Stack, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None },
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Hat, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None },
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Hat, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: Some(CatEars::Up) },
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Cap, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None },
+            Outline { size: vec2(140.0, 56.0), shape: Shape::Hat, mouths: vec![], define_hat: true, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None },
+            Outline { size: vec2(140.0, 56.0), shape: Shape::Hat, mouths: vec![], define_hat: true, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: Some(CatEars::Up) },
+            Outline { size: vec2(80.0, 40.0), shape: Shape::Round, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None },
+            Outline { size: vec2(80.0, 40.0), shape: Shape::Boolean, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None },
+            Outline { size: vec2(80.0, 32.0), shape: Shape::Square, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None },
             Outline {
                 size: vec2(160.0, 160.0),
                 shape: Shape::Stack,
@@ -1836,7 +1929,7 @@ mod tests {
                 define_hat: false,
                 rtl: false,
                 scale: ShapeScale::DEFAULT,
-                cat_ears: false,
+                cat_ears: None,
             },
         ];
         let mut scratch = TriangulateScratch::default();

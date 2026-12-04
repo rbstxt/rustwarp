@@ -117,6 +117,9 @@ pub(crate) const CULL_MARGIN: f32 = 4.0;
 #[derive(Clone)]
 pub(crate) struct Measure {
     pub outline: Outline,
+    /// Cat-hat body outlines for the ear-flick frames. `None` unless this is a cat-block hat, in
+    /// which case `[left-down, right-down]` mirror `cat-blocks/userscript.js:146-171`.
+    pub cat_flick_outlines: Option<[Outline; 2]>,
     pub colors: [Color32; 3],
     pub quaternary: Color32,
     pub arrow_color: Color32,
@@ -1326,8 +1329,11 @@ impl Measure {
             rw_addons::SettingsStore::shape_scale,
         );
         let m = BlockMetrics::from(shape_scale);
-        let cat_ears = settings.and_then(rw_addons::SettingsStore::cat_blocks).is_some()
-            && (define_hat || shape == Shape::Hat);
+        let cat_ears = (settings
+            .and_then(rw_addons::SettingsStore::cat_blocks)
+            .is_some()
+            && (define_hat || shape == Shape::Hat))
+        .then_some(crate::geometry::CatEars::Up);
         let mut colors = palette.block(def);
         let block_colors = settings.and_then(|settings| {
             let ext_override = if def.extension
@@ -1678,7 +1684,7 @@ impl Measure {
                                     define_hat: false,
                                     rtl,
                                     scale: shape_scale,
-                                    cat_ears: false,
+                                    cat_ears: None,
                                 },
                                 offset,
                             ));
@@ -2047,8 +2053,16 @@ impl Measure {
             scale: shape_scale,
             cat_ears,
         };
+        let cat_flick_outlines = outline.cat_ears.map(|_| {
+            let mut left = outline.clone();
+            left.cat_ears = Some(crate::geometry::CatEars::LeftDown);
+            let mut right = outline.clone();
+            right.cat_ears = Some(crate::geometry::CatEars::RightDown);
+            [left, right]
+        });
         Self {
             outline,
+            cat_flick_outlines,
             colors,
             quaternary,
             arrow_color,

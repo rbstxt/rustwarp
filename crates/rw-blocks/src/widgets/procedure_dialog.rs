@@ -526,7 +526,7 @@ impl Editor {
             define_hat: false,
             rtl: rw_i18n::is_rtl(),
             scale: rw_addons::theme::ShapeScale::DEFAULT,
-            cat_ears: false,
+            cat_ears: None,
         };
         let path: Vec<_> = outline
             .points()
@@ -770,7 +770,7 @@ fn paint_reporter(painter: &egui::Painter, rect: Rect, shape: Shape, fill: Color
         define_hat: false,
         rtl: false,
         scale: rw_addons::theme::ShapeScale::DEFAULT,
-        cat_ears: false,
+        cat_ears: None,
     };
     let path = outline
         .points()

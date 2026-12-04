@@ -2052,7 +2052,8 @@ pub fn paint_comment_preview(
         text_color,
         INNER_WIDTH,
     );
-    let position = anchor.right_top() + vec2(6.0, 0.0);
+    // `userscript.js:64-66`: `translate(mouseX + 8, mouseY + 8)`.
+    let position = anchor.min + vec2(8.0, 8.0);
     let rect = Rect::from_min_size(position, galley.size() + vec2(PADDING * 2.0, PADDING * 2.0));
     let painter = ui
         .ctx()
