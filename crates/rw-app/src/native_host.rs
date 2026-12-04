@@ -4471,7 +4471,10 @@ mod tests {
         assert_eq!(framerate, Some(45.0));
         assert!(events.iter().any(|event| matches!(
             event,
-            Event::StageSizeChanged { width: 640, height: 360 }
+            Event::StageSizeChanged {
+                width: 640,
+                height: 360
+            }
         )));
         assert!(rt.take_last_error().is_none());
     }
@@ -4493,7 +4496,10 @@ mod tests {
         rt.with_state_mut(|state| {
             let step_time = state.vm.eval_json("vm.runtime.currentStepTime").unwrap();
             assert_eq!(step_time.as_f64(), Some(50.0), "1000 / 20 FPS");
-            let framerate = state.vm.eval_json("vm.runtime.frameLoop.framerate").unwrap();
+            let framerate = state
+                .vm
+                .eval_json("vm.runtime.frameLoop.framerate")
+                .unwrap();
             assert_eq!(framerate.as_f64(), Some(20.0));
         });
         assert!(rt.take_last_error().is_none());
