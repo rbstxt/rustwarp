@@ -2659,7 +2659,8 @@ mod tests {
         let ctx = egui::Context::default();
         let theme = Theme::default();
         let link = egui::Id::new(("tw_homepage_footer_column_link", 5usize));
-        let draw = |events| {
+        let draw = |mut events| {
+            let delta = take_player_point_wheel(&mut events);
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(viewport(1280.0, 480.0)),
@@ -2667,6 +2668,7 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
+                    ui.input_mut(|input| input.smooth_scroll_delta += delta);
                     player_document_scroll(ui, |document| {
                         let page = document.max_rect();
                         homepage::footer(
