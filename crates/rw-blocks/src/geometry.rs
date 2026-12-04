@@ -113,7 +113,8 @@ impl From<ShapeScale> for BlockMetrics {
             mouth_foot: MOUTH_FOOT * p,
             mouth_edge: MOUTH_EDGE * p,
             notch: NOTCH * p,
-            notch_height: NOTCH_HEIGHT * n,
+            // custom-block-shape/userscript.js:32 (`2 * GRID_UNIT * multiplier * notchSize`)
+            notch_height: NOTCH_HEIGHT * p * n,
             socket_height: SOCKET_HEIGHT * p,
             row_padding: 2.0 * INLINE_PADDING_Y * p, // scratch-blocks/core/block_render_svg_vertical.js:849
             // custom-block-shape/userscript.js:148-155,149
@@ -279,9 +280,11 @@ impl Outline {
                 }
                 if point.y > h {
                     let p = self.scale.padding;
+                    // `custom-block-shape/userscript.js:33` keeps NOTCH_START_PADDING at
+                    // `3*GRID_UNIT` while the notch path's own x-extent scales by `multiplier`.
                     return self.shape.next()
-                        && point.x >= NOTCH_START_PADDING * p
-                        && point.x <= (NOTCH_START_PADDING + NOTCH_PATH_SPAN) * p;
+                        && point.x >= NOTCH_START_PADDING
+                        && point.x <= NOTCH_START_PADDING + NOTCH_PATH_SPAN * p;
                 }
                 true
             }
@@ -381,7 +384,7 @@ impl Outline {
                 path.push(Pos2::ZERO);
             }
             if self.shape.previous() {
-                notch_scaled(path, pos2(NOTCH_START_PADDING * p, 0.0), 1.0, p, n);
+                notch_scaled(path, pos2(NOTCH_START_PADDING, 0.0), 1.0, p, n);
             }
             if corner > 0.01 {
                 arc(path, pos2(w - corner, corner), corner, -FRAC_PI_2, 0.0);
