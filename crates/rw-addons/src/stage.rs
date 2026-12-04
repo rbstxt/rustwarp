@@ -2304,7 +2304,7 @@ mod tests {
         assert_eq!(js_round(-0.4), 0);
         assert_eq!(js_round(-1.5), -1);
         assert_eq!(js_round(2.5), 3);
-        // The 45px content box plus 0.25rem padding on each side (style.css:1-7).
+        // The 45px border box includes both 0.25rem pads (style.css:1-7, gui.css:16-18).
         assert_eq!(MOUSE_POS_WIDTH, 45.0);
     }
 

@@ -1054,10 +1054,16 @@ impl Widget for TextInput<'_> {
                     && let Some(background) = fill
                     && let Some(row) = output.galley.rows.first()
                     && let Some(glyph) = row.glyphs.first()
-                    && !row.text().is_empty()
+                    && !output.galley.text().is_empty()
                 {
-                    let layout =
-                        text::layout(ui.ctx(), &row.text(), style, Overflow::Visible);
+                    // The row may already be visually reordered by the font shaper.
+                    // Canvas2D must receive the original logical input and apply bidi once.
+                    let layout = text::layout(
+                        ui.ctx(),
+                        output.galley.text(),
+                        style,
+                        Overflow::Visible,
+                    );
                     if let Some(line) = layout.lines.first() {
                         let baseline = origin + row.pos.to_vec2() + vec2(0.0, glyph.pos.y);
                         let rect = Rect::from_min_size(
@@ -1087,7 +1093,14 @@ impl Widget for TextInput<'_> {
                 for row in &output.galley.rows {
                     if let Some(glyph) = row.glyphs.first() {
                         let baseline = origin + row.pos.to_vec2() + vec2(0.0, glyph.pos.y);
-                        text::paint_baseline(&ink, baseline, &row.text(), style, self.color);
+                        let paragraph;
+                        let value = if self.multiline {
+                            paragraph = row.text();
+                            paragraph.as_str()
+                        } else {
+                            output.galley.text()
+                        };
+                        text::paint_baseline(&ink, baseline, value, style, self.color);
                     }
                 }
             }
@@ -1132,6 +1145,22 @@ fn layout_grapheme_glyphs(
     previous
 }
 
+/// Epaint's glyph slots can be reordered or merged by HarfRust. The text edit
+/// indexes the logical input, and the overlay shapes that input independently.
+#[cfg(any(target_arch = "wasm32", test))]
+fn restore_logical_glyph_slots(value: &str, glyphs: &mut Vec<egui::epaint::text::Glyph>) {
+    let Some(template) = glyphs.first().copied() else {
+        return;
+    };
+    if glyphs.iter().map(|glyph| glyph.chr).eq(value.chars()) {
+        return;
+    }
+    glyphs.resize(value.chars().count(), template);
+    for (glyph, ch) in glyphs.iter_mut().zip(value.chars()) {
+        glyph.chr = ch;
+    }
+}
+
 /// Match the web run widths used for painting, including characters outside egui's font coverage.
 #[cfg(target_arch = "wasm32")]
 fn set_web_geometry(
@@ -1143,8 +1172,9 @@ fn set_web_geometry(
     use std::sync::Arc;
 
     // Use the same fallback-font strut for focused and unfocused RTL single-line inputs.
-    let sample = if wrap_width.is_none() && style.resolved_direction().is_rtl() {
-        galley.text()
+    let singleline = wrap_width.is_none().then(|| galley.job.clone());
+    let sample = if style.resolved_direction().is_rtl() {
+        singleline.as_ref().map_or("Mg", |job| job.text.as_str())
     } else {
         "Mg"
     };
@@ -1153,9 +1183,18 @@ fn set_web_geometry(
     let mut widest: f32 = 0.0;
     let mut top = 0.0;
     for mut paragraph in std::mem::take(&mut galley.rows) {
-        let value = paragraph.text();
-        let glyphs = std::mem::take(&mut Arc::make_mut(&mut paragraph.row).glyphs);
-        let mut remaining = value.as_str();
+        let shaped;
+        let value = if let Some(job) = &singleline {
+            job.text.as_str()
+        } else {
+            shaped = paragraph.text();
+            shaped.as_str()
+        };
+        let mut glyphs = std::mem::take(&mut Arc::make_mut(&mut paragraph.row).glyphs);
+        if singleline.is_some() {
+            restore_logical_glyph_slots(value, &mut glyphs);
+        }
+        let mut remaining = value;
         let mut glyph_start = 0;
         loop {
             let end = match wrap_width {
@@ -1235,6 +1274,27 @@ mod tests {
             .and_then(|s| s.cursor.char_range())
             .map(|r| r.primary.index.0)
             .unwrap()
+    }
+
+    #[test]
+    fn web_input_glyph_slots_follow_logical_text_after_shaping() {
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let output = ctx.run_ui(RawInput::default(), |ui| {
+            let value = "المظهر 1";
+            let galley = ui.fonts_mut(|fonts| {
+                fonts.layout_no_wrap(
+                    "render".to_owned(),
+                    TextStyle::gui(14.0).egui_id(),
+                    Color32::BLACK,
+                )
+            });
+            // Model a shaper returning one visual glyph for several logical scalars.
+            let mut glyphs = vec![galley.rows[0].glyphs[0]];
+            restore_logical_glyph_slots(value, &mut glyphs);
+            assert!(glyphs.iter().map(|glyph| glyph.chr).eq(value.chars()));
+        });
+        output.drop_without_applying_deltas();
     }
 
     #[test]

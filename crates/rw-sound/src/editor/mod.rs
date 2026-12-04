@@ -262,8 +262,9 @@ impl Layout {
         let tool_group_left = divider_1_x + ROW_GAP + 0.5;
         let mut tool_rects = [Rect::NOTHING; 3];
         let mut cursor_x = tool_group_left;
-        // The buttons stretch across the cross axis of the nested .input-group;
-        // only the group itself is vertically centered in .row (sound-editor.css:11-29).
+        // scratch-gui sound-editor.jsx:223-250 and sound-editor.css:11-29:
+        // the nested input group stretches its buttons to the tallest label, while the
+        // outer row centers the group and the separate Delete button independently.
         let group_height = tool_sizes[..3].iter().map(|&(_, h)| h).fold(0.0, f32::max);
         let top = row1.top() + ((row1_height - group_height) / 2.0).round();
         for i in 0..3 {
@@ -428,10 +429,10 @@ fn measure_icon_button(
     min_height: f32,
 ) -> (f32, f32, text::TextLayout) {
     // `.effect-button` / `.tool-button` are `flex-basis: 60px` / `4rem` (`sound-editor.css:170,200`), so
-    // the cell is the basis; `.title` inherits `white-space: normal` (`icon-button.css:18-21`) and
-    // uses the default CSS wrapping rules without splitting unbreakable words.
+    // the cell is the basis; `.title` inherits `white-space: normal` (`icon-button.css:18-21`).
+    // Keep word breaks when possible and allow breaking a long label inside its fixed cell.
     let wrap_limit = (min_width - 4.0).max(1.0);
-    let label_layout = text::layout(ctx, title, FONT_TINY, text::Overflow::WrapWord(wrap_limit));
+    let label_layout = text::layout(ctx, title, FONT_TINY, text::Overflow::Wrap(wrap_limit));
     // Flex items keep the fractional line box in their intrinsic height
     // (scratch-gui components/sound-editor/sound-editor.css:163-203).
     let cell_h = min_height.max(
@@ -1010,7 +1011,9 @@ impl Editor {
             actions.push(action);
         }
         paint_divider(&painter, layout.divider_1_x, layout.undo_group, theme);
-        paint_divider(&painter, layout.divider_2_x, layout.row1, theme);
+        // The second divider is the border of the nested tool group, whose
+        // stretch height is shared by all its buttons (sound-editor.css:25-46).
+        paint_divider(&painter, layout.divider_2_x, layout.tool_rects[0], theme);
 
         // 2 行目: 波形と選択
         self.draw_waveform(ui, &layout, theme);

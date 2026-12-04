@@ -618,10 +618,7 @@ fn labeled_fitted(
     show_label: bool,
     max_width: Option<f32>,
 ) -> bool {
-    let style = TextStyle::gui(10.0);
-    // labeled-icon-button.css:29-32 inherits normal line height. Keep the
-    // measured Latin strut, and let the RTL fallback font resolve its own strut.
-    let single_style = if rw_i18n::is_rtl() { style } else { style.line_height(12.0) };
+    let single_style = TextStyle::gui(10.0).line_height(12.0);
     let natural = labeled_width(ui, &spec.label, show_label);
     let width = max_width.map_or(natural, |limit| natural.min(limit.max(36.0)));
     // scratch-paint components/labeled-icon-button/labeled-icon-button.jsx:29-36
@@ -1919,6 +1916,15 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         .data(|data| data.get_temp::<usize>(id).unwrap_or(0));
     let left = ui.cursor().min.x + 2.0 * GRID_UNIT; // scratch-paint components/color-picker/color-picker.css:44,53,62,108 (margin: 8px)
     let top = ui.cursor().min.y + 2.0 * GRID_UNIT;
+    let rtl = rw_i18n::is_rtl();
+    let right = left + SLIDER_WIDTH;
+    // color-picker.jsx:87-90 applies direction to the popover's content.
+    let logical_start = if rtl { right } else { left };
+    let label_align = if rtl {
+        Align2::RIGHT_CENTER
+    } else {
+        Align2::LEFT_CENTER
+    };
     ui.set_width(POPOVER_INNER_WIDTH);
     ui.spacing_mut().item_spacing = Vec2::ZERO;
     let border_color = composite_over(theme.ui_black_transparent, theme.paint_popover_background);
@@ -1988,8 +1994,11 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         .enumerate()
         {
             // scratch-paint components/color-picker/color-picker.jsx:103-104 (20x20), color-picker.css:107,113 (8px gap; 4*20 + 3*8 = 104 centered in 150 -> 23px)
-            let rect =
-                Rect::from_min_size(pos2(left + 23.0 + i as f32 * 28.0, y), Vec2::splat(20.0));
+            let column = if rtl { 3 - i } else { i };
+            let rect = Rect::from_min_size(
+                pos2(left + 23.0 + column as f32 * 28.0, y),
+                Vec2::splat(20.0),
+            );
             icon.paint(
                 ui,
                 rect,
@@ -2115,11 +2124,11 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                     FONT_SIZE_PICKER_HEADER,
                 );
                 let label_size = text::measure(ui.ctx(), title, header_style);
-                let center = pos2(left, y + label_size.y / 2.0);
+                let center = pos2(logical_start, y + label_size.y / 2.0);
                 text::paint_aligned(
                     ui.painter(),
                     center,
-                    Align2::LEFT_CENTER,
+                    label_align,
                     title,
                     header_style,
                     theme.paint_text_primary,
@@ -2135,10 +2144,13 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 // `updateHandle` writes the label every pointermove (paint-editor.js:177-180), while
                 // only the swatch preview is throttled; show the live values while dragging.
                 let (label_s, label_v) = live_sv.unwrap_or((hsv.s, hsv.v));
+                // In RTL the addon's physical margin-left is on the trailing side
+                // of the value, so it adds no gap between the label and value.
+                let value_offset = if rtl { -label_size.x } else { label_size.x + 10.0 };
                 text::paint_aligned(
                     ui.painter(),
-                    center + vec2(label_size.x + 10.0, 0.0),
-                    Align2::LEFT_CENTER,
+                    center + vec2(value_offset, 0.0),
+                    label_align,
                     format!("{:.0}, {:.0}", label_s * 100.0, label_v * 100.0),
                     readout_style,
                     theme.paint_text_primary,
@@ -2162,22 +2174,19 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         let value = [hsv.h, hsv.s, hsv.v, hsv.a][i];
         // color-picker.css:27-30,41-49 and tw-color-readout.css:9-14.
         // The inline label and its readout follow the row's logical start.
-        let rtl = rw_i18n::is_rtl();
-        let start = if rtl { left + SLIDER_WIDTH } else { left };
-        let align = if rtl { Align2::RIGHT_CENTER } else { Align2::LEFT_CENTER };
         text::paint_aligned(
             ui.painter(),
-            pos2(start, y + COLOR_READOUT_HEIGHT / 2.0),
-            align,
+            pos2(logical_start, y + COLOR_READOUT_HEIGHT / 2.0),
+            label_align,
             &title,
             header_style,
             theme.paint_text_primary,
         );
         let width = text::measure(ui.ctx(), &title, header_style).x;
         let readout_x = if rtl {
-            start - width - COLOR_READOUT_MARGIN - COLOR_READOUT_WIDTH
+            right - width - COLOR_READOUT_MARGIN - COLOR_READOUT_WIDTH
         } else {
-            start + width + COLOR_READOUT_MARGIN
+            left + width + COLOR_READOUT_MARGIN
         };
         let readout = Rect::from_min_size(
             pos2(readout_x, y),
@@ -2288,8 +2297,10 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         if !visible {
             continue;
         }
+        // color-picker.css:35-38 lays out the two footer swatches in a flex row.
+        let column = if rtl { 1 - i } else { i };
         let rect = Rect::from_min_size(
-            pos2(left + i as f32 * (SLIDER_WIDTH - SWATCH_OUTER_SIZE), hex_y + 48.0),
+            pos2(left + column as f32 * (SLIDER_WIDTH - SWATCH_OUTER_SIZE), hex_y + 48.0),
             Vec2::splat(SWATCH_OUTER_SIZE),
         );
         if active_swatch {
@@ -2340,9 +2351,8 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         let [r, g, b, _] = color.to_srgba_unmultiplied();
         Color32::from_rgb(r, g, b)
     });
-    let rtl = rw_i18n::is_rtl();
     // color-picker.css:123-152 (.picker-row is a flex row inheriting direction).
-    let chip_x = if rtl { left + SLIDER_WIDTH - 34.61 } else { left };
+    let chip_x = if rtl { right - 34.61 } else { left };
     let chip_outer = Rect::from_min_size(pos2(chip_x, hex_y), vec2(34.61, 32.0));
     // scratch-paint components/color-picker/color-picker.css:131-140 (`.picker-color` keeps the
     // browser's own 1px swatch border and fills the content box). Reference capture: the box is

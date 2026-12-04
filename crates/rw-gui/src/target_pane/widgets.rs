@@ -544,7 +544,8 @@ pub struct ToggleButton {
 }
 
 /// `components/toggle-buttons`。34x34 のボタンを横に並べ、外側の角だけ丸める。
-/// 戻り値はクリックされたインデックス。
+/// `buttons` is in visual left-to-right order. The returned index uses that same order.
+#[allow(clippy::too_many_arguments)]
 pub fn toggle_buttons(
     ui: &mut Ui,
     rect: Rect,
@@ -631,9 +632,8 @@ pub fn toggle_buttons(
     painter.rect_stroke(rect, 4.0, stroke, StrokeKind::Inside);
     // scratch-gui components/toggle-buttons/toggle-buttons.css:41-65:
     // `:focus::before` is absolutely positioned against the padding box with
-    // `-1px` offsets, so with the 1px top/left/bottom borders it covers the
-    // button's border box; a non-last button has no right border, so its
-    // outline also paints the 1px separator column at `b.right`.
+    // `-1px` offsets, so it covers the button's border box and extends one
+    // pixel past the missing inline-end border of each non-last DOM button.
     if let Some(i) = focused {
         let last = i + 1 == buttons.len();
         let b = Rect::from_min_size(
