@@ -2,7 +2,8 @@
 #[ignore = "manual native CPU frame benchmark"]
 fn costume_canvas_frame_benchmark() {
     measure_costume_frames(false);
-    measure_view_changes();
+    measure_view_changes(false);
+    measure_view_changes(true);
 }
 
 fn measure_costume_frames(assert_partial: bool) {
@@ -143,13 +144,19 @@ fn measure_costume_frames(assert_partial: bool) {
     }
 }
 
-fn measure_view_changes() {
+fn measure_view_changes(populated: bool) {
     use std::time::Instant;
 
     for zoom in [false, true] {
         let ctx = egui::Context::default();
         let mut editor = Editor::default();
         let outer = egui::Rect::from_min_size(Pos2::ZERO, vec2(740.0, 540.0));
+        if populated {
+            let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'>                       <path fill='#c14541' d='M20 20H460V340H20Z'/></svg>";
+            editor.document = Document::Vector(
+                vector::Vector::import(svg, Point::new(240.0, 180.0), editor.board).unwrap(),
+            );
+        }
         editor.view.zoom = 2.0;
         editor.invalidate();
         let theme = Theme::default();
@@ -207,7 +214,7 @@ fn measure_view_changes() {
         }
         timings.sort_by(f64::total_cmp);
         eprintln!(
-            "{}: p50 {:.3} ms, p95 {:.3} ms, total texture pixels {total_pixels}",
+            "{} populated={populated}: p50 {:.3} ms, p95 {:.3} ms, total texture pixels {total_pixels}",
             if zoom { "Zoom" } else { "Pan" },
             timings[49],
             timings[94]

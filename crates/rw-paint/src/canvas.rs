@@ -1586,7 +1586,12 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                 );
             }
         }
-        Document::Vector(_vector) => {
+        Document::Vector(vector) => {
+            if vector.items.is_empty() && editor.shape_preview.is_none() {
+                editor.texture = None;
+                editor.vector_damage = None;
+                return;
+            }
             let visible = map.visible();
             #[cfg(target_arch = "wasm32")]
             let font_state = crate::text_raster::font_state_for_canvas(ui.ctx());
@@ -1645,7 +1650,7 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                     (f64::from(px_w) / scale, f64::from(px_h) / scale),
                 );
                 #[cfg(target_arch = "wasm32")]
-                let viewport_tree = _vector.viewport_tree(
+                let viewport_tree = vector.viewport_tree(
                     &editor.project_fonts,
                     kurbo::Affine::scale(scale) * kurbo::Affine::translate(-world_origin.to_vec2()),
                     px_w,
