@@ -587,6 +587,17 @@ impl Editor {
         self.slid_flyout_frame(flyout, rw_i18n::is_rtl(), self.hide_flyout_active, self.flyout_progress)
     }
 
+    /// Port of the modified-click routing shared by `find-bar/userscript.js:748-824` and
+    /// `jump-to-def/userscript.js:13-40`.
+    ///
+    /// Upstream walks `getSurroundParent()` from the clicked block and, for every ancestor:
+    /// * a `procedures_definition` focuses Find on that definition's own id;
+    /// * a `procedures_call` — only when jump-to-def is disabled — focuses Find on the call;
+    /// * `data_variable` / `data_changevariableby` / `data_setvariableto` focus Find on the
+    ///   variable id (`block.getVars()[0]`);
+    /// * the three broadcast opcodes focus Find on the block id.
+    /// `jump-to-def` intercepts first and wins when it finds a matching definition; otherwise the
+    /// Find Bar path runs. An empty-workspace middle click opens the block search popup.
     pub(crate) fn block_gesture(
         &mut self,
         ui: &egui::Ui,
@@ -599,7 +610,7 @@ impl Editor {
         if !trigger {
             return false;
         }
-        let Some(settings) = self.addon_settings.as_deref() else {
+        let Some(settings) = self.addon_settings.clone() else {
             return false;
         };
         let Some(pointer) = response
@@ -610,19 +621,61 @@ impl Editor {
         };
         let world = self.view(workspace).world(pointer);
         let viewport = self.viewport(workspace, self.view(workspace));
-        if let Some(block_id) = self.layout.hit_in(world, viewport).map(|b| b.id.clone()) {
-            if settings.enabled("jump-to-def") && self.jump_to_definition_of(&block_id) {
+        let Some(block_id) = self.layout.hit_in(world, viewport).map(|b| b.id.clone()) else {
+            if settings.enabled("middle-click-popup") {
+                self.insert_at = Some(pointer);
                 self.press = None;
                 return true;
             }
-        } else if settings.enabled("middle-click-popup") {
-            self.insert_at = Some(pointer);
+            return false;
+        };
+
+        if settings.enabled("jump-to-def") && self.jump_to_definition_of(&block_id) {
             self.press = None;
             return true;
+        }
+
+        let find_bar = settings.enabled("find-bar");
+        let jump_to_def = settings.enabled("jump-to-def");
+        let mut cursor = Some(block_id.as_str());
+        let mut visited = BTreeSet::new();
+        while let Some(id) = cursor
+            && visited.insert(id)
+        {
+            let Some(block) = self.workspace.blocks.get(id) else {
+                break;
+            };
+            if find_bar {
+                // find-bar/userscript.js:767-822
+                let focus = match block.opcode.as_str() {
+                    "procedures_definition" => Some(FindFocus::Block(id.to_owned())),
+                    "procedures_call" if !jump_to_def => Some(FindFocus::Block(id.to_owned())),
+                    "data_variable" | "data_changevariableby" | "data_setvariableto" => block
+                        .fields
+                        .get("VARIABLE")
+                        .and_then(|field| field.id.clone())
+                        .map(FindFocus::Variable),
+                    "event_whenbroadcastreceived" | "event_broadcastandwait"
+                    | "event_broadcast" => Some(FindFocus::Block(id.to_owned())),
+                    _ => None,
+                };
+                if let Some(focus) = focus {
+                    self.find_focus = Some(focus);
+                    self.press = None;
+                    return true;
+                }
+            }
+            cursor = surround_parent(&self.workspace, id);
         }
         false
     }
 
+    /// Port of `scratch-gui addons/jump-to-def/userscript.js:13-40`. The upstream loop walks
+    /// `block.getSurroundParent()`, which skips the plain next-block chain
+    /// (`scratch-blocks/core/block.js:468-480`): only a block attached through a *statement
+    /// input* is a surround parent. The loop therefore never treats a previous sibling as an
+    /// ancestor, and it keeps walking after a failed procedure match instead of stopping at the
+    /// first call. Only top-level `procedures_definition` blocks with a matching proccode count.
     pub(crate) fn jump_to_definition_of(&mut self, start_block_id: &str) -> bool {
         let Some(settings) = self.addon_settings.as_deref() else {
             return false;
@@ -630,8 +683,28 @@ impl Editor {
         if !settings.enabled("jump-to-def") {
             return false;
         }
+        let definitions: Vec<_> = self
+            .workspace
+            .blocks
+            .iter()
+            .filter(|(id, _)| self.workspace.roots.contains(*id))
+            .filter(|(_, block)| block.opcode == "procedures_definition")
+            .filter_map(|(id, block)| {
+                let child = block.inputs.get("custom_block")?.visible()?;
+                let code = self
+                    .workspace
+                    .blocks
+                    .get(child)?
+                    .mutation
+                    .as_ref()?
+                    .attr("proccode")?;
+                (!code.is_empty()).then_some(Procedure { code, block_id: id })
+            })
+            .collect();
+        if definitions.is_empty() {
+            return false;
+        }
         let mut cursor = Some(start_block_id);
-        let parents = self.workspace.parents();
         let mut visited = BTreeSet::new();
         while let Some(id) = cursor
             && visited.insert(id)
@@ -644,23 +717,6 @@ impl Editor {
                     .mutation
                     .as_ref()
                     .and_then(|mutation| mutation.attr("proccode"));
-                let definitions: Vec<_> = self
-                    .workspace
-                    .blocks
-                    .iter()
-                    .filter(|(_, block)| block.opcode == "procedures_definition")
-                    .filter_map(|(id, block)| {
-                        let child = block.inputs.get("custom_block")?.visible()?;
-                        let code = self
-                            .workspace
-                            .blocks
-                            .get(child)?
-                            .mutation
-                            .as_ref()?
-                            .attr("proccode")?;
-                        Some(Procedure { code, block_id: id })
-                    })
-                    .collect();
                 if let Some(def_id) = settings
                     .jump_to_definition(true, code, &definitions)
                     .map(str::to_owned)
@@ -668,9 +724,8 @@ impl Editor {
                     self.focus_block(&def_id);
                     return true;
                 }
-                break;
             }
-            cursor = parents.get(id).map(|socket| socket.parent().as_str());
+            cursor = surround_parent(&self.workspace, id);
         }
         false
     }
@@ -1089,8 +1144,31 @@ impl Editor {
     }
 }
 
-fn is_event_hat(opcode: &str) -> bool {
-    matches!(
+/// `Blockly.Block.getSurroundParent` (`scratch-blocks/core/block.js:468-480`): walk up the parent
+/// chain while each parent is reached through a `next` connection, and return the first ancestor
+/// attached through any other socket (a statement input). Unlike [`Workspace::parent_of`] this
+/// deliberately skips the previous-sibling chain, so a block inside a C-block reports the C-block
+/// while a block stacked under a plain block reports nothing.
+pub(crate) fn surround_parent<'a>(
+    workspace: &'a model::Workspace,
+    mut block: &'a str,
+) -> Option<&'a str> {
+    loop {
+        match workspace.parent_of(block)? {
+            // A block reached through a `next` connection is a plain stack sibling, not a
+            // surround parent; keep walking up (`block.js:471-477`).
+            model::Socket::Next(parent) => {
+                block = workspace.blocks.get_key_value(parent.as_str())?.0.as_str();
+            }
+            // Any other socket (a statement input) makes that block the surround parent.
+            model::Socket::Input(parent, _) => {
+                return Some(workspace.blocks.get_key_value(parent.as_str())?.0.as_str());
+            }
+        }
+    }
+}
+
+fn is_event_hat(opcode: &str) -> bool {    matches!(
         opcode,
         "event_whenflagclicked"
             | "event_whenkeypressed"
@@ -1407,6 +1485,22 @@ impl Editor {
         if rule.is_noop {
             return;
         }
+        // `block-switching/userscript.js:795-800`: a rule with `fieldValue` only sets `VALUE` on
+        // the original reporter and returns, so the block keeps its id, connection and drag/undo
+        // identity. Falling through to the reimport path below would replace that identity.
+        if let Some(value) = &rule.field_value {
+            let before = self.workspace.clone();
+            if let Some(field) = self
+                .workspace
+                .blocks
+                .get_mut(id)
+                .and_then(|block| block.fields.get_mut("VALUE"))
+            {
+                field.text.clone_from(value);
+                self.finish(before, rt);
+            }
+            return;
+        }
         let before = self.workspace.clone();
         let parent = before.parents().get(id).cloned();
         let at = self
@@ -1478,11 +1572,6 @@ impl Editor {
         }
         if let Some(opcode) = &rule.opcode {
             block.opcode.clone_from(opcode);
-        }
-        if let Some(value) = &rule.field_value
-            && let Some(field) = block.fields.get_mut("VALUE")
-        {
-            field.text.clone_from(value);
         }
         if !rule.mutate.is_empty() {
             let mutation = block

@@ -84,6 +84,15 @@ pub(crate) struct BlockMetrics {
     pub notch_height: f32,
     pub socket_height: f32,
     pub row_padding: f32,
+    /// `FIELD_WIDTH` after `applyChanges` (`custom-block-shape/userscript.js:149`):
+    /// `6×GRID_UNIT×min(multiplier,1) + 10×GRID_UNIT×max(multiplier-1,0)`.
+    pub field_width: f32,
+    pub field_height: f32,
+    pub editable_field_padding: f32,
+    pub box_field_padding: f32,
+    pub dropdown_arrow_padding: f32,
+    pub field_width_min_edit: f32,
+    pub input_and_field_min_x: f32,
 }
 
 impl From<ShapeScale> for BlockMetrics {
@@ -107,6 +116,14 @@ impl From<ShapeScale> for BlockMetrics {
             notch_height: NOTCH_HEIGHT * n,
             socket_height: SOCKET_HEIGHT * p,
             row_padding: 2.0 * INLINE_PADDING_Y * p, // scratch-blocks/core/block_render_svg_vertical.js:849
+            // custom-block-shape/userscript.js:148-155,149
+            field_width: 6.0 * GRID_UNIT * p.min(1.0) + 10.0 * GRID_UNIT * (p - 1.0).max(0.0),
+            field_height: FIELD_HEIGHT * p,
+            editable_field_padding: EDITABLE_FIELD_PADDING * p,
+            box_field_padding: BOX_FIELD_PADDING * p,
+            dropdown_arrow_padding: DROPDOWN_ARROW_PADDING * p,
+            field_width_min_edit: FIELD_WIDTH_MIN_EDIT * p,
+            input_and_field_min_x: INPUT_AND_FIELD_MIN_X * p,
         }
     }
 }

@@ -1235,6 +1235,12 @@ impl eframe::App for RustWarpApp {
                         self.blocks.set_executing_blocks(&self.addons.runtime().executing_blocks);
                         self.blocks.show(ui, state, rt, &theme);
                         let (settings, tools) = self.addons.blocks();
+                        // A Shift/middle click on a block asked Find Bar to reveal a
+                        // definition, procedure call, variable or broadcast
+                        // (`find-bar/userscript.js:748-824`).
+                        if let Some(focus) = self.blocks.take_find_focus() {
+                            tools.focus_find_on(focus);
+                        }
                         self.blocks.show_insert(&ctx, settings, tools, rt);
                         if let Some(start) = blocks_start {
                             perf_measure("first-pass-blocks", start, perf_now());
