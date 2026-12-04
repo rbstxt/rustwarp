@@ -2,8 +2,9 @@
 #[ignore = "manual native CPU frame benchmark"]
 fn costume_canvas_frame_benchmark() {
     measure_costume_frames(false);
-    measure_view_changes(false);
-    measure_view_changes(true);
+    measure_view_changes("empty", None);
+    measure_view_changes("compact", Some("M190 130H290V230H190Z"));
+    measure_view_changes("large", Some("M20 20H460V340H20Z"));
 }
 
 fn measure_costume_frames(assert_partial: bool) {
@@ -144,17 +145,19 @@ fn measure_costume_frames(assert_partial: bool) {
     }
 }
 
-fn measure_view_changes(populated: bool) {
+fn measure_view_changes(fixture: &str, path: Option<&str>) {
     use std::time::Instant;
 
     for zoom in [false, true] {
         let ctx = egui::Context::default();
         let mut editor = Editor::default();
         let outer = egui::Rect::from_min_size(Pos2::ZERO, vec2(740.0, 540.0));
-        if populated {
-            let svg = "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'>                       <path fill='#c14541' d='M20 20H460V340H20Z'/></svg>";
+        if let Some(path) = path {
+            let svg = format!(
+                "<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'><path fill='#c14541' d='{path}'/></svg>"
+            );
             editor.document = Document::Vector(
-                vector::Vector::import(svg, Point::new(240.0, 180.0), editor.board).unwrap(),
+                vector::Vector::import(&svg, Point::new(240.0, 180.0), editor.board).unwrap(),
             );
         }
         editor.view.zoom = 2.0;
@@ -214,7 +217,7 @@ fn measure_view_changes(populated: bool) {
         }
         timings.sort_by(f64::total_cmp);
         eprintln!(
-            "{} populated={populated}: p50 {:.3} ms, p95 {:.3} ms, total texture pixels {total_pixels}",
+            "{} fixture={fixture}: p50 {:.3} ms, p95 {:.3} ms, total texture pixels {total_pixels}",
             if zoom { "Zoom" } else { "Pan" },
             timings[49],
             timings[94]

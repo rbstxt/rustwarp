@@ -60,6 +60,8 @@ const OVERSCAN_FRAC: f64 = 0.35;
 #[derive(Clone, Copy)]
 struct VectorCache {
     world_rect: Rect,
+    // The area represented by the render, including transparent space omitted from the texture.
+    coverage: Rect,
     zoom: f64,
     dpr: f32,
     #[cfg(target_arch = "wasm32")]
@@ -937,6 +939,14 @@ fn view_overflow(visible: Rect, bounds: Rect) -> Vec2 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn view_crop_keeps_the_device_pixel_grid() {
+        let origin = kurbo::Point::new(0.25, 0.125);
+        let bounds = kurbo::Rect::new(10.0, 20.0, 30.0, 40.0);
+        assert_eq!(super::artwork_crop(bounds, origin, 2.0, [128, 128]), Some(([45, 45], [17, 37])));
+        assert_eq!(super::artwork_crop(bounds, origin, 2.0, [32, 32]), None);
+    }
+
     use super::*;
 
 
@@ -1605,7 +1615,7 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                     origin.distance(origin.round()) < 1e-3
                         && cache.zoom == map.view.zoom
                         && cache.dpr == dpr
-                        && cache.world_rect.contains_rect(visible)
+                        && cache.coverage.contains_rect(visible)
                 })
             });
             if cache_matches_view
@@ -1613,6 +1623,13 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                 && let Some(tex) = &mut editor.texture
                 && let Some(damage) = &editor.vector_damage
                 && tex.generation == damage.from_generation
+                && tex.vector_cache.is_some_and(|cache| {
+                    cache.coverage == cache.world_rect
+                        || cache.world_rect.contains_rect(damage.bounds.inflate(
+                            2.0 / (cache.zoom * f64::from(cache.dpr)),
+                            2.0 / (cache.zoom * f64::from(cache.dpr)),
+                        ))
+                })
                 && let Some(tree) = editor.scene.as_deref()
                 && patch_vector_texture(tex, tree, editor.shape_preview.as_deref(), damage.bounds)
             {
@@ -1658,20 +1675,45 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                 );
                 #[cfg(target_arch = "wasm32")]
                 let tree = viewport_tree.as_ref().unwrap_or(tree);
+                let preview = editor.shape_preview.as_deref();
+                // Keep the padded edit texture when the scene changes, so a
+                // moving object can still patch into the surrounding space.
+                let crop = if editor.texture.as_ref().is_some_and(|tex| tex.generation == editor.generation)
+                    && vector::supports_partial_render(tree)
+                    && preview.is_none_or(vector::supports_partial_render)
+                {
+                    editor.vector_artwork_bounds().and_then(|bounds| {
+                        artwork_crop(bounds, world_origin, scale, [px_w, px_h])
+                    })
+                } else {
+                    None
+                };
+                let (pixel_size, offset) = crop.unwrap_or(([px_w, px_h], [0, 0]));
                 if let Some(pixmap) = render_vector_artwork(
                     tree,
-                    editor.shape_preview.as_deref(),
-                    [px_w, px_h],
+                    preview,
+                    pixel_size,
                     scale,
                     world_origin,
-                    [0, 0],
+                    offset,
                 ) {
                     editor.vector_damage = None;
-                    let pixel_size = [px_w as usize, px_h as usize];
+                    let [w, h] = pixel_size;
+                    let [x, y] = offset;
+                    let raster_rect = if crop.is_some() {
+                        Rect::from_origin_size(
+                            world_origin + Vec2::new(x as f64 / scale, y as f64 / scale),
+                            (f64::from(w) / scale, f64::from(h) / scale),
+                        )
+                    } else {
+                        world_rect
+                    };
+                    let pixel_size = [w as usize, h as usize];
                     let img = ColorImage::from_rgba_premultiplied(pixel_size, pixmap.data());
                     let options = TextureOptions::NEAREST;
                     let cache = Some(VectorCache {
-                        world_rect,
+                        world_rect: raster_rect,
+                        coverage: world_rect,
                         zoom: map.view.zoom,
                         dpr,
                         #[cfg(target_arch = "wasm32")]
@@ -1712,6 +1754,24 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
             }
         }
     }
+}
+
+/// Keep the original device-pixel grid while dropping empty texture margins.
+fn artwork_crop(
+    bounds: Rect,
+    origin: Point,
+    scale: f64,
+    [w, h]: [u32; 2],
+) -> Option<([u32; 2], [usize; 2])> {
+    // Match patch_vector_texture's antialiasing fringe.
+    let x0 = ((bounds.x0 - origin.x) * scale - 2.0).floor();
+    let y0 = ((bounds.y0 - origin.y) * scale - 2.0).floor();
+    let x1 = ((bounds.x1 - origin.x) * scale + 2.0).ceil();
+    let y1 = ((bounds.y1 - origin.y) * scale + 2.0).ceil();
+    // Preserve resvg's existing treatment of art clipped by the render boundary.
+    (x0 >= 0.0 && y0 >= 0.0 && x1 <= f64::from(w) && y1 <= f64::from(h)
+        && x1 > x0 && y1 > y0)
+        .then_some(([(x1 - x0) as u32, (y1 - y0) as u32], [x0 as usize, y0 as usize]))
 }
 
 fn render_vector_artwork(
