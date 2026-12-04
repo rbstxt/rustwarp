@@ -155,6 +155,7 @@ html, body {
 .monitor-list-spacer {
     position: relative;
     width: 100%;
+    overflow: clip;
 }
 
 .monitor-list-row {
@@ -164,13 +165,12 @@ html, body {
     height: 24px;
     display: flex;
     align-items: center;
-    padding: 2px 3px;
+    padding: 2px; /* scratch-gui components/monitor/monitor.css:102 */
     box-sizing: border-box;
-    gap: 4px;
 }
 
 .monitor-list-index {
-    min-width: 16px;
+    margin: 0 3px; /* scratch-gui components/monitor/monitor.css:110 */
     text-align: right;
     font-weight: bold;
     color: #575e75;
@@ -178,6 +178,7 @@ html, body {
 }
 
 .monitor-list-value {
+    margin: 0 3px; /* scratch-gui components/monitor/monitor.css:116 */
     background: var(--monitor-color, var(--stage-block-data-lists, #ff661a));
     color: var(--stage-block-text, #fff);
     border: 1px solid rgb(0 0 0 / 15%);
