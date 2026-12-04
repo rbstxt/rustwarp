@@ -3159,7 +3159,7 @@ mod tests {
             let theme = Theme::new(mode, Accent::Red, Default::default());
             let ctx = egui::Context::default();
             let mut checked = false;
-            let output = ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
                     ..Default::default()
@@ -3174,6 +3174,7 @@ mod tests {
                     );
                 },
             );
+            output.textures_delta.clear();
             let actual = output.shapes.iter().find_map(|shape| match &shape.shape {
                 egui::Shape::Rect(shape)
                     if shape.rect == rect && shape.fill != Color32::TRANSPARENT =>
