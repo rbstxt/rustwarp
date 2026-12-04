@@ -62,7 +62,10 @@ impl Paint {
 }
 
 /// Zero-recursion SVG nesting depth validator using an explicit heap stack.
-pub(crate) fn validate_svg_depth(svg: &str, max_depth: usize) -> Result<(), String> {
+fn parse_svg_with_depth_limit(
+    svg: &str,
+    max_depth: usize,
+) -> Result<roxmltree::Document<'_>, String> {
     let xml = roxmltree::Document::parse_with_options(
         svg.trim_start_matches('\u{feff}'),
         roxmltree::ParsingOptions {
@@ -82,7 +85,7 @@ pub(crate) fn validate_svg_depth(svg: &str, max_depth: usize) -> Result<(), Stri
             }
         }
     }
-    Ok(())
+    Ok(xml)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1545,15 +1548,7 @@ impl Vector {
     }
 
     pub fn import(svg: &str, center: Point, board: Rect) -> Result<Self, String> {
-        validate_svg_depth(svg, MAX_SVG_DEPTH)?;
-        let xml = roxmltree::Document::parse_with_options(
-            svg.trim_start_matches('\u{feff}'),
-            roxmltree::ParsingOptions {
-                allow_dtd: true,
-                ..Default::default()
-            },
-        )
-        .map_err(|error| error.to_string())?;
+        let xml = parse_svg_with_depth_limit(svg, MAX_SVG_DEPTH)?;
         let root = xml.root_element();
         if root.tag_name().name() != "svg" {
             return Err("Costume data has no SVG root".into());
@@ -1751,12 +1746,6 @@ impl Vector {
         output
     }
 
-    /// A standalone preview can inherit the renderer defaults when the root has no
-    /// custom style or resources. Shape previews allocate their own gradient IDs.
-    pub(crate) fn new_shape_preview(&self) -> Option<Self> {
-        (self.root_attrs.is_empty() && self.resources.is_empty()).then(|| Self::new(self.board))
-    }
-
     pub(crate) fn has_independent_items(&self) -> bool {
         fn has_references(node: &Element) -> bool {
             node.tag == "use" || node.tag == "style" || node.children.iter().any(|child| {
@@ -1807,8 +1796,8 @@ impl Vector {
             crisp,
             Some((project, viewport)),
         );
-        validate_svg_depth(&svg, MAX_SVG_DEPTH + 4)?;
-        usvg::Tree::from_str(&svg, &fonts::svg_options_with_crisp(project, crisp))
+        let xml = parse_svg_with_depth_limit(&svg, MAX_SVG_DEPTH + 4)?;
+        usvg::Tree::from_xmltree(&xml, &fonts::svg_options_with_crisp(project, crisp))
             .map_err(|error| error.to_string())
     }
 
@@ -2541,6 +2530,13 @@ impl Vector {
     pub fn open_path_info(&self, index: usize) -> Option<(BezPath, Affine, Point, Point, usize)> {
         let item = self.items.get(index)?;
         let (node, transform) = item.single_shape();
+        // Closed primitives cannot supply line-snap endpoints. Avoid parsing their
+        // path geometry on each mouse move when checking the line tool's snap targets.
+        match node.tag.as_str() {
+            "path" if !node.get("d")?.contains(['z', 'Z']) => {}
+            "line" | "polyline" => {}
+            _ => return None,
+        }
         let path = node.bezier()?;
         let elements = path.elements();
         if elements.len() < 2

@@ -2138,12 +2138,16 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                 brush_cursor(editor, painter, map, map.to_screen(current));
             } else if editor.mode == Mode::Line
                 && let Document::Vector(vector) = &editor.document
-                && let Some(snap) =
-                    vector.snap_endpoint(current, LINE_SNAP_TOLERANCE / editor.view.zoom, None)
+                && let Some(snap) = {
+                    let tolerance = LINE_SNAP_TOLERANCE / editor.view.zoom;
+                    editor.line_preview_endpoints.into_iter().flatten()
+                        .find(|point| point.distance(current) < tolerance)
+                        .or_else(|| vector.snap_endpoint(current, tolerance, None).map(|hit| hit.point))
+                }
             {
                 // scratch-paint helper/guides.js:112-115 (radius 4, strokeWidth 1, fill rgba(255,255,255,0.5))
                 painter.circle(
-                    map.to_screen(snap.point),
+                    map.to_screen(snap),
                     SCALE_HANDLE_RADIUS,
                     Color32::from_white_alpha(128),
                     stroke,

@@ -6,8 +6,6 @@ on:
     paths:
       - 'crates/rw-paint/**'
       - '.github/workflows/perf-costumes.yml'
-  push:
-    branches: [perf/costume-editor-deep-perf]
 
 permissions:
   contents: read
@@ -30,6 +28,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-workspace-crates: false
+          cache-on-failure: true
       - name: Compare baseline and head
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
@@ -46,9 +45,9 @@ jobs:
           fi
           export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
           printf 'Baseline %s and head %s\n\n' "$base" "$head" >> "$GITHUB_STEP_SUMMARY"
-          (cd "$RUNNER_TEMP/baseline" && cargo test -p rw-paint --locked costume_canvas_frame_benchmark -- --ignored --nocapture) |& tee "$RUNNER_TEMP/before.log"
           cargo test -p rw-paint --locked --lib
           cargo test -p rw-paint --locked costume_canvas_frame_benchmark -- --ignored --nocapture |& tee "$RUNNER_TEMP/after.log"
+          (cd "$RUNNER_TEMP/baseline" && cargo test -p rw-paint --locked costume_canvas_frame_benchmark -- --ignored --nocapture) |& tee "$RUNNER_TEMP/before.log"
           {
             echo '~~~text'
             grep 'p50' "$RUNNER_TEMP/before.log" "$RUNNER_TEMP/after.log"

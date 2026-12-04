@@ -423,6 +423,7 @@ pub struct Editor {
     pub(crate) board: Rect,
     pub(crate) scene: Option<Scene>,
     pub(crate) shape_preview: Option<Scene>,
+    pub(crate) line_preview_endpoints: Option<[Point; 2]>,
     pub(crate) vector_damage: Option<ArtworkDamage>,
     pub(crate) can_patch_vector: bool,
     vector_artwork_bounds: Option<Rect>,
@@ -492,6 +493,7 @@ impl Default for Editor {
             board: ARTBOARD,
             scene: None,
             shape_preview: None,
+            line_preview_endpoints: None,
             vector_damage: None,
             can_patch_vector: false,
             vector_artwork_bounds: None,
@@ -1176,6 +1178,7 @@ impl Editor {
         self.generation = self.generation.wrapping_add(1);
         self.bitmap_dirty = None;
         self.shape_preview = None;
+        self.line_preview_endpoints = None;
         self.vector_damage = None;
         self.rebuild_scene();
     }
@@ -1194,6 +1197,15 @@ impl Editor {
         self.vector_artwork_bounds = self.scene.as_deref().and_then(vector::artwork_bounds);
         self.can_patch_vector = matches!(&self.document, Document::Vector(vector) if vector.has_independent_items())
             && self.scene.as_deref().is_some_and(vector::supports_partial_render);
+    }
+
+    fn set_shape_preview(&mut self, preview: Option<Vector>) {
+        let before = self.shape_preview.as_deref().and_then(vector::artwork_bounds);
+        self.shape_preview = preview
+            .and_then(|layer| layer.tree_with_fonts(&self.project_fonts).ok())
+            .map(Arc::new);
+        let after = self.shape_preview.as_deref().and_then(vector::artwork_bounds);
+        self.add_vector_damage(before, after);
     }
 
     fn add_vector_damage(&mut self, before: Option<Rect>, after: Option<Rect>) {
@@ -2625,14 +2637,18 @@ impl Editor {
                         bitmap.restore_rect(original, rect);
                     }
                     let end = if *constrain { constrained(self.mode, gesture.start, point) } else { point };
-                    let next = if self.mode == Mode::Line {
-                        stroke_mask.fill(0);
-                        bitmap.brush_segment(
-                            original, stroke_mask, gesture.start, end, self.bitmap_brush, self.fill.colors[0], false,
-                        )
-                    } else {
-                        let rect = draw_rect(gesture.start, end, *centered);
-                        bitmap.shape(rect, self.mode == Mode::Oval, self.filled, self.bitmap_brush, self.fill)
+                    let next = match self.mode {
+                        Mode::Line => {
+                            stroke_mask.fill(0);
+                            bitmap.brush_segment(
+                                original, stroke_mask, gesture.start, end, self.bitmap_brush, self.fill.colors[0], false,
+                            )
+                        }
+                        Mode::Rectangle | Mode::Oval => {
+                            let rect = draw_rect(gesture.start, end, *centered);
+                            bitmap.shape(rect, self.mode == Mode::Oval, self.filled, self.bitmap_brush, self.fill)
+                        }
+                        _ => None,
                     };
                     gesture.bitmap_preview_bounds = next;
                     if let Some(dirty) = vector::union_bounds(previous.into_iter().chain(next)) {
@@ -2643,23 +2659,17 @@ impl Editor {
                 }
 
                 let start_hit = *line_start_hit;
-                if self.can_patch_vector
-                    && matches!(self.mode, Mode::Rectangle | Mode::Oval)
-                    && let Document::Vector(vector) = &self.document
-                    && let Some(mut preview) = vector.new_shape_preview()
-                {
+                if self.can_patch_vector && matches!(self.mode, Mode::Rectangle | Mode::Oval) {
                     let path = shape_path(self.mode, gesture.start, point, *constrain, *centered);
-                    let before = self.shape_preview.as_deref().and_then(vector::artwork_bounds);
-                    self.shape_preview = None;
-                    if path.bounding_box().area() >= 0.01 {
+                    let preview = (path.bounding_box().area() >= 0.01).then(|| {
+                        let mut preview = Vector::new(self.board);
                         let item = painted_path(
                             &mut preview, &path, self.fill, self.stroke, self.stroke_width,
                         );
                         preview.items.push(item);
-                        self.shape_preview = preview.tree_with_fonts(&self.project_fonts).ok().map(Arc::new);
-                    }
-                    let after = self.shape_preview.as_deref().and_then(vector::artwork_bounds);
-                    self.add_vector_damage(before, after);
+                        preview
+                    });
+                    self.set_shape_preview(preview);
                     self.gesture = Some(gesture);
                     return;
                 }
@@ -2926,8 +2936,22 @@ impl Editor {
                 return;
             }
             if !finished && start_pt.distance(end_pt) < 0.01 && !self_close {
-                let index = active_item.unwrap_or(vector.items.len());
-                self.invalidate_vector_items(&[index]);
+                if active_item.is_none() && self.can_patch_vector {
+                    self.set_shape_preview(None);
+                    self.line_preview_endpoints = None;
+                } else {
+                    let index = active_item.unwrap_or(vector.items.len());
+                    self.invalidate_vector_items(&[index]);
+                }
+                return;
+            }
+            if !finished && active_item.is_none() && self.can_patch_vector {
+                let mut preview = Vector::new(self.board);
+                let (stroke, opacity) = preview.paint_parts(self.stroke);
+                let item = line_item(start_pt, end_pt, &stroke, opacity.as_deref(), self.stroke_width);
+                preview.items.push(item);
+                self.set_shape_preview(Some(preview));
+                self.line_preview_endpoints = Some([start_pt, end_pt]);
                 return;
             }
 
@@ -3009,17 +3033,9 @@ impl Editor {
                 return;
             }
 
-            let path = geometry::line(start_pt, end_pt);
-            let mut node = Element::path(&path);
-            node.set_paint_attr("fill", "none", None);
-            if sw > 0.0 {
-                node.set_paint_attr("stroke", &stroke_val, stroke_op.as_deref());
-                node.set("stroke-width", vector::format_num(sw));
-                node.set("stroke-linejoin", "round");
-                node.set("stroke-linecap", "round");
-            }
+            let item = line_item(start_pt, end_pt, &stroke_val, stroke_op.as_deref(), sw);
             let index = vector.items.len();
-            vector.items.push(Item::new(node));
+            vector.items.push(item);
             if finished {
                 self.invalidate();
             } else {
@@ -3688,6 +3704,18 @@ fn draw_rect(start: Point, end: Point, centered: bool) -> Rect {
     } else {
         Rect::from_points(start, end)
     }
+}
+
+fn line_item(start: Point, end: Point, stroke: &str, opacity: Option<&str>, width: f64) -> Item {
+    let mut node = Element::path(&geometry::line(start, end));
+    node.set_paint_attr("fill", "none", None);
+    if width > 0.0 {
+        node.set_paint_attr("stroke", stroke, opacity);
+        node.set("stroke-width", vector::format_num(width));
+        node.set("stroke-linejoin", "round");
+        node.set("stroke-linecap", "round");
+    }
+    Item::new(node)
 }
 
 fn painted_path(vector: &mut Vector, path: &kurbo::BezPath, fill: Paint, stroke: Paint, width: f64) -> Item {
