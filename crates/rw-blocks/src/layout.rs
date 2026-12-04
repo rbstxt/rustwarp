@@ -117,6 +117,9 @@ pub(crate) const CULL_MARGIN: f32 = 4.0;
 #[derive(Clone)]
 pub(crate) struct Measure {
     pub outline: Outline,
+    /// Cat-hat body outlines for the ear-flick frames. `None` unless this is a cat-block hat, in
+    /// which case `[left-down, right-down]` mirror `cat-blocks/userscript.js:146-171`.
+    pub cat_flick_outlines: Option<[Outline; 2]>,
     pub colors: [Color32; 3],
     pub quaternary: Color32,
     pub arrow_color: Color32,
@@ -591,6 +594,11 @@ impl Layout {
                     visual.colors = visual.colors.map(shade);
                     visual.quaternary = shade(visual.quaternary);
                     visual.empty_color = shade(visual.empty_color);
+                    // The CSS `filter` reaches each input's whole field group
+                    // (`zebra-striping/userscript.js:28-41`), which includes the label glyphs,
+                    // the dropdown chevron and the dropdown box, so those colours take the same
+                    // `brightness() saturate()` transform as the block path.
+                    visual.arrow_color = shade(visual.arrow_color);
                     for decoration in &mut visual.decorations {
                         match decoration {
                             Visual::Separator { color, .. } => *color = shade(*color),
@@ -599,7 +607,11 @@ impl Layout {
                                 *fill = shade(*fill);
                                 *border = shade(*border);
                             }
-                            Visual::Text { .. } | Visual::Image { .. } => {}
+                            Visual::Text { color, .. } => *color = shade(*color),
+                            // Multi-colour SVG field icons (green flag, rotate arrows) are left
+                            // untinted; a single brightness/saturate on their fill would not match
+                            // the CSS filter's per-pixel result.
+                            Visual::Image { .. } => {}
                         }
                     }
                 }
@@ -1317,8 +1329,11 @@ impl Measure {
             rw_addons::SettingsStore::shape_scale,
         );
         let m = BlockMetrics::from(shape_scale);
-        let cat_ears = settings.and_then(rw_addons::SettingsStore::cat_blocks).is_some()
-            && (define_hat || shape == Shape::Hat);
+        let cat_ears = (settings
+            .and_then(rw_addons::SettingsStore::cat_blocks)
+            .is_some()
+            && (define_hat || shape == Shape::Hat))
+        .then_some(crate::geometry::CatEars::Up);
         let mut colors = palette.block(def);
         let block_colors = settings.and_then(|settings| {
             let ext_override = if def.extension
@@ -1648,7 +1663,7 @@ impl Measure {
                     Token::Arg(arg) if is_value_slot(arg) => {
                         if shape.previous() {
                             // scratch-blocks/core/block_render_svg_vertical.js:409,901
-                            x = x.max(INPUT_AND_FIELD_MIN_X * shape_scale.padding);
+                            x = x.max(m.input_and_field_min_x);
                         }
                         let (child, slot_shape, size) = input(arg);
                         ports.push(Port {
@@ -1669,7 +1684,7 @@ impl Measure {
                                     define_hat: false,
                                     rtl,
                                     scale: shape_scale,
-                                    cat_ears: false,
+                                    cat_ears: None,
                                 },
                                 offset,
                             ));
@@ -1723,7 +1738,7 @@ impl Measure {
                             )
                         {
                             // scratch-blocks/core/block_render_svg_vertical.js:409,901
-                            x = x.max(INPUT_AND_FIELD_MIN_X * shape_scale.padding);
+                            x = x.max(m.input_and_field_min_x);
                         }
                         let start = x;
                         let field = block.fields.get(&arg.name);
@@ -1794,25 +1809,25 @@ impl Measure {
                             width_cache,
                         );
                         // scratch-blocks/core/block_render_svg_vertical.js:336,342,348,354
-                        let base = text_width + if editable { EDITABLE_FIELD_PADDING } else { 0.0 };
+                        let base = text_width + if editable { m.editable_field_padding } else { 0.0 };
                         // Dropdown arrow span: DROPDOWN_ARROW_PADDING(8) + ARROW_SIZE(12) = 20wu
                         // (scratch-blocks/core/field_dropdown.js:125, block_render_svg_vertical.js:354)
                         let arrow = if menu {
-                            DROPDOWN_ARROW_PADDING + FIELD_DROPDOWN_ARROW_SIZE
+                            m.dropdown_arrow_padding + FIELD_DROPDOWN_ARROW_SIZE
                         } else {
                             0.0
                         };
                         let boxed = menu && !block.shadow;
                         // BOX_FIELD_PADDING (8wu) on both sides (scratch-blocks/core/field.js:494-497)
-                        let box_padding = if boxed { 2.0 * BOX_FIELD_PADDING } else { 0.0 };
+                        let box_padding = if boxed { 2.0 * m.box_field_padding } else { 0.0 };
                         let field_width = if color {
-                            FIELD_WIDTH
+                            m.field_width
                         } else if menu && input_text {
                             // field_numberdropdown / field_textdropdown: text pill + dropdown arrow
                             // (scratch-blocks/core/field_textdropdown.js:76)
-                            (base + arrow).max(FIELD_WIDTH)
+                            (base + arrow).max(m.field_width)
                         } else if input_text {
-                            base.max(FIELD_WIDTH)
+                            base.max(m.field_width)
                         } else if menu {
                             base + arrow + box_padding
                         } else {
@@ -2038,8 +2053,16 @@ impl Measure {
             scale: shape_scale,
             cat_ears,
         };
+        let cat_flick_outlines = outline.cat_ears.map(|_| {
+            let mut left = outline.clone();
+            left.cat_ears = Some(crate::geometry::CatEars::LeftDown);
+            let mut right = outline.clone();
+            right.cat_ears = Some(crate::geometry::CatEars::RightDown);
+            [left, right]
+        });
         Self {
             outline,
+            cat_flick_outlines,
             colors,
             quaternary,
             arrow_color,

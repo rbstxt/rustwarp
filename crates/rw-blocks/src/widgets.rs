@@ -618,7 +618,13 @@ impl Editor {
                     );
                 } else {
                     // scratch-blocks/core/css.js:537-541 (.blocklyFlyoutLabelText, 14pt).
-                    let style = TextStyle::new(Font::Blocks, 56.0 / 3.0).bold();
+                    // `custom-block-text/userscript.js:23-24` scales it by setting × 0.14pt.
+                    let scale = self
+                        .addon_settings
+                        .as_deref()
+                        .and_then(rw_addons::SettingsStore::flyout_label_scale)
+                        .unwrap_or(1.0);
+                    let style = TextStyle::new(Font::Blocks, 56.0 / 3.0 * scale).bold();
                     let width = rw_theme::text::measure_width(ui.ctx(), &label.text, style);
                     render::paint_flyout_text(
                         &fp,
@@ -973,7 +979,8 @@ impl Editor {
                     }
                     rw_addons::blocks::copy_icon()
                         .tint(fg)
-                        .paint_at(ui, Rect::from_center_size(btn_rect.center(), vec2(12.0, 12.0)));
+                        // copy-reporter/style.css:7-8 (`.sa-copy-reporter-icon` 14×14)
+                        .paint_at(ui, Rect::from_center_size(btn_rect.center(), vec2(14.0, 14.0)));
                     if copy_resp.clicked() {
                         rw_addons::blocks::copy_text_to_clipboard(ui.ctx(), &text);
                     }
@@ -2699,22 +2706,33 @@ impl Editor {
             Some(MenuAction::ConvertVariable(id)) => {
                 if let Some(var) = self.workspace.variables.get(&id).cloned() {
                     let next_local = !var.local;
-                    if rw_addons::blocks::convert_variable_in_vm(
+                    let status = rw_addons::blocks::convert_variable_in_vm(
                         self.target.as_deref(),
                         &id,
                         &var.name,
                         &var.kind,
                         next_local,
                         var.cloud && !next_local,
-                    ) {
-                        if let Some(v) = self.workspace.variables.get_mut(&id) {
-                            v.local = next_local;
-                            if next_local {
-                                v.cloud = false;
+                    );
+                    match status.as_deref() {
+                        Some("ok") | Some("noop") => {
+                            if let Some(v) = self.workspace.variables.get_mut(&id) {
+                                v.local = next_local;
+                                if next_local {
+                                    v.cloud = false;
+                                }
+                            }
+                            self.flyout_dirty = true;
+                            self.layout_dirty = true;
+                        }
+                        Some(rejected) => {
+                            if let Some(message) =
+                                rw_addons::blocks::convert_variable_error(rejected)
+                            {
+                                self.pending_alerts.push(message);
                             }
                         }
-                        self.flyout_dirty = true;
-                        self.layout_dirty = true;
+                        None => {}
                     }
                 }
             }
@@ -3134,7 +3152,14 @@ impl Editor {
             "field_number" | "field_numberdropdown" | "field_angle"
         );
         let settings = self.addon_settings.clone();
-        let touch = numeric && (edit.touch || settings.as_deref().is_some_and(|settings| settings.enabled("number-pad")));
+        // The addon only forces the touch editor on `FieldNumber.prototype.showEditor_`
+        // (`number-pad/userscript.js:4-10`). `field_angle` and `field_numberdropdown` keep their
+        // own editors, so the forced path must not swallow genuine touch handling in those.
+        let number_pad = arg.kind == "field_number"
+            && settings
+                .as_deref()
+                .is_some_and(|settings| settings.enabled("number-pad"));
+        let touch = numeric && (edit.touch || number_pad);
         if menu && edit.cached_options.is_none() {
             let mut opts =
                 toolbox::menu_options_with_runtime(&self.workspace, state, block, arg, Some(rt));
@@ -4805,7 +4830,7 @@ impl Editor {
                     if let Some((old_local, old_cloud)) = prev_scope
                         && (old_local != is_local || old_cloud != (*cloud && !is_local))
                     {
-                        rw_addons::blocks::convert_variable_in_vm(
+                        let status = rw_addons::blocks::convert_variable_in_vm(
                             self.target.as_deref(),
                             id,
                             &name,
@@ -4813,6 +4838,21 @@ impl Editor {
                             is_local,
                             *cloud && !is_local,
                         );
+                        // A rejected `swap-local-global` scope change keeps the old scope
+                        // (`userscript.js:127-191` alerts and returns without converting).
+                        if let Some(rejected) = status.as_deref()
+                            && !matches!(rejected, "ok" | "noop" | "error")
+                        {
+                            if let Some(var) = self.workspace.variables.get_mut(id) {
+                                var.local = old_local;
+                                var.cloud = old_cloud;
+                            }
+                            if let Some(message) =
+                                rw_addons::blocks::convert_variable_error(rejected)
+                            {
+                                self.pending_alerts.push(message);
+                            }
+                        }
                     }
                     for field in self
                         .workspace

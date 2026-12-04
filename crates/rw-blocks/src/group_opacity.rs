@@ -37,9 +37,9 @@ impl Image {
         })
     }
 
-    fn mesh(&self) -> egui::Mesh {
+    fn mesh(&self, tint: Color32) -> egui::Mesh {
         let mut mesh = egui::Mesh::default();
-        mesh.add_rect_with_uv(self.rect, self.uv, Color32::WHITE);
+        mesh.add_rect_with_uv(self.rect, self.uv, tint);
         mesh
     }
 }
@@ -128,7 +128,7 @@ impl Scene {
             let filter_start = scene.decorations.len();
             for filter in filters_by_script.remove(&idx).into_iter().flatten() {
                 ink = ink.union(filter.rect);
-                scene.push(filter.mesh(), filter.pixels, view);
+                scene.push(filter.mesh(Color32::WHITE), filter.pixels, view);
             }
             let start = scene.decorations.len();
             let vertex_start = scene.vertices.len();
@@ -141,16 +141,16 @@ impl Scene {
                     scene.push(mesh, Arc::clone(&font), view);
                 }
             }
-            let mut emit = |source, rect, flip| {
+            let mut emit = |source, rect, flip, tint: Color32| {
                 if let Some(image) = Image::load(painter, source, rect, flip) {
-                    scene.push(image.mesh(), image.pixels, view);
+                    scene.push(image.mesh(tint), image.pixels, view);
                 }
             };
             for image in &layout.fallback_images[script.image_range.clone()] {
                 if image.rect.intersects(world)
                     && let Some(source) = media_source(painter.ctx(), &image.source)
                 {
-                    emit(source, view.rect(image.rect), image.flip_x);
+                    emit(source, view.rect(image.rect), image.flip_x, Color32::WHITE);
                 }
             }
             draw_cat_faces(

@@ -182,6 +182,20 @@ pub struct BlockAddons {
     insert: Option<InsertPopup>,
     insert_gen: u64,
     generation: u32,
+    /// The block or variable id a modified click asked Find Bar to focus.
+    ///
+    /// `find-bar/userscript.js:748-824` calls `findBar.showDropDown(id)`; the dropdown then hides
+    /// every row whose id does not match and selects the matching one (`:174-206`).
+    focus_request: Option<FindFocus>,
+}
+
+/// The id Find Bar is asked to reveal after a Shift/middle click on the canvas.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FindFocus {
+    /// A `procedures_definition`, `procedures_call` or broadcast block id.
+    Block(String),
+    /// The variable/list id from `block.getVars()[0]`.
+    Variable(String),
 }
 
 fn find_input_id() -> Id {
@@ -289,6 +303,9 @@ pub fn download_blocks_image(svg: &str, png: bool) -> bool {
         .is_some()
 }
 
+/// Ask the JS host to move a variable between scopes. Returns the host status
+/// (`"ok"`, `"noop"`, or a `swap-local-global` rejection such as `"cant-convert-conflict"`), or
+/// `None` when the host did not answer.
 pub fn convert_variable_in_vm(
     target_id: Option<&str>,
     var_id: &str,
@@ -296,7 +313,7 @@ pub fn convert_variable_in_vm(
     kind: &str,
     is_local: bool,
     is_cloud: bool,
-) -> bool {
+) -> Option<String> {
     crate::platform::Platform::new()
         .invoke(
             "convertVariable",
@@ -309,8 +326,23 @@ pub fn convert_variable_in_vm(
                 "isCloud": is_cloud,
             }),
         )
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
+        .and_then(|v| v.as_str().map(str::to_owned))
+}
+
+/// The localized `swap-local-global` alert for a rejected host status
+/// (`swap-local-global/userscript.js:143-188`), or `None` for `"ok"`/`"noop"`.
+pub fn convert_variable_error(status: &str) -> Option<String> {
+    let key = match status {
+        "cant-convert-cloud" => "swap-local-global/cant-convert-cloud",
+        "cant-convert-stage" => "swap-local-global/cant-convert-stage",
+        "cant-convert-to-local" => "swap-local-global/cant-convert-to-local",
+        "cant-convert-used-elsewhere" => "swap-local-global/cant-convert-used-elsewhere",
+        "cant-convert-conflict" => "swap-local-global/cant-convert-conflict",
+        _ => return None,
+    };
+    // The l10n strings use `{sprites}` / `{sprite}`; without the sprite list the generic text is
+    // still shown. `crates/rw-blocks` fills the names when it knows them.
+    Some(rw_i18n::addon_msg_or(key, status).to_owned())
 }
 
 #[derive(Clone, Copy)]
@@ -491,6 +523,25 @@ impl SettingsStore {
         self.enabled("reorder-custom-inputs")
     }
 
+    /// `custom-block-text/userscript.js:18-25`: `.blocklyText, .blocklyHtmlInput` get
+    /// `calc(var(--customBlockText-sizeSetting) * 0.12pt)` while `.blocklyFlyoutLabelText`
+    /// gets `calc(var(--customBlockText-sizeSetting) * 0.14pt)`. At 100 the override is removed.
+    ///
+    /// Returns `None` when the addon is off or `size` is 100 so callers keep the base size.
+    pub fn block_text_scale(&self) -> Option<f32> {
+        if !self.enabled("custom-block-text") {
+            return None;
+        }
+        let size = self.number_setting("custom-block-text", "size") as f32;
+        (size != 100.0).then(|| size / 100.0)
+    }
+
+    /// The point-size multiplier for flyout label text, which uses 0.14pt per setting unit rather
+    /// than the 0.12pt of ordinary block text (`custom-block-text/userscript.js:23-24`).
+    pub fn flyout_label_scale(&self) -> Option<f32> {
+        self.block_text_scale()
+    }
+
     pub fn insert_custom_inputs_after(&self) -> bool {
         self.enabled("reorder-custom-inputs")
             && self.bool_setting("reorder-custom-inputs", "InsertInputsAfter")
@@ -514,11 +565,25 @@ impl SettingsStore {
             .then(|| self.number_setting("script-snap", "grid").max(1.0) as f32)
     }
 
+    /// `BlockSvg.snapToGrid` from `scratch-blocks/core/block_svg.js:494-523`, whose caller
+    /// `scheduleSnapAndBump` (`:1339-1348`) only moves top-level blocks with no parent and skips
+    /// flyout blocks. The addon supplies the grid spacing
+    /// (`scratch-gui addons/script-snap/userscript.js:18-23`).
+    ///
+    /// Each axis rounds the *distance* from the current origin after computing the nearest
+    /// half-grid coordinate (`block_svg.js:514-522`), so the move is an integral number of
+    /// workspace units. Returning the grid coordinate itself leaves a fractional delta.
     pub fn snap_script(&self, position: Pos2) -> Pos2 {
         let Some(grid) = self.script_grid() else {
             return position;
         };
-        let snap = |coordinate: f32| ((coordinate / grid - 0.5) + 0.5).floor() * grid + grid / 2.0;
+        let half = grid / 2.0;
+        // block_svg.js:514-519
+        let snap = |coordinate: f32| {
+            let nearest = ((coordinate - half) / grid).round() * grid + half;
+            // block_svg.js:520-521 (`dx = Math.round(dx)`)
+            coordinate + (nearest - coordinate).round()
+        };
         pos2(snap(position.x), snap(position.y))
     }
 
@@ -585,9 +650,21 @@ impl SettingsStore {
 
     pub fn step_number(&self, ui: &Ui, value: &mut String) -> bool {
         let addon = "editor-number-arrow-keys";
-        let Some((current, places)) = decimal(value.trim()).filter(|_| self.enabled(addon)) else {
+        if !self.enabled(addon) {
+            return false;
+        }
+        // `editor-number-arrow-keys/userscript.js:97-98`: skip empty values and any value longer
+        // than 30 characters or whose digit string is not a valid `BigInt` (i.e. not a plain
+        // decimal).
+        let trimmed = value.trim();
+        if trimmed.is_empty() || trimmed.len() > 30 {
+            return false;
+        }
+        let Some((current, places)) = decimal(trimmed) else {
             return false;
         };
+        // The addon listens on `document.body` keydown and never filters Ctrl/Meta
+        // (`userscript.js:93-100`), so a modifier-held arrow still steps the focused field.
         let Some((direction, mode)) = ui.input_mut(|input| {
             let mut found: Option<(i128, &'static str)> = None;
             input.events.retain(|event| {
@@ -598,10 +675,10 @@ impl SettingsStore {
                         modifiers,
                         ..
                     } = event
-                    && !modifiers.ctrl
-                    && !modifiers.mac_cmd
                 {
                     let dir = if *key == Key::ArrowUp { 1_i128 } else { -1_i128 };
+                    // `userscript.js:106-128`: Shift overrides Alt, and the plain case uses
+                    // `regular`.
                     let mode = if modifiers.shift {
                         "shift"
                     } else if modifiers.alt {
@@ -619,23 +696,47 @@ impl SettingsStore {
         }) else {
             return false;
         };
-        let step = if self.bool_setting(addon, "useCustom") {
-            let number = self.string_setting(addon, &format!("{mode}Custom"));
-            if number.is_empty() { "0" } else { number }
+        // `userscript.js:106-129`: the step is a float; custom steps go through `parseFloat`,
+        // negative values flip positive, and anything that is neither zero nor strictly inside
+        // `(0.00000099, 100000000)` aborts the edit.
+        let change = if self.bool_setting(addon, "useCustom") {
+            let raw = self.string_setting(addon, &format!("{mode}Custom"));
+            // `userscript.js:112` treats an empty custom string as `0`.
+            let parsed = if raw.trim().is_empty() {
+                0.0
+            } else {
+                raw.trim().parse::<f64>().unwrap_or(f64::NAN)
+            };
+            if parsed.is_nan() {
+                return false;
+            }
+            let magnitude = parsed.abs();
+            if magnitude != 0.0
+                && !(magnitude > 0.000_000_99 && magnitude < 100_000_000.0)
+            {
+                return false;
+            }
+            magnitude
         } else {
             match self.string_setting(addon, mode) {
-                "hundredth" | "0.01" => "0.01",
-                "tenth" | "0.1" => "0.1",
-                "one" | "1" => "1",
-                "ten" | "10" => "10",
-                "none" | "0" => "0",
-                other if decimal(other).is_some() => other,
-                _ => "0",
+                "hundredth" | "0.01" => 0.01,
+                "tenth" | "0.1" => 0.1,
+                "one" | "1" => 1.0,
+                "ten" | "10" => 10.0,
+                "none" | "0" => 0.0,
+                // Legacy persisted values were bare numbers; keep accepting the decimal spelling.
+                other => decimal(other).map_or(0.0, |_| other.parse::<f64>().unwrap_or(0.0)),
             }
         };
-        let Some((step, step_places)) = decimal(step) else {
+        let change = direction as f64 * change;
+        // `Number.prototype.toString` for the values reachable here is plain decimal; Rust's
+        // `Display` for `f64` writes the shortest round-tripping decimal in the same range.
+        let step = format!("{change}");
+        let Some((step, step_places)) = decimal(&step) else {
             return false;
         };
+        // `userscript.js:131-135`: add the two values as scaled integers so the decimal part is
+        // exact. `shiftDecimalPointToRight/Lift` is exactly this fixed-point arithmetic.
         let scale = step_places.max(places);
         let Some(current_factor) = 10_i128.checked_pow(scale - places) else {
             return false;
@@ -1008,12 +1109,43 @@ impl BlockAddons {
             self.show_find_results = false;
             self.selected_find = None;
             self.carousel = None;
+            self.focus_request = None;
         }
 
         let choices = if self.show_find_results {
             matching_find(&self.find_query, items)
         } else {
             Vec::new()
+        };
+        // A modified click on a block/variable asked Find Bar to reveal it
+        // (`find-bar/userscript.js:174-206,748-824`): with an empty query, show only rows whose
+        // location matches the requested id, select the first, and start the carousel. Upstream
+        // keeps the filter until the user types (`prevValue` starts as `""`), so the request is
+        // held until a non-empty query or an explicit close.
+        if !self.find_query.is_empty() && self.focus_request.is_some() {
+            self.focus_request = None;
+        }
+        let choices = if let Some(focus) = self.focus_request.as_ref() {
+            let matching: Vec<FindCandidate<'_>> = choices
+                .into_iter()
+                .filter(|candidate| find_focus_matches(focus, candidate.item))
+                .collect();
+            if let Some(first) = matching.first() {
+                self.selected_find = Some(0);
+                if first.item.instances.len() > 1 {
+                    self.carousel = Some(FindCarousel {
+                        kind: first.item.kind,
+                        label: first.item.label.clone(),
+                        instances: first.item.instances.clone(),
+                        index: 0,
+                    });
+                } else {
+                    self.carousel = None;
+                }
+            }
+            matching
+        } else {
+            choices
         };
         if choices.is_empty() {
             self.selected_find = None;
@@ -1599,6 +1731,7 @@ impl BlockAddons {
             self.show_find_results = false;
             self.selected_find = None;
             self.carousel = None;
+            self.focus_request = None;
             self.find_was_focused = false;
             search.surrender_focus();
             return None;
@@ -1654,6 +1787,19 @@ impl BlockAddons {
     pub fn focus_find(&mut self) {
         self.focus_find = true;
         self.select_all_find = true;
+    }
+
+    /// Record the block/variable a modified click asked Find Bar to reveal
+    /// (`find-bar/userscript.js:748-824`). The next [`Self::show_find_themed`] frame focuses the
+    /// input and selects the matching row.
+    pub fn focus_find_on(&mut self, focus: FindFocus) {
+        self.focus_request = Some(focus);
+        self.focus_find = true;
+        self.select_all_find = false;
+        self.show_find_results = true;
+        self.find_query.clear();
+        self.selected_find = None;
+        self.carousel = None;
     }
 
     pub fn find_is_open(&self) -> bool {
@@ -1778,6 +1924,7 @@ impl BlockAddons {
 
         let mut chosen: Option<(&BlockChoice, Vec<(String, String)>)> = None;
         let mut closed = false;
+        let mut entered_now = false;
         let result = egui::Area::new(id.with(self.insert_gen))
             .order(egui::Order::Foreground)
             .fixed_pos(clamped_pos)
@@ -1800,7 +1947,16 @@ impl BlockAddons {
                     if search.changed() {
                         popup.selected = 0;
                     }
-                    closed = ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+                    // `userscript.js:403-414`: Escape clears a non-empty query first and closes
+                    // only on the next press.
+                    if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+                        if popup.query.is_empty() {
+                            closed = true;
+                        } else {
+                            popup.query.clear();
+                            popup.selected = 0;
+                        }
+                    }
                     let mut ranked: Vec<RankedChoice<'_>> = choices
                         .iter()
                         .filter_map(|choice| {
@@ -1832,6 +1988,7 @@ impl BlockAddons {
                             if input.consume_key(Modifiers::NONE, Key::Enter) {
                                 let item = &ranked[popup.selected];
                                 chosen = Some((item.choice, item.args.clone()));
+                                entered_now = true;
                             } else if input.consume_key(Modifiers::NONE, Key::Tab) {
                                 popup.query.clone_from(&ranked[popup.selected].preview);
                             }
@@ -1876,8 +2033,11 @@ impl BlockAddons {
         let consume = !opening
             && ctx.input(|input| input.pointer.any_click())
             && result.response.clicked_elsewhere();
+        // `userscript.js:417-422`: Enter always selects and closes, regardless of Shift. The popup
+        // stays open only for a Shift+click mouse selection (`:430-443`).
         let shift_held = ctx.input(|input| input.modifiers.shift);
-        if closed || consume || (chosen.is_some() && !shift_held) {
+        let entered = entered_now;
+        if closed || consume || (chosen.is_some() && (entered || !shift_held)) {
             self.insert = None;
         } else {
             rw_theme::register_foreground_popup(ctx, result.response.rect);
@@ -1943,7 +2103,8 @@ pub fn paint_comment_preview(
         text_color,
         INNER_WIDTH,
     );
-    let position = anchor.right_top() + vec2(6.0, 0.0);
+    // `userscript.js:64-66`: `translate(mouseX + 8, mouseY + 8)`.
+    let position = anchor.min + vec2(8.0, 8.0);
     let rect = Rect::from_min_size(position, galley.size() + vec2(PADDING * 2.0, PADDING * 2.0));
     let painter = ui
         .ctx()
@@ -2254,6 +2415,20 @@ fn matching_find<'a>(query: &str, items: &'a [FindItem]) -> Vec<FindCandidate<'a
         .collect();
     candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
     candidates.into_iter().map(|(c, _, _)| c).collect()
+}
+
+/// Whether a Find row's location matches the id a modified click asked to reveal.
+///
+/// `find-bar/userscript.js:174-206` compares `proc.matchesID(focusID)`; `BlockItem.matchesID`
+/// (`find-bar/blockly/BlockItem.js`) accepts a block id, and variable/list rows carry their
+/// variable id so `block.getVars()[0]` and the broadcast block id both resolve.
+fn find_focus_matches(focus: &FindFocus, item: &FindItem) -> bool {
+    let matches = |location: &Location| match (focus, location) {
+        (FindFocus::Block(id), Location::Block { block, .. }) => block == id,
+        (FindFocus::Variable(id), Location::Block { block, .. }) => block == id,
+        _ => false,
+    };
+    matches(&item.location) || item.instances.iter().any(matches)
 }
 
 fn match_score<'a>(query: &str, values: impl IntoIterator<Item = &'a str>) -> Option<usize> {
@@ -3372,5 +3547,82 @@ mod tests {
             assert_eq!(BlockAction::MakeSpace.label(), "Make Space");
             assert_eq!(BlockAction::CleanUpPlus.label(), "Clean up Blocks +");
         });
+    }
+
+    #[test]
+    fn snap_script_rounds_the_delta_to_whole_units() {
+        let mut settings = SettingsStore::default();
+        assert_eq!(
+            settings.snap_script(pos2(13.7, 27.2)),
+            pos2(13.7, 27.2),
+            "disabled script-snap must not move the block"
+        );
+        settings.set_enabled("script-snap", Some(true)).unwrap();
+        settings
+            .set_setting("script-snap", "grid", json!(40))
+            .unwrap();
+        // block_svg.js:514-522: nearest half-grid, then round the *delta*.
+        // x=13.7 -> nearest 20 -> delta 6.3 -> round 6 -> 19.7
+        // y=27.2 -> nearest 20 -> delta -7.2 -> round -7 -> 20.2
+        let snapped = settings.snap_script(pos2(13.7, 27.2));
+        assert!((snapped.x - 19.7).abs() < 1e-4, "got {snapped:?}");
+        assert!((snapped.y - 20.2).abs() < 1e-4, "got {snapped:?}");
+        // A point already on a half-grid cell with an integral delta does not move.
+        let on_grid = settings.snap_script(pos2(60.0, 20.0));
+        assert!((on_grid.x - 60.0).abs() < 1e-4, "got {on_grid:?}");
+        assert!((on_grid.y - 20.0).abs() < 1e-4, "got {on_grid:?}");
+    }
+
+    #[test]
+    fn step_number_custom_uses_parse_float_bounds() {
+        let ctx = egui::Context::default();
+        let mut settings = SettingsStore::default();
+        settings.set_enabled("editor-number-arrow-keys", Some(true)).unwrap();
+        settings
+            .set_setting("editor-number-arrow-keys", "useCustom", json!(true))
+            .unwrap();
+        settings
+            .set_setting("editor-number-arrow-keys", "regularCustom", json!("0.25"))
+            .unwrap();
+        settings
+            .set_setting("editor-number-arrow-keys", "shiftCustom", json!("-3"))
+            .unwrap();
+        let run = |value: &mut String, modifiers: Modifiers| {
+            let mut raw = egui::RawInput::default();
+            raw.events.push(egui::Event::Key {
+                key: Key::ArrowUp,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            });
+            ctx.run_ui(raw, |ui| {
+                let _ = settings.step_number(ui, value);
+            })
+            .drop_without_applying_deltas();
+        };
+        // Plain step uses the custom magnitude.
+        let mut value = "1".to_string();
+        run(&mut value, Modifiers::NONE);
+        assert_eq!(value, "1.25");
+        // Shift overrides; a negative custom magnitude flips positive (`userscript.js:113-114`).
+        let mut value = "5".to_string();
+        run(&mut value, Modifiers::SHIFT);
+        assert_eq!(value, "8");
+    }
+
+    #[test]
+    fn custom_block_text_scale_is_identity_at_100() {
+        let mut settings = SettingsStore::default();
+        settings.set_enabled("custom-block-text", Some(true)).unwrap();
+        settings
+            .set_setting("custom-block-text", "size", json!(100))
+            .unwrap();
+        assert_eq!(settings.block_text_scale(), None);
+        settings
+            .set_setting("custom-block-text", "size", json!(150))
+            .unwrap();
+        assert_eq!(settings.block_text_scale(), Some(1.5));
+        assert_eq!(settings.flyout_label_scale(), Some(1.5));
     }
 }

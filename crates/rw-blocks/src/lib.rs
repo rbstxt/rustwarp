@@ -33,6 +33,7 @@ use definitions::{Definitions, Palette, load_extensions};
 use layout::{FieldHit, Layout};
 use model::{Id, Workspace, changes};
 use render::View;
+use rw_addons::blocks::FindFocus;
 use toolbox::{CATEGORY_WIDTH, FLYOUT_WIDTH, Flyout, START_SCALE};
 
 /// Default minimum workspace zoom (`scratch-blocks/core/options.js:189`, `minScale: 0.3`).
@@ -321,7 +322,13 @@ pub struct Editor {
     pending_clipboard_text: Option<String>,
     report_copy_rect: Option<Rect>,
     insert_at: Option<Pos2>,
+    /// A modified click asked Find Bar to reveal this block/variable
+    /// (`find-bar/userscript.js:748-824`); rw-app hands it to `BlockAddons::focus_find_on`.
+    find_focus: Option<FindFocus>,
     comment_hover: Option<(Id, f64)>,
+    /// `editor-comment-previews` `doNotShowUntilMoveMouse`: cleared on mousedown, re-armed on the
+    /// next mouse move (`userscript.js:26,135-137,141-150`).
+    comment_preview_armed: bool,
     format: Option<wgpu::TextureFormat>,
     hooks: Option<Arc<dyn Hooks>>,
     addon_actions: Vec<AddonAction>,
@@ -452,7 +459,9 @@ impl Editor {
             pending_clipboard_text: None,
             report_copy_rect: None,
             insert_at: None,
+            find_focus: None,
             comment_hover: None,
+            comment_preview_armed: true,
             format,
             hooks: None,
             addon_actions: Vec::new(),
@@ -552,6 +561,13 @@ impl Editor {
 
     pub fn take_script_drop(&mut self) -> Option<ScriptDrop> {
         self.script_drop.take()
+    }
+
+    /// Drain a Find Bar reveal request made by a modified click
+    /// (`find-bar/userscript.js:748-824`). rw-app forwards it to
+    /// [`rw_addons::blocks::BlockAddons::focus_find_on`] before drawing the Find Bar.
+    pub fn take_find_focus(&mut self) -> Option<FindFocus> {
+        self.find_focus.take()
     }
 
     pub fn dragging_script(&self) -> bool {

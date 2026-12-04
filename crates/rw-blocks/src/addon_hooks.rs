@@ -168,7 +168,7 @@ impl Editor {
         self.addon_settings = settings;
         self.options.clone_from(&self.base_options);
         let settings = self.addon_settings.clone();
-        let rtl = rw_i18n::is_rtl();
+        let _rtl = rw_i18n::is_rtl();
         let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
 
         if let Some(zoom) = settings.as_deref().and_then(SettingsStore::custom_zoom) {
@@ -182,35 +182,36 @@ impl Editor {
                 self.zoom = zoom.start;
                 self.zoom_initialized = true;
             }
-            let corner = if rtl {
-                ui.max_rect().left_bottom()
-            } else {
-                ui.max_rect().right_bottom()
-            };
-            let target_alpha = if !zoom.autohide
-                || ui
-                    .ctx()
-                    .pointer_hover_pos()
-                    .is_some_and(|pointer| pointer.distance(corner) < 180.0)
-            {
-                1.0
-            } else {
-                0.0
-            };
+            // `custom-zoom/style.css:1-14`: a 60×148 hit rectangle pinned to the injection div's
+            // bottom-right, and each zoom control translates +80px when hidden. There is no alpha
+            // animation; `--sa-custom-zoom-speed` only sets the transform transition duration, so
+            // `zoom_controls_alpha` here is the 0..1 slide progress of that 80px translation.
+            let injection = ui.max_rect();
+            let area = Rect::from_min_max(
+                pos2(injection.right() - 60.0, injection.bottom() - 148.0),
+                injection.right_bottom(),
+            );
+            let hovered = ui
+                .ctx()
+                .pointer_hover_pos()
+                .is_some_and(|pointer| area.contains(pointer));
+            let target = if !zoom.autohide || hovered { 1.0 } else { 0.0 };
             if zoom.speed_secs <= 0.001 {
-                self.zoom_controls_alpha = target_alpha;
-            } else if (self.zoom_controls_alpha - target_alpha).abs() > 0.005 {
+                self.zoom_controls_alpha = target;
+            } else if (self.zoom_controls_alpha - target).abs() > 0.005 {
                 let step = dt / zoom.speed_secs;
-                if self.zoom_controls_alpha < target_alpha {
-                    self.zoom_controls_alpha = (self.zoom_controls_alpha + step).min(target_alpha);
+                if self.zoom_controls_alpha < target {
+                    self.zoom_controls_alpha = (self.zoom_controls_alpha + step).min(target);
                 } else {
-                    self.zoom_controls_alpha = (self.zoom_controls_alpha - step).max(target_alpha);
+                    self.zoom_controls_alpha = (self.zoom_controls_alpha - step).max(target);
                 }
                 ui.ctx().request_repaint();
             } else {
-                self.zoom_controls_alpha = target_alpha;
+                self.zoom_controls_alpha = target;
             }
-            self.options.show_zoom_controls &= self.zoom_controls_alpha > 0.01;
+            // The controls stay clickable even when slid out, matching the SVG's translated
+            // (not removed) group; only the initial autohide state hides them.
+            self.options.show_zoom_controls &= !zoom.autohide || self.zoom_controls_alpha > 0.01;
         } else {
             self.zoom_speed_multiplier = 1.0;
             self.zoom_controls_alpha = 1.0;
@@ -587,6 +588,18 @@ impl Editor {
         self.slid_flyout_frame(flyout, rw_i18n::is_rtl(), self.hide_flyout_active, self.flyout_progress)
     }
 
+    /// Port of the modified-click routing shared by `find-bar/userscript.js:748-824` and
+    /// `jump-to-def/userscript.js:13-40`.
+    ///
+    /// Upstream walks `getSurroundParent()` from the clicked block and, for every ancestor:
+    /// * a `procedures_definition` focuses Find on that definition's own id;
+    /// * a `procedures_call` — only when jump-to-def is disabled — focuses Find on the call;
+    /// * `data_variable` / `data_changevariableby` / `data_setvariableto` focus Find on the
+    ///   variable id (`block.getVars()[0]`);
+    /// * the three broadcast opcodes focus Find on the block id.
+    ///
+    /// `jump-to-def` intercepts first and wins when it finds a matching definition; otherwise the
+    /// Find Bar path runs. An empty-workspace middle click opens the block search popup.
     pub(crate) fn block_gesture(
         &mut self,
         ui: &egui::Ui,
@@ -599,7 +612,7 @@ impl Editor {
         if !trigger {
             return false;
         }
-        let Some(settings) = self.addon_settings.as_deref() else {
+        let Some(settings) = self.addon_settings.clone() else {
             return false;
         };
         let Some(pointer) = response
@@ -610,19 +623,61 @@ impl Editor {
         };
         let world = self.view(workspace).world(pointer);
         let viewport = self.viewport(workspace, self.view(workspace));
-        if let Some(block_id) = self.layout.hit_in(world, viewport).map(|b| b.id.clone()) {
-            if settings.enabled("jump-to-def") && self.jump_to_definition_of(&block_id) {
+        let Some(block_id) = self.layout.hit_in(world, viewport).map(|b| b.id.clone()) else {
+            if settings.enabled("middle-click-popup") {
+                self.insert_at = Some(pointer);
                 self.press = None;
                 return true;
             }
-        } else if settings.enabled("middle-click-popup") {
-            self.insert_at = Some(pointer);
+            return false;
+        };
+
+        if settings.enabled("jump-to-def") && self.jump_to_definition_of(&block_id) {
             self.press = None;
             return true;
+        }
+
+        let find_bar = settings.enabled("find-bar");
+        let jump_to_def = settings.enabled("jump-to-def");
+        let mut cursor = Some(block_id.as_str());
+        let mut visited = BTreeSet::new();
+        while let Some(id) = cursor
+            && visited.insert(id)
+        {
+            let Some(block) = self.workspace.blocks.get(id) else {
+                break;
+            };
+            if find_bar {
+                // find-bar/userscript.js:767-822
+                let focus = match block.opcode.as_str() {
+                    "procedures_definition" => Some(FindFocus::Block(id.to_owned())),
+                    "procedures_call" if !jump_to_def => Some(FindFocus::Block(id.to_owned())),
+                    "data_variable" | "data_changevariableby" | "data_setvariableto" => block
+                        .fields
+                        .get("VARIABLE")
+                        .and_then(|field| field.id.clone())
+                        .map(FindFocus::Variable),
+                    "event_whenbroadcastreceived" | "event_broadcastandwait"
+                    | "event_broadcast" => Some(FindFocus::Block(id.to_owned())),
+                    _ => None,
+                };
+                if let Some(focus) = focus {
+                    self.find_focus = Some(focus);
+                    self.press = None;
+                    return true;
+                }
+            }
+            cursor = surround_parent(&self.workspace, id);
         }
         false
     }
 
+    /// Port of `scratch-gui addons/jump-to-def/userscript.js:13-40`. The upstream loop walks
+    /// `block.getSurroundParent()`, which skips the plain next-block chain
+    /// (`scratch-blocks/core/block.js:468-480`): only a block attached through a *statement
+    /// input* is a surround parent. The loop therefore never treats a previous sibling as an
+    /// ancestor, and it keeps walking after a failed procedure match instead of stopping at the
+    /// first call. Only top-level `procedures_definition` blocks with a matching proccode count.
     pub(crate) fn jump_to_definition_of(&mut self, start_block_id: &str) -> bool {
         let Some(settings) = self.addon_settings.as_deref() else {
             return false;
@@ -630,8 +685,28 @@ impl Editor {
         if !settings.enabled("jump-to-def") {
             return false;
         }
+        let definitions: Vec<_> = self
+            .workspace
+            .blocks
+            .iter()
+            .filter(|(id, _)| self.workspace.roots.contains(*id))
+            .filter(|(_, block)| block.opcode == "procedures_definition")
+            .filter_map(|(id, block)| {
+                let child = block.inputs.get("custom_block")?.visible()?;
+                let code = self
+                    .workspace
+                    .blocks
+                    .get(child)?
+                    .mutation
+                    .as_ref()?
+                    .attr("proccode")?;
+                (!code.is_empty()).then_some(Procedure { code, block_id: id })
+            })
+            .collect();
+        if definitions.is_empty() {
+            return false;
+        }
         let mut cursor = Some(start_block_id);
-        let parents = self.workspace.parents();
         let mut visited = BTreeSet::new();
         while let Some(id) = cursor
             && visited.insert(id)
@@ -644,23 +719,6 @@ impl Editor {
                     .mutation
                     .as_ref()
                     .and_then(|mutation| mutation.attr("proccode"));
-                let definitions: Vec<_> = self
-                    .workspace
-                    .blocks
-                    .iter()
-                    .filter(|(_, block)| block.opcode == "procedures_definition")
-                    .filter_map(|(id, block)| {
-                        let child = block.inputs.get("custom_block")?.visible()?;
-                        let code = self
-                            .workspace
-                            .blocks
-                            .get(child)?
-                            .mutation
-                            .as_ref()?
-                            .attr("proccode")?;
-                        Some(Procedure { code, block_id: id })
-                    })
-                    .collect();
                 if let Some(def_id) = settings
                     .jump_to_definition(true, code, &definitions)
                     .map(str::to_owned)
@@ -668,9 +726,8 @@ impl Editor {
                     self.focus_block(&def_id);
                     return true;
                 }
-                break;
             }
-            cursor = parents.get(id).map(|socket| socket.parent().as_str());
+            cursor = surround_parent(&self.workspace, id);
         }
         false
     }
@@ -1089,8 +1146,31 @@ impl Editor {
     }
 }
 
-fn is_event_hat(opcode: &str) -> bool {
-    matches!(
+/// `Blockly.Block.getSurroundParent` (`scratch-blocks/core/block.js:468-480`): walk up the parent
+/// chain while each parent is reached through a `next` connection, and return the first ancestor
+/// attached through any other socket (a statement input). Unlike [`Workspace::parent_of`] this
+/// deliberately skips the previous-sibling chain, so a block inside a C-block reports the C-block
+/// while a block stacked under a plain block reports nothing.
+pub(crate) fn surround_parent<'a>(
+    workspace: &'a model::Workspace,
+    mut block: &'a str,
+) -> Option<&'a str> {
+    loop {
+        match workspace.parent_of(block)? {
+            // A block reached through a `next` connection is a plain stack sibling, not a
+            // surround parent; keep walking up (`block.js:471-477`).
+            model::Socket::Next(parent) => {
+                block = workspace.blocks.get_key_value(parent.as_str())?.0.as_str();
+            }
+            // Any other socket (a statement input) makes that block the surround parent.
+            model::Socket::Input(parent, _) => {
+                return Some(workspace.blocks.get_key_value(parent.as_str())?.0.as_str());
+            }
+        }
+    }
+}
+
+fn is_event_hat(opcode: &str) -> bool {    matches!(
         opcode,
         "event_whenflagclicked"
             | "event_whenkeypressed"
@@ -1407,6 +1487,22 @@ impl Editor {
         if rule.is_noop {
             return;
         }
+        // `block-switching/userscript.js:795-800`: a rule with `fieldValue` only sets `VALUE` on
+        // the original reporter and returns, so the block keeps its id, connection and drag/undo
+        // identity. Falling through to the reimport path below would replace that identity.
+        if let Some(value) = &rule.field_value {
+            let before = self.workspace.clone();
+            if let Some(field) = self
+                .workspace
+                .blocks
+                .get_mut(id)
+                .and_then(|block| block.fields.get_mut("VALUE"))
+            {
+                field.text.clone_from(value);
+                self.finish(before, rt);
+            }
+            return;
+        }
         let before = self.workspace.clone();
         let parent = before.parents().get(id).cloned();
         let at = self
@@ -1478,11 +1574,6 @@ impl Editor {
         }
         if let Some(opcode) = &rule.opcode {
             block.opcode.clone_from(opcode);
-        }
-        if let Some(value) = &rule.field_value
-            && let Some(field) = block.fields.get_mut("VALUE")
-        {
-            field.text.clone_from(value);
         }
         if !rule.mutate.is_empty() {
             let mutation = block
@@ -1628,24 +1719,40 @@ impl Editor {
     }
 
     pub(crate) fn draw_comment_preview(&mut self, ui: &egui::Ui, canvas: Rect, view: View) {
-        let Some(settings) = self.addon_settings.as_deref().filter(|settings| {
-            settings.enabled("editor-comment-previews")
-                && settings.bool_setting("editor-comment-previews", "hover-view")
-        }) else {
+        let Some(settings) = self
+            .addon_settings
+            .as_deref()
+            .filter(|settings| settings.enabled("editor-comment-previews"))
+        else {
             self.comment_hover = None;
             return;
         };
+        // `userscript.js:132-150`: a mousedown hides the preview and suppresses it until the mouse
+        // moves again (`doNotShowUntilMoveMouse`).
+        let pointer_moved = ui.input(|input| input.pointer.delta() != egui::Vec2::ZERO);
+        if ui.input(|input| input.pointer.any_pressed()) {
+            self.comment_preview_armed = false;
+        } else if pointer_moved {
+            self.comment_preview_armed = true;
+        }
         let pointer = ui
             .ctx()
             .pointer_hover_pos()
             .filter(|point| canvas.contains(*point) && self.drag.is_none());
+        // While the preview is visible, updates apply immediately instead of restarting the timer
+        // (`userscript.js:10-20`: `afterDelay` short-circuits when not hidden).
+        let preview_visible = self.comment_hover.is_some();
         // Computed before the closure so it does not capture `self` immutably for the whole body.
         let viewport = self.viewport(canvas, view);
         let found = pointer.and_then(|point| {
             let world = view.world(point);
-            if let Some((id, comment)) = self.workspace.comments.iter().find(|(_, comment)| {
-                comment.minimized && input::comment_header(comment).contains(world)
-            }) {
+            // Collapsed-comment bubble previews gated only by `hover-view`
+            // (`userscript.js:94-105`); the thin connector line never shows a preview.
+            if settings.bool_setting("editor-comment-previews", "hover-view")
+                && let Some((id, comment)) = self.workspace.comments.iter().find(|(_, comment)| {
+                    comment.minimized && input::comment_header(comment).contains(world)
+                })
+            {
                 let delay = match settings.string_setting("editor-comment-previews", "delay") {
                     "none" => 0.0,
                     "long" => 0.5,
@@ -1660,16 +1767,17 @@ impl Editor {
             }
             let placed = self.layout.hit_in(world, viewport)?;
             let block = self.workspace.blocks.get(&placed.id)?;
-            let direct = self
+            // `hover-view-block` shows the block's own attached comment (`:110-111`).
+            if let Some((id, comment)) = self
                 .workspace
                 .comments
                 .iter()
-                .find(|(_, comment)| comment.block.as_ref() == Some(&placed.id));
-            if let Some((id, comment)) = direct
+                .find(|(_, comment)| comment.block.as_ref() == Some(&placed.id))
                 && let Some(delay) = settings.comment_delay(false)
             {
                 return Some((id, comment, view.rect(placed.bounds), delay));
             }
+            // `hover-view-procedure` shows the definition's comment for a call (`:112-119`).
             let delay = settings.comment_delay(true)?;
             if block.opcode != "procedures_call" {
                 return None;
@@ -1693,8 +1801,9 @@ impl Editor {
                 .find(|(_, comment)| comment.block.as_ref() == Some(definition))?;
             Some((id, comment, view.rect(placed.bounds), delay))
         });
-        let Some((id, comment, mut anchor, delay)) =
-            found.filter(|(_, comment, _, _)| !comment.text.is_empty())
+        let Some((id, comment, anchor, delay)) = found
+            .filter(|_| self.comment_preview_armed)
+            .filter(|(_, comment, _, _)| !comment.text.trim().is_empty())
         else {
             self.comment_hover = None;
             return;
@@ -1704,17 +1813,27 @@ impl Editor {
         if entry.0 != *id {
             *entry = (id.clone(), time);
         }
-        let remaining = f64::from(delay) - (time - entry.1);
+        // A visible preview updates immediately; a hidden one waits out the delay
+        // (`userscript.js:10-20`).
+        let remaining = if preview_visible {
+            0.0
+        } else {
+            f64::from(delay) - (time - entry.1)
+        };
         if remaining > 0.0 {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(remaining));
             return;
         }
-        if settings.bool_setting("editor-comment-previews", "follow-mouse")
-            && let Some(point) = pointer
-        {
-            anchor = Rect::from_pos(point + vec2(0.0, 12.0));
-        }
+        // `userscript.js:64-66,132-139`: the outer div is translated to mouse + (8, 8); the inner
+        // box draws at that origin. When `follow-mouse` is off the position is pinned at the
+        // pointer position from the frame the preview appeared, which is what `paint_comment_preview`
+        // uses as its `anchor` origin.
+        let anchor = if settings.bool_setting("editor-comment-previews", "follow-mouse") {
+            pointer.map_or(anchor, |point| Rect::from_pos(point))
+        } else {
+            anchor
+        };
         rw_addons::blocks::paint_comment_preview(
             ui,
             anchor,

@@ -546,7 +546,7 @@ mod tests {
             define_hat: false,
             rtl: false,
             scale: rw_addons::theme::ShapeScale::DEFAULT,
-            cat_ears: false,
+            cat_ears: None,
         };
         let bounds = outline.bounds();
         let block = layout::PlacedBlock {
@@ -560,6 +560,7 @@ mod tests {
             image_range: 0..0,
             measure: Arc::new(layout::Measure {
                 outline,
+                cat_flick_outlines: None,
                 colors: [color; 3],
                 quaternary: color,
                 arrow_color: color,
