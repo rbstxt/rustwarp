@@ -153,9 +153,11 @@ impl Editor {
                 let button_ascent = cancel_text.baseline.max(ok_text.baseline - 1.0);
                 let button_descent = (cancel_text.size.y - cancel_text.baseline)
                     .max(ok_text.size.y - ok_text.baseline - 1.0);
-                // custom-procedures.css:80-95: both buttons have 12px vertical
-                // padding. Cancel also has a 1px border on each edge.
-                let button_height = 26.0 + button_ascent + button_descent;
+                // The modal reserves the 42px reference button row (modal-make-a-block/layout.json).
+                // Let localized line boxes grow the row without shrinking the modal when
+                // the host font has a shorter strut. The individual buttons use CSS box heights.
+                let default_button = layout("Cancel", style, Overflow::Visible);
+                let button_height = 42.0 + button_ascent + button_descent - default_button.size.y;
                 let height = 50.0
                     + 200.0
                     + 2.0 * BODY_PADDING
