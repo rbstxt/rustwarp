@@ -2683,8 +2683,10 @@ mod tests {
 
         let _ = draw(vec![]);
         assert!(!ctx.read_response(link).unwrap().interact_rect.is_positive());
-        let mut events = vec![egui::Event::PointerMoved(pos2(16.0, 240.0))];
-        events.extend((0..400).map(|_| wheel(vec2(0.0, -4.0))));
+        let events = vec![
+            egui::Event::PointerMoved(pos2(16.0, 240.0)),
+            wheel(vec2(0.0, -100_000.0)),
+        ];
         let _ = draw(events);
         let _ = draw(vec![]);
         let position = ctx.read_response(link).unwrap().interact_rect.center();
