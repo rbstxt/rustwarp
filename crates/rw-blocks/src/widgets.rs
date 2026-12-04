@@ -2706,22 +2706,33 @@ impl Editor {
             Some(MenuAction::ConvertVariable(id)) => {
                 if let Some(var) = self.workspace.variables.get(&id).cloned() {
                     let next_local = !var.local;
-                    if rw_addons::blocks::convert_variable_in_vm(
+                    let status = rw_addons::blocks::convert_variable_in_vm(
                         self.target.as_deref(),
                         &id,
                         &var.name,
                         &var.kind,
                         next_local,
                         var.cloud && !next_local,
-                    ) {
-                        if let Some(v) = self.workspace.variables.get_mut(&id) {
-                            v.local = next_local;
-                            if next_local {
-                                v.cloud = false;
+                    );
+                    match status.as_deref() {
+                        Some("ok") | Some("noop") => {
+                            if let Some(v) = self.workspace.variables.get_mut(&id) {
+                                v.local = next_local;
+                                if next_local {
+                                    v.cloud = false;
+                                }
+                            }
+                            self.flyout_dirty = true;
+                            self.layout_dirty = true;
+                        }
+                        Some(rejected) => {
+                            if let Some(message) =
+                                rw_addons::blocks::convert_variable_error(rejected)
+                            {
+                                self.pending_alerts.push(message);
                             }
                         }
-                        self.flyout_dirty = true;
-                        self.layout_dirty = true;
+                        None => {}
                     }
                 }
             }
@@ -4819,7 +4830,7 @@ impl Editor {
                     if let Some((old_local, old_cloud)) = prev_scope
                         && (old_local != is_local || old_cloud != (*cloud && !is_local))
                     {
-                        rw_addons::blocks::convert_variable_in_vm(
+                        let status = rw_addons::blocks::convert_variable_in_vm(
                             self.target.as_deref(),
                             id,
                             &name,
@@ -4827,6 +4838,21 @@ impl Editor {
                             is_local,
                             *cloud && !is_local,
                         );
+                        // A rejected `swap-local-global` scope change keeps the old scope
+                        // (`userscript.js:127-191` alerts and returns without converting).
+                        if let Some(rejected) = status.as_deref()
+                            && !matches!(rejected, "ok" | "noop" | "error")
+                        {
+                            if let Some(var) = self.workspace.variables.get_mut(id) {
+                                var.local = old_local;
+                                var.cloud = old_cloud;
+                            }
+                            if let Some(message) =
+                                rw_addons::blocks::convert_variable_error(rejected)
+                            {
+                                self.pending_alerts.push(message);
+                            }
+                        }
                     }
                     for field in self
                         .workspace

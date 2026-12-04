@@ -486,15 +486,53 @@ export function installEditorRuntime(vm, host) {
     function convertVariableInVm({ targetId, id, name, type, isLocal, isCloud }) {
         const stage = runtime.getTargetForStage();
         const sprite = (targetId ? runtime.getTargetById(targetId) : null) || vm.editingTarget;
-        if (!stage || !id) return false;
+        if (!stage || !id) return "error";
         const fromStage = Boolean(stage.variables?.[id]);
         const sourceTarget = fromStage ? stage : (sprite?.variables?.[id] ? sprite : runtime.targets.find(t => t.variables?.[id]));
-        if (!sourceTarget) return false;
+        if (!sourceTarget) return "error";
         const variable = sourceTarget.variables[id];
         const destTarget = isLocal ? (sprite && !sprite.isStage ? sprite : sourceTarget) : stage;
         const trimmed = String(name ?? variable.name ?? "").trim() || variable.name;
         const wantCloud = !isLocal && (type || variable.type) !== "list" && Boolean(isCloud);
         const finalName = wantCloud && !trimmed.startsWith("\u2601 ") ? `\u2601 ${trimmed}` : trimmed;
+
+        // scratch-gui addons/swap-local-global/userscript.js:127-191 gates before converting.
+        const oldLocal = Boolean(variable.isLocal);
+        const oldCloud = Boolean(variable.isCloud);
+        if (oldLocal === isLocal && oldCloud === wantCloud) return "noop";
+        // Cloud variables must always be global (`cant-convert-cloud`).
+        if (wantCloud && isLocal) return "cant-convert-cloud";
+        const varType = type || variable.type || "";
+        const usesVar = (target) => {
+            if (!target?.blocks?._blocks) return false;
+            return Object.values(target.blocks._blocks).some((block) =>
+                Object.values(block.fields || {}).some((field) => field?.id === id),
+            );
+        };
+        const targetName = (target) => target?.getName?.() || target?.sprite?.name || "?";
+        if (oldLocal !== isLocal) {
+            if (isLocal) {
+                // Stage cannot have local variables (`cant-convert-stage`).
+                if (sprite?.isStage) return "cant-convert-stage";
+                // Variables used by unfocused sprites cannot be made local.
+                const users = runtime.targets.filter(usesVar);
+                if (!users.every((t) => t === sprite)) {
+                    return users.length > 1 ? "cant-convert-to-local" : "cant-convert-used-elsewhere";
+                }
+            } else {
+                // Global variables must not conflict with another sprite's local variable of the
+                // same name and type (`cant-convert-conflict`).
+                const conflict = runtime.targets.some((t) =>
+                    t !== stage && t !== sprite && !t.isStage
+                        && Object.values(t.variables || {}).some((v) =>
+                            v !== variable && v.name === trimmed && (v.type || "") === varType
+                                && v.isLocal,
+                        ),
+                );
+                if (conflict) return "cant-convert-conflict";
+            }
+        }
+        const _ = targetName;
 
         if (sourceTarget !== destTarget) {
             delete sourceTarget.variables[id];
@@ -536,7 +574,7 @@ export function installEditorRuntime(vm, host) {
         }
         vm.emitTargetsUpdate();
         refreshProject();
-        return true;
+        return "ok";
     }
 
     function resetPerf() {

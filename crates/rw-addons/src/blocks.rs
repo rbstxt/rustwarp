@@ -303,6 +303,9 @@ pub fn download_blocks_image(svg: &str, png: bool) -> bool {
         .is_some()
 }
 
+/// Ask the JS host to move a variable between scopes. Returns the host status
+/// (`"ok"`, `"noop"`, or a `swap-local-global` rejection such as `"cant-convert-conflict"`), or
+/// `None` when the host did not answer.
 pub fn convert_variable_in_vm(
     target_id: Option<&str>,
     var_id: &str,
@@ -310,7 +313,7 @@ pub fn convert_variable_in_vm(
     kind: &str,
     is_local: bool,
     is_cloud: bool,
-) -> bool {
+) -> Option<String> {
     crate::platform::Platform::new()
         .invoke(
             "convertVariable",
@@ -323,8 +326,23 @@ pub fn convert_variable_in_vm(
                 "isCloud": is_cloud,
             }),
         )
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
+        .and_then(|v| v.as_str().map(str::to_owned))
+}
+
+/// The localized `swap-local-global` alert for a rejected host status
+/// (`swap-local-global/userscript.js:143-188`), or `None` for `"ok"`/`"noop"`.
+pub fn convert_variable_error(status: &str) -> Option<String> {
+    let key = match status {
+        "cant-convert-cloud" => "swap-local-global/cant-convert-cloud",
+        "cant-convert-stage" => "swap-local-global/cant-convert-stage",
+        "cant-convert-to-local" => "swap-local-global/cant-convert-to-local",
+        "cant-convert-used-elsewhere" => "swap-local-global/cant-convert-used-elsewhere",
+        "cant-convert-conflict" => "swap-local-global/cant-convert-conflict",
+        _ => return None,
+    };
+    // The l10n strings use `{sprites}` / `{sprite}`; without the sprite list the generic text is
+    // still shown. `crates/rw-blocks` fills the names when it knows them.
+    Some(rw_i18n::addon_msg_or(key, status).to_owned())
 }
 
 #[derive(Clone, Copy)]
