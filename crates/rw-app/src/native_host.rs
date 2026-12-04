@@ -72,6 +72,10 @@ const V8_RAW_METHODS: &[&str] = &[
     "updateStageMonitor",
     "setStageMonitorValue",
     "editStageMonitorList",
+    // `virtual-machine.js:352-357` `storeProjectOptions` writes the `_twconfig_` Stage
+    // comment; the desktop window calls it from Advanced Settings
+    // (`components/tw-settings-modal/settings-modal.jsx:383-412`).
+    "storeProjectOptions",
 ];
 
 /// What a native upload dialog is for, mirroring `web/asset-actions.js` `picker` handlers.
@@ -4413,5 +4417,154 @@ mod tests {
         assert_eq!(settings.username(), Some("player1234"));
         assert_eq!(settings.cloud_enabled, Some(true));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `reference/scratch-vm/src/engine/runtime.js:2872-2926`
+    /// (`findProjectOptionsComment` / `parseProjectOptions`): a Stage comment whose
+    /// last `_twconfig_` line carries settings is applied by `installTargets`.
+    #[test]
+    fn stored_twconfig_is_applied_when_a_project_loads() {
+        let mut rt = DesktopNativeRuntime::new_headless().unwrap();
+        rt.load_sb3_bytes(&rw_native_runtime::sb3::build_stored_settings_sb3(
+            r#"{"framerate":45,"interpolation":true,"turbo":true,"hq":true,"width":640,"height":360,"runtimeOptions":{"maxClones":Infinity,"miscLimits":false,"fencing":false}}"#,
+        ))
+        .unwrap();
+        let events = rt.poll();
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::ProjectLoaded)),
+            "project must load: {events:?}"
+        );
+
+        // The VM's own state is what the rest of the editor reads.
+        rt.with_state_mut(|state| {
+            let snapshot = state
+                .vm
+                .eval_json(
+                    "({framerate: vm.runtime.frameLoop.framerate, \
+                      interpolation: vm.runtime.interpolationEnabled, \
+                      turbo: vm.runtime.turboMode, \
+                      hq: vm.runtime.renderer.useHighQualityRender, \
+                      width: vm.runtime.stageWidth, height: vm.runtime.stageHeight, \
+                      options: vm.runtime.runtimeOptions})",
+                )
+                .unwrap();
+            // `serde_json` may hold an integral JSON number as any number type, so compare
+            // through `as_f64` rather than a `f64` literal.
+            assert_eq!(snapshot["framerate"].as_f64(), Some(45.0), "{snapshot}");
+            assert_eq!(snapshot["interpolation"], true, "{snapshot}");
+            assert_eq!(snapshot["turbo"], true, "{snapshot}");
+            assert_eq!(snapshot["hq"], true, "{snapshot}");
+            assert_eq!(snapshot["width"].as_f64(), Some(640.0), "{snapshot}");
+            assert_eq!(snapshot["height"].as_f64(), Some(360.0), "{snapshot}");
+            assert_eq!(snapshot["options"]["miscLimits"], false, "{snapshot}");
+            assert_eq!(snapshot["options"]["fencing"], false, "{snapshot}");
+            // `JSON.stringify` cannot represent `Infinity`, so the eval above reports it as
+            // `null`; the stored text is asserted to keep `Infinity` in the next test.
+            assert!(snapshot["options"]["maxClones"].is_null(), "{snapshot}");
+        });
+        let framerate = events.iter().find_map(|event| match event {
+            Event::FramerateChanged { fps } => Some(*fps),
+            _ => None,
+        });
+        assert_eq!(framerate, Some(45.0));
+        assert!(events.iter().any(|event| matches!(
+            event,
+            Event::StageSizeChanged { width: 640, height: 360 }
+        )));
+        assert!(rt.take_last_error().is_none());
+    }
+
+    /// A project's stored framerate must also refresh the sequencer's work budget.
+    /// The native shell owns the tick loop, so `tw-frame-loop.js:97-108`
+    /// (`currentStepTime = 1000 / framerate`) has no other place to run.
+    #[test]
+    fn native_honours_the_stored_framerate_work_budget() {
+        let mut rt = DesktopNativeRuntime::new_headless().unwrap();
+        rt.send(Command::SetFramerate { fps: 60 });
+        let _ = rt.poll();
+        rt.load_sb3_bytes(&rw_native_runtime::sb3::build_stored_settings_sb3(
+            r#"{"framerate":20}"#,
+        ))
+        .unwrap();
+        let _ = rt.poll();
+
+        rt.with_state_mut(|state| {
+            let step_time = state.vm.eval_json("vm.runtime.currentStepTime").unwrap();
+            assert_eq!(step_time.as_f64(), Some(50.0), "1000 / 20 FPS");
+            let framerate = state.vm.eval_json("vm.runtime.frameLoop.framerate").unwrap();
+            assert_eq!(framerate.as_f64(), Some(20.0));
+        });
+        assert!(rt.take_last_error().is_none());
+    }
+
+    /// `reference/scratch-vm/src/engine/runtime.js:2956-2975`: the desktop window's
+    /// Advanced Settings button must reach scratch-vm's `storeProjectOptions`
+    /// (`components/tw-settings-modal/settings-modal.jsx:383-412`).
+    #[test]
+    fn native_store_project_options_writes_the_stage_comment_and_saves_it() {
+        let mut rt = DesktopNativeRuntime::new_headless().unwrap();
+        rt.load_sb3_bytes(&build_svg_sprite_sb3()).unwrap();
+        let _ = rt.poll();
+
+        rt.send(Command::SetFramerate { fps: 60 });
+        rt.send(Command::Raw {
+            method: "storeProjectOptions".into(),
+            args_json: "[]".into(),
+        });
+
+        // Writing the comment marks the project changed, exactly like a user edit.
+        let events = rt.poll();
+        assert!(rt.take_last_error().is_none(), "{events:?}");
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, Event::ProjectChanged)),
+            "storeProjectOptions must emit PROJECT_CHANGED: {events:?}"
+        );
+
+        let comment_text = rt
+            .with_state_mut(|state| {
+                state
+                    .vm
+                    .eval_json(
+                        "Object.values(vm.runtime.getTargetForStage().comments ?? {})[0]?.text ?? null",
+                    )
+                    .unwrap()
+            })
+            .as_str()
+            .expect("Stage _twconfig_ comment")
+            .to_owned();
+        assert!(
+            comment_text.contains(r#""framerate":60"#),
+            "stored framerate: {comment_text}"
+        );
+        assert!(
+            comment_text.ends_with(" // _twconfig_"),
+            "marker (`runtime.js:59`, `2962`): {comment_text}"
+        );
+        assert!(
+            comment_text.starts_with(concat!(
+                "Configuration for https://turbowarp.org/\n",
+                "You can move, resize, and minimize this comment, but don't edit it by hand. ",
+                "This comment can be deleted to remove the stored settings.\n"
+            )),
+            "stored comment header (`runtime.js:2962`): {comment_text}"
+        );
+
+        // The comment is part of the saved `.sb3`, so TurboWarp reads it back.
+        let saved = rt.save_sb3_bytes().unwrap();
+        let parsed = Sb3Project::from_zip_bytes(&saved).unwrap();
+        let saved_text = parsed.project_json["targets"][0]["comments"]
+            .as_object()
+            .and_then(|comments| {
+                comments
+                    .values()
+                    .find_map(|comment| comment["text"].as_str().map(str::to_owned))
+            })
+            .expect("saved project carries the Stage comment");
+        assert!(saved_text.contains(r#""framerate":60"#), "{saved_text}");
+        assert!(saved_text.ends_with(" // _twconfig_"), "{saved_text}");
     }
 }
