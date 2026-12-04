@@ -546,7 +546,7 @@ mod tests {
             define_hat: false,
             rtl: false,
             scale: rw_addons::theme::ShapeScale::DEFAULT,
-            cat_ears: false,
+            cat_ears: None,
         };
         let bounds = outline.bounds();
         let block = layout::PlacedBlock {

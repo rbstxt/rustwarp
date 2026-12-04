@@ -326,6 +326,9 @@ pub struct Editor {
     /// (`find-bar/userscript.js:748-824`); rw-app hands it to `BlockAddons::focus_find_on`.
     find_focus: Option<FindFocus>,
     comment_hover: Option<(Id, f64)>,
+    /// `editor-comment-previews` `doNotShowUntilMoveMouse`: cleared on mousedown, re-armed on the
+    /// next mouse move (`userscript.js:26,135-137,141-150`).
+    comment_preview_armed: bool,
     format: Option<wgpu::TextureFormat>,
     hooks: Option<Arc<dyn Hooks>>,
     addon_actions: Vec<AddonAction>,
@@ -458,6 +461,7 @@ impl Editor {
             insert_at: None,
             find_focus: None,
             comment_hover: None,
+            comment_preview_armed: true,
             format,
             hooks: None,
             addon_actions: Vec::new(),

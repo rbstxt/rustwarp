@@ -1717,24 +1717,40 @@ impl Editor {
     }
 
     pub(crate) fn draw_comment_preview(&mut self, ui: &egui::Ui, canvas: Rect, view: View) {
-        let Some(settings) = self.addon_settings.as_deref().filter(|settings| {
-            settings.enabled("editor-comment-previews")
-                && settings.bool_setting("editor-comment-previews", "hover-view")
-        }) else {
+        let Some(settings) = self
+            .addon_settings
+            .as_deref()
+            .filter(|settings| settings.enabled("editor-comment-previews"))
+        else {
             self.comment_hover = None;
             return;
         };
+        // `userscript.js:132-150`: a mousedown hides the preview and suppresses it until the mouse
+        // moves again (`doNotShowUntilMoveMouse`).
+        let pointer_moved = ui.input(|input| input.pointer.delta() != egui::Vec2::ZERO);
+        if ui.input(|input| input.pointer.any_pressed()) {
+            self.comment_preview_armed = false;
+        } else if pointer_moved {
+            self.comment_preview_armed = true;
+        }
         let pointer = ui
             .ctx()
             .pointer_hover_pos()
             .filter(|point| canvas.contains(*point) && self.drag.is_none());
+        // While the preview is visible, updates apply immediately instead of restarting the timer
+        // (`userscript.js:10-20`: `afterDelay` short-circuits when not hidden).
+        let preview_visible = self.comment_hover.is_some();
         // Computed before the closure so it does not capture `self` immutably for the whole body.
         let viewport = self.viewport(canvas, view);
         let found = pointer.and_then(|point| {
             let world = view.world(point);
-            if let Some((id, comment)) = self.workspace.comments.iter().find(|(_, comment)| {
-                comment.minimized && input::comment_header(comment).contains(world)
-            }) {
+            // Collapsed-comment bubble previews gated only by `hover-view`
+            // (`userscript.js:94-105`); the thin connector line never shows a preview.
+            if settings.bool_setting("editor-comment-previews", "hover-view")
+                && let Some((id, comment)) = self.workspace.comments.iter().find(|(_, comment)| {
+                    comment.minimized && input::comment_header(comment).contains(world)
+                })
+            {
                 let delay = match settings.string_setting("editor-comment-previews", "delay") {
                     "none" => 0.0,
                     "long" => 0.5,
@@ -1749,16 +1765,17 @@ impl Editor {
             }
             let placed = self.layout.hit_in(world, viewport)?;
             let block = self.workspace.blocks.get(&placed.id)?;
-            let direct = self
+            // `hover-view-block` shows the block's own attached comment (`:110-111`).
+            if let Some((id, comment)) = self
                 .workspace
                 .comments
                 .iter()
-                .find(|(_, comment)| comment.block.as_ref() == Some(&placed.id));
-            if let Some((id, comment)) = direct
+                .find(|(_, comment)| comment.block.as_ref() == Some(&placed.id))
                 && let Some(delay) = settings.comment_delay(false)
             {
                 return Some((id, comment, view.rect(placed.bounds), delay));
             }
+            // `hover-view-procedure` shows the definition's comment for a call (`:112-119`).
             let delay = settings.comment_delay(true)?;
             if block.opcode != "procedures_call" {
                 return None;
@@ -1782,8 +1799,9 @@ impl Editor {
                 .find(|(_, comment)| comment.block.as_ref() == Some(definition))?;
             Some((id, comment, view.rect(placed.bounds), delay))
         });
-        let Some((id, comment, mut anchor, delay)) =
-            found.filter(|(_, comment, _, _)| !comment.text.is_empty())
+        let Some((id, comment, anchor, delay)) = found
+            .filter(|_| self.comment_preview_armed)
+            .filter(|(_, comment, _, _)| !comment.text.trim().is_empty())
         else {
             self.comment_hover = None;
             return;
@@ -1793,17 +1811,27 @@ impl Editor {
         if entry.0 != *id {
             *entry = (id.clone(), time);
         }
-        let remaining = f64::from(delay) - (time - entry.1);
+        // A visible preview updates immediately; a hidden one waits out the delay
+        // (`userscript.js:10-20`).
+        let remaining = if preview_visible {
+            0.0
+        } else {
+            f64::from(delay) - (time - entry.1)
+        };
         if remaining > 0.0 {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_secs_f64(remaining));
             return;
         }
-        if settings.bool_setting("editor-comment-previews", "follow-mouse")
-            && let Some(point) = pointer
-        {
-            anchor = Rect::from_pos(point + vec2(0.0, 12.0));
-        }
+        // `userscript.js:64-66,132-139`: the outer div is translated to mouse + (8, 8); the inner
+        // box draws at that origin. When `follow-mouse` is off the position is pinned at the
+        // pointer position from the frame the preview appeared, which is what `paint_comment_preview`
+        // uses as its `anchor` origin.
+        let anchor = if settings.bool_setting("editor-comment-previews", "follow-mouse") {
+            pointer.map_or(anchor, |point| Rect::from_pos(point))
+        } else {
+            anchor
+        };
         rw_addons::blocks::paint_comment_preview(
             ui,
             anchor,

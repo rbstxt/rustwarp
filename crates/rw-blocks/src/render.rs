@@ -5,7 +5,7 @@ use std::{
 };
 
 use bytemuck::{Pod, Zeroable};
-use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, pos2, vec2};
+use egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, Vec2, pos2, vec2};
 use egui_wgpu::{Callback, CallbackResources, CallbackTrait, ScreenDescriptor};
 use rustc_hash::FxHashMap;
 use rw_theme::{
@@ -824,7 +824,7 @@ pub(crate) fn draw(
             view,
             slot,
             glowing_scripts,
-            |source, rect, flip_x| paint_svg(&painter, source, rect, flip_x, true),
+            |source, rect, flip_x, tint| paint_svg_tinted(&painter, source, rect, flip_x, true, tint),
         );
     }
 }
@@ -834,10 +834,22 @@ fn has_cat_faces(layout: &Layout, scripts: &[(usize, Rect)]) -> bool {
         layout.scripts[index]
             .blocks
             .first()
-            .is_some_and(|block| block.measure.outline.cat_ears)
+            .is_some_and(|block| block.measure.outline.cat_ears.is_some())
     })
 }
 
+/// Draw the cat-block hat overlays for the visible scripts.
+///
+/// Port of `cat-blocks/userscript.js:118-226`:
+/// * the pink ear pads (`ears.svg`) sit above the black body path the geometry already drew;
+/// * hovering the *face* blinks for 100 ms (`:118-137`), and hover is tested against the face
+///   ellipse only — the ears no longer count;
+/// * hovering each ear pad flicks exactly that ear for 50 ms (`:139-182`), independently per ear;
+/// * `watch` tracks the cursor inside a `2×5` ellipse (`:187-225`), suppressed while the stack
+///   glows (`:301-320`).
+///
+/// The body path itself (`geometry::CatEars`) is not re-rasterized per frame; the flick is drawn
+/// as the alternate ear pad colouring over the resting outline, matching the authored pad swap.
 fn draw_cat_faces(
     painter: &Painter,
     layout: &Layout,
@@ -845,13 +857,13 @@ fn draw_cat_faces(
     view: View,
     slot: egui::Id,
     glowing_scripts: Option<&BTreeSet<Id>>,
-    mut emit: impl FnMut(egui::ImageSource<'static>, Rect, bool),
+    mut emit: impl FnMut(egui::ImageSource<'static>, Rect, bool, Color32),
 ) {
     const EARS: egui::ImageSource<'static> = egui::include_image!("../assets/cat-blocks/ears.svg");
     const FACE: egui::ImageSource<'static> = egui::include_image!("../assets/cat-blocks/face.svg");
     const BLINK: egui::ImageSource<'static> = egui::include_image!("../assets/cat-blocks/blink.svg");
-    // userscript.js:118-136 (hover blink), 183-185 (RTL face translation),
-    // 197-223 (elliptical cursor tracking), 253-255 (face center).
+    // userscript.js:118-136 (hover blink), 139-182 (per-ear flick), 183-185 (RTL face
+    // translation), 197-223 (elliptical cursor tracking), 253-255 (face center).
     let ctx = painter.ctx();
     let watch = rw_addons::Addons::settings_for(ctx)
         .and_then(|settings| settings.cat_blocks())
@@ -864,7 +876,7 @@ fn draw_cat_faces(
             continue;
         };
         let outline = &block.measure.outline;
-        if !outline.cat_ears {
+        if outline.cat_ears.is_none() {
             continue;
         }
         let origin = block.at + vec2(if outline.rtl { outline.size.x } else { 0.0 }, 0.0);
@@ -882,6 +894,47 @@ fn draw_cat_faces(
             continue;
         }
 
+        // The two ear-pad hit regions are the halves of `ears.svg` split at x = 48 (the cat's
+        // nose). `ear` is the right pad, `ear2` the left (`userscript.js:111-112,139-182`).
+        let ears_screen_left = if outline.rtl { ears.right() } else { ears.left() };
+        let half = ears.width() * 0.5;
+        let right_pad = Rect::from_min_max(
+            if outline.rtl { ears.min } else { pos2(ears_screen_left + half, ears.top()) },
+            if outline.rtl { pos2(ears.right() - half, ears.bottom()) } else { pos2(ears.right(), ears.bottom()) },
+        );
+        let left_pad = Rect::from_min_max(
+            if outline.rtl { pos2(ears.right() - half, ears.top()) } else { pos2(ears.left(), ears.top()) },
+            if outline.rtl { ears.max } else { pos2(ears.left() + half, ears.bottom()) },
+        );
+        let pointer_on_pad = |pad: Rect| {
+            pointer.is_some_and(|p| painter.clip_rect().contains(p) && pad.contains(p))
+        };
+
+        // Per-ear flick state: (was_hover_left, flick_left, was_hover_right, flick_right).
+        let ear_id = slot.with(("cat-ears", &script.root));
+        let (mut was_left, mut flick_left, mut was_right, mut flick_right) = ctx
+            .data(|data| {
+                data.get_temp::<(bool, f64, bool, f64)>(ear_id)
+                    .unwrap_or_default()
+            });
+        let over_left = pointer_on_pad(left_pad);
+        let over_right = pointer_on_pad(right_pad);
+        if over_left && !was_left {
+            flick_left = now + 0.05;
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        if over_right && !was_right {
+            flick_right = now + 0.05;
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        if over_left != was_left || over_right != was_right {
+            was_left = over_left;
+            was_right = over_right;
+            ctx.data_mut(|data| data.insert_temp(ear_id, (was_left, flick_left, was_right, flick_right)));
+        }
+        let left_flicking = now < flick_left;
+        let right_flicking = now < flick_right;
+
         let mut look = egui::Vec2::ZERO;
         if watch
             && let Some(pointer) = pointer
@@ -894,26 +947,65 @@ fn draw_cat_faces(
             let radius = 10.0 / ((5.0 * cos).powi(2) + (2.0 * sin).powi(2)).sqrt();
             look = vec2(sin, cos) * (view.zoom * radius * distance / (distance + 1.0));
         }
-        let face = face.translate(look);
-        let hovered = pointer.is_some_and(|p| {
-            painter.clip_rect().contains(p)
-                && (face.contains(p)
-                    || (ears.contains(p)
-                        && outline.hit(view.world(p) - block.at.to_vec2())))
+        // Only the face blinks; hovering the ears no longer triggers it
+        // (`userscript.js:121-127` reads `svgFace.eye`, and `:282-286` skips the flick pads).
+        let face_hovered = pointer.is_some_and(|p| {
+            painter.clip_rect().contains(p) && face.contains(p)
         });
         let id = slot.with(("cat-blink", &script.root));
         let (was_hovered, mut blink_until) = ctx
             .data(|data| data.get_temp::<(bool, f64)>(id))
             .unwrap_or_default();
-        if hovered && !was_hovered {
+        if face_hovered && !was_hovered {
             blink_until = now + 0.1;
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
-        if hovered != was_hovered {
-            ctx.data_mut(|data| data.insert_temp(id, (hovered, blink_until)));
+        if face_hovered != was_hovered {
+            ctx.data_mut(|data| data.insert_temp(id, (face_hovered, blink_until)));
         }
-        emit(EARS, ears, outline.rtl);
-        emit(if now < blink_until { BLINK } else { FACE }, face, false);
+        // `cat-blocks/userscript.js:143-160,165-181`: each ear flicks independently for 50 ms by
+        // swapping its body-path cubic. Redraw the hat band with the flick outline, clipped to the
+        // ears rectangle so the block's labels/fields below are untouched. The pink pads stay.
+        if (left_flicking || right_flicking)
+            && let Some(flicks) = &block.measure.cat_flick_outlines
+        {
+            let at = if outline.rtl {
+                block.at + vec2(outline.size.x, 0.0)
+            } else {
+                block.at
+            };
+            // Left flick uses `[0]`, right flick uses `[1]`; if both are held, prefer the most
+            // recent frame by the later deadline.
+            let flick = if left_flicking && right_flicking {
+                if flick_left >= flick_right { &flicks[0] } else { &flicks[1] }
+            } else if left_flicking {
+                &flicks[0]
+            } else {
+                &flicks[1]
+            };
+            let mut mesh = egui::Mesh::default();
+            let pts: Vec<Pos2> = flick
+                .points()
+                .into_iter()
+                .map(|p| view.point(p + at.to_vec2()))
+                .collect();
+            crate::geometry::triangulate_polygon_to_egui(
+                &mut mesh,
+                &pts,
+                Vec2::ZERO,
+                block.measure.colors[0],
+                Stroke::new(view.zoom, block.measure.colors[2]),
+            );
+            painter.with_clip_rect(painter.clip_rect().intersect(ears)).add(egui::Shape::mesh(mesh));
+        }
+        emit(EARS, ears, outline.rtl, Color32::WHITE);
+        let face = face.translate(look);
+        emit(
+            if now < blink_until { BLINK } else { FACE },
+            face,
+            false,
+            Color32::WHITE,
+        );
     }
 }
 
@@ -3117,6 +3209,24 @@ fn paint_svg(
     flip_x: bool,
     fractional_sampling: bool,
 ) {
+    paint_svg_tinted(
+        painter,
+        source,
+        rect,
+        flip_x,
+        fractional_sampling,
+        Color32::WHITE,
+    );
+}
+
+fn paint_svg_tinted(
+    painter: &Painter,
+    source: egui::ImageSource<'_>,
+    rect: Rect,
+    flip_x: bool,
+    fractional_sampling: bool,
+    tint: Color32,
+) {
     let size_hint = media_size_hint(rect, painter.pixels_per_point(), fractional_sampling);
     if let Ok(egui::load::TexturePoll::Ready { texture }) =
         source.load(painter.ctx(), egui::TextureOptions::LINEAR, size_hint)
@@ -3126,7 +3236,7 @@ fn paint_svg(
         } else {
             Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0))
         };
-        painter.image(texture.id, rect, uv, Color32::WHITE);
+        painter.image(texture.id, rect, uv, tint);
     }
 }
 
