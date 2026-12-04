@@ -4,7 +4,7 @@ import {platform, release, arch} from 'node:os';
 import {launchBrowser, profiles, referenceDir, root, screenshot, selection, settle, viewport, withPage, writeJson} from './common.mjs';
 import {layoutJson, platformFonts, readLayout} from './layout.mjs';
 import {stubFeaturedStudio, waitForFeaturedStudio} from './featured-stub.mjs';
-import {withReference} from './reference-source.mjs';
+import {disabledAddons, withReference} from './reference-source.mjs';
 import {stubFeaturedProjects} from './featured-fixture.mjs';
 import {stubExtensionGallery} from './extension-fixture.mjs';
 
@@ -14,15 +14,6 @@ const loader = '[class*="loader_background_"]';
 const spriteImage = '[class*="sprite-selector_sprite-selector_"] img[class*="sprite-selector-item_sprite-image_"]';
 // Use the same Skia CPU paths on runners with different SIMD capabilities.
 const launchReferenceBrowser = () => launchBrowser(['--disable-skia-runtime-opts']);
-// The pinned manifests enable these addons on a fresh profile.
-const enabledByDefault = [
-    'bitmap-copy', 'block-cherry-picking', 'block-switching', 'block-duplicate', 'color-picker',
-    'drag-drop', 'editor-searchable-dropdowns', 'editor-comment-previews', 'editor-devtools',
-    'find-bar', 'folders', 'jump-to-def', 'middle-click-popup', 'move-to-top-bottom', 'pause',
-    'mute-project', 'paint-skew', 'onion-skinning', 'pick-colors-from-stage', 'rename-broadcasts',
-    'reorder-custom-inputs'
-];
-const disabledAddons = Object.fromEntries(enabledByDefault.map(id => [id, {enabled: false}]));
 
 async function loadWatermark(page) {
     await page.locator(`${spriteImage}[src]`).first().waitFor();

@@ -342,3 +342,45 @@ The per-bug-class coverage table (input fields, dropdowns, card colours, custom 
 find bar, locales, zoom) and the screenshot-timeout root cause live in
 [verify-coverage.md](verify-coverage.md). New functional checks run in the `Verify Extras (vreg)`
 job (`tools/verify/extras/verify_user_regressions.mjs`).
+
+## Costume editor browser latency
+
+The Pixeldiff Scenarios job reuses its RustWarp production web build, pinned
+TurboWarp build and Chromium to produce the `costume-browser-latency` artifact.
+Both editors load `tools/pixeldiff/fixtures/costume-latency.sb3` through the editor
+URL. The project has one vector costume with a grid of 84 shapes and a green
+measurement marker. The benchmark runs at 1280×720 CSS pixels, DPR 1, in English,
+with addons disabled. Each trial opens a fresh browser context and uses the
+costume editor's zoom controls to establish the same starting scale.
+
+Chromium dispatches a vertical wheel event for pan, the release of a Zoom In
+click for zoom and a held-button mouse move for a vector brush stroke. Zoom In
+takes both editors from 1× to 1.5×. Ctrl-wheel produces different zoom steps
+for the same wheel delta in the two editors. The probe checks the
+trusted event and looks for the expected pixel change in a cropped compositor
+screenshot. Pan must move the green marker upward, zoom must enlarge it, and a
+stroke must cross the central crop and persist after release. A pair of identical
+pre-input captures checks that the sample starts on a stable canvas. Each
+gesture has two warmup pairs and 20 measured pairs by default. The editor order
+alternates between rounds.
+
+The reported time starts before input dispatch and ends when the first matching
+screenshot reaches the runner. It includes CDP, compositor capture and PNG
+transfer overhead. The raw report includes the no-input capture time, which
+helps show the measurement floor. Hosted runner load and renderer configuration
+can shift these results. This measures an isolated input against one vector
+fixture. It cannot establish physical input-to-display latency, sustained drag
+frame rate or performance on bitmap costumes and larger projects. Compare
+repeated runs before drawing a speed conclusion. CI requires a valid
+measurement and applies no latency threshold.
+
+The artifact includes raw samples and build identifiers in `report.json`, p50
+and p95 times and a paired median difference in `summary.md`, and before/after
+crops for the first measured pair. To run against prepared builds locally:
+
+```sh
+npm ci --prefix tools/pixeldiff
+(cd tools/pixeldiff && npx playwright install chromium)
+RUSTWARP_BUILD=/path/to/web/dist REFERENCE_BUILD=/path/to/pinned/scratch-gui \
+  node tools/pixeldiff/costume-latency.mjs --samples=20
+```
