@@ -203,7 +203,7 @@ jobs:
         env:
           RUSTWARP_BUILD: ${{ github.workspace }}/web/dist
           REFERENCE_BUILD: ${{ github.workspace }}/tools/pixeldiff/out/scratch-gui
-        run: node tools/pixeldiff/costume-latency.mjs
+        run: node --import ./tools/pixeldiff/scenarios-gpu.mjs tools/pixeldiff/costume-latency.mjs
 
       - name: Upload costume latency report
         if: always()

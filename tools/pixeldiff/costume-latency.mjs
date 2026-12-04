@@ -103,8 +103,11 @@ async function measure(browser, editor, address, name, evidence) {
     const project = new URL('/costume-latency.sb3', entry);
     entry.searchParams.set('project_url', project.href);
     entry.searchParams.set('lang', 'en');
-    const pageErrors = [];
-    page.on('pageerror', error => pageErrors.push(error.message));
+    const pageErrors = new Set();
+    page.on('pageerror', error => pageErrors.add(error.message));
+    page.on('console', message => {
+        if (message.type() === 'error') pageErrors.add(message.text());
+    });
 
     try {
         await page.route('**/*', route => {
@@ -223,7 +226,7 @@ async function measure(browser, editor, address, name, evidence) {
     } catch (error) {
         await page.screenshot({path: join(output, editor + '-' + name + '-failed.png'), timeout: 3000})
             .catch(() => {});
-        throw new Error(`${editor} ${name}: ${error.message}${pageErrors.length ? '\\n' + pageErrors.join('\\n') : ''}`);
+        throw new Error([`${editor} ${name}: ${error.message}`, ...pageErrors].join('\n'));
     } finally {
         await context.close();
     }
