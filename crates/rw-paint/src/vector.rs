@@ -62,7 +62,10 @@ impl Paint {
 }
 
 /// Zero-recursion SVG nesting depth validator using an explicit heap stack.
-pub(crate) fn validate_svg_depth(svg: &str, max_depth: usize) -> Result<(), String> {
+fn parse_svg_with_depth_limit(
+    svg: &str,
+    max_depth: usize,
+) -> Result<roxmltree::Document<'_>, String> {
     let xml = roxmltree::Document::parse_with_options(
         svg.trim_start_matches('\u{feff}'),
         roxmltree::ParsingOptions {
@@ -82,7 +85,7 @@ pub(crate) fn validate_svg_depth(svg: &str, max_depth: usize) -> Result<(), Stri
             }
         }
     }
-    Ok(())
+    Ok(xml)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1545,15 +1548,7 @@ impl Vector {
     }
 
     pub fn import(svg: &str, center: Point, board: Rect) -> Result<Self, String> {
-        validate_svg_depth(svg, MAX_SVG_DEPTH)?;
-        let xml = roxmltree::Document::parse_with_options(
-            svg.trim_start_matches('\u{feff}'),
-            roxmltree::ParsingOptions {
-                allow_dtd: true,
-                ..Default::default()
-            },
-        )
-        .map_err(|error| error.to_string())?;
+        let xml = parse_svg_with_depth_limit(svg, MAX_SVG_DEPTH)?;
         let root = xml.root_element();
         if root.tag_name().name() != "svg" {
             return Err("Costume data has no SVG root".into());
@@ -1751,6 +1746,26 @@ impl Vector {
         output
     }
 
+    pub(crate) fn has_independent_items(&self) -> bool {
+        fn has_references(node: &Element) -> bool {
+            node.tag == "use" || node.tag == "style" || node.children.iter().any(|child| {
+                matches!(child, Content::Element(element) if has_references(element))
+            })
+        }
+        self.root_attrs.is_empty()
+            && !self.resources.iter().any(has_references)
+            && !self.items.iter().any(|item| has_references(&item.node))
+    }
+
+    pub(crate) fn reset_gesture_preview(&mut self, original: &Self, item: Option<usize>) {
+        self.items.truncate(original.items.len());
+        self.resources.truncate(original.resources.len());
+        self.next_gradient = original.next_gradient;
+        if let Some(index) = item {
+            self.items[index] = original.items[index].clone();
+        }
+    }
+
     pub fn tree(&self) -> Result<usvg::Tree, String> {
         self.tree_with_fonts(&fonts::ProjectFonts::default())
     }
@@ -1781,8 +1796,8 @@ impl Vector {
             crisp,
             Some((project, viewport)),
         );
-        validate_svg_depth(&svg, MAX_SVG_DEPTH + 4)?;
-        usvg::Tree::from_str(&svg, &fonts::svg_options_with_crisp(project, crisp))
+        let xml = parse_svg_with_depth_limit(&svg, MAX_SVG_DEPTH + 4)?;
+        usvg::Tree::from_xmltree(&xml, &fonts::svg_options_with_crisp(project, crisp))
             .map_err(|error| error.to_string())
     }
 
@@ -2515,6 +2530,13 @@ impl Vector {
     pub fn open_path_info(&self, index: usize) -> Option<(BezPath, Affine, Point, Point, usize)> {
         let item = self.items.get(index)?;
         let (node, transform) = item.single_shape();
+        // Closed primitives cannot supply line-snap endpoints. Avoid parsing their
+        // path geometry on each mouse move when checking the line tool's snap targets.
+        match node.tag.as_str() {
+            "path" if !node.get("d")?.contains(['z', 'Z']) => {}
+            "line" | "polyline" => {}
+            _ => return None,
+        }
         let path = node.bezier()?;
         let elements = path.elements();
         if elements.len() < 2
@@ -2765,6 +2787,25 @@ fn point_text_bounds(element: &Element, tree: &usvg::Tree, index: usize) -> Opti
 /// viewport fitting, and hit-test broadphase).
 pub(crate) fn visual_bounds(tree: &usvg::Tree, index: usize) -> Option<Rect> {
     node_bounds(svg_node(tree, index)?, true)
+}
+
+/// Iterate annotated top-level items in one pass. Looking up every ID separately scans
+/// the tree once per item.
+pub(crate) fn artwork_bounds(tree: &usvg::Tree) -> Option<Rect> {
+    union_bounds(tree.root().children().iter().filter_map(|node| node_bounds(node, true)))
+}
+
+/// Cropped rendering changes resvg's layer allocation limits. Keep the viewport-sized
+/// render for SVGs with isolated groups (filters, masks, blend modes, etc.).
+pub(crate) fn supports_partial_render(tree: &usvg::Tree) -> bool {
+    fn simple_group(group: &usvg::Group) -> bool {
+        !group.should_isolate() && group.children().iter().all(|node| match node {
+            usvg::Node::Group(child) => simple_group(child),
+            usvg::Node::Text(_) | usvg::Node::Image(_) => false,
+            usvg::Node::Path(_) => true,
+        })
+    }
+    simple_group(tree.root())
 }
 
 /// Stroke-free geometry bounding box (used for selection box handles, resize pivot/ratio math,

@@ -162,6 +162,21 @@ impl Bitmap {
         }
     }
 
+    pub fn restore_rect(&mut self, base: &Self, rect: Rect) {
+        let rect = pixel_rect(rect, self.board());
+        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
+        let image = Arc::make_mut(&mut self.pixels);
+        let stride = image.width() as usize * 4;
+        let start = rect.x0 as usize * 4;
+        let end = rect.x1 as usize * 4;
+        for y in rect.y0 as usize..rect.y1 as usize {
+            let range = y * stride + start..y * stride + end;
+            image.as_mut()[range.clone()].copy_from_slice(&base.pixels.as_raw()[range]);
+        }
+    }
+
     /// Flip the entire artboard bitmap in-place across its center (matches `flipBitmapHorizontal` /
     /// `flipBitmapVertical` in `reference/scratch-paint/src/helper/bitmap.js`).
     pub fn flip_canvas(&mut self, horizontal: bool) {
@@ -289,14 +304,11 @@ impl Bitmap {
         dirty
     }
 
-    pub fn shape(&mut self, rect: Rect, oval: bool, filled: bool, width: f64, paint: Paint) {
-        if rect.width() == 0.0 || rect.height() == 0.0 {
-            return;
-        }
-        let Some((rendered, origin)) = render_shape_image(rect, oval, filled, width, paint) else {
-            return;
-        };
+    pub fn shape(&mut self, rect: Rect, oval: bool, filled: bool, width: f64, paint: Paint) -> Option<Rect> {
+        let (rendered, origin) = render_shape_image(rect, oval, filled, width, paint)?;
+        let bounds = Rect::from_origin_size(origin, (f64::from(rendered.width()), f64::from(rendered.height())));
         self.place(&rendered, Affine::translate(origin.to_vec2()));
+        Some(pixel_rect(bounds, self.board()))
     }
 
     pub fn fill(&mut self, point: Point, paint: Paint, global: bool) -> Option<Rect> {
@@ -719,7 +731,7 @@ mod tests {
     #[test]
     fn radial_flood_fill_uses_click_center_and_circular_radius() {
         let mut bitmap = Bitmap::default();
-        bitmap.shape(
+        let _ = bitmap.shape(
             Rect::new(100.0, 100.0, 300.0, 180.0),
             false,
             true,
@@ -740,7 +752,7 @@ mod tests {
     #[test]
     fn outlined_rect_has_rounded_outer_corners() {
         let mut bitmap = Bitmap::default();
-        bitmap.shape(
+        let _ = bitmap.shape(
             Rect::new(100.0, 100.0, 200.0, 200.0),
             false,
             false,
@@ -757,7 +769,7 @@ mod tests {
     #[test]
     fn flip_canvas_mirrors_across_artboard_center() {
         let mut bitmap = Bitmap::default();
-        bitmap.shape(
+        let _ = bitmap.shape(
             Rect::new(100.0, 100.0, 200.0, 200.0),
             false,
             true,

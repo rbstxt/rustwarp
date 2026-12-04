@@ -935,6 +935,45 @@ fn view_overflow(visible: Rect, bounds: Rect) -> Vec2 {
 mod tests {
     use super::*;
 
+
+    include!("canvas_bench.rs");
+
+    #[test]
+    fn costume_canvas_hover_and_drag_avoid_full_artwork_uploads() {
+        measure_costume_frames(true);
+    }
+    #[test]
+    fn vector_patch_matches_full_render_on_the_same_device_grid() {
+        let board = Rect::new(0.0, 0.0, 160.0, 120.0);
+        let import = |body: &str| {
+            vector::Vector::import(
+                &format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 80 60'>{body}</svg>"),
+                Point::new(40.0, 30.0),
+                board,
+            )
+            .unwrap()
+            .tree()
+            .unwrap()
+        };
+        let base = import("<path d='M4 4h60v40H4z' fill='#f45'/>");
+        let preview = import("<path d='M10 10h30v18H10z' fill='#237' fill-opacity='0.5'/>");
+        let committed = import(concat!(
+            "<path d='M4 4h60v40H4z' fill='#f45'/>",
+            "<path d='M10 10h30v18H10z' fill='#237' fill-opacity='0.5'/>",
+        ));
+        let size = [256, 192];
+        let scale = 2.25;
+        let origin = Point::new(3.5, 5.25);
+        let expected = render_vector_artwork(&committed, None, size, scale, origin, [0, 0]).unwrap();
+        let patch = render_vector_artwork(&base, Some(&preview), [98, 64], scale, origin, [27, 30])
+            .unwrap();
+        for y in 0..patch.height() {
+            for x in 0..patch.width() {
+                assert_eq!(patch.pixel(x, y), expected.pixel(x + 27, y + 30));
+            }
+        }
+    }
+
     #[test]
     fn canvas_cursor_defaults_to_arrow_for_bitmap_and_vector_tools() {
         let mut editor = Editor::default();
@@ -1229,23 +1268,20 @@ impl Checkerboard {
             self.board.y0..=self.board.y1,
         );
         let mut pixels = Vec::with_capacity(size[0] * size[1]);
-        for (row_visible, row_on_board, y) in rows {
-            for &(column_visible, column_on_board, x) in &columns {
-                if !row_visible || !column_visible {
-                    pixels.push(outside);
-                    continue;
+        let tile: [u8; 3] = if self.dark { [34; 3] } else { [217, 227, 242] };
+        let row = |row_on_board: bool, y: f64| {
+            columns.iter().map(move |&(column_visible, column_on_board, x)| {
+                if !column_visible {
+                    return outside;
                 }
                 // scratch-paint helper/layer.js:183-186,304-305,320,333
-                let on_board = row_on_board && column_on_board;
-                let light = if self.dark {
-                    if on_board { [17; 3] } else { [51; 3] }
-                } else if on_board {
-                    [255; 3]
-                } else {
-                    [236, 241, 249]
+                let light: [u8; 3] = match (self.dark, row_on_board && column_on_board) {
+                    (true, true) => [17; 3],
+                    (true, false) => [51; 3],
+                    (false, true) => [255; 3],
+                    (false, false) => [236, 241, 249],
                 };
-                let tile = if self.dark { [34; 3] } else { [217, 227, 242] };
-                let coverage = if self.bitmap {
+                let coverage: f64 = if self.bitmap {
                     x + y - 2.0 * x * y
                 } else {
                     1.0 - x - y + 2.0 * x * y
@@ -1254,7 +1290,20 @@ impl Checkerboard {
                     let base = f64::from(light[i]);
                     (base + (f64::from(tile[i]) - base) * coverage * CHECKER_OPACITY).round() as u8
                 });
-                pixels.push(Color32::from_rgb(r, g, b));
+                Color32::from_rgb(r, g, b)
+            })
+        };
+        // Only rows that cross a checker edge need unique coverage calculations.
+        let mut repeated = [[None, None], [None, None]];
+        for (visible, on_board, coverage) in rows {
+            if !visible {
+                pixels.resize(pixels.len() + size[0], outside);
+            } else if coverage == 0.0 || coverage == 1.0 {
+                let row = repeated[usize::from(on_board)][coverage as usize]
+                    .get_or_insert_with(|| row(on_board, coverage).collect::<Vec<_>>());
+                pixels.extend_from_slice(row);
+            } else {
+                pixels.extend(row(on_board, coverage));
             }
         }
         let options = TextureOptions {
@@ -1480,7 +1529,10 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                     && tex.is_bitmap
                     && tex.pixel_size == [w, h]
                 {
-                    if let Some(rect) = dirty {
+                    if let Some(damage) = dirty
+                        && damage.from_generation == tex.generation
+                    {
+                        let rect = damage.bounds;
                         let x0 = (rect.x0.floor() as isize).clamp(0, w as isize) as usize;
                         let y0 = (rect.y0.floor() as isize).clamp(0, h as isize) as usize;
                         let x1 = (rect.x1.ceil() as isize).clamp(x0 as isize, w as isize) as usize;
@@ -1489,12 +1541,14 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                             let sw = x1 - x0;
                             let sh = y1 - y0;
                             let raw = pixels.as_raw();
-                            let mut sub = Vec::with_capacity(sw * sh * 4);
+                            let mut sub = Vec::with_capacity(sw * sh);
                             for row in y0..y1 {
                                 let start = (row * w + x0) * 4;
-                                sub.extend_from_slice(&raw[start..start + sw * 4]);
+                                sub.extend(raw[start..start + sw * 4].chunks_exact(4).map(|rgba| {
+                                    Color32::from_rgba_unmultiplied(rgba[0], rgba[1], rgba[2], rgba[3])
+                                }));
                             }
-                            let sub_img = ColorImage::from_rgba_unmultiplied([sw, sh], &sub);
+                            let sub_img = ColorImage::new([sw, sh], sub);
                             tex.handle.set_partial([x0, y0], sub_img, options);
                         }
                     } else {
@@ -1532,21 +1586,32 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
             let visible = map.visible();
             #[cfg(target_arch = "wasm32")]
             let font_state = crate::text_raster::font_state_for_canvas(ui.ctx());
-            let cache_hit = editor.texture.as_ref().is_some_and(|tex| {
-                !tex.is_bitmap
-                    && tex.generation == editor.generation
-                    && tex.vector_cache.is_some_and(|cache| {
-                        #[cfg(target_arch = "wasm32")]
-                        if cache.font_state != font_state {
-                            return false;
-                        }
-                        let origin = map.to_screen(cache.world_rect.origin()) * dpr;
-                        origin.distance(origin.round()) < 1e-3
-                            && cache.zoom == map.view.zoom
-                            && cache.dpr == dpr
-                            && cache.world_rect.contains_rect(visible)
-                    })
+            let cache_matches_view = editor.texture.as_ref().is_some_and(|tex| {
+                tex.vector_cache.is_some_and(|cache| {
+                    #[cfg(target_arch = "wasm32")]
+                    if cache.font_state != font_state {
+                        return false;
+                    }
+                    let origin = map.to_screen(cache.world_rect.origin()) * dpr;
+                    origin.distance(origin.round()) < 1e-3
+                        && cache.zoom == map.view.zoom
+                        && cache.dpr == dpr
+                        && cache.world_rect.contains_rect(visible)
+                })
             });
+            if cache_matches_view
+                && editor.can_patch_vector
+                && let Some(tex) = &mut editor.texture
+                && let Some(damage) = &editor.vector_damage
+                && tex.generation == damage.from_generation
+                && let Some(tree) = editor.scene.as_deref()
+                && patch_vector_texture(tex, tree, editor.shape_preview.as_deref(), damage.bounds)
+            {
+                tex.generation = editor.generation;
+                editor.vector_damage = None;
+            }
+            let cache_hit = cache_matches_view
+                && editor.texture.as_ref().is_some_and(|tex| tex.generation == editor.generation);
             if !cache_hit {
                 let Some(tree) = editor.scene.as_deref() else {
                     return;
@@ -1584,14 +1649,15 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                 );
                 #[cfg(target_arch = "wasm32")]
                 let tree = viewport_tree.as_ref().unwrap_or(tree);
-                if let Some(pixmap) = vector::render(
+                if let Some(pixmap) = render_vector_artwork(
                     tree,
-                    px_w,
-                    px_h,
-                    scale as f32,
-                    (-world_origin.x * scale) as f32,
-                    (-world_origin.y * scale) as f32,
+                    editor.shape_preview.as_deref(),
+                    [px_w, px_h],
+                    scale,
+                    world_origin,
+                    [0, 0],
                 ) {
+                    editor.vector_damage = None;
                     let pixel_size = [px_w as usize, px_h as usize];
                     let img = ColorImage::from_rgba_premultiplied(pixel_size, pixmap.data());
                     let options = TextureOptions::NEAREST;
@@ -1637,6 +1703,69 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
             }
         }
     }
+}
+
+fn render_vector_artwork(
+    tree: &resvg::usvg::Tree,
+    preview: Option<&resvg::usvg::Tree>,
+    [width, height]: [u32; 2],
+    scale: f64,
+    origin: Point,
+    [x, y]: [usize; 2],
+) -> Option<resvg::tiny_skia::Pixmap> {
+    // Subtract the crop in device pixels so the patch and the full render use the same grid.
+    let tx = (-origin.x * scale) as f32 - x as f32;
+    let ty = (-origin.y * scale) as f32 - y as f32;
+    let mut pixmap = vector::render(tree, width, height, scale as f32, tx, ty)?;
+    if let Some(preview) = preview {
+        let transform = resvg::tiny_skia::Transform::from_scale(scale as f32, scale as f32)
+            .post_translate(tx, ty);
+        resvg::render(preview, transform, &mut pixmap.as_mut());
+    }
+    Some(pixmap)
+}
+
+fn patch_vector_texture(
+    texture: &mut CanvasTexture,
+    tree: &resvg::usvg::Tree,
+    preview: Option<&resvg::usvg::Tree>,
+    bounds: Rect,
+) -> bool {
+    let Some(cache) = texture.vector_cache else {
+        return false;
+    };
+    let scale = cache.zoom * f64::from(cache.dpr);
+    let origin = cache.world_rect.origin();
+    let crop = Rect::new(
+        (bounds.x0 - origin.x) * scale,
+        (bounds.y0 - origin.y) * scale,
+        (bounds.x1 - origin.x) * scale,
+        (bounds.y1 - origin.y) * scale,
+    )
+    // Include the antialiasing fringe outside usvg's geometric bounds.
+    .inflate(2.0, 2.0);
+    let [w, h] = texture.pixel_size;
+    let x0 = crop.x0.floor().clamp(0.0, w as f64) as usize;
+    let y0 = crop.y0.floor().clamp(0.0, h as f64) as usize;
+    let x1 = crop.x1.ceil().clamp(0.0, w as f64) as usize;
+    let y1 = crop.y1.ceil().clamp(0.0, h as f64) as usize;
+    if x0 >= x1 || y0 >= y1 {
+        return true;
+    }
+    let size = [x1 - x0, y1 - y0];
+    let Some(pixmap) = render_vector_artwork(
+        tree,
+        preview,
+        [size[0] as u32, size[1] as u32],
+        scale,
+        origin,
+        [x0, y0],
+    ) else {
+        return false;
+    };
+    let image = ColorImage::from_rgba_premultiplied(size, pixmap.data());
+    texture.handle.set_partial([x0, y0], image, TextureOptions::NEAREST);
+    true
 }
 
 fn drag_crosshair_alpha(editor: &Editor) -> Option<u8> {
@@ -1996,9 +2125,9 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                 let radius = width * 0.5;
                 if points.len() >= 2 {
                     let screen_pts: Vec<Pos2> = points.iter().map(|&p| map.to_screen(p)).collect();
-                    painter.add(egui::Shape::line(screen_pts.clone(), Stroke::new(width, color)));
-                    for &p in &screen_pts {
-                        painter.circle_filled(p, radius, color);
+                    painter.add(egui::Shape::line(screen_pts, Stroke::new(width, color)));
+                    for &p in points {
+                        painter.circle_filled(map.to_screen(p), radius, color);
                     }
                 } else if let Some(&p) = points.first() {
                     painter.circle_filled(map.to_screen(p), radius, color);
@@ -2009,12 +2138,16 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                 brush_cursor(editor, painter, map, map.to_screen(current));
             } else if editor.mode == Mode::Line
                 && let Document::Vector(vector) = &editor.document
-                && let Some(snap) =
-                    vector.snap_endpoint(current, LINE_SNAP_TOLERANCE / editor.view.zoom, None)
+                && let Some(snap) = {
+                    let tolerance = LINE_SNAP_TOLERANCE / editor.view.zoom;
+                    editor.line_preview_endpoints.into_iter().flatten()
+                        .find(|point| point.distance(current) < tolerance)
+                        .or_else(|| vector.snap_endpoint(current, tolerance, None).map(|hit| hit.point))
+                }
             {
                 // scratch-paint helper/guides.js:112-115 (radius 4, strokeWidth 1, fill rgba(255,255,255,0.5))
                 painter.circle(
-                    map.to_screen(snap.point),
+                    map.to_screen(snap),
                     SCALE_HANDLE_RADIUS,
                     Color32::from_white_alpha(128),
                     stroke,
