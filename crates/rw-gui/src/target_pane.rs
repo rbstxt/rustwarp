@@ -49,6 +49,7 @@ pub(crate) mod thumbnails;
 pub(crate) mod widgets;
 
 pub use sprite_info::SpriteInfoSize;
+pub use sprite_list::search_sprites_id;
 pub(crate) use widgets::ContextMenuItem;
 pub use widgets::show_drag_layer;
 
@@ -88,8 +89,8 @@ pub fn show(
     }
 
     let rtl = rw_i18n::is_rtl();
-    let stage_on_left = rw_addons::Addons::settings_for(ui.ctx())
-        .is_some_and(|settings| settings.stage_on_left());
+    let stage_on_left =
+        rw_addons::Addons::settings_for(ui.ctx()).is_some_and(|settings| settings.stage_on_left());
     let stage_first = rtl ^ stage_on_left;
     let stage_w = 72.0;
     let (selector_rect, stage_rect) = if stage_first {
@@ -113,12 +114,13 @@ pub fn show(
         let stage_left = (content.right() - stage_w).max(content.left());
         let selector_rect = Rect::from_min_max(
             content.min,
-            Pos2::new((stage_left - metrics::SPACE).max(content.left()), content.bottom()),
+            Pos2::new(
+                (stage_left - metrics::SPACE).max(content.left()),
+                content.bottom(),
+            ),
         );
-        let stage_rect = Rect::from_min_max(
-            Pos2::new(stage_left, content.top()),
-            content.right_bottom(),
-        );
+        let stage_rect =
+            Rect::from_min_max(Pos2::new(stage_left, content.top()), content.right_bottom());
         (selector_rect, stage_rect)
     };
     crate::drop_zones::DropZones::update(ui.ctx(), |zones| {
@@ -183,22 +185,26 @@ pub fn show(
     let props_init_id = egui::Id::unique("rw_sprite_props_init");
     let props_hover_id = egui::Id::unique("rw_sprite_props_hovered");
     let mut props_open = if sp.enabled {
-        let was_init = ui.data(|d| d.get_temp::<bool>(props_init_id)).unwrap_or(false);
+        let was_init = ui
+            .data(|d| d.get_temp::<bool>(props_init_id))
+            .unwrap_or(false);
         if !was_init {
-            ui.data_mut(|d| {
-                d.insert_temp(props_init_id, true);
-                d.insert_temp(props_open_id, !sp.hide_by_default);
-            });
-            !sp.hide_by_default
+            ui.data_mut(|d| d.insert_temp(props_init_id, true));
+            // `sprite-properties/userscript.js:54-58`: `applySettings()` shows the panel only when
+            // neither `autoCollapse` nor `hideByDefault` is set, and it also runs on `reenabled`.
+            let visible = !sp.auto_collapse && !sp.hide_by_default;
+            ui.data_mut(|d| d.insert_temp(props_open_id, visible));
+            visible
         } else {
             ui.data(|d| d.get_temp::<bool>(props_open_id))
-                .unwrap_or(!sp.hide_by_default)
+                .unwrap_or(!sp.auto_collapse && !sp.hide_by_default)
         }
     } else {
         ui.data_mut(|d| {
             d.remove::<bool>(props_init_id);
             d.remove::<bool>(props_hover_id);
         });
+        // Disabling the addon forces the panel visible (`userscript.js:60-62`).
         true
     };
     let props_open_before = props_open;
@@ -253,36 +259,34 @@ pub fn show(
     );
     if sp.enabled {
         let toggled_now = props_open != props_open_before;
+        // `sprite-properties/userscript.js:70-79` attaches a captured `mouseleave` to the whole
+        // `.sprite-selector` pane and calls `autoHidePanel()` (which only hides when
+        // `autoCollapse` is on), skipping it while the direction popover is open.
+        let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
+        let in_selector = pointer_pos.is_some_and(|p| selector_rect.contains(p));
+        let was_hovered = ui
+            .data(|d| d.get_temp::<bool>(props_hover_id))
+            .unwrap_or(false);
         if sp.auto_collapse
             && props_open
             && !toggled_now
             && !sprite_info::is_popover_open(ui.ctx())
-            && !ui.ctx().text_edit_focused()
+            && was_hovered
+            && !in_selector
         {
-            let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
-            let in_info = pointer_pos.is_some_and(|p| info_rect.contains(p));
-            let was_hovered = ui.data(|d| d.get_temp::<bool>(props_hover_id)).unwrap_or(false);
-            let clicked_outside = ui.ctx().input(|i| {
-                i.pointer.primary_pressed()
-                    && i.pointer
-                        .interact_pos()
-                        .is_some_and(|p| !info_rect.contains(p) && !selector_rect.contains(p))
-            });
-            let left_after_hover =
-                was_hovered && !in_info && !ui.ctx().input(|i| i.pointer.primary_down());
-            if clicked_outside || left_after_hover {
-                props_open = false;
-                ui.data_mut(|d| d.insert_temp(props_hover_id, false));
-            } else if in_info {
-                ui.data_mut(|d| d.insert_temp(props_hover_id, true));
-            }
-        } else if !props_open {
-            ui.data_mut(|d| d.insert_temp(props_hover_id, false));
+            props_open = false;
         }
+        ui.data_mut(|d| d.insert_temp(props_hover_id, in_selector));
         ui.data_mut(|d| d.insert_temp(props_open_id, props_open));
     }
     state.block_drop_targets = drop_targets;
-    crate::backpack::accept(ui.ctx(), selector_rect, None, &[crate::backpack::Kind::Sprite], None);
+    crate::backpack::accept(
+        ui.ctx(),
+        selector_rect,
+        None,
+        &[crate::backpack::Kind::Sprite],
+        None,
+    );
 
     // 追加ボタン（LTR: `bottom: .75rem; right: 1rem;`, RTL: `left: 1rem;`）
     // 絶対配置の包含ブロックは `.sprite-selector` の **padding box**（1px の border の内側）なので、
@@ -305,7 +309,9 @@ pub fn show(
     let mut spec = action_menu::ActionMenuSpec {
         title: rw_i18n::t("gui.spriteSelector.addSpriteFromLibrary", "Choose a Sprite"),
         main_icon: rw_theme::gui_asset!("components/action-menu/icon--sprite.svg"),
-        main_action: rw_core::Command::OpenLibrary { kind: rw_core::LibraryKind::Sprite },
+        main_action: rw_core::Command::OpenLibrary {
+            kind: rw_core::LibraryKind::Sprite,
+        },
         more: vec![
             action_menu::MoreButton {
                 title: rw_i18n::t("gui.spriteSelector.addSpriteFromFile", "Upload Sprite"),
@@ -325,7 +331,9 @@ pub fn show(
             action_menu::MoreButton {
                 title: rw_i18n::t("gui.spriteSelector.addSpriteFromLibrary", "Choose a Sprite"),
                 icon: rw_theme::gui_asset!("components/action-menu/icon--search.svg"),
-                action: rw_core::Command::OpenLibrary { kind: rw_core::LibraryKind::Sprite },
+                action: rw_core::Command::OpenLibrary {
+                    kind: rw_core::LibraryKind::Sprite,
+                },
             },
         ],
         tooltip_place: if rtl {
@@ -361,8 +369,14 @@ pub fn show(
     );
     if let Some(stage_id) = stage_id.as_deref() {
         crate::backpack::accept(
-            ui.ctx(), stage_rect, Some(stage_id),
-            &[crate::backpack::Kind::Costume, crate::backpack::Kind::Sound, crate::backpack::Kind::Script],
+            ui.ctx(),
+            stage_rect,
+            Some(stage_id),
+            &[
+                crate::backpack::Kind::Costume,
+                crate::backpack::Kind::Sound,
+                crate::backpack::Kind::Script,
+            ],
             Some(egui::pos2(30.0 / 0.675, 30.0 / 0.675)),
         );
     }
@@ -521,7 +535,11 @@ mod selector_box_model_tests {
             let dst_term = (u32::from(d) * (255 - alpha) + 127) / 255;
             (u32::from(s) + dst_term).min(255) as u8
         };
-        [mix(src.r(), dst.r()), mix(src.g(), dst.g()), mix(src.b(), dst.b())]
+        [
+            mix(src.r(), dst.r()),
+            mix(src.g(), dst.g()),
+            mix(src.b(), dst.b()),
+        ]
     }
 
     /// `reference/scratch-gui/src/components/sprite-selector/sprite-selector.css:10-16` has

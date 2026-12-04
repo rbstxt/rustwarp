@@ -52,6 +52,8 @@ pub struct Addons {
     variables: variable_manager::VariableManager,
     page: settings_ui::SettingsPage,
     last_editor_tab: Option<usize>,
+    /// Last value of `tw-disable-cloud-variables` seen by `take_cloud_off_pending`.
+    cloud_off_applied: bool,
 }
 
 impl Default for Addons {
@@ -66,6 +68,7 @@ impl Default for Addons {
             reload_required: false,
             page: settings_ui::SettingsPage::default(),
             last_editor_tab: None,
+            cloud_off_applied: false,
             dirty: BTreeSet::new(),
             blocks: blocks::BlockAddons::default(),
             paint: paint::PaintAddons::default(),
@@ -293,12 +296,7 @@ impl Addons {
         }
     }
 
-    pub fn before_frame(
-        &mut self,
-        ctx: &egui::Context,
-        state: &mut AppState,
-        _: &mut dyn Runtime,
-    ) {
+    pub fn before_frame(&mut self, ctx: &egui::Context, state: &mut AppState, _: &mut dyn Runtime) {
         self.before_frame_settings(ctx);
         if !self.active.enabled("hide-stage") || !self.desired.enabled("hide-stage") {
             self.stage.hide = false;
@@ -314,37 +312,34 @@ impl Addons {
             self.stage.media_recorder_modal = None;
         }
         // scratch-gui addons/addons/tw-disable-cloud-variables/userscript.js:1-6 dispatches only
-        // `tw/SET_CLOUD {cloud: false}`. It must not touch the capability
-        // (`containers/tw-cloud-toggler.jsx:57`), because the addon manifest promises
+        // `tw/SET_CLOUD {cloud: false}` once, on the addon's first run. It must not touch the
+        // capability (`containers/tw-cloud-toggler.jsx:57`), because the addon manifest promises
         // "You can still re-enable them using the Edit > Enable cloud variables menu"
-        // (addons/addons/tw-disable-cloud-variables/_manifest_entry.js).
-        if self.active.enabled("tw-disable-cloud-variables") {
+        // (addons/addons/tw-disable-cloud-variables/_manifest_entry.js). Re-running the write
+        // every frame would also undo a later Edit toggle.
+        if self.take_cloud_off_pending() {
             state.cloud_variables_enabled = false;
         }
-        if ctx
-            .data_mut(|data| {
-                let open = data
-                    .get_temp::<bool>(egui::Id::unique("rw-addon-media-recorder-open"))
-                    .unwrap_or(false);
-                if open {
-                    data.remove::<bool>(egui::Id::unique("rw-addon-media-recorder-open"));
-                }
-                open
-            })
-        {
+        if ctx.data_mut(|data| {
+            let open = data
+                .get_temp::<bool>(egui::Id::unique("rw-addon-media-recorder-open"))
+                .unwrap_or(false);
+            if open {
+                data.remove::<bool>(egui::Id::unique("rw-addon-media-recorder-open"));
+            }
+            open
+        }) {
             self.open_media_recorder_modal();
         }
-        if ctx
-            .data_mut(|data| {
-                let stop = data
-                    .get_temp::<bool>(egui::Id::unique("rw-addon-media-recorder-stop"))
-                    .unwrap_or(false);
-                if stop {
-                    data.remove::<bool>(egui::Id::unique("rw-addon-media-recorder-stop"));
-                }
-                stop
-            })
-        {
+        if ctx.data_mut(|data| {
+            let stop = data
+                .get_temp::<bool>(egui::Id::unique("rw-addon-media-recorder-stop"))
+                .unwrap_or(false);
+            if stop {
+                data.remove::<bool>(egui::Id::unique("rw-addon-media-recorder-stop"));
+            }
+            stop
+        }) {
             self.invoke("stopMediaRecorder", &serde_json::json!({}));
         }
         ctx.data_mut(|data| {
@@ -386,10 +381,9 @@ impl Addons {
             ctx.request_repaint_after(std::time::Duration::from_millis(50));
         }
         // scratch-gui addons/block-count/_manifest_entry.js:3 (`editorOnly: true`)
-        // scratch-gui addons/block-count/blockcount.js:30 (`reduxCondition: state => !state.scratchGui.mode.isPlayerOnly`)
-        let block_count = (!state.player_only && !state.embedded)
-            .then(|| self.block_count())
-            .flatten();
+        // scratch-gui addons/block-count/blockcount.js:20-22,30 (needs `vm.editingTarget` and
+        // `reduxCondition: !isPlayerOnly`).
+        let block_count = self.block_count_for_editor(state, state.player_only, state.embedded);
         ctx.data_mut(|data| {
             data.insert_temp(egui::Id::unique("rw-addon-block-count"), block_count)
         });
@@ -436,6 +430,18 @@ impl Addons {
             &serde_json::json!({ "enabled": enabled }),
         );
     }
+
+    /// Returns true exactly once, the frame `tw-disable-cloud-variables` first becomes active.
+    ///
+    /// `tw-disable-cloud-variables/userscript.js:1-6` runs `once("default", ...)`, so it
+    /// dispatches `tw/SET_CLOUD {cloud: false}` a single time when the addon starts.
+    /// Re-enabling cloud variables through Edit is not undone afterwards.
+    pub(crate) fn take_cloud_off_pending(&mut self) -> bool {
+        let active = self.active.enabled("tw-disable-cloud-variables");
+        let changed = self.cloud_off_applied != active;
+        self.cloud_off_applied = active;
+        changed && active
+    }
 }
 
 #[cfg(test)]
@@ -454,14 +460,24 @@ mod tests {
         let ctx = egui::Context::default();
         let mut rt = NullRuntime::default();
 
-        // Editor mode exposes block count
-        let mut editor_state = AppState::default();
+        // Editor mode exposes block count, but only once an editing target exists
+        // (blockcount.js:20-22).
+        let mut editor_state = AppState {
+            editing_target: Some("sprite-1".into()),
+            ..AppState::default()
+        };
         addons.before_frame(&ctx, &mut editor_state, &mut rt);
         assert_eq!(Addons::block_count_for(&ctx), Some(42));
+
+        // No editing target yet: `addLiveBlockCount` retries after 1s (blockcount.js:20-22).
+        let mut empty_state = AppState::default();
+        addons.before_frame(&ctx, &mut empty_state, &mut rt);
+        assert_eq!(Addons::block_count_for(&ctx), None);
 
         // ?player=1 hides block count (block-count is editorOnly)
         let mut player_state = AppState {
             player_only: true,
+            editing_target: Some("sprite-1".into()),
             ..AppState::default()
         };
         addons.before_frame(&ctx, &mut player_state, &mut rt);
@@ -470,6 +486,7 @@ mod tests {
         // ?embed hides block count as well
         let mut embed_state = AppState {
             embedded: true,
+            editing_target: Some("sprite-1".into()),
             ..AppState::default()
         };
         addons.before_frame(&ctx, &mut embed_state, &mut rt);
@@ -512,13 +529,39 @@ mod tests {
         // Edit menu can offer "Enable Cloud Variables" again
         // (scratch-gui addons/addons/tw-disable-cloud-variables/_manifest_entry.js).
         assert!(state.can_use_cloud_variables);
+
+        // userscript.js:1-6 runs once: re-enabling through Edit stays enabled afterwards.
+        state.cloud_variables_enabled = true;
+        addons.before_frame(&ctx, &mut state, &mut rt);
+        assert!(
+            state.cloud_variables_enabled,
+            "the addon must not re-disable cloud variables every frame"
+        );
+
+        // Disabling and re-enabling the addon dispatches the initial `false` again.
+        addons
+            .settings_mut()
+            .set_enabled("tw-disable-cloud-variables", Some(false))
+            .unwrap();
+        Arc::make_mut(&mut addons.active).force_enabled("");
+        addons.before_frame(&ctx, &mut state, &mut rt);
+        assert!(state.cloud_variables_enabled);
+        Arc::make_mut(&mut addons.active).force_enabled("tw-disable-cloud-variables");
+        addons.before_frame(&ctx, &mut state, &mut rt);
+        assert!(!state.cloud_variables_enabled);
     }
 
     #[test]
     fn remote_disable_clears_debugger_and_gamepad_popup_state_without_residue() {
         let mut addons = Addons::default();
-        addons.settings_mut().set_enabled("debugger", Some(true)).unwrap();
-        addons.settings_mut().set_enabled("gamepad", Some(true)).unwrap();
+        addons
+            .settings_mut()
+            .set_enabled("debugger", Some(true))
+            .unwrap();
+        addons
+            .settings_mut()
+            .set_enabled("gamepad", Some(true))
+            .unwrap();
         addons.active = Arc::new(addons.desired.active_copy());
         addons.stage.debugger = true;
         addons.stage.gamepad = true;
@@ -530,8 +573,14 @@ mod tests {
             "gamepad": { "enabled": false },
         });
         addons.sync_remote_snapshot(off.as_object().unwrap());
-        assert!(!addons.stage.debugger, "debugger popup must close on remote disable");
-        assert!(!addons.stage.gamepad, "gamepad popup must close on remote disable");
+        assert!(
+            !addons.stage.debugger,
+            "debugger popup must close on remote disable"
+        );
+        assert!(
+            !addons.stage.gamepad,
+            "gamepad popup must close on remote disable"
+        );
         assert!(addons.stage.capturing_gamepad_key.is_none());
 
         // Re-enabling both via remote snapshot must not resurrect previously closed popups

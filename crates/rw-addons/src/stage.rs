@@ -312,7 +312,15 @@ impl Addons {
     }
 
     pub fn set_stage_hidden(&mut self, hidden: bool) {
+        // hide-stage/userscript.js:8-20 (`hideStage()` always sets `stageHidden = true`, so a
+        // second click on the Hide button is idempotent) and :22-41 (`unhideStage()` is only
+        // reached from a stage-size button, `disabled` or `reenabled`).
         self.stage.hide = self.active.enabled("hide-stage") && hidden;
+    }
+
+    /// The Hide button only ever hides; it never toggles back (hide-stage/userscript.js:8).
+    pub fn hide_stage(&mut self) {
+        self.set_stage_hidden(true);
     }
 
     pub fn show_stage_hide_button(&mut self, ui: &mut Ui, theme: &Theme) {
@@ -325,7 +333,9 @@ impl Addons {
             // scratch-gui components/stage-header/stage-header.css:68-69 (calc(2rem + 2px) = 34px),
             // scratch-gui addons/hide-stage/style.css:3 (icon size 24px)
             if stage_icon(ui, theme, 34.0, 24.0, icon!("hide-stage"), label).clicked() {
-                self.set_stage_hidden(!self.stage_hidden());
+                // `hide-stage/userscript.js:8-20`: the button only hides; its own click never
+                // un-hides. Selecting a stage size (or disabling the addon) brings it back.
+                self.hide_stage();
             }
         }
     }
@@ -345,7 +355,11 @@ impl Addons {
     }
 
     pub fn gamepad_button_width(&self) -> f32 {
-        if self.show_gamepad_button() { 32.0 } else { 0.0 }
+        if self.show_gamepad_button() {
+            32.0
+        } else {
+            0.0
+        }
     }
 
     pub fn show_gamepad_tool(&mut self, ui: &mut Ui, theme: &Theme) {
@@ -365,9 +379,24 @@ impl Addons {
     }
 
     pub fn block_count(&self) -> Option<u32> {
+        // blockcount.js:20-22 creates the indicator only when `vm.editingTarget` exists; the
+        // host retries after 1s when it does not. `AppState::editing_target` is that test.
         self.active
             .enabled("block-count")
             .then_some(self.runtime.block_count)
+    }
+
+    pub fn block_count_for_editor(
+        &self,
+        state: &AppState,
+        player_only: bool,
+        embedded: bool,
+    ) -> Option<u32> {
+        // blockcount.js:30 (`reduxCondition: !isPlayerOnly`) and :20-22 (needs an editing target).
+        if player_only || embedded || state.editing_target.is_none() {
+            return None;
+        }
+        self.block_count()
     }
 
     /// The `block-count` menu bar label for `count`.
@@ -445,32 +474,40 @@ impl Addons {
         mode: ProjectMode,
     ) {
         let small = compact_stage_indicators(state.stage_size, state.fullscreen, mode);
-        // Shared-space order: vol-slider/userscript.js:78, mouse-pos/userscript.js:57,
-        // clones/userscript.js:87.
+        // Shared-space order: vol-slider/userscript.js:78 (order 0),
+        // mute-project/userscript.js:39 (order 0), mouse-pos/userscript.js:57 (order 1),
+        // clones/userscript.js:87 (order 2).
+        //
+        // `mute-project` mounts its own `<img>` in that space even when `vol-slider` is also
+        // enabled; only `vol-slider/userstyle.css:73-75` (`.sa-mute-project-icon {
+        // display: none !important }`) hides it then. Keep that rule explicit instead of
+        // dropping the element from the branch that has no slider.
+        let mute_visible = self.active.enabled("mute-project")
+            && !self.active.enabled("vol-slider")
+            && self.runtime.volume == 0.0;
+        if mute_visible {
+            // mute-project/userscript.js:11-14, `mute.svg` is 20x20 like the slider icon.
+            let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
+            icon!("mute").paint_at(ui, rect);
+        }
+        // `hover.css:40-49`: only the position, clone and turbo containers fade while the
+        // volume slider is hovered. Allocate the slider before them so the fade applies to
+        // the following siblings like the general sibling combinator does upstream.
         let opacity = if self.active.enabled("vol-slider") {
             1.0 - self.volume_slider(ui, small)
         } else {
-            if self.active.enabled("mute-project")
-                && self.runtime.volume == 0.0
-                && ui.available_width() >= 20.0
-            {
-                let (rect, _) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::hover());
-                icon!("mute").paint_at(ui, rect);
-            }
             1.0
         };
         ui.multiply_opacity(opacity);
         if small {
             return;
         }
-        // scratch-gui addons/mouse-pos/style.css:4-7 (45px content + 4px padding per side).
-        const MOUSE_POS_WIDTH: f32 = 53.0;
-        if mode == ProjectMode::Editor
-            && self.active.enabled("mouse-pos")
-            && ui.available_width() >= MOUSE_POS_WIDTH
-        {
+        // scratch-gui addons/mouse-pos/style.css:1-7 (`padding: 0.25rem`, `width: 45px`;
+        // the box is `content-box` by the page default, so 45 + 4 + 4 = 53px).
+        if mode == ProjectMode::Editor && self.active.enabled("mouse-pos") {
             let (rect, _) = ui.allocate_exact_size(vec2(MOUSE_POS_WIDTH, 24.0), Sense::hover());
-            let [x, y] = self.runtime.mouse.map(|value| (value + 0.5).floor() as i64);
+            // addons/mouse-pos/userscript.js:16-30 (`Math.round`, not truncation).
+            let [x, y] = self.runtime.mouse.map(js_round);
             // scratch-gui addons/mouse-pos/style.css:7,11-15 (centered, 9.6px bold).
             text::paint_aligned(
                 ui.painter(),
@@ -488,7 +525,8 @@ impl Addons {
         {
             // scratch-gui addons/clones/style.css:4,6,10,17,20-21,29 (font-size: 0.625rem = 10px,
             // icon: 16px, color: #a065ff / full: #ff6680; `.clone-container` is
-            // `font-weight: bold; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif`).
+            // `font-weight: bold; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif`;
+            // `.clone-container-container { padding: 0.25rem }` and `.clone-icon { margin: 0.25rem }`).
             let full = self.runtime.max_clones.is_some_and(|max| clones >= max);
             let icon = if full { icon!("300cats") } else { icon!("cat") };
             let color = if full {
@@ -504,36 +542,38 @@ impl Addons {
                 rw_i18n::addon_msg_args("clones/clones", &[("cloneCount", &clones.to_string())])
             };
             let style = TextStyle::gui(10.0).bold();
-            let needed_w = 32.0 + text::measure(ui.ctx(), &label, style).x;
-            if ui.available_width() >= needed_w {
-                let (rect, _) = ui.allocate_exact_size(vec2(needed_w, 24.0), Sense::hover());
-                let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
-                let (icon_left, label_x, align) = if rtl {
-                    (rect.right() - 24.0, rect.right() - 28.0, Align2::RIGHT_CENTER)
-                } else {
-                    (rect.left() + 8.0, rect.left() + 28.0, Align2::LEFT_CENTER)
-                };
-                icon.paint_at(
-                    ui,
-                    Rect::from_min_size(pos2(icon_left, rect.center().y - 8.0), vec2(16.0, 16.0)),
-                );
-                text::paint_aligned(
-                    ui.painter(),
-                    pos2(label_x, rect.center().y),
-                    align,
-                    label,
-                    style,
-                    color,
-                );
-            }
+            // `.clone-container-container` is a flex item: the CSS only removes it for
+            // `data-count="none"` and small stage (`style.css:22-42`), never for the
+            // remaining width. Keep it in the flow like the reference.
+            let needed_w = 8.0 + 16.0 + 8.0 + text::measure(ui.ctx(), &label, style).x;
+            let (rect, _) = ui.allocate_exact_size(vec2(needed_w, 24.0), Sense::hover());
+            let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
+            let (icon_left, label_x, align) = if rtl {
+                (
+                    rect.right() - 8.0 - 16.0,
+                    rect.right() - 24.0,
+                    Align2::RIGHT_CENTER,
+                )
+            } else {
+                (rect.left() + 8.0, rect.left() + 24.0, Align2::LEFT_CENTER)
+            };
+            icon.paint_at(
+                ui,
+                Rect::from_min_size(pos2(icon_left, rect.center().y - 8.0), vec2(16.0, 16.0)),
+            );
+            text::paint_aligned(
+                ui.painter(),
+                pos2(label_x, rect.center().y),
+                align,
+                label,
+                style,
+                color,
+            );
         }
     }
 
     fn volume_slider(&self, ui: &mut Ui, small: bool) -> f32 {
         let volume = self.runtime.volume;
-        if small && volume > 0.0 {
-            return 0.0;
-        }
         let image = if volume == 0.0 {
             icon!("volume-mute")
         } else if volume < 0.5 {
@@ -547,10 +587,14 @@ impl Addons {
         let hover_only = !self.active.bool_setting("vol-slider", "always");
 
         if small {
-            if ui.available_width() < 28.0 {
+            // vol-slider/userstyle.css:34-40 (`.sa-small-stage .sa-vol-slider-input`,
+            // `.sa-small-stage .sa-vol-slider-icon:not([data-icon="mute"]) { display: none }`,
+            // `.sa-small-stage .sa-vol-slider { width: 0 }`). The container keeps its 0.25rem
+            // lateral padding, so only the muted icon remains in an 8px box.
+            if volume > 0.0 {
                 return 0.0;
             }
-            let (slot, _) = ui.allocate_exact_size(vec2(28.0, height), Sense::hover());
+            let (slot, _) = ui.allocate_exact_size(vec2(8.0, height), Sense::hover());
             let icon_rect = Rect::from_center_size(slot.center(), vec2(20.0, 20.0));
             image.paint_at(ui, icon_rect);
             let resp = ui
@@ -693,9 +737,49 @@ impl Addons {
         let track = ui
             .interact(rect, id.with("volume-track"), Sense::click_and_drag())
             .on_hover_cursor(egui::CursorIcon::PointingHand);
+        // `<input type="range" step="0.02">` (vol-slider/userscript.js:25): arrow keys move
+        // one step, Home/End jump to the ends, and PageUp/PageDown move ten steps.
+        // A range input is keyboard focusable, so only consume keys while it has focus.
+        if track.has_focus() {
+            // WAI-ARIA slider keyboard: Right/Up increase, Left/Down decrease.
+            let step = 0.02_f32;
+            let delta = ui.input(|i| {
+                let mut delta = 0.0_f32;
+                if i.key_pressed(egui::Key::ArrowRight) || i.key_pressed(egui::Key::ArrowUp) {
+                    delta += step;
+                }
+                if i.key_pressed(egui::Key::ArrowLeft) || i.key_pressed(egui::Key::ArrowDown) {
+                    delta -= step;
+                }
+                if i.key_pressed(egui::Key::PageUp) {
+                    delta += step * 10.0;
+                }
+                if i.key_pressed(egui::Key::PageDown) {
+                    delta -= step * 10.0;
+                }
+                if i.key_pressed(egui::Key::Home) {
+                    delta = -1.0;
+                }
+                if i.key_pressed(egui::Key::End) {
+                    delta = 1.0;
+                }
+                delta
+            });
+            if delta != 0.0 {
+                let value = if delta.is_sign_negative() && delta.abs() >= 1.0 {
+                    0.0
+                } else if delta >= 1.0 {
+                    1.0
+                } else {
+                    ((volume + delta) * 50.0).round().clamp(0.0, 50.0) / 50.0
+                };
+                self.invoke("setVolume", &json!({ "value": value, "commit": true }));
+            }
+        }
         let inset = 6.0_f32.min(rect.width() * 0.5);
         let usable_min = rect.left() + inset;
         let usable_max = rect.right() - inset;
+        // `step="0.02"` makes the range snap to hundredths of the full travel.
         let value_at = |x: f32| {
             let fraction = ((x - usable_min) / (usable_max - usable_min).max(1.0)).clamp(0.0, 1.0);
             (fraction * 50.0).round() / 50.0
@@ -1376,10 +1460,7 @@ impl Addons {
             }
             self.stage.debugger = open;
         }
-        if self.active.enabled("gamepad")
-            && self.desired.enabled("gamepad")
-            && self.stage.gamepad
-        {
+        if self.active.enabled("gamepad") && self.desired.enabled("gamepad") && self.stage.gamepad {
             let mut open = true;
             self.show_gamepad_settings(ctx, theme, &mut open);
             self.stage.gamepad = open;
@@ -1640,8 +1721,7 @@ impl Addons {
             keep_open = false;
         }
         if close {
-            keep_open = false;
-        }
+            keep_open = false;        }
         self.stage.controller = controller;
         if reset {
             self.invoke("resetGamepad", &json!({ "id": self.stage.controller }));
@@ -1783,6 +1863,16 @@ fn compact_stage_indicators(
     stage_size == StageSizeMode::Small && !fullscreen && mode == ProjectMode::Editor
 }
 
+/// `mouse-pos/style.css:4-7`: `width: 45px` plus `padding: 0.25rem` on each side.
+/// The page default is `box-sizing: content-box`, so the flex item is 53px wide.
+const MOUSE_POS_WIDTH: f32 = 53.0;
+
+/// JS `Math.round`: halves round towards `+∞` (unlike Rust's `f64::round`, which is away
+/// from zero). `mouse-pos/userscript.js:16-30` reports `Math.round(x)`.
+fn js_round(value: f64) -> i64 {
+    (value + 0.5).floor() as i64
+}
+
 impl Addons {
     /// Build the Timing rows in display order, honouring the active sort. Port of
     /// `updateLogRows` + `sortRows` (`TableRows.js:24-32,117-146`) using the RustWarp timer
@@ -1905,7 +1995,8 @@ fn draw_perf_chart(
 ) {
     let latest = samples.last().copied().unwrap_or(0.0);
     ui.label(format!("{title}: {latest:.0}"));
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width().max(240.0), 96.0), Sense::hover());
+    let (rect, _) =
+        ui.allocate_exact_size(vec2(ui.available_width().max(240.0), 96.0), Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 4.0, theme.ui_secondary);
     painter.rect_stroke(
@@ -1917,10 +2008,7 @@ fn draw_perf_chart(
     if samples.is_empty() {
         return;
     }
-    let scale_max = samples
-        .iter()
-        .copied()
-        .fold(max_y.max(1.0), f32::max);
+    let scale_max = samples.iter().copied().fold(max_y.max(1.0), f32::max);
     let inner = rect.shrink(6.0);
     let count = samples.len();
     let step_x = if count > 1 {
@@ -2207,6 +2295,50 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
+    use rw_bridge::NullRuntime;
+
+    /// mouse-pos/userscript.js:16-30 uses JS `Math.round`, which rounds halves towards +inf.
+    #[test]
+    fn mouse_position_uses_js_math_round() {
+        assert_eq!(js_round(0.4), 0);
+        assert_eq!(js_round(0.5), 1);
+        assert_eq!(js_round(-0.5), 0);
+        assert_eq!(js_round(-0.4), 0);
+        assert_eq!(js_round(-1.5), -1);
+        assert_eq!(js_round(2.5), 3);
+        // The 45px content box plus 0.25rem padding on each side (style.css:1-7).
+        assert_eq!(MOUSE_POS_WIDTH, 53.0);
+    }
+
+    /// hide-stage/userscript.js:8-20 always sets `stageHidden = true`; the Hide button is
+    /// idempotent and only a stage-size selection brings the stage back.
+    #[test]
+    fn hide_stage_button_is_idempotent_and_disable_clears_it() {
+        let mut addons = Addons::default();
+        addons.settings_mut().force_enabled("hide-stage");
+        Arc::make_mut(&mut addons.active).force_enabled("hide-stage");
+        assert!(!addons.stage_hidden());
+
+        addons.hide_stage();
+        assert!(addons.stage_hidden());
+        addons.hide_stage();
+        assert!(addons.stage_hidden(), "re-clicking Hide must not un-hide");
+
+        // Selecting a stage size runs `unhideStage` (userscript.js:66-89).
+        addons.set_stage_hidden(false);
+        assert!(!addons.stage_hidden());
+        addons.hide_stage();
+        assert!(addons.stage_hidden());
+
+        // `before_frame` clears the flag when the addon is disabled (userscript.js:53-58).
+        Arc::make_mut(&mut addons.active).force_enabled("");
+        let ctx = egui::Context::default();
+        let mut rt = NullRuntime::default();
+        let mut state = AppState::default();
+        addons.before_frame(&ctx, &mut state, &mut rt);
+        assert!(!addons.stage_hidden());
+    }
+
     #[test]
     fn small_stage_hides_indicators_only_in_editor_mode() {
         // addons/api.js:173-178 and addons/clones/style.css:40-42.
@@ -2346,8 +2478,7 @@ mod tests {
     fn heatmap_colour_requires_the_addon_and_toggle() {
         let mut addons = Addons::default();
         assert!(addons.debugger_heatmap_block_color(0.5).is_none());
-        addons.settings_mut().set_enabled("debugger", Some(true)).unwrap();
-        addons.active = Arc::new(addons.desired.active_copy());
+        addons.settings_mut().set_enabled("debugger", Some(true)).unwrap();        addons.active = Arc::new(addons.desired.active_copy());
         assert!(addons.debugger_heatmap_block_color(0.5).is_none());
         addons.stage.timing.show_heatmap = true;
         addons.stage.timing.heatmap_range = Some((0.0, 1.0));
@@ -2421,14 +2552,12 @@ mod tests {
         assert!(gp.height() <= 720.0, "modal taller than the viewport: {gp:?}");
         // Centered: the modal's centre is the viewport centre.
         let viewport = Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0));
-        assert!((gp.center().x - viewport.center().x).abs() <= 2.0, "not centred: {gp:?}");
-    }
+        assert!((gp.center().x - viewport.center().x).abs() <= 2.0, "not centred: {gp:?}");    }
 
     #[test]
     fn debugger_keeps_css_height_with_compiler_banner_and_many_logs() {
         let mut addons = Addons::default();
-        addons.settings_mut().set_enabled("debugger", Some(true)).unwrap();
-        addons.active = Arc::new(addons.desired.active_copy());
+        addons.settings_mut().set_enabled("debugger", Some(true)).unwrap();        addons.active = Arc::new(addons.desired.active_copy());
         addons.stage.debugger = true;
         // Reproduce the browser state: compiler warning banner + a full log list (the content that
         // used to grow the window from 400px to ~512px).

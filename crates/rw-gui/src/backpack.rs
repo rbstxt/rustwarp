@@ -339,10 +339,18 @@ impl Backpack {
             let response = ui
                 .interact(header, Id::unique("rw-backpack-header"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            // scratch-gui components/backpack/backpack.css:22-28 (border-top-right/left-radius: $space)
+            // scratch-gui components/backpack/backpack.css:22-28 (border-top-right/left-radius: $space);
+            // editor-stage-left/stageleft.css:30-35 flips the rounded top corner with the stage.
+            let [nw, ne, _, _] = rw_addons::Addons::settings_for(ui.ctx())
+                .map(|settings| settings.backpack_header_radius(rtl, HEADER_RADIUS))
+                .unwrap_or(if rtl {
+                    [HEADER_RADIUS, 0, 0, 0]
+                } else {
+                    [0, HEADER_RADIUS, 0, 0]
+                });
             let corners = CornerRadius {
-                nw: if rtl { HEADER_RADIUS } else { 0 },
-                ne: if rtl { 0 } else { HEADER_RADIUS },
+                nw,
+                ne,
                 sw: 0,
                 se: 0,
             };
@@ -527,6 +535,9 @@ impl Backpack {
                             let (cell, _) = ui.allocate_exact_size(
                                 TILE + vec2(
                                     MARGIN * 2.0,
+                                    // expanded-backpack/backpack.css:19-22 sets `margin: 0.25rem` on
+                                    // every `.backpack-item` (the base rule is `margin: 0 0.25rem`),
+                                    // so the grid cell carries the vertical margin too.
                                     if grid {
                                         MARGIN * 2.0
                                     } else {
@@ -552,6 +563,9 @@ impl Backpack {
                                 placeholder: None,
                                 background_tint: None,
                                 collage: None,
+                                // expanded-backpack/_manifest_entry.js customCssVariables:
+                                // `upscale` true -> var(--ui-white), false -> transparent.
+                                thumbnail_backdrop: enlarge.then_some(theme.ui_white),
                                 hover_fill: Some(theme.ui_primary),
                                 pane_background: None,
                             };
@@ -672,11 +686,8 @@ impl Backpack {
             .show(ctx, |ui| {
                 // scratch-gui components/modal/modal.css:23,25 (border: 4px solid $ui-white-transparent; border-radius: $space = 8px)
                 let outer = modal_rect.expand(4.0);
-                ui.painter().rect_filled(
-                    outer,
-                    CornerRadius::same(8),
-                    theme.ui_white_transparent,
-                );
+                ui.painter()
+                    .rect_filled(outer, CornerRadius::same(8), theme.ui_white_transparent);
                 let header_rect =
                     Rect::from_min_size(modal_rect.min, vec2(modal_rect.width(), header_h));
                 let body_rect = Rect::from_min_max(
@@ -742,11 +753,17 @@ impl Backpack {
                 let x_r = 6.0; // close-button.css:64-65 (0.75rem = 12px -> half = 6px)
                 let x_stroke = Stroke::new(2.0, theme.ui_modal_header_foreground);
                 ui.painter().line_segment(
-                    [close_center + vec2(-x_r, -x_r), close_center + vec2(x_r, x_r)],
+                    [
+                        close_center + vec2(-x_r, -x_r),
+                        close_center + vec2(x_r, x_r),
+                    ],
                     x_stroke,
                 );
                 ui.painter().line_segment(
-                    [close_center + vec2(x_r, -x_r), close_center + vec2(-x_r, x_r)],
+                    [
+                        close_center + vec2(x_r, -x_r),
+                        close_center + vec2(-x_r, x_r),
+                    ],
                     x_stroke,
                 );
                 if close_resp.clicked() {
@@ -755,7 +772,10 @@ impl Backpack {
 
                 let content = Rect::from_min_size(
                     pos2(body_rect.left() + padding_x, body_rect.top() + padding_y),
-                    vec2(body_rect.width() - padding_x * 2.0, body_rect.height() - padding_y),
+                    vec2(
+                        body_rect.width() - padding_x * 2.0,
+                        body_rect.height() - padding_y,
+                    ),
                 );
                 ui.scope_builder(egui::UiBuilder::new().max_rect(content), |ui| {
                     ui.set_width(content.width());
@@ -803,10 +823,11 @@ impl Backpack {
                         ui.ctx().data_mut(|data| data.insert_temp(input_id, true));
                         response.request_focus();
                         if let Some(mut edit) = egui::TextEdit::load_state(ui.ctx(), input_id) {
-                            edit.cursor.set_char_range(Some(egui::text::CCursorRange::two(
-                                egui::text::CCursor::new(0),
-                                egui::text::CCursor::new(name.chars().count()),
-                            )));
+                            edit.cursor
+                                .set_char_range(Some(egui::text::CCursorRange::two(
+                                    egui::text::CCursor::new(0),
+                                    egui::text::CCursor::new(name.chars().count()),
+                                )));
                             egui::TextEdit::store_state(ui.ctx(), input_id, edit);
                         }
                     }
@@ -820,7 +841,8 @@ impl Backpack {
                     let cancel_label = t("gui.prompt.cancel", "Cancel");
                     let button_style = TextStyle::gui(13.6).weight(text::Weight::SemiBold);
                     let ok_width = text::measure(ui.ctx(), &ok_label, button_style).x + 32.0;
-                    let cancel_width = text::measure(ui.ctx(), &cancel_label, button_style).x + 34.0;
+                    let cancel_width =
+                        text::measure(ui.ctx(), &cancel_label, button_style).x + 34.0;
                     let button_y = content.top().max(y) + 1.0;
                     let ok_rect = Rect::from_min_size(
                         pos2(content.right() - ok_width, button_y),
@@ -946,8 +968,11 @@ fn styled_more_button(ui: &mut Ui, theme: &Theme) -> bool {
     let response = ui
         .interact(btn_rect, Id::unique("rw-backpack-more"), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
-    ui.painter()
-        .rect_filled(btn_rect, CornerRadius::same(MORE_RADIUS), theme.looks_secondary); // backpack.css:91,96
+    ui.painter().rect_filled(
+        btn_rect,
+        CornerRadius::same(MORE_RADIUS),
+        theme.looks_secondary,
+    ); // backpack.css:91,96
     text::paint_aligned(
         ui.painter(),
         btn_rect.center(),
@@ -1063,7 +1088,13 @@ mod tests {
             )
         });
         output.drop_without_applying_deltas();
-        assert!(saw_header_fill, "Expected backpack header fill rect {expected_header_rect:?}");
-        assert!(saw_header_border, "Expected backpack header 1px border rect {expected_header_rect:?}");
+        assert!(
+            saw_header_fill,
+            "Expected backpack header fill rect {expected_header_rect:?}"
+        );
+        assert!(
+            saw_header_border,
+            "Expected backpack header 1px border rect {expected_header_rect:?}"
+        );
     }
 }

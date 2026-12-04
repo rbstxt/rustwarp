@@ -641,8 +641,11 @@ export function installEditorRuntime(vm, host) {
         lastPollSig = null;
         host?.notify?.();
     });
+    // `fullscreen/userscript.js:164-169`: `document.fullscreenElement === null` while Scratch
+    // fullscreen is on exits Scratch fullscreen too, including browser-initiated exits such as
+    // F11. `fullscreenExit` is consumed by `App` to clear `state.fullscreen`.
     globalThis.document?.addEventListener("fullscreenchange", () => {
-        if (ownedFullscreen && !document.fullscreenElement) {
+        if (!document.fullscreenElement) {
             ownedFullscreen = false;
             fullscreenExit++;
             host?.notify?.();

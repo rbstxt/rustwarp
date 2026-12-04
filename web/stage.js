@@ -538,17 +538,19 @@ export function connectStage(vm, editorCanvas, emit, reportError, wakeEditor) {
         event.stopPropagation();
         animateDrop([answer], false);
         try {
-            const parts = [];
-            for (const file of Array.from(event.dataTransfer.files)) {
-                const rawText = await file.text();
-                parts.push(rawText.replace(/[\r\n]+$/, '').replace(/\r?\n|\r/g, ' '));
-            }
-            const inserted = parts.join(' ');
+            // drag-drop/userscript.js:139-154: join the files with no separator, strip only the
+            // trailing CR/LF run, then replace every remaining line break with a space; insert at
+            // the current selection and select the inserted range.
+            const text = (await Promise.all(
+                Array.from(event.dataTransfer.files, file => file.text())
+            ))
+                .join('')
+                .replace(/[\r\n]+$/, '')
+                .replace(/\r?\n|\r/g, ' ');
             const start = answer.selectionStart ?? answer.value.length;
             const end = answer.selectionEnd ?? answer.value.length;
-            answer.value = answer.value.slice(0, start) + inserted + answer.value.slice(end);
-            answer.selectionStart = start;
-            answer.selectionEnd = start + inserted.length;
+            answer.value = answer.value.slice(0, start) + text + answer.value.slice(end);
+            answer.setSelectionRange(start, start + text.length);
             answer.dispatchEvent(new Event('input', {bubbles: true}));
         } catch (error) {
             reportError(error, 'Drop answer text');

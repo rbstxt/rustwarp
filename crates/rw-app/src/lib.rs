@@ -16,12 +16,12 @@
 //! target pane   790, 462    482 x 258
 //! ```
 
+use egui::emath::GuiRounding;
 use egui::{
     Align, Color32, CornerRadius, Rect, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
 };
-use egui::emath::GuiRounding;
-use rw_bridge::Runtime;
 use rw_addons::blocks::Location;
+use rw_bridge::Runtime;
 use rw_core::{AppState, EditorTab, StageSize, StageSizeMode};
 use rw_theme::{
     Theme, metrics,
@@ -29,15 +29,17 @@ use rw_theme::{
     text::{self, TextStyle},
 };
 
-mod homepage;
 #[cfg(target_arch = "wasm32")]
 mod addons_page;
+mod homepage;
 #[cfg(target_arch = "wasm32")]
 mod web_runner;
 #[cfg(target_arch = "wasm32")]
 pub use addons_page::{restart_addons, start_addons};
 #[cfg(target_arch = "wasm32")]
-use web_runner::{install_wasm_panic_hook, prime_gpu_pipeline, register_pagehide_destroy, web_options};
+use web_runner::{
+    install_wasm_panic_hook, prime_gpu_pipeline, register_pagehide_destroy, web_options,
+};
 
 #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
 mod pixel_test;
@@ -441,11 +443,8 @@ impl RustWarpApp {
                 _ => {}
             }
             if matches!(ev, rw_core::Event::TargetsUpdate { .. }) {
-                self.asset_selection[AssetKind::Costumes as usize] = self
-                    .state
-                    .editing_target
-                    .as_ref()
-                    .and_then(|id| {
+                self.asset_selection[AssetKind::Costumes as usize] =
+                    self.state.editing_target.as_ref().and_then(|id| {
                         self.state
                             .targets
                             .iter()
@@ -581,14 +580,9 @@ impl Layout {
         let stage_outer_width = stage_width.max(min_stage_width(display)) + 2.0;
         let stage_col_width = stage_outer_width + metrics::SPACE * 2.0;
         let (editor, stage_target) = if stage_left {
-            let stage_target = Rect::from_min_max(
-                body.min,
-                pos2(body.min.x + stage_col_width, body.max.y),
-            );
-            let editor = Rect::from_min_max(
-                pos2(stage_target.max.x, body.min.y),
-                body.max,
-            );
+            let stage_target =
+                Rect::from_min_max(body.min, pos2(body.min.x + stage_col_width, body.max.y));
+            let editor = Rect::from_min_max(pos2(stage_target.max.x, body.min.y), body.max);
             (editor, stage_target)
         } else {
             let stage_target = Rect::from_min_max(
@@ -660,10 +654,14 @@ impl Layout {
             let shift = 258.0_f32;
             if rtl {
                 self.stage_header = Rect::from_min_max(
-                    pos2(self.body.right() - metrics::SPACE - header_w, self.body.top()),
+                    pos2(
+                        self.body.right() - metrics::SPACE - header_w,
+                        self.body.top(),
+                    ),
                     pos2(self.body.right() - metrics::SPACE, self.tab_list.bottom()),
                 );
-                let tab_right = (self.body.right() - shift).max(self.body.left() + self.tab_list.width());
+                let tab_right =
+                    (self.body.right() - shift).max(self.body.left() + self.tab_list.width());
                 self.tab_list = Rect::from_min_size(
                     pos2(tab_right - self.tab_list.width(), self.body.top()),
                     self.tab_list.size(),
@@ -671,15 +669,20 @@ impl Layout {
             } else {
                 self.stage_header = Rect::from_min_max(
                     pos2(self.body.left() + metrics::SPACE, self.body.top()),
-                    pos2(self.body.left() + metrics::SPACE + header_w, self.tab_list.bottom()),
+                    pos2(
+                        self.body.left() + metrics::SPACE + header_w,
+                        self.tab_list.bottom(),
+                    ),
                 );
                 self.tab_list = Rect::from_min_size(
                     pos2(self.body.left() + shift, self.body.top()),
                     self.tab_list.size(),
                 );
             }
-            self.tab_panel =
-                Rect::from_min_max(pos2(self.body.left(), self.tab_list.bottom()), self.body.max);
+            self.tab_panel = Rect::from_min_max(
+                pos2(self.body.left(), self.tab_list.bottom()),
+                self.body.max,
+            );
             return;
         }
         self.tab_list = if rtl {
@@ -690,7 +693,10 @@ impl Layout {
         } else {
             Rect::from_min_size(self.body.min, self.tab_list.size())
         };
-        self.tab_panel = Rect::from_min_max(pos2(self.body.left(), self.tab_list.bottom()), self.body.max);
+        self.tab_panel = Rect::from_min_max(
+            pos2(self.body.left(), self.tab_list.bottom()),
+            self.body.max,
+        );
         self.stage_header = if rtl {
             Rect::from_min_max(
                 pos2(self.body.left() + metrics::SPACE, self.body.top()),
@@ -719,7 +725,8 @@ fn clamp_stage_size(custom: StageSize) -> StageSize {
 }
 
 /// `resolveStageSize`
-fn resolve_stage_size(mode: StageSizeMode, unconstrained: bool) -> DisplaySize {    match mode {
+fn resolve_stage_size(mode: StageSizeMode, unconstrained: bool) -> DisplaySize {
+    match mode {
         StageSizeMode::Small => DisplaySize::Small,
         StageSizeMode::Large => DisplaySize::Large,
         StageSizeMode::Full => {
@@ -776,8 +783,7 @@ fn fullscreen_stage_dimensions(
     max_scale: Option<f32>,
 ) -> (f32, f32) {
     let custom = clamp_stage_size(custom);
-    let mut height =
-        (viewport.height() - HEADER_HEIGHT - FULLSCREEN_SPACING_ADJUSTMENT).max(0.0);
+    let mut height = (viewport.height() - HEADER_HEIGHT - FULLSCREEN_SPACING_ADJUSTMENT).max(0.0);
     let mut width = height * (custom.width / custom.height);
     // `lib/screen-utils.js:57-62`: `maxWidth = min(innerWidth, scale * customStageSize.width)`
     // (the JS expression is `maxScaleParam ? Math.min(...) : innerWidth`, so a falsy
@@ -1069,7 +1075,9 @@ impl eframe::App for RustWarpApp {
             self.sound.hide();
         }
         let show_paint = state.tab == EditorTab::Costumes
-            && !state.fullscreen && !state.player_only && !state.embedded;
+            && !state.fullscreen
+            && !state.player_only
+            && !state.embedded;
         #[cfg(target_arch = "wasm32")]
         web_assets::set_paint_visible(show_paint);
         if !show_paint {
@@ -1112,14 +1120,14 @@ impl eframe::App for RustWarpApp {
             rw_gui::drop_zones::DropZones::clear(&ctx);
             self.paint.hide(rt);
             self.sound.hide();
-            self.backpack.layout(&ctx, Rect::NOTHING, self.addons.active(), false);
+            self.backpack
+                .layout(&ctx, Rect::NOTHING, self.addons.active(), false);
             state.stage_rect = None;
             // Editor and fullscreen: `.crash-wrapper` is the whole document.
-            rw_gui::modals::crash_message::show(
-                ui, viewport, &message, None, true, rt, &theme,
-            );
+            rw_gui::modals::crash_message::show(ui, viewport, &message, None, true, rt, &theme);
         } else if state.embedded {
-            self.backpack.layout(&ctx, Rect::NOTHING, self.addons.active(), false);
+            self.backpack
+                .layout(&ctx, Rect::NOTHING, self.addons.active(), false);
             show_embed(ui, state, rt, &theme, viewport, &mut self.addons);
             if state.fullscreen != self.last_embedded_fullscreen {
                 self.last_embedded_fullscreen = state.fullscreen;
@@ -1131,7 +1139,8 @@ impl eframe::App for RustWarpApp {
         } else if (capture.as_deref() == Some("stage-player") || state.player_only)
             && !state.fullscreen
         {
-            self.backpack.layout(&ctx, Rect::NOTHING, self.addons.active(), false);
+            self.backpack
+                .layout(&ctx, Rect::NOTHING, self.addons.active(), false);
             changed_theme = show_player(
                 ui,
                 state,
@@ -1143,7 +1152,8 @@ impl eframe::App for RustWarpApp {
                 &mut self.featured,
             );
         } else if state.fullscreen {
-            self.backpack.layout(&ctx, Rect::NOTHING, self.addons.active(), false);
+            self.backpack
+                .layout(&ctx, Rect::NOTHING, self.addons.active(), false);
             // 全画面時は通常のエディター UI を描かない（DOM 上は後ろに残るが、
             // オーバーレイが全面を覆うので見えない）。同じ widget ID の重複も避ける。
             show_fullscreen(ui, state, rt, &theme, viewport, &mut self.addons);
@@ -1170,270 +1180,347 @@ impl eframe::App for RustWarpApp {
             // covered editor and its stage canvas until the dialog closes.
             let library_covers_editor = state.modals.library_kind.is_some()
                 && state.modals.pending_library_select.is_none();
-            let mut render_editor = |ui: &mut egui::Ui, page_rect: Rect, location: &mut Option<Location>| {
-                if library_covers_editor {
-                    state.stage_rect = None;
-                    return;
-                }
-                let mut layout = Layout::new_with_compact(
-                    page_rect,
-                    state.custom_stage_size,
-                    state.stage_size,
-                    rtl,
-                    !stage_hidden && stage_on_left,
-                    compact,
-                );
-                if stage_hidden {
-                    layout.hide_stage(rtl, stage_on_left);
-                }
-
-                // メニューバー
-                let menu_start = perf_start.map(|_| perf_now());
-                component_ui(ui, layout.menu_bar, |ui| {
-                    changed_theme = rw_gui::menu_bar::show(ui, state, rt, &theme);
-                });
-                if let Some(start) = menu_start {
-                    perf_measure("first-pass-menu-bar", start, perf_now());
-                }
-
-                // `.body-wrapper { background-color: $ui-primary }`。
-                // ステージの矩形は透明のまま残し、下の scratch-render canvas を見せる。
-                if stage_hidden {
-                    ui.painter().rect_filled(layout.body, 0.0, theme.ui_primary);
-                } else {
-                    paint_stage_surround(ui, layout.body, layout.stage_frame, theme.ui_primary, stage_radius);
-                }
-
-                // Sync active editor tab to the JS addon runtime (for editor-devtools shortcuts).
-                self.addons.set_editor_tab(match state.tab {
-                    EditorTab::Code => 0,
-                    EditorTab::Costumes => 1,
-                    EditorTab::Sounds => 2,
-                    EditorTab::Variables => 3,
-                });
-
-                // Consume Escape for an active Find Bar BEFORE tab editors (paint / sound) run so
-                // they cannot steal 1st Escape from Find Bar's two-stage Escape handling.
-                {
-                    let allow_find = !state.modals.blocks_input();
-                    let (settings, tools) = self.addons.blocks();
-                    tools.pre_handle_find_escape(&ctx, settings, allow_find);
-                }
-
-                if state.tab != EditorTab::Code {
-                    state.dragging_block = false;
-                    state.block_drop_feedback = None;
-                }
-
-                // タブパネル（ブロック / コスチューム / 音）
-                let strip = self.backpack.layout(&ctx, layout.tab_panel, self.addons.active(), self.addons.show_backpack());
-                let tab_panel = tab_panel_above_backpack(layout.tab_panel, strip);
-                component_ui(ui, tab_panel, |ui| match state.tab {
-                    EditorTab::Code => {
-                        let blocks_start = perf_start.map(|_| perf_now());
-                        self.blocks.set_script_drop_zone(self.backpack.script_drop_zone(&ctx));
-                        self.blocks.set_executing_blocks(&self.addons.runtime().executing_blocks);
-                        self.blocks.show(ui, state, rt, &theme);
-                        let (settings, tools) = self.addons.blocks();
-                        // A Shift/middle click on a block asked Find Bar to reveal a
-                        // definition, procedure call, variable or broadcast
-                        // (`find-bar/userscript.js:748-824`).
-                        if let Some(focus) = self.blocks.take_find_focus() {
-                            tools.focus_find_on(focus);
-                        }
-                        self.blocks.show_insert(&ctx, settings, tools, rt);
-                        if let Some(start) = blocks_start {
-                            perf_measure("first-pass-blocks", start, perf_now());
-                        }
-                        *location = tools.find_history(&ctx, settings);
-                        if let Some((target, block)) = self.pending_block.as_ref()
-                            && self.blocks.current_target() == Some(target)
-                            && self.blocks.focus_block(block)
-                        {
-                            self.pending_block = None;
-                            ctx.request_repaint();
-                        }
-                        if let Some(target) = state.editing_target.as_deref()
-                            && let Some(script) = self.blocks.take_script_drop()
-                        {
-                            self.backpack.save_script(&ctx, target, script.block, script.block_ids, script.thumbnail);
-                        }
-                        if let Some(pointer) = ctx.input(|input| input.pointer.interact_pos())
-                            && let Some((rect, position)) = self.blocks.workspace_drop(pointer)
-                        {
-                            backpack::accept(&ctx, rect, state.editing_target.as_deref(), &[BackpackKind::Script], Some(position));
-                        }
+            let mut render_editor =
+                |ui: &mut egui::Ui, page_rect: Rect, location: &mut Option<Location>| {
+                    if library_covers_editor {
+                        state.stage_rect = None;
+                        return;
                     }
-                    EditorTab::Costumes | EditorTab::Sounds => {
-                        let kind = if state.tab == EditorTab::Costumes { AssetKind::Costumes } else { AssetKind::Sounds };
-                        let outer = ui.max_rect();
-                        if kind == AssetKind::Sounds {
-                            asset_list::draw_sound_wrapper(ui.painter(), outer, &theme, rtl);
-                        } else {
-                            asset_list::draw_wrapper(ui.painter(), outer, &theme);
-                        }
-                        let inner = outer.shrink(1.0);
-                        let selection = &mut self.asset_selection[kind as usize];
-                        let selected = selection
-                            .as_ref()
-                            .and_then(|(id, index)| (Some(id) == state.editing_target.as_ref()).then_some(*index))
-                            .or_else(|| (kind == AssetKind::Sounds).then(|| self.sound.selected_index()));
-                        let selector_w = asset_list::selector_width_for(&ctx, kind, inner.width());
-                        let (selector_rect, detail) = asset_pane_rects(outer, selector_w, rtl);
-                        let selected = component_ui(ui, selector_rect, |ui| {
-                            asset_list::show_kind(ui, state, rt, &theme, kind, selected)
-                        });
-                        *selection = state.editing_target.clone().zip(selected);
-                        if let Some(restored) = backpack::accept(
-                            &ctx, selector_rect,
-                            state.editing_target.as_deref(), &[BackpackKind::Costume, BackpackKind::Sound], None,
-                        ) {
-                            state.tab = if restored == BackpackKind::Sound { EditorTab::Sounds } else { EditorTab::Costumes };
-                        }
-                        asset_list::draw_detail_border(ui.painter(), detail, &theme);
-                        match kind {
-                            AssetKind::Costumes => {
-                                component_ui(ui, detail, |ui| {
-                                    self.paint.show_with_addons(ui, state, rt, &theme, selected, Some(&mut self.addons));
-                                });
-                                if self.paint.take_open_fonts_modal() {
-                                    state.modals.open(rw_core::ModalKind::Fonts);
-                                }
-                            }
-                            AssetKind::Sounds => {
-                                if let Some(index) = selected {
-                                    self.sound.set_selected_index(index);
-                                }
-                                let editor = sound_editor_rect(detail, rtl);
-                                // 選択範囲のハンドルは詳細エリアの外にはみ出す（TurboWarp と同じ）ので切り抜かない。
-                                let mut child = ui.new_child(
-                                    UiBuilder::new()
-                                        .max_rect(editor)
-                                        .layout(egui::Layout::top_down(Align::Min)),
-                                );
-                                self.sound.set_folders_enabled(self.addons.active().enabled("folders"));
-                                self.sound.set_hide_labels(compact.hide_labels);
-                                self.sound.show(&mut child, state, rt, &theme);
-                            }
-                        }
+                    let mut layout = Layout::new_with_compact(
+                        page_rect,
+                        state.custom_stage_size,
+                        state.stage_size,
+                        rtl,
+                        !stage_hidden && stage_on_left,
+                        compact,
+                    );
+                    if stage_hidden {
+                        layout.hide_stage(rtl, stage_on_left);
                     }
-                    EditorTab::Variables => {
-                        self.addons.show_variable_manager(ui, state, &theme);
-                    }
-                });
 
-                if state.tab == EditorTab::Code {
-                    rw_gui::target_pane::show_watermark(ui, state, tab_panel);
-                }
-
-                // タブ（パネルの上に 1px 重なる）
-                let tabs_start = perf_start.map(|_| perf_now());
-                let (settings, tools) = self.addons.blocks();
-                let find_bar_enabled = settings.enabled("find-bar");
-                // reference/scratch-gui/src/addons/addons/find-bar/userstyle.css:48–53.
-                let tab_list = if find_bar_enabled {
-                    Rect::from_min_max(
-                        pos2(layout.tab_panel.left(), layout.tab_list.top()),
-                        pos2(layout.tab_panel.right(), layout.tab_list.bottom()),
-                    )
-                } else {
-                    layout.tab_list
-                };
-                let tabs_end = tabs_bar::show(
-                    ui, state, &theme, tab_list, variable_manager, find_bar_enabled, compact,
-                );
-                if let Some(start) = tabs_start {
-                    perf_measure("first-pass-tabs", start, perf_now());
-                }
-                // reference/scratch-gui/src/addons/addons/find-bar/userscript.js:62–69.
-                if find_bar_enabled
-                    && matches!(state.tab, EditorTab::Code | EditorTab::Costumes | EditorTab::Sounds)
-                    && let Some(area) = find_bar_rect(tabs_end, tab_list, rtl)
-                {
-                    let allow_find = !state.modals.blocks_input();
-                    let items = if tools.find_is_open() {
-                        self.blocks.find_items(state)
-                    } else {
-                        Vec::new()
-                    };
-                    let choice = component_ui(ui, area, |ui| {
-                        tools.show_find_themed(ui, settings, &theme, &items, allow_find)
+                    // メニューバー
+                    let menu_start = perf_start.map(|_| perf_now());
+                    component_ui(ui, layout.menu_bar, |ui| {
+                        changed_theme = rw_gui::menu_bar::show(ui, state, rt, &theme);
                     });
-                    if choice.is_some() {
-                        *location = choice;
+                    if let Some(start) = menu_start {
+                        perf_measure("first-pass-menu-bar", start, perf_now());
                     }
-                }
 
-                // ステージヘッダー
-                let header_layout = StageHeaderLayout::editor(
-                    layout.stage_menu(),
-                    layout.display.is_small(),
-                    layout.show_fixed_large(),
-                );
-                let header_start = perf_start.map(|_| perf_now());
-                component_ui(ui, layout.stage_header, |ui| {
-                    rw_gui::stage_header::show_with_addons(ui, state, rt, &theme, header_layout, &mut self.addons);
-                });
-                if let Some(start) = header_start {
-                    perf_measure("first-pass-stage-header", start, perf_now());
-                }
+                    // `.body-wrapper { background-color: $ui-primary }`。
+                    // ステージの矩形は透明のまま残し、下の scratch-render canvas を見せる。
+                    if stage_hidden {
+                        ui.painter().rect_filled(layout.body, 0.0, theme.ui_primary);
+                    } else {
+                        paint_stage_surround(
+                            ui,
+                            layout.body,
+                            layout.stage_frame,
+                            theme.ui_primary,
+                            stage_radius,
+                        );
+                    }
 
-                // Scratch GUI focuses the answer input on mount (components/question/question.jsx:23-25).
-                // Its DOM input cannot scroll the egui page, so reveal the input's region here.
-                let reveal_question = rt.take_stage_question_focus();
-                if reveal_question && needs_scroll && !stage_hidden {
-                    let stage = layout.stage_rect;
-                    // web/style.css #question and #answer: 8px margin, 2px border,
-                    // 16px padding and a 32px answer row.
-                    let margin = 8.0 + 2.0 + 16.0;
-                    ui.scroll_to_rect(
-                        Rect::from_min_max(
-                            stage.left_bottom() + vec2(margin, -margin - 32.0),
-                            stage.right_bottom() - vec2(margin, margin),
-                        ),
-                        None,
+                    // Sync active editor tab to the JS addon runtime (for editor-devtools shortcuts).
+                    self.addons.set_editor_tab(match state.tab {
+                        EditorTab::Code => 0,
+                        EditorTab::Costumes => 1,
+                        EditorTab::Sounds => 2,
+                        EditorTab::Variables => 3,
+                    });
+
+                    // Consume Escape for an active Find Bar BEFORE tab editors (paint / sound) run so
+                    // they cannot steal 1st Escape from Find Bar's two-stage Escape handling.
+                    {
+                        let allow_find = !state.modals.blocks_input();
+                        let (settings, tools) = self.addons.blocks();
+                        tools.pre_handle_find_escape(&ctx, settings, allow_find);                    }
+
+                    if state.tab != EditorTab::Code {
+                        state.dragging_block = false;
+                        state.block_drop_feedback = None;
+                    }
+
+                    // タブパネル（ブロック / コスチューム / 音）
+                    let strip = self.backpack.layout(
+                        &ctx,
+                        layout.tab_panel,
+                        self.addons.active(),
+                        self.addons.show_backpack(),
                     );
-                }
-
-                // ステージ枠（透明な stage_rect の周りだけを塗る）
-                if !stage_hidden {
-                    draw_stage_frame(ui, layout.stage_frame, &theme, stage_radius);
-                    self.addons.paint_gamepad_cursor(ui, layout.stage_rect, layout.custom.width, layout.custom.height);
-                }
-
-                // スプライト一覧 / ステージセレクター
-                let target_wrapper = layout.target_wrapper;
-                if !stage_hidden && target_wrapper.is_positive() {
-                    let info_size = match layout.display {
-                        DisplaySize::Small => rw_gui::target_pane::SpriteInfoSize::Small,
-                        DisplaySize::Constrained => rw_gui::target_pane::SpriteInfoSize::Constrained,
-                        DisplaySize::Full | DisplaySize::Large => {
-                            rw_gui::target_pane::SpriteInfoSize::Full
+                    let tab_panel = tab_panel_above_backpack(layout.tab_panel, strip);
+                    component_ui(ui, tab_panel, |ui| match state.tab {
+                        EditorTab::Code => {
+                            let blocks_start = perf_start.map(|_| perf_now());
+                            self.blocks
+                                .set_script_drop_zone(self.backpack.script_drop_zone(&ctx));
+                            self.blocks
+                                .set_executing_blocks(&self.addons.runtime().executing_blocks);
+                            self.blocks.show(ui, state, rt, &theme);
+                            let (settings, tools) = self.addons.blocks();
+                            self.blocks.show_insert(&ctx, settings, tools, rt);
+                            if let Some(start) = blocks_start {
+                                perf_measure("first-pass-blocks", start, perf_now());
+                            }
+                            *location = tools.find_history(&ctx, settings);
+                            if let Some((target, block)) = self.pending_block.as_ref()
+                                && self.blocks.current_target() == Some(target)
+                                && self.blocks.focus_block(block)
+                            {
+                                self.pending_block = None;
+                                ctx.request_repaint();
+                            }
+                            if let Some(target) = state.editing_target.as_deref()
+                                && let Some(script) = self.blocks.take_script_drop()
+                            {
+                                self.backpack.save_script(
+                                    &ctx,
+                                    target,
+                                    script.block,
+                                    script.block_ids,
+                                    script.thumbnail,
+                                );
+                            }
+                            if let Some(pointer) = ctx.input(|input| input.pointer.interact_pos())
+                                && let Some((rect, position)) = self.blocks.workspace_drop(pointer)
+                            {
+                                backpack::accept(
+                                    &ctx,
+                                    rect,
+                                    state.editing_target.as_deref(),
+                                    &[BackpackKind::Script],
+                                    Some(position),
+                                );
+                            }
                         }
-                    };
-                    // 選択中ステージの 4px 外側リングがクリップされないよう clip_rect のみ 4px 拡張する。
-                    let mut child = ui.new_child(
-                        UiBuilder::new()
-                            .max_rect(target_wrapper)
-                            .layout(egui::Layout::top_down(Align::Min)),
-                    );
-                    child.set_clip_rect(target_wrapper.expand2(vec2(4.0, 4.0)).intersect(ui.clip_rect()));
-                    let targets_start = perf_start.map(|_| perf_now());
-                    rw_gui::target_pane::show(&mut child, state, rt, &theme, info_size);
-                    if let Some(start) = targets_start {
-                        perf_measure("first-pass-target-pane", start, perf_now());
-                    }
-                } else {
-                    state.block_drop_targets.clear();
-                }
-                self.backpack.show(ui, strip, &theme, self.addons.active(), state.tab == EditorTab::Code && self.blocks.dragging_script());
+                        EditorTab::Costumes | EditorTab::Sounds => {
+                            let kind = if state.tab == EditorTab::Costumes {
+                                AssetKind::Costumes
+                            } else {
+                                AssetKind::Sounds
+                            };
+                            let outer = ui.max_rect();
+                            if kind == AssetKind::Sounds {
+                                asset_list::draw_sound_wrapper(ui.painter(), outer, &theme, rtl);
+                            } else {
+                                asset_list::draw_wrapper(ui.painter(), outer, &theme);
+                            }
+                            let inner = outer.shrink(1.0);
+                            let selection = &mut self.asset_selection[kind as usize];
+                            let selected = selection
+                                .as_ref()
+                                .and_then(|(id, index)| {
+                                    (Some(id) == state.editing_target.as_ref()).then_some(*index)
+                                })
+                                .or_else(|| {
+                                    (kind == AssetKind::Sounds).then(|| self.sound.selected_index())
+                                });
+                            let selector_w =
+                                asset_list::selector_width_for(&ctx, kind, inner.width());
+                            let (selector_rect, detail) = asset_pane_rects(outer, selector_w, rtl);
+                            let selected = component_ui(ui, selector_rect, |ui| {
+                                asset_list::show_kind(ui, state, rt, &theme, kind, selected)
+                            });
+                            *selection = state.editing_target.clone().zip(selected);
+                            if let Some(restored) = backpack::accept(
+                                &ctx,
+                                selector_rect,
+                                state.editing_target.as_deref(),
+                                &[BackpackKind::Costume, BackpackKind::Sound],
+                                None,
+                            ) {
+                                state.tab = if restored == BackpackKind::Sound {
+                                    EditorTab::Sounds
+                                } else {
+                                    EditorTab::Costumes
+                                };
+                            }
+                            asset_list::draw_detail_border(ui.painter(), detail, &theme);
+                            match kind {
+                                AssetKind::Costumes => {
+                                    component_ui(ui, detail, |ui| {
+                                        self.paint.show_with_addons(
+                                            ui,
+                                            state,
+                                            rt,
+                                            &theme,
+                                            selected,
+                                            Some(&mut self.addons),
+                                        );
+                                    });
+                                    if self.paint.take_open_fonts_modal() {
+                                        state.modals.open(rw_core::ModalKind::Fonts);
+                                    }
+                                }
+                                AssetKind::Sounds => {
+                                    if let Some(index) = selected {
+                                        self.sound.set_selected_index(index);
+                                    }
+                                    let editor = sound_editor_rect(detail, rtl);
+                                    // 選択範囲のハンドルは詳細エリアの外にはみ出す（TurboWarp と同じ）ので切り抜かない。
+                                    let mut child = ui.new_child(
+                                        UiBuilder::new()
+                                            .max_rect(editor)
+                                            .layout(egui::Layout::top_down(Align::Min)),
+                                    );
+                                    self.sound.set_folders_enabled(
+                                        self.addons.active().enabled("folders"),
+                                    );
+                                    self.sound.set_hide_labels(compact.hide_labels);
+                                    self.sound.show(&mut child, state, rt, &theme);
+                                }
+                            }
+                        }
+                        EditorTab::Variables => {
+                            self.addons.show_variable_manager(ui, state, &theme);
+                        }
+                    });
 
-                state.stage_rect = (!stage_hidden && layout.stage_rect.intersects(viewport))
-                    .then(|| rect_to_array(layout.stage_rect));
-                if let Some(start) = perf_start {
-                    perf_measure("first-pass-editor", start, perf_now());
-                }
-            };
+                    if state.tab == EditorTab::Code {
+                        rw_gui::target_pane::show_watermark(ui, state, tab_panel);
+                    }
+
+                    // タブ（パネルの上に 1px 重なる）
+                    let tabs_start = perf_start.map(|_| perf_now());
+                    let (settings, tools) = self.addons.blocks();
+                    let find_bar_enabled = settings.enabled("find-bar");
+                    // reference/scratch-gui/src/addons/addons/find-bar/userstyle.css:48–53.
+                    let tab_list = if find_bar_enabled {
+                        Rect::from_min_max(
+                            pos2(layout.tab_panel.left(), layout.tab_list.top()),
+                            pos2(layout.tab_panel.right(), layout.tab_list.bottom()),
+                        )
+                    } else {
+                        layout.tab_list
+                    };
+                    let tabs_end = tabs_bar::show(
+                        ui,
+                        state,
+                        &theme,
+                        tab_list,
+                        variable_manager,
+                        find_bar_enabled,
+                        compact,
+                    );
+                    if let Some(start) = tabs_start {
+                        perf_measure("first-pass-tabs", start, perf_now());
+                    }
+                    // reference/scratch-gui/src/addons/addons/find-bar/userscript.js:62–69.
+                    if find_bar_enabled
+                        && matches!(
+                            state.tab,
+                            EditorTab::Code | EditorTab::Costumes | EditorTab::Sounds
+                        )
+                        && let Some(area) = find_bar_rect(tabs_end, tab_list, rtl)
+                    {
+                        let allow_find = !state.modals.blocks_input();
+                        let items = if tools.find_is_open() {
+                            self.blocks.find_items(state)
+                        } else {
+                            Vec::new()
+                        };
+                        let choice = component_ui(ui, area, |ui| {
+                            tools.show_find_themed(ui, settings, &theme, &items, allow_find)
+                        });
+                        if choice.is_some() {
+                            *location = choice;
+                        }
+                    }
+
+                    // ステージヘッダー
+                    let header_layout = StageHeaderLayout::editor(
+                        layout.stage_menu(),
+                        layout.display.is_small(),
+                        layout.show_fixed_large(),
+                    );
+                    let header_start = perf_start.map(|_| perf_now());
+                    component_ui(ui, layout.stage_header, |ui| {
+                        rw_gui::stage_header::show_with_addons(
+                            ui,
+                            state,
+                            rt,
+                            &theme,
+                            header_layout,
+                            &mut self.addons,
+                        );
+                    });
+                    if let Some(start) = header_start {
+                        perf_measure("first-pass-stage-header", start, perf_now());
+                    }
+
+                    // Scratch GUI focuses the answer input on mount (components/question/question.jsx:23-25).
+                    // Its DOM input cannot scroll the egui page, so reveal the input's region here.
+                    let reveal_question = rt.take_stage_question_focus();
+                    if reveal_question && needs_scroll && !stage_hidden {
+                        let stage = layout.stage_rect;
+                        // web/style.css #question and #answer: 8px margin, 2px border,
+                        // 16px padding and a 32px answer row.
+                        let margin = 8.0 + 2.0 + 16.0;
+                        ui.scroll_to_rect(
+                            Rect::from_min_max(
+                                stage.left_bottom() + vec2(margin, -margin - 32.0),
+                                stage.right_bottom() - vec2(margin, margin),
+                            ),
+                            None,
+                        );
+                    }
+
+                    // ステージ枠（透明な stage_rect の周りだけを塗る）
+                    if !stage_hidden {
+                        draw_stage_frame(ui, layout.stage_frame, &theme, stage_radius);
+                        self.addons.paint_gamepad_cursor(
+                            ui,
+                            layout.stage_rect,
+                            layout.custom.width,
+                            layout.custom.height,
+                        );
+                    }
+
+                    // スプライト一覧 / ステージセレクター
+                    let target_wrapper = layout.target_wrapper;
+                    if !stage_hidden && target_wrapper.is_positive() {
+                        let info_size = match layout.display {
+                            DisplaySize::Small => rw_gui::target_pane::SpriteInfoSize::Small,
+                            DisplaySize::Constrained => {
+                                rw_gui::target_pane::SpriteInfoSize::Constrained
+                            }
+                            DisplaySize::Full | DisplaySize::Large => {
+                                rw_gui::target_pane::SpriteInfoSize::Full
+                            }
+                        };
+                        // 選択中ステージの 4px 外側リングがクリップされないよう clip_rect のみ 4px 拡張する。
+                        let mut child = ui.new_child(
+                            UiBuilder::new()
+                                .max_rect(target_wrapper)
+                                .layout(egui::Layout::top_down(Align::Min)),
+                        );
+                        child.set_clip_rect(
+                            target_wrapper
+                                .expand2(vec2(4.0, 4.0))
+                                .intersect(ui.clip_rect()),
+                        );
+                        let targets_start = perf_start.map(|_| perf_now());
+                        rw_gui::target_pane::show(&mut child, state, rt, &theme, info_size);
+                        if let Some(start) = targets_start {
+                            perf_measure("first-pass-target-pane", start, perf_now());
+                        }
+                    } else {
+                        state.block_drop_targets.clear();
+                    }
+                    self.backpack.show(
+                        ui,
+                        strip,
+                        &theme,
+                        self.addons.active(),
+                        state.tab == EditorTab::Code && self.blocks.dragging_script(),
+                    );
+
+                    state.stage_rect = (!stage_hidden && layout.stage_rect.intersects(viewport))
+                        .then(|| rect_to_array(layout.stage_rect));
+                    if let Some(start) = perf_start {
+                        perf_measure("first-pass-editor", start, perf_now());
+                    }
+                };
 
             if needs_scroll {
                 let page_w = viewport.width().max(min_w);
@@ -1451,18 +1538,24 @@ impl eframe::App for RustWarpApp {
             }
         }
 
-        if let Some(location) = self.addons.show_stage_dialogs(&ctx, state, &theme).or(location) {
+        if let Some(location) = self
+            .addons
+            .show_stage_dialogs(&ctx, state, &theme)
+            .or(location)
+        {
             let (tab, target) = match location {
                 Location::Block { target, block } => {
                     self.pending_block = Some((target.clone(), block));
                     (Some(EditorTab::Code), target)
                 }
                 Location::Costume { target, index } => {
-                    self.asset_selection[AssetKind::Costumes as usize] = Some((target.clone(), index));
+                    self.asset_selection[AssetKind::Costumes as usize] =
+                        Some((target.clone(), index));
                     (Some(EditorTab::Costumes), target)
                 }
                 Location::Sound { target, index } => {
-                    self.asset_selection[AssetKind::Sounds as usize] = Some((target.clone(), index));
+                    self.asset_selection[AssetKind::Sounds as usize] =
+                        Some((target.clone(), index));
                     (Some(EditorTab::Sounds), target)
                 }
                 Location::Sprite { target } => (None, target),
@@ -1479,12 +1572,17 @@ impl eframe::App for RustWarpApp {
         }
 
         if !state.modals.any_modal_open() {
-            let drop_enabled = self.addons.active().enabled("drag-drop");
             let zones = rw_gui::drop_zones::DropZones::get(&ctx);
             let (dropped, pointer) =
                 ctx.input(|input| (input.raw.dropped_files.clone(), input.pointer.latest_pos()));
-            if drop_enabled && !dropped.is_empty() {
-                handle_file_drops(&zones, &dropped, pointer, self.addons.active(), rt);
+            if !dropped.is_empty() {
+                // The base editor's project import is not part of `drag-drop`
+                // (drag-drop/userscript.js:50-60 only handles the upload regions, list monitors
+                // and the Ask input); routing the two separately keeps `.sb3` drops working with
+                // the addon off.
+                if !handle_project_drop(&dropped, rt) && self.addons.active().enabled("drag-drop") {
+                    handle_file_drops(&zones, &dropped, pointer, self.addons.active(), rt);
+                }
             }
         }
 
@@ -1528,9 +1626,13 @@ impl eframe::App for RustWarpApp {
             });
         }
         let recording_dialog = rw_gui::modals::stage_recording::show(
-            &ctx, rt, &theme, !state.player_only && !state.embedded && !state.fullscreen,
+            &ctx,
+            rt,
+            &theme,
+            !state.player_only && !state.embedded && !state.fullscreen,
         );
-        let overlay_blocking = recording_dialog || state.modals.any_modal_open()
+        let overlay_blocking = recording_dialog
+            || state.modals.any_modal_open()
             || state.modals.loader.visible
             || self.addons.settings_visible(&ctx)
             || (!state.has_started
@@ -1542,6 +1644,15 @@ impl eframe::App for RustWarpApp {
 
         let in_editor = !state.player_only && !state.embedded;
         let editor_drag_style = in_editor && !state.fullscreen;
+        // search-sprites/userscript.js:54-65 re-mounts the search box on every editor mount
+        // (`reduxCondition: !isPlayerOnly`) and calls `reset()`, which clears the query.
+        // Shared with the persistent key the sprite list reads (`sprite_list::search_sprites_id`).
+        let returning_to_editor = in_editor && self.last_in_editor == Some(false);
+        if returning_to_editor {
+            ctx.data_mut(|data| {
+                data.remove::<String>(rw_gui::target_pane::search_sprites_id());
+            });
+        }
         if self.last_in_editor != Some(in_editor) {
             self.last_in_editor = Some(in_editor);
             rt.send(rw_core::Command::Raw {
@@ -1573,7 +1684,10 @@ impl eframe::App for RustWarpApp {
         let browser_fullscreen = !state.embedded
             && state.fullscreen
             && self.addons.active().enabled("fullscreen")
-            && self.addons.active().bool_setting("fullscreen", "browserFullscreen");
+            && self
+                .addons
+                .active()
+                .bool_setting("fullscreen", "browserFullscreen");
         if browser_fullscreen != self.browser_fullscreen {
             self.browser_fullscreen = browser_fullscreen;
             self.addons.set_browser_fullscreen(browser_fullscreen);
@@ -1614,6 +1728,32 @@ fn dropped_file_meta(file: &egui::DroppedFileHandle) -> (String, String) {
     (name, mime)
 }
 
+/// Loads a dropped `.sb`/`.sb2`/`.sb3` as a project. This is the base editor behaviour and works
+/// with the `drag-drop` addon disabled; the addon never handles project files
+/// (`drag-drop/userscript.js:50-60`).
+fn handle_project_drop(dropped: &[egui::DroppedFileHandle], rt: &mut dyn Runtime) -> bool {
+    // `.sb`, `.sb2`, `.sb3` anywhere load the project (the base editor behaviour).
+    let Some(project_file) = dropped.iter().find(|file| {
+        let (name, _) = dropped_file_meta(file);
+        let name = name.to_ascii_lowercase();
+        name.ends_with(".sb") || name.ends_with(".sb2") || name.ends_with(".sb3")
+    }) else {
+        return false;
+    };
+    #[cfg(target_arch = "wasm32")]
+    if let Some(web_file) = project_file.web_file() {
+        call_host_drop_files("project", std::slice::from_ref(web_file), false, "fit");
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(bytes) = project_file.bytes() {
+        rt.send(rw_core::Command::LoadProject { bytes });
+        return true;
+    }
+    let _ = rt;
+    false
+}
+
 fn handle_file_drops(
     zones: &rw_gui::drop_zones::DropZones,
     dropped: &[egui::DroppedFileHandle],
@@ -1628,24 +1768,8 @@ fn handle_file_drops(
         .and_then(|pos| zones.hit(pos))
         .map_or(DropZone::EditorRoot, |(z, _)| z);
 
-    // Priority check: .sb/.sb2/.sb3 anywhere loads the project.
-    if let Some(project_file) = dropped.iter().find(|f| {
-        let (name, mime) = dropped_file_meta(f);
-        settings.file_drop(&name, &mime) == Some(FileDrop::Project)
-    }) {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(web_file) = project_file.web_file() {
-            call_host_drop_files("project", std::slice::from_ref(web_file), false, "fit");
-            return;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Ok(bytes) = project_file.bytes() {
-            rt.send(rw_core::Command::LoadProject { bytes });
-            return;
-        }
-        let _ = rt;
-    }
-
+    // The `drag-drop` addon only handles upload regions, list monitors and the Ask input
+    // (`drag-drop/userscript.js:50-60`); it never consumes project files.
     let (zone_name, want): (&str, fn(FileDrop) -> bool) = match zone {
         DropZone::SpriteList => ("sprite", |k| {
             matches!(k, FileDrop::Sprite | FileDrop::Image { .. })
@@ -1744,12 +1868,19 @@ fn draw_green_flag_overlay(
         return;
     }
     let play = ui
-        .interact(frame, ui.scope_id().with("green-flag-overlay"), Sense::click())
+        .interact(
+            frame,
+            ui.scope_id().with("green-flag-overlay"),
+            Sense::click(),
+        )
         .on_hover_cursor(egui::CursorIcon::PointingHand);
     // `.green-flag-overlay-wrapper`（stage.css:124-134）: 全面 `rgba(0,0,0,0.25)`、
     // `border-radius: 0.5rem`（= 8px）。
-    ui.painter()
-        .rect_filled(frame, CornerRadius::same(radius as u8), Color32::from_black_alpha(64));
+    ui.painter().rect_filled(
+        frame,
+        CornerRadius::same(radius as u8),
+        Color32::from_black_alpha(64),
+    );
     // `.green-flag-overlay`（stage.css:136-147）: `width/height: 5rem`（= 80px）、
     // `background: rgba(255,255,255,0.75)`、`border: 3px solid #ffffff`、
     // `box-sizing: border-box` なので外径 80px・内側の塗りは半径 37px。
@@ -1807,15 +1938,12 @@ fn show_embed_header_no_fullscreen(
     let rtl = rw_i18n::is_rtl();
     let controls_y =
         menu_rect.min.y + (menu_rect.height() - rw_gui::stage_header::controls::HEIGHT) / 2.0;
-    let controls_x = if rtl { menu_rect.max.x } else { menu_rect.min.x };
-    rw_gui::stage_header::controls::show(
-        ui,
-        state,
-        rt,
-        theme,
-        pos2(controls_x, controls_y),
-        false,
-    );
+    let controls_x = if rtl {
+        menu_rect.max.x
+    } else {
+        menu_rect.min.x
+    };
+    rw_gui::stage_header::controls::show(ui, state, rt, theme, pos2(controls_x, controls_y), false);
     if state.settings_button {
         const BUTTON_SIZE: f32 = 34.0;
         const STAGE_BUTTON_PADDING: f32 = 7.0;
@@ -1871,7 +1999,8 @@ fn show_embed(
         STAGE_RADIUS as f32
     };
     let custom = state.custom_stage_size;
-    let (stage_width, stage_height) = fullscreen_stage_dimensions(viewport, custom, state.max_scale);
+    let (stage_width, stage_height) =
+        fullscreen_stage_dimensions(viewport, custom, state.max_scale);
 
     let header_rect = Rect::from_min_size(viewport.min, vec2(viewport.width(), HEADER_HEIGHT));
     let frame_w = stage_width + STAGE_BORDER * 2.0;
@@ -1929,7 +2058,12 @@ fn show_embed(
         );
     } else {
         if use_addons {
-            addons.paint_gamepad_cursor(ui, frame.shrink(STAGE_BORDER), custom.width, custom.height);
+            addons.paint_gamepad_cursor(
+                ui,
+                frame.shrink(STAGE_BORDER),
+                custom.width,
+                custom.height,
+            );
         }
         state.stage_rect = None;
         if state.modals.loader.visible {
@@ -1940,8 +2074,7 @@ fn show_embed(
                     pos2(viewport.right(), frame.bottom()),
                 );
                 rw_gui::modals::loader::show_in(ui, stage_wrapper, state, theme);
-            }
-        } else {
+            }        } else {
             state.stage_rect = Some(rect_to_array(frame.shrink(STAGE_BORDER)));
             draw_green_flag_overlay(ui, state, rt, theme, frame, stage_radius);
         }
@@ -2167,6 +2300,14 @@ fn player_stage_rect(stage: Rect, viewport: Rect) -> Option<[f32; 4]> {
 }
 
 /// 全画面表示を描き、`state.stage_rect` を全画面のステージに更新する。
+/// Height of the full-screen "phantom header" strip
+/// (`fullscreen/hideToolbar.css:11-19` `.phantom-header { height: 8px; top: 0; z-index: 5000 }`).
+const PHANTOM_HEADER_HEIGHT: f32 = 8.0;
+/// `fullscreen/hideToolbar.css:14-18`: `transition: transform 0.3s` while hidden and
+/// `transform 0.3s 0.25s` while `.stage-header-hover` is set.
+const PHANTOM_TRANSITION_SECS: f32 = 0.3;
+const PHANTOM_SHOW_DELAY_SECS: f32 = 0.25;
+
 fn show_fullscreen(
     ui: &mut egui::Ui,
     state: &mut AppState,
@@ -2182,16 +2323,72 @@ fn show_fullscreen(
     } else {
         "show"
     };
-    let toolbar_in_layout = toolbar != "hide" && toolbar != "hover";
-    let header_height = if toolbar_in_layout { HEADER_HEIGHT } else { 0.0 };
-    let toolbar_visible = toolbar_in_layout || (toolbar == "hover"
-        && ui.ctx().pointer_hover_pos().is_some_and(|pointer| pointer.y <= viewport.top() + HEADER_HEIGHT));
+    // `fullscreen/resizeWindow.css:1-18` reserves 44px only for `toolbar: "show"`;
+    // `resizeWindow_noToolbar.css:1-12` reserves nothing for `hide`/`hover`.
+    let toolbar_in_layout = toolbar == "show";
+    let header_height = if toolbar_in_layout {
+        HEADER_HEIGHT
+    } else {
+        0.0
+    };
+    // `fullscreen/hideToolbar.css:1-25`: the toolbar is hidden above the stage
+    // (`transform: translateY(-101%)`) and slides in from the phantom 8px strip while hovered.
+    let phantom = enhanced && toolbar == "hover";
+    let pointer_y = ui.ctx().pointer_hover_pos().map(|p| p.y);
+    let phantom_hover_id = egui::Id::unique("rw_fullscreen_phantom_hover");
+    let was_hovering = phantom
+        && ui
+            .ctx()
+            .data(|d| d.get_temp::<bool>(phantom_hover_id))
+            .unwrap_or(false);
+    let over_header = phantom
+        && pointer_y.is_some_and(|y| y <= viewport.top() + PHANTOM_HEADER_HEIGHT + HEADER_HEIGHT);
+    // The phantom header wraps the toolbar, so its `mouseleave` fires only after the pointer
+    // leaves both the 8px strip and the revealed header (userscript.js:83-89). While the
+    // header is sliding in, the pointer is already over where it will land, so keep it open.
+    let hovering = match pointer_y {
+        Some(_) if over_header => true,
+        Some(_) => false,
+        // No pointer in the window (browser fullscreen edge): keep the last state.
+        None => was_hovering,
+    };
+    if phantom && hovering != was_hovering {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(phantom_hover_id, hovering));
+    }
+    let phantom_hover = phantom && hovering;
+    let reveal_linear = ui.ctx().animate_value_with_time(
+        egui::Id::unique("rw_fullscreen_header_reveal"),
+        if phantom_hover { 1.0 } else { 0.0 },
+        PHANTOM_TRANSITION_SECS,
+    );
+    if reveal_linear > 0.0 && reveal_linear < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    // CSS `transition-delay` only applies on the way in (`hideToolbar.css:14-18`); the way
+    // out is a plain 0.3s transition. Sampling the normalised curve with an offset reproduces
+    // that without a second timer.
+    let delay_fraction = PHANTOM_SHOW_DELAY_SECS / PHANTOM_TRANSITION_SECS;
+    let reveal = if phantom_hover {
+        let shifted = ((reveal_linear - delay_fraction) / (1.0 - delay_fraction)).clamp(0.0, 1.0);
+        rw_theme::css_ease(shifted)
+    } else {
+        let shifted = (reveal_linear / (1.0 - delay_fraction)).clamp(0.0, 1.0);
+        rw_theme::css_ease(shifted)
+    };
+    let toolbar_visible = toolbar_in_layout || (phantom && reveal > 0.0);
+    let header_offset = if phantom {
+        // `translateY(-101%)` hidden, `translateY(0%)` shown.
+        -(1.0 - reveal) * HEADER_HEIGHT * 1.01
+    } else {
+        0.0
+    };
     let (stage_width, stage_height) = if enhanced {
-        // fullscreen/resizeWindow.css:1-18 and resizeWindow_noToolbar.css:1-18.
+        // fullscreen/resizeWindow.css:1-18 and resizeWindow_noToolbar.css:1-12.
         let custom = clamp_stage_size(custom);
         let aspect = custom.width / custom.height;
-        let height = (viewport.height() - header_height).max(0.0)
-            .min(viewport.width() / aspect);
+        let available_h = (viewport.height() - header_height).max(0.0);
+        let height = available_h.min(viewport.width() / aspect);
         (height * aspect, height)
     } else {
         fullscreen_stage_dimensions(viewport, custom, state.max_scale)
@@ -2199,7 +2396,11 @@ fn show_fullscreen(
 
     // fullscreen/removeBorder.css:1-5 and resizeWindow.css:16-18.
     let border = if enhanced { 0.0 } else { STAGE_BORDER };
-    let padding = if enhanced { 0.0 } else { FULLSCREEN_STAGE_PADDING };
+    let padding = if enhanced {
+        0.0
+    } else {
+        FULLSCREEN_STAGE_PADDING
+    };
     let stage_radius = if enhanced {
         0.0
     } else {
@@ -2208,7 +2409,12 @@ fn show_fullscreen(
     let header_rect = Rect::from_min_size(viewport.min, vec2(viewport.width(), HEADER_HEIGHT));
     let frame_w = stage_width + border * 2.0;
     let centered_x = (viewport.width() - frame_w) / 2.0;
-    let frame_x = viewport.left() + if enhanced { centered_x } else { centered_x.floor() };
+    let frame_x = viewport.left()
+        + if enhanced {
+            centered_x
+        } else {
+            centered_x.floor()
+        };
     let menu_rect = Rect::from_min_size(
         pos2(frame_x + border, viewport.min.y),
         vec2(stage_width, HEADER_HEIGHT),
@@ -2236,7 +2442,17 @@ fn show_fullscreen(
 
     let header_layout = StageHeaderLayout::overlay(menu_rect, false);
     if toolbar_visible {
-        component_ui(ui, header_rect, |ui| {
+        // Phantom header slides the whole toolbar down from above (`translateY`), clipped to
+        // the phantom strip plus the header height so nothing paints over the stage while hidden.
+        let shifted_header = header_rect.translate(vec2(0.0, header_offset));
+        let clip = Rect::from_min_max(
+            viewport.min,
+            pos2(
+                viewport.max.x,
+                viewport.top() + PHANTOM_HEADER_HEIGHT + HEADER_HEIGHT,
+            ),
+        );
+        component_ui(ui, shifted_header.intersect(clip), |ui| {
             rw_gui::stage_header::show_with_addons(ui, state, rt, theme, header_layout, addons);
         });
     }
@@ -2734,22 +2950,60 @@ mod tests {
 
     #[test]
     fn layout_1280x720_full_stage() {
-        let layout = Layout::new(viewport(1280.0, 720.0), StageSize::default(), StageSizeMode::Full);
-        assert_eq!(layout.menu_bar, Rect::from_min_max(pos2(0.0, 0.0), pos2(1280.0, 48.0)));
-        assert_eq!(layout.body, Rect::from_min_max(pos2(0.0, 48.0), pos2(1280.0, 720.0)));
-        assert_eq!(layout.tab_list, Rect::from_min_max(pos2(0.0, 48.0), pos2(250.0, 92.0)));
-        assert_eq!(layout.tab_panel, Rect::from_min_max(pos2(0.0, 92.0), pos2(782.0, 720.0)));
-        assert_eq!(layout.stage_header, Rect::from_min_max(pos2(790.0, 48.0), pos2(1272.0, 92.0)));
-        assert_eq!(layout.stage_frame, Rect::from_min_size(pos2(790.0, 92.0), vec2(482.0, 362.0)));
-        assert_eq!(layout.stage_rect, Rect::from_min_size(pos2(791.0, 93.0), vec2(480.0, 360.0)));
-        assert_eq!(layout.target_wrapper, Rect::from_min_max(pos2(790.0, 462.0), pos2(1272.0, 720.0)));
+        let layout = Layout::new(
+            viewport(1280.0, 720.0),
+            StageSize::default(),
+            StageSizeMode::Full,
+        );
+        assert_eq!(
+            layout.menu_bar,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(1280.0, 48.0))
+        );
+        assert_eq!(
+            layout.body,
+            Rect::from_min_max(pos2(0.0, 48.0), pos2(1280.0, 720.0))
+        );
+        assert_eq!(
+            layout.tab_list,
+            Rect::from_min_max(pos2(0.0, 48.0), pos2(250.0, 92.0))
+        );
+        assert_eq!(
+            layout.tab_panel,
+            Rect::from_min_max(pos2(0.0, 92.0), pos2(782.0, 720.0))
+        );
+        assert_eq!(
+            layout.stage_header,
+            Rect::from_min_max(pos2(790.0, 48.0), pos2(1272.0, 92.0))
+        );
+        assert_eq!(
+            layout.stage_frame,
+            Rect::from_min_size(pos2(790.0, 92.0), vec2(482.0, 362.0))
+        );
+        assert_eq!(
+            layout.stage_rect,
+            Rect::from_min_size(pos2(791.0, 93.0), vec2(480.0, 360.0))
+        );
+        assert_eq!(
+            layout.target_wrapper,
+            Rect::from_min_max(pos2(790.0, 462.0), pos2(1272.0, 720.0))
+        );
     }
 
     #[test]
     fn layout_small_stage() {
-        let layout = Layout::new(viewport(1280.0, 720.0), StageSize::default(), StageSizeMode::Small);
-        assert_eq!(layout.stage_rect, Rect::from_min_size(pos2(1031.0, 93.0), vec2(240.0, 180.0)));
-        assert_eq!(layout.stage_frame, Rect::from_min_size(pos2(1030.0, 92.0), vec2(242.0, 182.0)));
+        let layout = Layout::new(
+            viewport(1280.0, 720.0),
+            StageSize::default(),
+            StageSizeMode::Small,
+        );
+        assert_eq!(
+            layout.stage_rect,
+            Rect::from_min_size(pos2(1031.0, 93.0), vec2(240.0, 180.0))
+        );
+        assert_eq!(
+            layout.stage_frame,
+            Rect::from_min_size(pos2(1030.0, 92.0), vec2(242.0, 182.0))
+        );
         // 右列は 242 + 左右の $space 8px。
         assert_eq!(layout.tab_panel.max.x, 1280.0 - 258.0);
         assert_eq!(layout.target_wrapper.min, pos2(1030.0, 282.0));
@@ -2757,21 +3011,34 @@ mod tests {
 
     #[test]
     fn layout_constrained_when_narrow() {
-        let layout = Layout::new(viewport(1000.0, 668.0), StageSize::default(), StageSizeMode::Full);
+        let layout = Layout::new(
+            viewport(1000.0, 668.0),
+            StageSize::default(),
+            StageSizeMode::Full,
+        );
         // `.page-wrapper { min-width: 1024px }`
         assert_eq!(layout.body.max.x, 1024.0);
         assert_eq!(layout.display, DisplaySize::Constrained);
         // 0.85 * 480 x 0.85 * 360
-        assert_eq!(layout.stage_rect, Rect::from_min_size(pos2(607.0, 93.0), vec2(408.0, 306.0)));
+        assert_eq!(
+            layout.stage_rect,
+            Rect::from_min_size(pos2(607.0, 93.0), vec2(408.0, 306.0))
+        );
     }
 
     #[test]
     fn layout_custom_stage_size() {
-        let custom = StageSize { width: 640.0, height: 480.0 };
+        let custom = StageSize {
+            width: 640.0,
+            height: 480.0,
+        };
         let layout = Layout::new(viewport(1440.0, 900.0), custom, StageSizeMode::Full);
         // 1440 >= 1096 + (640 - 480) なので full。
         assert_eq!(layout.display, DisplaySize::Full);
-        assert_eq!(layout.stage_rect, Rect::from_min_size(pos2(791.0, 93.0), vec2(640.0, 480.0)));
+        assert_eq!(
+            layout.stage_rect,
+            Rect::from_min_size(pos2(791.0, 93.0), vec2(640.0, 480.0))
+        );
         assert_eq!(
             layout.stage_frame,
             Rect::from_min_size(pos2(790.0, 92.0), vec2(642.0, 482.0))
@@ -2805,14 +3072,12 @@ mod tests {
         assert_close(height, 540.0);
         // A cap larger than the height-limited width changes nothing (the stage is
         // height-limited at 891 wide either way).
-        let (width, _) =
-            fullscreen_stage_dimensions(viewport(1280.0, 720.0), default, Some(10.0));
+        let (width, _) = fullscreen_stage_dimensions(viewport(1280.0, 720.0), default, Some(10.0));
         assert_close(width, 891.0);
         // `0` and `NaN` are falsy in `screen-utils.js` (`maxScaleParam ?`), so they keep
         // the full viewport width.
         for scale in [Some(0.0), Some(f32::NAN)] {
-            let (width, _) =
-                fullscreen_stage_dimensions(viewport(1280.0, 720.0), default, scale);
+            let (width, _) = fullscreen_stage_dimensions(viewport(1280.0, 720.0), default, scale);
             assert_close(width, 891.0);
         }
     }
@@ -2820,7 +3085,10 @@ mod tests {
     #[test]
     fn fixed_large_is_only_offered_for_wide_custom_stages() {
         assert!(!show_fixed_large_size(StageSize::default()));
-        assert!(show_fixed_large_size(StageSize { width: 640.0, height: 480.0 }));
+        assert!(show_fixed_large_size(StageSize {
+            width: 640.0,
+            height: 480.0
+        }));
     }
 
     #[test]
@@ -2835,7 +3103,10 @@ mod tests {
         assert_eq!(layout.stage_frame.min.x - layout.stage_header.min.x, 60.0);
         assert_eq!(
             layout.stage_rect,
-            Rect::from_min_size(pos2(layout.stage_header.min.x + 61.0, 93.0), vec2(360.0, 360.0))
+            Rect::from_min_size(
+                pos2(layout.stage_header.min.x + 61.0, 93.0),
+                vec2(360.0, 360.0)
+            )
         );
     }
 
@@ -2848,11 +3119,26 @@ mod tests {
             true,
         );
         // Stage column is on the left (width 498), editor column is on the right (498..1280).
-        assert_eq!(layout.stage_header, Rect::from_min_max(pos2(8.0, 48.0), pos2(490.0, 92.0)));
-        assert_eq!(layout.stage_frame, Rect::from_min_size(pos2(8.0, 92.0), vec2(482.0, 362.0)));
-        assert_eq!(layout.stage_rect, Rect::from_min_size(pos2(9.0, 93.0), vec2(480.0, 360.0)));
-        assert_eq!(layout.tab_panel, Rect::from_min_max(pos2(498.0, 92.0), pos2(1280.0, 720.0)));
-        assert_eq!(layout.tab_list, Rect::from_min_max(pos2(1030.0, 48.0), pos2(1280.0, 92.0)));
+        assert_eq!(
+            layout.stage_header,
+            Rect::from_min_max(pos2(8.0, 48.0), pos2(490.0, 92.0))
+        );
+        assert_eq!(
+            layout.stage_frame,
+            Rect::from_min_size(pos2(8.0, 92.0), vec2(482.0, 362.0))
+        );
+        assert_eq!(
+            layout.stage_rect,
+            Rect::from_min_size(pos2(9.0, 93.0), vec2(480.0, 360.0))
+        );
+        assert_eq!(
+            layout.tab_panel,
+            Rect::from_min_max(pos2(498.0, 92.0), pos2(1280.0, 720.0))
+        );
+        assert_eq!(
+            layout.tab_list,
+            Rect::from_min_max(pos2(1030.0, 48.0), pos2(1280.0, 92.0))
+        );
     }
 
     #[test]
@@ -2895,7 +3181,10 @@ mod tests {
         // over ~0.2 s. TurboWarp applies the notch immediately, so every piece must be < 8.
         let mut events = vec![wheel(vec2(0.0, -53.0))];
         split_wheel_events(&mut events);
-        assert!(events.len() > 1, "a 53 px notch must be split, got {events:?}");
+        assert!(
+            events.len() > 1,
+            "a 53 px notch must be split, got {events:?}"
+        );
         let total: f32 = events
             .iter()
             .map(|event| match event {
@@ -2951,25 +3240,44 @@ mod tests {
     /// and sound editors must end at the strip's top edge exactly like the code workspace.
     #[test]
     fn costume_and_sound_panes_stop_above_the_backpack_strip() {
-        let layout = Layout::new(viewport(1280.0, 720.0), StageSize::default(), StageSizeMode::Full);
+        let layout = Layout::new(
+            viewport(1280.0, 720.0),
+            StageSize::default(),
+            StageSizeMode::Full,
+        );
         // Collapsed strip in `tools/pixeldiff/reference/costumes-vector`:
         // `[0,686,782,34]` = 8px `margin-top` + 26px header (`backpack.css:10-15`).
         let strip = Rect::from_min_max(pos2(0.0, 686.0), pos2(782.0, 720.0));
         let panel = tab_panel_above_backpack(layout.tab_panel, strip);
-        assert_eq!(panel, Rect::from_min_max(pos2(0.0, 92.0), pos2(782.0, 686.0)));
+        assert_eq!(
+            panel,
+            Rect::from_min_max(pos2(0.0, 92.0), pos2(782.0, 686.0))
+        );
 
         // Reference dump: selector `[1,93,151,685]`, detail `[151,93,781,685]`.
         let (selector, detail) = asset_pane_rects(panel, 150.0, false);
-        assert_eq!(selector, Rect::from_min_max(pos2(1.0, 93.0), pos2(151.0, 685.0)));
-        assert_eq!(detail, Rect::from_min_max(pos2(151.0, 93.0), pos2(781.0, 685.0)));
+        assert_eq!(
+            selector,
+            Rect::from_min_max(pos2(1.0, 93.0), pos2(151.0, 685.0))
+        );
+        assert_eq!(
+            detail,
+            Rect::from_min_max(pos2(151.0, 93.0), pos2(781.0, 685.0))
+        );
         assert!(selector.bottom() <= strip.top());
         assert!(detail.bottom() <= strip.top());
         assert!(sound_editor_rect(detail, false).bottom() <= strip.top());
 
         // RTL mirrors both the selector column and the sound editor inset.
         let (selector_rtl, detail_rtl) = asset_pane_rects(panel, 150.0, true);
-        assert_eq!(selector_rtl, Rect::from_min_max(pos2(631.0, 93.0), pos2(781.0, 685.0)));
-        assert_eq!(detail_rtl, Rect::from_min_max(pos2(1.0, 93.0), pos2(631.0, 685.0)));
+        assert_eq!(
+            selector_rtl,
+            Rect::from_min_max(pos2(631.0, 93.0), pos2(781.0, 685.0))
+        );
+        assert_eq!(
+            detail_rtl,
+            Rect::from_min_max(pos2(1.0, 93.0), pos2(631.0, 685.0))
+        );
         assert_eq!(
             sound_editor_rect(detail_rtl, true),
             Rect::from_min_max(pos2(1.0, 93.0), pos2(630.0, 685.0))
@@ -3151,9 +3459,13 @@ pub async fn start(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> {
         )
         .await?;
     if let Some(window) = web_sys::window() {
-        runner.add_event_listener::<web_sys::Event>(&window, "rustwarp-player-chrome", |_, app| {
-            app.egui_ctx().request_repaint();
-        })?;
+        runner.add_event_listener::<web_sys::Event>(
+            &window,
+            "rustwarp-player-chrome",
+            |_, app| {
+                app.egui_ctx().request_repaint();
+            },
+        )?;
     }
     Ok(())
 }

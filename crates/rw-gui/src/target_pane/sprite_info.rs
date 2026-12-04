@@ -21,8 +21,11 @@ use super::widgets::{
 const PADDING: f32 = 12.0;
 // scratch-gui components/sprite-info/sprite-info.css:21 (`margin-bottom: 0.5rem`)
 const ROW_GAP: f32 = 8.0;
-const COMPACT_PADDING: f32 = 6.0;
+const COMPACT_PADDING: f32 = 8.0; // editor-compact/userstyle.css:94 `padding: 0.5rem`
 const COMPACT_ROW_GAP: f32 = 4.0;
+// `editor-compact/sprite-properties.css:7-10`: the close button becomes `height: 1rem`
+// (`padding-top: 0.25rem`), i.e. 16px tall + 4px of top padding.
+const COMPACT_CLOSE_BAR_HEIGHT: f32 = 16.0;
 const CLOSE_BAR_HEIGHT: f32 = 20.0;
 // scratch-gui components/sprite-info/sprite-info.css:44-45 (`width/height: calc(2rem + 2px)`)
 const ICON_WRAPPER: f32 = 34.0;
@@ -106,7 +109,12 @@ fn row_heights(ctx: &egui::Context, info_size: SpriteInfoSize) -> (f32, f32) {
     }
 }
 
-/// スプライト情報カードの動的高さ（padding 12×2 + row1 + gap 8 + row2 + border 1）。
+/// スプライト情報カードの動的高さ。
+///
+/// With `sprite-properties` enabled the card has a close bar and no bottom padding:
+/// `sprite-properties/userstyle.css:36-49` sets `height: calc(6.5rem + 5px)` =
+/// 0.75rem top + (2rem + 2px) + 0.5rem + (2rem + 2px) + 1.25rem close + 1px border.
+/// Wide locales add 2rem (`sprite-properties/userstyle.css:50-56`).
 #[allow(dead_code)]
 pub fn height(ctx: &egui::Context, info_size: SpriteInfoSize) -> f32 {
     height_with_addons(ctx, info_size, false, false)
@@ -118,18 +126,27 @@ pub fn height_with_addons(
     compact: bool,
     show_close_bar: bool,
 ) -> f32 {
-    let (r1, r2) = row_heights(ctx, info_size);
-    let (pad, gap) = if compact {
-        (COMPACT_PADDING, COMPACT_ROW_GAP)
-    } else {
-        (PADDING, ROW_GAP)
-    };
-    let base = pad * 2.0 + r1 + gap + r2 + 1.0;
-    if show_close_bar {
-        base + CLOSE_BAR_HEIGHT
-    } else {
-        base
+    // `editor-compact/sprite-properties.css:1-6` overrides the panel height to
+    // `calc(5.25rem + 1px)` = 85px in both the plain and wide-locale "show" states.
+    if compact && show_close_bar {
+        return 85.0;
     }
+    // `editor-compact/userstyle.css:93-96`: `padding: 0.5rem; height: 4.75rem` = 76px, forced
+    // over the content-driven height (the compact rows use 24px icon wrappers).
+    if compact {
+        return 76.0;
+    }
+    // `sprite-properties/userstyle.css:36-56` pins the height to `6.5rem + 5px` (109px),
+    // plus 2rem (32px) for wide locales.
+    if show_close_bar {
+        let wide = is_wide_locale() && info_size != SpriteInfoSize::Small;
+        return if wide { 141.0 } else { 109.0 };
+    }
+    let (r1, r2) = row_heights(ctx, info_size);
+    let pad = PADDING;
+    let gap = ROW_GAP;
+    let bottom_pad = pad;
+    pad + r1 + gap + r2 + bottom_pad + 1.0
 }
 
 #[allow(dead_code)]
@@ -181,19 +198,37 @@ pub fn show_with_addons(
     } else {
         (PADDING, ROW_GAP)
     };
-    let close_h = if show_close_bar { CLOSE_BAR_HEIGHT } else { 0.0 };
+    let close_h = if show_close_bar {
+        if compact {
+            COMPACT_CLOSE_BAR_HEIGHT
+        } else {
+            CLOSE_BAR_HEIGHT
+        }
+    } else {
+        0.0
+    };
+    // `sprite-properties/userstyle.css:36-49` drops the bottom padding while the close bar is
+    // visible (`padding: 0.75rem; padding-bottom: 0`).
+    let bottom_pad = if show_close_bar { 0.0 } else { pad };
     let content = Rect::from_min_max(
         Pos2::new(rect.left() + pad, rect.top() + pad),
-        Pos2::new(rect.right() - pad, rect.bottom() - pad - close_h - 1.0),
+        Pos2::new(
+            rect.right() - pad,
+            rect.bottom() - bottom_pad - close_h - 1.0,
+        ),
     );
     let mut close_clicked = false;
-    if show_close_bar && rect.height() >= CLOSE_BAR_HEIGHT + 1.0 {
+    if show_close_bar && rect.height() >= close_h + 1.0 {
         let bar = Rect::from_min_max(
-            Pos2::new(rect.left(), rect.bottom() - 1.0 - CLOSE_BAR_HEIGHT),
+            Pos2::new(rect.left(), rect.bottom() - 1.0 - close_h),
             Pos2::new(rect.right(), rect.bottom() - 1.0),
         );
         let resp = ui
-            .interact(bar, ui.make_persistent_id("rw_sprite_props_close"), Sense::click())
+            .interact(
+                bar,
+                ui.make_persistent_id("rw_sprite_props_close"),
+                Sense::click(),
+            )
             .on_hover_cursor(egui::CursorIcon::PointingHand)
             .on_hover_text(rw_i18n::addon_msg_or(
                 "sprite-properties/close-properties-panel-tooltip",
@@ -201,15 +236,11 @@ pub fn show_with_addons(
             ));
         // sprite-properties/userstyle.css:82-103 and collapse.svg:1.
         // The full-width button has 8px of top padding and fades only its icon.
-        let icon_rect = Rect::from_center_size(
-            bar.center() + egui::vec2(0.0, 4.0),
-            egui::vec2(12.7, 8.79),
-        );
-        let hover = ui.ctx().animate_bool_with_time(
-            resp.id.with("icon-opacity"),
-            resp.hovered(),
-            0.25,
-        );
+        let icon_rect =
+            Rect::from_center_size(bar.center() + egui::vec2(0.0, 4.0), egui::vec2(12.7, 8.79));
+        let hover =
+            ui.ctx()
+                .animate_bool_with_time(resp.id.with("icon-opacity"), resp.hovered(), 0.25);
         rw_addons::stage::sprite_collapse_icon()
             .tint(Color32::WHITE.gamma_multiply(1.0 - 0.25 * hover))
             .paint_at(ui, icon_rect);
@@ -220,6 +251,13 @@ pub fn show_with_addons(
         return close_clicked;
     }
     let (row1_h, row2_h) = row_heights(ui.ctx(), info_size);
+    // `editor-compact/userstyle.css:117-126`: the icon wrappers are 1.5rem and the inputs 1.5rem,
+    // so both compact rows are 24px regardless of the locale's label layout.
+    let (row1_h, row2_h) = if compact {
+        (24.0, 24.0)
+    } else {
+        (row1_h, row2_h)
+    };
     let row1 = Rect::from_min_size(content.min, Vec2::new(content.width(), row1_h));
     let row2 = Rect::from_min_size(
         Pos2::new(content.left(), row1.bottom() + gap),
@@ -383,11 +421,7 @@ fn sprite_name_input(
         if final_name != target.name {
             rt.send(raw(
                 "renameSprite",
-                format!(
-                    "[{},{}]",
-                    json_string(&target.id),
-                    json_string(&final_name)
-                ),
+                format!("[{},{}]", json_string(&target.id), json_string(&final_name)),
             ));
         }
     }
@@ -464,8 +498,8 @@ fn row_primary(
         let avail = (row.width() - x_group_w - y_group_w - 8.0).max(48.0);
         InputStyle::NORMAL.width.min(avail)
     } else {
-        let avail = (row.width() - name_label_w - LABEL_GAP - x_group_w - y_group_w - 8.0)
-            .max(48.0);
+        let avail =
+            (row.width() - name_label_w - LABEL_GAP - x_group_w - y_group_w - 8.0).max(48.0);
         InputStyle::NORMAL.width.min(avail)
     };
     let name_group_w = if label_above {
@@ -572,7 +606,11 @@ fn position_field(
 ) {
     let rtl = rw_i18n::is_rtl();
     let label_w = label_width(ui, label, false);
-    let icon_w = if icon_path.is_some() { ICON_WRAPPER } else { 0.0 };
+    let icon_w = if icon_path.is_some() {
+        ICON_WRAPPER
+    } else {
+        0.0
+    };
     // `.icon-wrapper` 34x34 + 8px パディング、アイコンは 18x18。
     let (icon_box, label_right, field) = if rtl {
         let icon_box = icon_path.map(|_| {
@@ -731,7 +769,14 @@ fn row_secondary(
         toggles
     } else if rtl {
         let show_right = row.right();
-        draw_label(&painter, show_right, row.center().y, &show_label, theme, true);
+        draw_label(
+            &painter,
+            show_right,
+            row.center().y,
+            &show_label,
+            theme,
+            true,
+        );
         Rect::from_min_size(
             Pos2::new(show_right - show_lw - LABEL_GAP - toggle_w, toggle_top),
             Vec2::new(toggle_w, TOGGLE_SIZE),
@@ -814,7 +859,14 @@ fn row_secondary(
         field
     } else if rtl {
         let size_right = row.right() - show_w - gap;
-        draw_label(&painter, size_right, row.center().y, &size_label, theme, true);
+        draw_label(
+            &painter,
+            size_right,
+            row.center().y,
+            &size_label,
+            theme,
+            true,
+        );
         Rect::from_min_size(
             Pos2::new(
                 size_right - size_lw - LABEL_GAP - InputStyle::LARGER.width,
@@ -1051,24 +1103,18 @@ fn popover(
                 };
                 ToggleButton {
                     title: match name {
-                        "all-around" => rw_i18n::t(
-                            "gui.directionPicker.rotationStyles.allAround",
-                            "All Around",
-                        ),
-                        "left-right" => rw_i18n::t(
-                            "gui.directionPicker.rotationStyles.leftRight",
-                            "Left/Right",
-                        ),
+                        "all-around" => {
+                            rw_i18n::t("gui.directionPicker.rotationStyles.allAround", "All Around")
+                        }
+                        "left-right" => {
+                            rw_i18n::t("gui.directionPicker.rotationStyles.leftRight", "Left/Right")
+                        }
                         _ => rw_i18n::t(
                             "gui.directionPicker.rotationStyles.dontRotate",
                             "Do not rotate",
                         ),
                     },
-                    icon: widgets::recolored_svg(
-                        bytes,
-                        name,
-                        if selected { accent } else { gray },
-                    ),
+                    icon: widgets::recolored_svg(bytes, name, if selected { accent } else { gray }),
                     selected,
                 }
             };
@@ -1119,8 +1165,7 @@ fn paint_popover_shadow(painter: &egui::Painter, body: Rect, theme: &Theme) {
     // At 15% alpha the falloff rounds to nothing ten px past the spread edge.
     for k in (1..=10).rev() {
         let d = k as f32 - 0.5 - SPREAD;
-        let a = (alpha * 0.5 * (1.0 - widgets::erf(d / (sigma * std::f32::consts::SQRT_2)))
-            * 255.0)
+        let a = (alpha * 0.5 * (1.0 - widgets::erf(d / (sigma * std::f32::consts::SQRT_2))) * 255.0)
             .round()
             .clamp(0.0, 255.0) as u8;
         if a == 0 {
@@ -1317,7 +1362,14 @@ mod tests {
         let out = ctx.run_ui(egui::RawInput::default(), |ui| {
             h_small = height(&ctx, SpriteInfoSize::Small);
             let rect = Rect::from_min_size(Pos2::new(1031.0, 283.0), Vec2::new(160.0, h_small));
-            show(ui, rect, Some(&target), &mut rt, &theme, SpriteInfoSize::Small);
+            show(
+                ui,
+                rect,
+                Some(&target),
+                &mut rt,
+                &theme,
+                SpriteInfoSize::Small,
+            );
         });
         let texts: Vec<String> = out
             .shapes
@@ -1331,11 +1383,52 @@ mod tests {
 
         // padding 12*2 + row1 32 + gap 8 + row2 32 + border 1 = 97px (sprite-info.css:6,21).
         assert_eq!(h_small, 97.0);
-        assert!(texts.iter().any(|t| t == "x"), "Small stage info must render x label");
-        assert!(texts.iter().any(|t| t == "y"), "Small stage info must render y label");
         assert!(
-            !texts.iter().any(|t| t == "Show" || t == "Direction" || t == "Size"),
+            texts.iter().any(|t| t == "x"),
+            "Small stage info must render x label"
+        );
+        assert!(
+            texts.iter().any(|t| t == "y"),
+            "Small stage info must render y label"
+        );
+        assert!(
+            !texts
+                .iter()
+                .any(|t| t == "Show" || t == "Direction" || t == "Size"),
             "Small stage info must not render Show/Size/Direction labels: {texts:?}"
         );
+    }
+
+    /// `sprite-properties/userstyle.css:26-49,50-56` and `editor-compact/sprite-properties.css:1-6`.
+    #[test]
+    fn sprite_properties_panel_heights_match_the_referenced_css() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = egui::Context::default();
+        ctx.run_ui(egui::RawInput::default(), |_ui| {
+            // plain "show" state: 0.75rem + (2rem+2px) + 0.5rem + (2rem+2px) + 1.25rem + 1px
+            // = 12 + 34 + 8 + 34 + 20 + 1 = 109px.
+            assert_eq!(
+                height_with_addons(&ctx, SpriteInfoSize::Full, false, true),
+                109.0
+            );
+            // wide locale adds 2rem (32px).
+            rw_i18n::init_locale(rw_i18n::Locale::from_code("ja").unwrap());
+            assert_eq!(
+                height_with_addons(&ctx, SpriteInfoSize::Full, false, true),
+                141.0
+            );
+            // editor-compact/sprite-properties.css:1-6 pins it at 5.25rem + 1px = 85px.
+            assert_eq!(
+                height_with_addons(&ctx, SpriteInfoSize::Full, true, true),
+                85.0
+            );
+            // The plain (no addon) card keeps the old 101px: 12*2 + 34 + 8 + 34 + 1.
+            rw_i18n::init_locale(rw_i18n::Locale::ENGLISH);
+            assert_eq!(
+                height_with_addons(&ctx, SpriteInfoSize::Full, false, false),
+                101.0
+            );
+        })
+        .drop_without_applying_deltas();
     }
 }
