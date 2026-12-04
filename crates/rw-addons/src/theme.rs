@@ -52,6 +52,10 @@ pub struct ShapeScale {
     pub padding: f32,
     pub corner: f32,
     pub notch: f32,
+    /// True when `custom-block-shape` is active. Some formulas (for example
+    /// `STATEMENT_INPUT_INNER_SPACE`) only the addon rewrites, so they must use the addon's
+    /// expression even at its 100% defaults.
+    pub custom: bool,
 }
 
 impl ShapeScale {
@@ -59,6 +63,7 @@ impl ShapeScale {
         padding: 1.0,
         corner: 1.0,
         notch: 1.0,
+        custom: false,
     };
 }
 
@@ -344,6 +349,7 @@ impl SettingsStore {
             padding: factor("paddingSize").clamp(0.5, 2.0),
             corner: factor("cornerSize").clamp(0.0, 3.0),
             notch: factor("notchSize").clamp(0.0, 1.5),
+            custom: true,
         }
     }
 
