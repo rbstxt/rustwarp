@@ -6,7 +6,7 @@ use std::{
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use egui::{Color32, Ui};
 use image::RgbaImage;
-use kurbo::{Affine, Point, Rect, Shape, Vec2};
+use kurbo::{Affine, BezPath, Point, Rect, Shape, Vec2};
 use rw_addons::paint::{PaintSnapState, SnapGuide, StageColorPatch, compute_snap_move, compute_snap_scale};
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, Costume, Event};
@@ -334,9 +334,42 @@ pub(crate) enum GestureKind {
     },
 }
 
+#[derive(Default)]
+pub(crate) struct EraserOutline {
+    cached: Option<CachedEraserOutline>,
+}
+
+struct CachedEraserOutline {
+    sample_count: usize,
+    width_bits: u64,
+    path: BezPath,
+}
+
+impl EraserOutline {
+    pub(crate) fn get(&mut self, points: &[Point], width: f64) -> &BezPath {
+        // Paint samples are append-only. A new gesture starts with an empty cache.
+        let sample_count = points.len();
+        let width_bits = width.to_bits();
+        if self.cached.as_ref().is_some_and(|cached| {
+            cached.sample_count != sample_count || cached.width_bits != width_bits
+        }) {
+            self.cached = None;
+        }
+        &self
+            .cached
+            .get_or_insert_with(|| CachedEraserOutline {
+                sample_count,
+                width_bits,
+                path: geometry::brush(points, width),
+            })
+            .path
+    }
+}
+
 pub(crate) struct Gesture {
     pub start: Point,
     pub kind: GestureKind,
+    pub eraser_outline: EraserOutline,
     original: Document,
     floating: Option<FloatingBitmap>,
     selection: Selection,
@@ -2465,6 +2498,7 @@ impl Editor {
             clone_selection: false,
             bitmap_preview_bounds: None,
             bitmap_transform_origin: None,
+            eraser_outline: EraserOutline::default(),
             kind,
         });
     }
@@ -2488,6 +2522,7 @@ impl Editor {
             clone_selection: false,
             bitmap_preview_bounds: None,
             bitmap_transform_origin: None,
+            eraser_outline: EraserOutline::default(),
             kind: GestureKind::BitFill { last_pixel: px },
         });
     }
@@ -2848,8 +2883,7 @@ impl Editor {
                     return;
                 }
 
-                // O(1) live Vector Brush & Eraser: collect points and paint live overlay in canvas.rs,
-                // deferring full SVG path construction & resvg rebuild to pointerup (`end_gesture`).
+                // Collect samples for the live overlay in canvas.rs. Update the document on release.
                 if !self.document.is_bitmap() && matches!(self.mode, Mode::Brush | Mode::Eraser) {
                     let min_step = (1.5 / self.view.zoom).clamp(0.5, 3.0);
                     if points.last().is_none_or(|last| last.distance(point) > min_step) {
@@ -2931,7 +2965,7 @@ impl Editor {
 
     pub(crate) fn end_gesture(&mut self) {
         self.snap_guides.clear();
-        let Some(gesture) = self.gesture.take() else {
+        let Some(mut gesture) = self.gesture.take() else {
             return;
         };
         let was_line = self.mode == Mode::Line;
@@ -2967,15 +3001,29 @@ impl Editor {
                     }
                 } else {
                     self.document = gesture.original.clone();
-                    self.apply_draw(
-                        gesture.start,
-                        current,
-                        &points,
-                        constrain,
-                        centered,
-                        line_start_hit,
-                        true,
-                    );
+                    if self.mode == Mode::Eraser
+                        && let Document::Vector(vector) = &mut self.document
+                    {
+                        let outline = gesture.eraser_outline.get(&points, self.vector_eraser);
+                        if let Some(next_sel) = vector.erase(outline, self.selection.items()) {
+                            self.selection = if next_sel.is_empty() {
+                                Selection::None
+                            } else {
+                                Selection::Vector(next_sel)
+                            };
+                        }
+                        self.invalidate();
+                    } else {
+                        self.apply_draw(
+                            gesture.start,
+                            current,
+                            &points,
+                            constrain,
+                            centered,
+                            line_start_hit,
+                            true,
+                        );
+                    }
                 }
             }
             GestureKind::BitFill { .. } => {}
@@ -3279,22 +3327,6 @@ impl Editor {
             Document::Vector(vector) => {
                 let path = match self.mode {
                     Mode::Brush => geometry::brush(points, self.vector_brush),
-                    Mode::Eraser => {
-                        if finished
-                            && let Some(next_sel) = vector.erase(
-                                &geometry::brush(points, self.vector_eraser),
-                                self.selection.items(),
-                            )
-                        {
-                            self.selection = if next_sel.is_empty() {
-                                Selection::None
-                            } else {
-                                Selection::Vector(next_sel)
-                            };
-                        }
-                        self.invalidate();
-                        return;
-                    }
                     Mode::Oval | Mode::Rectangle => {
                         shape_path(self.mode, start, current, constrain, centered)
                     }
@@ -4003,6 +4035,77 @@ mod tests {
             Vec::new()
         }
         fn set_stage_rect(&mut self, _: Option<[f32; 4]>) {}
+    }
+
+    #[test]
+    fn vector_eraser_outline_follows_the_active_gesture() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360" viewBox="0 0 480 360"><rect x="140" y="100" width="200" height="160" fill="#9966ff"/></svg>"##;
+        let vector = Vector::import(svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let mut editor = Editor {
+            document: Document::Vector(vector.clone()),
+            mode: Mode::Eraser,
+            vector_eraser: 24.0,
+            ..Default::default()
+        };
+        let begin = |editor: &mut Editor, start| {
+            editor.begin(
+                start,
+                GestureKind::Paint {
+                    points: vec![start],
+                    current: start,
+                    constrain: false,
+                    centered: false,
+                    line_start_hit: None,
+                    last_bitmap_point: start,
+                    stroke_mask: Vec::new(),
+                },
+            );
+        };
+        let preview = |editor: &mut Editor| {
+            let gesture = editor.gesture.as_mut().unwrap();
+            let GestureKind::Paint { points, .. } = &gesture.kind else {
+                panic!("expected paint gesture");
+            };
+            let path = gesture.eraser_outline.get(points, editor.vector_eraser);
+            assert_eq!(
+                path.elements(),
+                geometry::brush(points, editor.vector_eraser).elements()
+            );
+            path.elements().as_ptr()
+        };
+
+        begin(&mut editor, Point::new(450.0, 350.0));
+        let first_path = preview(&mut editor);
+        // The view changed, but the next pointer update stays below the sampling threshold.
+        editor.view.zoom = 1.0;
+        editor.update_gesture(
+            Point::new(450.25, 350.0),
+            egui::pos2(10.0, 10.0),
+            egui::Modifiers::NONE,
+        );
+        assert_eq!(preview(&mut editor), first_path);
+        editor.vector_eraser = 40.0;
+        preview(&mut editor);
+
+        editor.cancel();
+        assert!(editor.gesture.is_none());
+        assert!(editor.document == Document::Vector(vector.clone()));
+
+        let start = Point::new(480.0, 340.0);
+        let release = Point::new(480.0, 380.0);
+        begin(&mut editor, start);
+        preview(&mut editor);
+        // The release frame accepts a new point and commits before drawing guides.
+        editor.update_gesture(release, egui::pos2(40.0, 50.0), egui::Modifiers::NONE);
+        editor.end_gesture();
+
+        let mut expected = vector.clone();
+        assert!(
+            expected
+                .erase(&geometry::brush(&[start, release], 40.0), &[])
+                .is_some()
+        );
+        assert!(editor.document == Document::Vector(expected));
     }
 
     #[test]
