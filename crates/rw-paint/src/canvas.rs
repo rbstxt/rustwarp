@@ -1268,28 +1268,27 @@ impl Checkerboard {
             self.board.y0..=self.board.y1,
         );
         let mut pixels = Vec::with_capacity(size[0] * size[1]);
-        let tile = if self.dark { [34; 3] } else { [217, 227, 242] };
-        let row = |row_on_board, y| {
+        let tile: [u8; 3] = if self.dark { [34; 3] } else { [217, 227, 242] };
+        let row = |row_on_board: bool, y: f64| {
             columns.iter().map(move |&(column_visible, column_on_board, x)| {
                 if !column_visible {
                     return outside;
                 }
                 // scratch-paint helper/layer.js:183-186,304-305,320,333
-                let light = match (self.dark, row_on_board && column_on_board) {
+                let light: [u8; 3] = match (self.dark, row_on_board && column_on_board) {
                     (true, true) => [17; 3],
                     (true, false) => [51; 3],
                     (false, true) => [255; 3],
                     (false, false) => [236, 241, 249],
                 };
-                let coverage = if self.bitmap {
+                let coverage: f64 = if self.bitmap {
                     x + y - 2.0 * x * y
                 } else {
                     1.0 - x - y + 2.0 * x * y
                 };
                 let [r, g, b] = std::array::from_fn(|i| {
-                    let base = f64::from(light[i] as u8);
-                    (base + (f64::from(tile[i] as u8) - base) * coverage * CHECKER_OPACITY).round()
-                        as u8
+                    let base = f64::from(light[i]);
+                    (base + (f64::from(tile[i]) - base) * coverage * CHECKER_OPACITY).round() as u8
                 });
                 Color32::from_rgb(r, g, b)
             })
