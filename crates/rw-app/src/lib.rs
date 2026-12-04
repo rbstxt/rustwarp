@@ -2605,7 +2605,7 @@ mod tests {
         let scroll = |height, section_end, mut events| {
             let delta = take_player_point_wheel(&mut events);
             let mut measured = None;
-            let _ = ctx.run_ui(
+            ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(viewport(1280.0, height)),
                     events,
@@ -2625,7 +2625,8 @@ mod tests {
                     });
                     measured = Some((output.state.offset().y, output.content_size.y, footer_end));
                 },
-            );
+            )
+            .drop_without_applying_deltas();
             measured.unwrap()
         };
 
@@ -2659,7 +2660,7 @@ mod tests {
         let theme = Theme::default();
         let link = egui::Id::new(("tw_homepage_footer_column_link", 5usize));
         let draw = |events| {
-            ctx.run_ui(
+            let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(viewport(1280.0, 480.0)),
                     events,
@@ -2673,7 +2674,9 @@ mod tests {
                         )
                     });
                 },
-            )
+            );
+            output.textures_delta.clear();
+            output
         };
 
         let _ = draw(vec![]);
