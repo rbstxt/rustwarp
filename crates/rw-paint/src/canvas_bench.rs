@@ -93,7 +93,10 @@ fn measure_costume_frames(assert_partial: bool) {
                 output.drop_without_applying_deltas();
                 let gesture = editor.gesture.as_ref().map(|gesture| &gesture.kind);
                 let active = match mode {
-                    Mode::Select => matches!(gesture, Some(GestureKind::Transform { .. })),
+                    Mode::Select => matches!(
+                        gesture,
+                        Some(GestureKind::Transform { .. } | GestureKind::Marquee { .. })
+                    ),
                     Mode::Reshape => matches!(gesture, Some(GestureKind::Anchor { .. })),
                     _ => matches!(gesture, Some(GestureKind::Paint { .. })),
                 };
