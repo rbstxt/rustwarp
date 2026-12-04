@@ -1,0 +1,109 @@
+
+#[test]
+#[ignore = "manual native CPU frame benchmark"]
+fn costume_canvas_frame_benchmark() {
+    use std::time::Instant;
+
+    for (bitmap, mode) in [
+        (false, Mode::Select),
+        (false, Mode::Brush),
+        (false, Mode::Eraser),
+        (false, Mode::Line),
+        (false, Mode::Rectangle),
+        (false, Mode::Oval),
+        (false, Mode::Reshape),
+        (true, Mode::Brush),
+        (true, Mode::Rectangle),
+        (true, Mode::Select),
+    ] {
+        for drag in [false, true] {
+            if !drag && mode != Mode::Select {
+                continue;
+            }
+            let ctx = egui::Context::default();
+            let mut editor = Editor::default();
+            let outer = egui::Rect::from_min_size(Pos2::ZERO, vec2(740.0, 540.0));
+            let mut svg =
+                String::from("<svg xmlns='http://www.w3.org/2000/svg' width='480' height='360'>");
+            for y in 0..15 {
+                for x in 0..20 {
+                    svg.push_str(&format!(
+                        "<path fill='#c14541' d='M{} {}h14v12h-14Z'/>",
+                        x * 24 + 2,
+                        y * 24 + 2
+                    ));
+                }
+            }
+            svg.push_str("</svg>");
+            if bitmap {
+                let mut doc = crate::bitmap::Bitmap::new(editor.board);
+                doc.brush(&[editor.board.center()], 22.0, Some(Color32::RED), false);
+                editor.document = Document::Bitmap(doc);
+            } else {
+                editor.document = Document::Vector(
+                    vector::Vector::import(&svg, Point::new(240.0, 180.0), editor.board).unwrap(),
+                );
+            }
+            editor.view.zoom = 2.0;
+            editor.mode = mode;
+            editor.invalidate();
+            let theme = Theme::default();
+            let origin = if bitmap {
+                outer.center()
+            } else {
+                outer.center() + vec2(20.0, 20.0)
+            };
+            let mut frame = |events| {
+                let mut input = egui::RawInput {
+                    screen_rect: Some(outer),
+                    events,
+                    ..Default::default()
+                };
+                input
+                    .viewports
+                    .get_mut(&input.viewport_id)
+                    .unwrap()
+                    .native_pixels_per_point = Some(2.0);
+                let start = Instant::now();
+                let output = ctx.run_ui(input, |ui| show(&mut editor, ui, outer, &theme));
+                let elapsed = start.elapsed().as_secs_f64() * 1000.0;
+                let mut full = 0;
+                let mut pixels = 0;
+                if let Some(texture) = &editor.texture {
+                    for (id, delta) in output.textures_delta.set {
+                        if id == texture.handle.id() {
+                            pixels += delta.image.width() * delta.image.height();
+                            full += usize::from(delta.image.size() == texture.pixel_size);
+                        }
+                    }
+                }
+                (elapsed, full, pixels)
+            };
+            frame(vec![]);
+            frame(vec![egui::Event::PointerMoved(origin)]);
+            if drag {
+                frame(vec![egui::Event::PointerButton {
+                    pos: origin,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+            }
+            let mut timings = Vec::new();
+            let mut full = 0;
+            let mut pixels = 0;
+            for i in 0..100 {
+                let p = origin + vec2(12.0 + (i % 31) as f32 * 2.0, 10.0 + i as f32 * 0.8);
+                let (ms, uploads, area) = frame(vec![egui::Event::PointerMoved(p)]);
+                timings.push(ms);
+                full += uploads;
+                pixels += area;
+            }
+            timings.sort_by(f64::total_cmp);
+            eprintln!(
+                "{bitmap:?} {mode:?} drag={drag}: p50 {:.3} ms, p95 {:.3} ms, full {full}, pixels {pixels}",
+                timings[49], timings[94]
+            );
+        }
+    }
+}

@@ -935,6 +935,8 @@ fn view_overflow(visible: Rect, bounds: Rect) -> Vec2 {
 mod tests {
     use super::*;
 
+
+    include!("canvas_bench.rs");
     #[test]
     fn canvas_cursor_defaults_to_arrow_for_bitmap_and_vector_tools() {
         let mut editor = Editor::default();

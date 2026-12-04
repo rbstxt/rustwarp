@@ -1,0 +1,58 @@
+name: Costume Canvas Benchmark
+
+on:
+  pull_request:
+    branches: [integration]
+    paths:
+      - 'crates/rw-paint/**'
+      - '.github/workflows/perf-costumes.yml'
+  push:
+    branches: [perf/costume-editor-deep-perf]
+
+permissions:
+  contents: read
+
+jobs:
+  benchmark:
+    name: Native costume canvas benchmark
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.100.0"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-workspace-crates: false
+      - name: Compare baseline and head
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          base=${BASE:-$(git merge-base HEAD origin/integration)}
+          head=$(git rev-parse HEAD)
+          git worktree add --detach "$RUNNER_TEMP/baseline" "$base"
+          paint=crates/rw-paint/src
+          cp "$paint/canvas_bench.rs" "$RUNNER_TEMP/baseline/$paint/canvas_bench.rs"
+          sed -i '/^mod tests {/a\    include!("canvas_bench.rs");' "$RUNNER_TEMP/baseline/$paint/canvas.rs"
+          export CARGO_TARGET_DIR="$GITHUB_WORKSPACE/target"
+          {
+            echo "Baseline `$base` and head `$head`"
+            echo
+            echo '~~~text'
+            (cd "$RUNNER_TEMP/baseline" && cargo test -p rw-paint --locked costume_canvas_frame_benchmark -- --ignored --nocapture) |& tee "$RUNNER_TEMP/before.log"
+            cargo test -p rw-paint --locked costume_canvas_frame_benchmark -- --ignored --nocapture |& tee "$RUNNER_TEMP/after.log"
+            echo '~~~'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: costume-canvas-benchmark
+          path: |
+            ${{ runner.temp }}/before.log
+            ${{ runner.temp }}/after.log
