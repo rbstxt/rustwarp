@@ -10,7 +10,8 @@ export const viewport = {width: 1280, height: 720};
 export const profiles = {
     canonical: {locale: 'en', deviceScaleFactor: 1},
     dpr2: {locale: 'en', deviceScaleFactor: 2},
-    ja: {locale: 'ja', deviceScaleFactor: 1}
+    ja: {locale: 'ja', deviceScaleFactor: 1},
+    ar: {locale: 'ar', deviceScaleFactor: 1}
 };
 export const scenarios = JSON.parse(await readFile(join(root, 'scenarios.json'), 'utf8'));
 
