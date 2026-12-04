@@ -47,7 +47,8 @@ jobs:
           printf 'Baseline %s and head %s\n\n' "$base" "$head" >> "$GITHUB_STEP_SUMMARY"
           cargo test -p rw-paint --locked --lib
           cargo test -p rw-paint --locked costume_canvas_frame_benchmark -- --ignored --nocapture |& tee "$RUNNER_TEMP/after.log"
-          (cd "$RUNNER_TEMP/baseline" && cargo test -p rw-paint --locked costume_canvas_frame_benchmark -- --ignored --nocapture) |& tee "$RUNNER_TEMP/before.log"
+          # Separate target directories prevent Cargo from reusing the head test binary.
+          (cd "$RUNNER_TEMP/baseline" && CARGO_TARGET_DIR="$RUNNER_TEMP/baseline-target" cargo test -p rw-paint --locked costume_canvas_frame_benchmark -- --ignored --nocapture) |& tee "$RUNNER_TEMP/before.log"
           {
             echo '~~~text'
             grep 'p50' "$RUNNER_TEMP/before.log" "$RUNNER_TEMP/after.log"
