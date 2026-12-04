@@ -198,7 +198,11 @@ impl Theme {
             Mode::Dark => hex(0xEEEEEE),             // scratch-gui lib/themes/gui/dark.js:18
             _ => hsl(225.0, 15, 40, 1.0),            // scratch-gui lib/themes/gui/light.js:21
         };
-        let text_primary_transparent = hsl(225.0, 15, 40, 0.75); // scratch-gui lib/themes/gui/light.js:22
+        let text_primary_transparent = match mode {
+            // Use the dark palette's text color with the same .75 alpha used by the web UI.
+            Mode::Dark => hexa(0xEEEEEEBF), // scratch-gui lib/themes/gui/dark.js:18, light.js:22
+            _ => hsl(225.0, 15, 40, 0.75), // scratch-gui lib/themes/gui/light.js:22
+        };
         // Chromium's UA `::selection` (no scratch-gui stylesheet sets it; the editor only
         // inherits the browser default). Blink `LayoutTheme::ActiveSelectionBackgroundColor`
         // takes the platform highlight and `BlendWithWhite`s it

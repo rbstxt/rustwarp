@@ -44,6 +44,7 @@ gif = "0.13"
 # Asset uploads decode and rescale bitmaps on every native target, so `image` is not optional.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 rfd = "0.17"
+roxmltree = "0.20"
 rustls = { version = "0.23", default-features = false, features = ["logging", "std", "tls12", "ring"] }
 rw-host-core = { path = "../rw-host-core" }
 rw-native-audio = { path = "../rw-native-audio" }
@@ -52,7 +53,7 @@ rw-native-runtime = { path = "../rw-native-runtime" }
 rw-stage-render = { path = "../rw-stage-render" }
 serde.workspace = true
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
-webpki-roots = { version = "1", default-features = false }
+webpki-roots = { version = "1.0.11", default-features = false }
 wgpu.workspace = true
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]

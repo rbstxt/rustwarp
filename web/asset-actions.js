@@ -1,4 +1,5 @@
 // Upload, drag-drop, and surprise actions follow TurboWarp scratch-gui's sprite, costume and sound tabs (GPL-3.0).
+import {fixForVanilla, sanitizeSvg} from '@turbowarp/scratch-svg-renderer';
 import {library_catalog_json} from './pkg/rw_app.js';
 import {getAsset, getTarget} from './assets.js';
 import {download, withExtension} from './download.js';
@@ -261,7 +262,14 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
     async function importImageAsCostumes(file, name, format, options = {}) {
         const isSvg = format === 'svg' || file.type === 'image/svg+xml';
         if (isSvg) {
-            const bytes = new Uint8Array(await file.arrayBuffer());
+            // scratch-gui lib/file-uploader.js processes SVGs before any VM asset is created.
+            let bytes = new Uint8Array(await file.arrayBuffer());
+            try {
+                bytes = fixForVanilla(bytes);
+            } catch (error) {
+                console.warn('SVG compatibility fixup failed', error);
+            }
+            bytes = sanitizeSvg.sanitizeByteStream(bytes);
             return [{name, dataFormat: 'svg', bitmapResolution: 1, bytes}];
         }
         const isGif = format === 'gif' || file.type === 'image/gif';
