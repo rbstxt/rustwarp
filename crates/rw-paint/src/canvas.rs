@@ -1287,8 +1287,9 @@ impl Checkerboard {
                     1.0 - x - y + 2.0 * x * y
                 };
                 let [r, g, b] = std::array::from_fn(|i| {
-                    let base = f64::from(light[i]);
-                    (base + (f64::from(tile[i]) - base) * coverage * CHECKER_OPACITY).round() as u8
+                    let base = f64::from(light[i] as u8);
+                    (base + (f64::from(tile[i] as u8) - base) * coverage * CHECKER_OPACITY).round()
+                        as u8
                 });
                 Color32::from_rgb(r, g, b)
             })

@@ -2487,6 +2487,7 @@ impl Editor {
                         }
                         Handle::Center => Affine::translate(-delta),
                     };
+                    let mut bitmap_dirty = None;
                     if let (Document::Bitmap(bitmap), Selection::Bitmap(rect)) =
                         (&mut self.document, &mut self.selection)
                     {
@@ -2503,10 +2504,13 @@ impl Editor {
                         bitmap.place(&selection.pixels, selection.transform);
                         *rect = selection.bounds(bitmap);
                         gesture.bitmap_preview_bounds = Some(*rect);
-                        self.invalidate_bitmap_rect(previous.union(*rect));
+                        bitmap_dirty = Some(previous.union(*rect));
                     } else if matches!(self.document, Document::Vector(_)) {
                         self.transform(transform);
                         self.invalidate_vector_items(&self.selection.items().to_vec());
+                    }
+                    if let Some(dirty) = bitmap_dirty {
+                        self.invalidate_bitmap_rect(dirty);
                     }
                     *last = point;
                 }
