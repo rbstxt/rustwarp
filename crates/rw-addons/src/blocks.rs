@@ -1906,6 +1906,7 @@ impl BlockAddons {
 
         let mut chosen: Option<(&BlockChoice, Vec<(String, String)>)> = None;
         let mut closed = false;
+        let mut entered_now = false;
         let result = egui::Area::new(id.with(self.insert_gen))
             .order(egui::Order::Foreground)
             .fixed_pos(clamped_pos)
@@ -1928,7 +1929,16 @@ impl BlockAddons {
                     if search.changed() {
                         popup.selected = 0;
                     }
-                    closed = ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape));
+                    // `userscript.js:403-414`: Escape clears a non-empty query first and closes
+                    // only on the next press.
+                    if ctx.input_mut(|input| input.consume_key(Modifiers::NONE, Key::Escape)) {
+                        if popup.query.is_empty() {
+                            closed = true;
+                        } else {
+                            popup.query.clear();
+                            popup.selected = 0;
+                        }
+                    }
                     let mut ranked: Vec<RankedChoice<'_>> = choices
                         .iter()
                         .filter_map(|choice| {
@@ -1960,6 +1970,7 @@ impl BlockAddons {
                             if input.consume_key(Modifiers::NONE, Key::Enter) {
                                 let item = &ranked[popup.selected];
                                 chosen = Some((item.choice, item.args.clone()));
+                                entered_now = true;
                             } else if input.consume_key(Modifiers::NONE, Key::Tab) {
                                 popup.query.clone_from(&ranked[popup.selected].preview);
                             }
@@ -2004,8 +2015,11 @@ impl BlockAddons {
         let consume = !opening
             && ctx.input(|input| input.pointer.any_click())
             && result.response.clicked_elsewhere();
+        // `userscript.js:417-422`: Enter always selects and closes, regardless of Shift. The popup
+        // stays open only for a Shift+click mouse selection (`:430-443`).
         let shift_held = ctx.input(|input| input.modifiers.shift);
-        if closed || consume || (chosen.is_some() && !shift_held) {
+        let entered = entered_now;
+        if closed || consume || (chosen.is_some() && (entered || !shift_held)) {
             self.insert = None;
         } else {
             rw_theme::register_foreground_popup(ctx, result.response.rect);

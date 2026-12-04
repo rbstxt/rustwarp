@@ -168,7 +168,7 @@ impl Editor {
         self.addon_settings = settings;
         self.options.clone_from(&self.base_options);
         let settings = self.addon_settings.clone();
-        let rtl = rw_i18n::is_rtl();
+        let _rtl = rw_i18n::is_rtl();
         let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
 
         if let Some(zoom) = settings.as_deref().and_then(SettingsStore::custom_zoom) {
@@ -182,35 +182,36 @@ impl Editor {
                 self.zoom = zoom.start;
                 self.zoom_initialized = true;
             }
-            let corner = if rtl {
-                ui.max_rect().left_bottom()
-            } else {
-                ui.max_rect().right_bottom()
-            };
-            let target_alpha = if !zoom.autohide
-                || ui
-                    .ctx()
-                    .pointer_hover_pos()
-                    .is_some_and(|pointer| pointer.distance(corner) < 180.0)
-            {
-                1.0
-            } else {
-                0.0
-            };
+            // `custom-zoom/style.css:1-14`: a 60×148 hit rectangle pinned to the injection div's
+            // bottom-right, and each zoom control translates +80px when hidden. There is no alpha
+            // animation; `--sa-custom-zoom-speed` only sets the transform transition duration, so
+            // `zoom_controls_alpha` here is the 0..1 slide progress of that 80px translation.
+            let injection = ui.max_rect();
+            let area = Rect::from_min_max(
+                pos2(injection.right() - 60.0, injection.bottom() - 148.0),
+                injection.right_bottom(),
+            );
+            let hovered = ui
+                .ctx()
+                .pointer_hover_pos()
+                .is_some_and(|pointer| area.contains(pointer));
+            let target = if !zoom.autohide || hovered { 1.0 } else { 0.0 };
             if zoom.speed_secs <= 0.001 {
-                self.zoom_controls_alpha = target_alpha;
-            } else if (self.zoom_controls_alpha - target_alpha).abs() > 0.005 {
+                self.zoom_controls_alpha = target;
+            } else if (self.zoom_controls_alpha - target).abs() > 0.005 {
                 let step = dt / zoom.speed_secs;
-                if self.zoom_controls_alpha < target_alpha {
-                    self.zoom_controls_alpha = (self.zoom_controls_alpha + step).min(target_alpha);
+                if self.zoom_controls_alpha < target {
+                    self.zoom_controls_alpha = (self.zoom_controls_alpha + step).min(target);
                 } else {
-                    self.zoom_controls_alpha = (self.zoom_controls_alpha - step).max(target_alpha);
+                    self.zoom_controls_alpha = (self.zoom_controls_alpha - step).max(target);
                 }
                 ui.ctx().request_repaint();
             } else {
-                self.zoom_controls_alpha = target_alpha;
+                self.zoom_controls_alpha = target;
             }
-            self.options.show_zoom_controls &= self.zoom_controls_alpha > 0.01;
+            // The controls stay clickable even when slid out, matching the SVG's translated
+            // (not removed) group; only the initial autohide state hides them.
+            self.options.show_zoom_controls &= !zoom.autohide || self.zoom_controls_alpha > 0.01;
         } else {
             self.zoom_speed_multiplier = 1.0;
             self.zoom_controls_alpha = 1.0;
@@ -596,6 +597,7 @@ impl Editor {
     /// * `data_variable` / `data_changevariableby` / `data_setvariableto` focus Find on the
     ///   variable id (`block.getVars()[0]`);
     /// * the three broadcast opcodes focus Find on the block id.
+    ///
     /// `jump-to-def` intercepts first and wins when it finds a matching definition; otherwise the
     /// Find Bar path runs. An empty-workspace middle click opens the block search popup.
     pub(crate) fn block_gesture(
