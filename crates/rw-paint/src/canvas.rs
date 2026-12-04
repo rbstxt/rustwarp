@@ -1644,13 +1644,30 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                 };
                 let scale = map.view.zoom * f64::from(dpr);
                 let max_dim = ui.input(|i| i.max_texture_side) as f64;
+                let same_scene = editor.texture.as_ref().is_some_and(|tex| {
+                    tex.generation == editor.generation
+                });
+                let simple_art = vector::supports_partial_render(tree)
+                    && editor.shape_preview.as_deref().is_none_or(vector::supports_partial_render);
+                let changed_grid = editor.texture.as_ref().and_then(|tex| tex.vector_cache)
+                    .is_some_and(|cache| {
+                        let origin = map.to_screen(cache.world_rect.origin()) * dpr;
+                        cache.zoom != map.view.zoom || origin.distance(origin.round()) >= 1e-3
+                    });
+                // A zoom or fractional-pixel pan already requires a fresh raster.
+                // Skip the pan margin for this frame when cropping cannot affect isolated effects.
+                let overscan = if same_scene && simple_art && changed_grid {
+                    0.0
+                } else {
+                    OVERSCAN_FRAC
+                };
                 // Paper CanvasView._setElementSize/update (paper-full.js:13581-13595,13624-13635)
                 // draws in device pixels. Trim the pan margin to the texture limit before drawing.
                 let raster_axis = |min: f32, max: f32| {
                     let min = (f64::from(min) * f64::from(dpr)).floor();
                     let max = (f64::from(max) * f64::from(dpr)).ceil();
                     let span = (max - min).max(1.0);
-                    let margin = (span * OVERSCAN_FRAC)
+                    let margin = (span * overscan)
                         .floor()
                         .min(((max_dim - span).max(0.0) / 2.0).floor());
                     (min - margin, (span + 2.0 * margin).min(max_dim) as u32)
@@ -1678,10 +1695,7 @@ fn image(editor: &mut Editor, ui: &Ui, painter: &egui::Painter, map: Mapping) {
                 let preview = editor.shape_preview.as_deref();
                 // Keep the padded edit texture when the scene changes, so a
                 // moving object can still patch into the surrounding space.
-                let crop = if editor.texture.as_ref().is_some_and(|tex| tex.generation == editor.generation)
-                    && vector::supports_partial_render(tree)
-                    && preview.is_none_or(vector::supports_partial_render)
-                {
+                let crop = if same_scene && simple_art {
                     editor.vector_artwork_bounds().and_then(|bounds| {
                         artwork_crop(bounds, world_origin, scale, [px_w, px_h])
                     })
