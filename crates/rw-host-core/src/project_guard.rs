@@ -330,11 +330,11 @@ fn is_block_record(value: &Value) -> bool {
 /// visits every record the root walk did not reach with an explicit stack and an on-path set, so it
 /// stays linear and non-recursive. Only a cycle is an error; a shared orphan is tolerated as before.
 /// Mirrors `assertNoOrphanCycles` in `web/project-guard.js`.
-fn reject_orphan_cycles(
-    blocks: &serde_json::Map<String, Value>,
-    reachable: &HashSet<&str>,
+fn reject_orphan_cycles<'a>(
+    blocks: &'a serde_json::Map<String, Value>,
+    reachable: &HashSet<&'a str>,
 ) -> Result<(), ProjectRejected> {
-    let mut done: HashSet<&str> = reachable.clone();
+    let mut done: HashSet<&'a str> = reachable.clone();
     for start in blocks.keys() {
         let Some(start_block) = blocks.get(start) else {
             continue;
