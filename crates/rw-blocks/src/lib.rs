@@ -2592,6 +2592,7 @@ mod tests {
                 }],
                 ..Default::default()
             };
+            editor.on_event(&Event::ProjectLoaded);
             editor.on_event(&Event::WorkspaceUpdate {
                 target: "sprite".into(),
                 xml: r#"<xml>
@@ -2599,7 +2600,6 @@ mod tests {
                 </xml>"#
                     .into(),
             });
-            editor.on_event(&Event::ProjectLoaded);
             let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
             let mut run = |editor: &mut Editor, runtime: &mut RecordingRuntime, events| {
                 ctx.run_ui(
@@ -2688,6 +2688,7 @@ mod tests {
             }],
             ..Default::default()
         };
+        editor.on_event(&Event::ProjectLoaded);
         editor.on_event(&Event::WorkspaceUpdate {
             target: "sprite".into(),
             xml: r#"<xml>
@@ -2697,7 +2698,6 @@ mod tests {
             </xml>"#
                 .into(),
         });
-        editor.on_event(&Event::ProjectLoaded);
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
         let mut now = 10.0_f64;
         let mut run = |editor: &mut Editor, runtime: &mut RecordingRuntime, time: f64, events| {
