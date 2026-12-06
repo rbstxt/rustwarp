@@ -847,39 +847,9 @@ impl Element {
             .is_some_and(|r| r.eq_ignore_ascii_case("evenodd"));
         // scratch-paint helper/tools/fill-tool.js:51-53,84: an open path is still fillable when it has
         // more than two segments and its last point is within 8 project units of the first.
-        let almost_closed = if closed {
-            false
-        } else {
-            let mut endpoints = 0usize;
-            let mut first = None;
-            let mut last = None;
-            for element in path.elements() {
-                match element {
-                    PathEl::MoveTo(point) => {
-                        if first.is_none() {
-                            first = Some(*point);
-                        }
-                    }
-                    PathEl::LineTo(point) => {
-                        endpoints += 1;
-                        last = Some(*point);
-                    }
-                    PathEl::QuadTo(_, point) => {
-                        endpoints += 1;
-                        last = Some(*point);
-                    }
-                    PathEl::CurveTo(_, _, point) => {
-                        endpoints += 1;
-                        last = Some(*point);
-                    }
-                    PathEl::ClosePath => {}
-                }
-            }
-            let scale = self.affine().determinant().abs().sqrt().max(1e-6);
-            endpoints + 1 > 2
-                && matches!((first, last), (Some(a), Some(b)) if a.distance(b) < 8.0 / scale)
-        };
-        let allow_fill = closed || almost_closed || eff_fill.as_deref() != Some("none");
+        let allow_fill = closed
+            || almost_closed(&path, self.affine().determinant().abs().sqrt().max(1e-6))
+            || eff_fill.as_deref() != Some("none");
 
         if allow_fill && geometry::contains_with_rule(&path, local_pt, even_odd) {
             self.set_paint_attr("fill", color, opacity);
@@ -930,6 +900,70 @@ impl Element {
             }
         }
         FillOutcome::Miss
+    }
+
+    /// Whether the Fill tool would recolour this element at `local_pt` (fill or stroke).
+    ///
+    /// Mirrors the hit branches of [`Element::fill_at`] without mutating anything, so the hover
+    /// preview only lights up where the click would actually change a paint. Reference
+    /// scratch-paint helper/tools/fill-tool.js:43-75 (`getHitOptions`).
+    fn fill_hit_at(&self, local_pt: Point, local_tol: f64, inherited: InheritedStyle<'_>) -> bool {
+        let transform = self.affine();
+        if transform.determinant().abs() < 1e-9 {
+            return false;
+        }
+        let eff_fill = self.property("fill").or(inherited.fill);
+        let eff_stroke = self.property("stroke").or(inherited.stroke);
+        let eff_width = self
+            .property("stroke-width")
+            .and_then(|v| v.trim_end_matches("px").parse().ok())
+            .unwrap_or(inherited.stroke_width);
+        let eff_fill_rule = self.property("fill-rule").or(inherited.fill_rule);
+
+        if matches!(self.tag.as_str(), "g" | "a" | "svg" | "switch") {
+            let next_inherited = InheritedStyle {
+                fill: eff_fill,
+                stroke: eff_stroke,
+                stroke_width: eff_width,
+                stroke_opacity: inherited.stroke_opacity,
+                fill_rule: eff_fill_rule,
+            };
+            // Same reverse z-order walk as `fill_at`.
+            return self.children.iter().rev().any(|child| {
+                matches!(child, Content::Element(child_el)
+                    if child_el.fill_hit_at(local_pt, local_tol, next_inherited))
+            });
+        }
+
+        let Some(path) = self.bezier() else {
+            return false;
+        };
+        if !path
+            .bounding_box()
+            .inflate(eff_width + local_tol, eff_width + local_tol)
+            .contains(local_pt)
+        {
+            return false;
+        }
+        let has_stroke = eff_stroke.is_some_and(|v| v != "none") && eff_width > 0.0;
+        if has_stroke && geometry::stroke(&path, eff_width + 2.0 * local_tol).contains(local_pt) {
+            return true;
+        }
+        let closed = path.elements().contains(&kurbo::PathEl::ClosePath);
+        let even_odd = eff_fill_rule.is_some_and(|r| r.eq_ignore_ascii_case("evenodd"));
+        let scale = transform.determinant().abs().sqrt().max(1e-6);
+        let allow_fill = closed || almost_closed(&path, scale) || eff_fill != Some("none");
+        if allow_fill && geometry::contains_with_rule(&path, local_pt, even_odd) {
+            return true;
+        }
+        // Compound-path holes get a synthesised `<path>` on click, but they are still a fill hit.
+        if closed {
+            let subpaths = geometry::split_subpaths(&path);
+            if subpaths.len() > 1 && subpaths.iter().any(|sub| sub.winding(local_pt) != 0) {
+                return true;
+            }
+        }
+        false
     }
 
     fn erase(&self, eraser: &BezPath, inherited: InheritedStyle<'_>) -> Option<(Vec<Self>, bool)> {
@@ -1170,6 +1204,32 @@ enum FillOutcome {
     Miss,
     Hit,
     InsertHole(Element),
+}
+
+/// True when an open path still counts as fillable: more than two segments and endpoints within
+/// 8 project units (scratch-paint helper/tools/fill-tool.js:44-47,56).
+fn almost_closed(path: &BezPath, scale: f64) -> bool {
+    if path.elements().contains(&kurbo::PathEl::ClosePath) {
+        return false;
+    }
+    let mut endpoints = 0usize;
+    let mut first = None;
+    let mut last = None;
+    for element in path.elements() {
+        match element {
+            PathEl::MoveTo(point) => {
+                if first.is_none() {
+                    first = Some(*point);
+                }
+            }
+            PathEl::LineTo(point) | PathEl::QuadTo(_, point) | PathEl::CurveTo(_, _, point) => {
+                endpoints += 1;
+                last = Some(*point);
+            }
+            PathEl::ClosePath => {}
+        }
+    }
+    endpoints + 1 > 2 && matches!((first, last), (Some(a), Some(b)) if a.distance(b) < 8.0 / scale)
 }
 
 fn extract_url_refs(value: &str, out: &mut HashSet<String>) {
@@ -1960,6 +2020,31 @@ impl Vector {
         self.paint_parts(paint).0
     }
 
+    /// Hover hit test for the vector Fill tool: the topmost item whose paint `point` is over.
+    ///
+    /// Port of scratch-paint helper/tools/fill-tool.js:95-155 (`updateFillPreview` ->
+    /// `getHoveredItem(event, this.getHitOptions(), true)` with `subselect`), which walks the
+    /// topmost hit down into groups. Items whose paint would not change are skipped so the preview
+    /// never disagrees with the click.
+    pub fn fill_hit_at(&self, point: Point, tolerance: f64) -> Option<usize> {
+        for (index, item) in self.items.iter().enumerate().rev() {
+            let transform = item.transform;
+            if transform.determinant().abs() <= 1e-9 {
+                continue;
+            }
+            let local_pt = transform.inverse() * point;
+            let local_tol = tolerance / transform.determinant().abs().sqrt();
+            if item
+                .node
+                .fill_hit_at(local_pt, local_tol, InheritedStyle::default())
+                || item.node.tag == "text"
+            {
+                return Some(index);
+            }
+        }
+        None
+    }
+
     pub fn fill_at(&mut self, point: Point, paint: Paint, tolerance: f64, target: Option<usize>) {
         let original_resource_count = self.resources.len();
         let original_gradient = self.next_gradient;
@@ -2335,6 +2420,64 @@ impl Vector {
         let (node, world) = self.leaf_at(path)?;
         let bounds = placed_bounds(node, world, tree, path.top()?)?;
         Some((bounds.to_path(0.0), world))
+    }
+
+    /// Contours Paper.js strokes over a selected item's selection guide.
+    ///
+    /// `paper.Item#_drawSelection` (paper.js src/item/Item.js:4795-4825) calls the item's
+    /// `_drawSelected` when `item.selected` is set, and `Path#_drawSelected`
+    /// (src/path/PathItem.js:964-969) strokes the path's own segments. scratch-paint selects every
+    /// leaf of a selected root item fully (helper/selection.js:79-115 `_setGroupSelection`), so each
+    /// selected leaf path gets a contour; `paper.Path#_drawSelected` + `drawHandles` use
+    /// `paper.settings.handleSize`, which the paint editor leaves at 0 (containers/paper-canvas.jsx:63-64),
+    /// so only the contour is visible.
+    pub fn selection_contours(&self, indices: &[usize]) -> Vec<(BezPath, Affine)> {
+        fn walk(node: &Element, transform: Affine, out: &mut Vec<(BezPath, Affine)>) {
+            if matches!(node.tag.as_str(), "g" | "a" | "svg" | "switch") {
+                for child in &node.children {
+                    if let Content::Element(child) = child
+                        && !resource(&child.tag)
+                    {
+                        walk(child, transform * child.affine(), out);
+                    }
+                }
+                return;
+            }
+            if node.tag == "text" {
+                // `<text>` has no segments in paper either; its bounds box is drawn instead.
+                return;
+            }
+            if let Some(path) = node.bezier() {
+                out.push((path, transform));
+            }
+        }
+        let mut out = Vec::new();
+        for &index in indices {
+            let Some(item) = self.items.get(index) else {
+                continue;
+            };
+            walk(&item.node, item.transform * item.node.affine(), &mut out);
+        }
+        out
+    }
+
+    /// Indices of selected top-level items whose selection outline is their bounding box rather
+    /// than a contour: `<text>` and `<image>`. paper.PointText has no `_drawSelected`
+    /// (paper.js src/text/PointText.js), so `Item#_drawSelection` falls back to `_selectBounds`
+    /// (src/item/Item.js:4774-4776), and a `Raster` is a bounds item too
+    /// (scratch-paint helper/item.js `isBoundsItem`).
+    pub fn bounds_only_selection(&self, indices: &[usize]) -> Vec<usize> {
+        indices
+            .iter()
+            .copied()
+            .filter(|&index| {
+                let Some(item) = self.items.get(index) else {
+                    return false;
+                };
+                let (node, _) = item.single_shape();
+                matches!(node.tag.as_str(), "text" | "image")
+            })
+            .collect()
     }
 
     fn leaf_at(&self, path: &NodePath) -> Option<(&Element, Affine)> {

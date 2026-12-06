@@ -283,6 +283,14 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, outer: egui::Rect, theme: &
             );
             editor.update_gesture(world, position, modifiers);
         }
+        // scratch-paint helper/tools/fill-tool.js:162-164 recolours the hovered item on every mouse
+        // move, and :117-127 restores it when the pointer leaves either the item or the canvas.
+        // Do not preview on the frame that commits a fill: `fill_at` already applied the real edit.
+        if editor.gesture.is_none() && editor.eyedropper.is_none() && !pressed {
+            editor.preview_fill_hover(hovered.then_some(world));
+        }
+    } else {
+        editor.clear_fill_preview();
     }
 
     if (down || middle_down) && editor.gesture.is_some() {
@@ -478,6 +486,9 @@ fn press(
         if editor.document.is_bitmap() {
             editor.begin_bit_fill(world, modifiers.shift);
         } else {
+            // scratch-paint helper/tools/fill-tool.js:156-160 (`handleMouseDown` ->
+            // `updateFillPreview`) runs the same preview pass before committing; our hover pass
+            // already did the work, and `fill_at` restores it before applying the real edit.
             editor.fill_at(world, modifiers.shift);
         }
         return;
@@ -2450,6 +2461,38 @@ fn guides(editor: &Editor, painter: &egui::Painter, map: Mapping, pointer: Optio
                 }
             }
         }
+        // Paper.js additionally strokes every selected leaf's own segments
+        // (src/item/Item.js:4795-4825 `_drawSelection` -> `Path#_drawSelected`,
+        // src/path/PathItem.js:964-969, with `ctx.lineWidth = 2.5` set at src/item/Item.js:4778
+        // in @turbowarp/paper 0.13.0). `paper.settings.handleSize` is 0 in the paint editor
+        // (containers/paper-canvas.jsx:63-64), so only the contour shows. This is driven by
+        // `item.selected`, so it appears in every tool that can have a selection - including while
+        // a transform gesture runs (paper only removes the *bounds path* while rotating,
+        // bounding-box-tool.js:103-108).
+        if matches!(
+            editor.mode,
+            Mode::Select | Mode::Rectangle | Mode::Oval | Mode::Text
+        ) && let Document::Vector(vector) = &editor.document
+        {
+            // @turbowarp/paper 0.13.0 src/item/Item.js:4778 (`ctx.lineWidth=2.5`, in CSS px: the
+            // canvas context is permanently scaled by `pixelRatio` in `_setElementSize`).
+            let contour = Stroke::new(2.5, GUIDE);
+            let selected = editor.selection.items();
+            for (path, path_transform) in vector.selection_contours(selected) {
+                paint_path_outline(painter, map, &path, path_transform, contour);
+            }
+            // `<text>`/`<image>` are bounds items with no `_drawSelected`, so Paper falls back to
+            // `_selectBounds` (src/item/Item.js:4774-4776, `_selectBounds: true`).
+            for index in vector.bounds_only_selection(selected) {
+                if let Some(bounds) = editor
+                    .scene
+                    .as_deref()
+                    .and_then(|tree| vector.item_bounds(tree, index))
+                {
+                    paint_thick_rect(painter, map.rect(bounds), 2.5, GUIDE);
+                }
+            }
+        }
     }
 }
 
@@ -2489,6 +2532,29 @@ fn paint_crisp_rect(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
 /// the rotation stem are solid fills, so only their edges need snapping).
 fn paint_crisp_bar(painter: &egui::Painter, rect: egui::Rect, color: Color32) {
     painter.rect_filled(snap_rect_to_device_grid(painter.ctx(), rect), 0.0, color);
+}
+
+/// Stroke a rect outline at an arbitrary CSS-px width, snapped to the device grid.
+///
+/// Paper draws a selected item's bounds box at `ctx.lineWidth = 2.5`
+/// (@turbowarp/paper 0.13.0 src/item/Item.js:4778), unlike the 1px guide paths. Painting four
+/// solid edge bars instead of a stroked rect avoids egui's antialiasing turning a fractional
+/// width into a blurred edge.
+fn paint_thick_rect(painter: &egui::Painter, rect: egui::Rect, width: f32, color: Color32) {
+    let rect = snap_rect_to_device_grid(painter.ctx(), rect);
+    for edge in [
+        egui::Rect::from_min_max(rect.left_top(), pos2(rect.right(), rect.top() + width)),
+        egui::Rect::from_min_max(
+            pos2(rect.left(), rect.bottom() - width),
+            rect.right_bottom(),
+        ),
+        egui::Rect::from_min_max(rect.left_top(), pos2(rect.left() + width, rect.bottom())),
+        egui::Rect::from_min_max(pos2(rect.right() - width, rect.top()), rect.right_bottom()),
+    ] {
+        if edge.width() > 0.0 && edge.height() > 0.0 {
+            painter.rect_filled(edge, 0.0, color);
+        }
+    }
 }
 
 fn text(editor: &mut Editor, ui: &mut Ui, map: Mapping) {
