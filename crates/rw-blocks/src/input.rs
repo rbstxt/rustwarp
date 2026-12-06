@@ -102,6 +102,7 @@ impl Editor {
             if !down && !click_to_drop {
                 self.cancel_drag();
             }
+            self.maybe_shortcuts(ui, workspace, state, rt);
             return;
         };
         if let Some(editing_id) = self.editing_comment.clone() {
@@ -743,16 +744,7 @@ impl Editor {
             }
             self.press = None;
         }
-        if self.drag.is_none()
-            && self.editing_comment.is_none()
-            && !state.fullscreen
-            && !state.modals.blocks_input()
-            && self.field.is_none()
-            && self.dialog.is_none()
-            && !ui.ctx().text_edit_focused()
-        {
-            self.shortcuts(ui, workspace, state, rt);
-        }
+        self.maybe_shortcuts(ui, workspace, state, rt);
         self.clamp_scroll(workspace, flyout, categories);
         if let Some(cursor) =
             self.desired_cursor(pointer, inside, in_flyout, workspace, flyout, categories)
@@ -1340,6 +1332,25 @@ impl Editor {
             .map(|c| (c.id.clone(), c.source.clone(), c.displayed_id.clone()))
         {
             self.toggle_flyout_checkbox(&id, &source, &displayed_id, rt);
+        }
+    }
+
+    fn maybe_shortcuts(
+        &mut self,
+        ui: &egui::Ui,
+        workspace: Rect,
+        state: &AppState,
+        rt: &mut dyn Runtime,
+    ) {
+        if self.drag.is_none()
+            && self.editing_comment.is_none()
+            && !state.fullscreen
+            && !state.modals.blocks_input()
+            && self.field.is_none()
+            && self.dialog.is_none()
+            && !ui.ctx().text_edit_focused()
+        {
+            self.shortcuts(ui, workspace, state, rt);
         }
     }
 

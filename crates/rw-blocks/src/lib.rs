@@ -1602,8 +1602,9 @@ impl Editor {
             };
             let percent = ((now - effect.started) / DURATION) as f32;
             let percent = percent.clamp(0.0, 1.0);
-            // `disposeUiStep_` (`:70-75`), in workspace units.
-            let center = effect.origin
+            // `disposeUiStep_` (`:70-75`): `translateX_/Y_` is in parent SVG (screen) pixels,
+            // while `bBox_` is in workspace units scaled by `workspaceScale`.
+            let origin = view.point(effect.origin)
                 + vec2(
                     if effect.rtl { -1.0 } else { 1.0 } * effect.bbox.x * effect.scale / 2.0
                         * percent,
@@ -1615,7 +1616,6 @@ impl Editor {
             if scale <= 0.0 {
                 continue;
             }
-            let origin = view.point(center);
             render::draw(
                 &painter,
                 layout,
@@ -2113,12 +2113,13 @@ impl Editor {
             return;
         }
         let old = self.workspace.clone();
-        // Snapshot the doomed stack before it leaves the workspace, so the dispose animation can
-        // paint the same shape the reference clones (`core/block_animations.js:40-47`).
-        self.spawn_dispose_effect(id);
+        // `Blockly.BlockSvg.prototype.dispose` unplugs (`healStack`) before `disposeUiEffect`
+        // (`core/block_svg.js:876-879`), so only the deleted block/subtree animates away while
+        // healed followers remain on the workspace.
         if heal {
             self.heal_next(id);
         }
+        self.spawn_dispose_effect(id);
         self.workspace.remove_tree(id);
         self.selected_block = None;
         self.finish(old, rt);
@@ -2621,12 +2622,18 @@ mod tests {
             };
             run(&mut editor, &mut runtime, vec![]);
             editor.zoom_to(editor.workspace_rect.center(), editor.workspace_rect, zoom);
+            editor.center_workspace(editor.workspace_rect);
             run(&mut editor, &mut runtime, vec![]);
 
             let block = editor.layout.block("mv").expect("block laid out").at;
             let start = editor
                 .view(editor.workspace_rect)
                 .point(block + vec2(24.0, 12.0));
+            assert!(
+                editor.workspace_rect.contains(start),
+                "zoom {zoom}: start {start:?} must lie inside workspace {:?}",
+                editor.workspace_rect
+            );
 
             // Press, then move one screen pixel past `DRAG_RADIUS` on the *same* axis. The pointer
             // travels 4 CSS px regardless of zoom, so the drag must already be live.
@@ -2733,9 +2740,20 @@ mod tests {
             }],
         );
 
-        assert_eq!(editor.block_count(), 0, "Backspace deletes the selected stack");
+        assert_eq!(
+            editor.block_count(),
+            1,
+            "Backspace deletes the selected block and heals its follower"
+        );
+        assert!(!editor.workspace.blocks.contains_key("hat"));
+        assert!(editor.workspace.blocks.contains_key("move"));
         assert_eq!(editor.disposing.len(), 1, "the delete animation must be spawned");
         let effect = &editor.disposing[0];
+        assert_eq!(
+            effect.workspace.blocks.len(),
+            1,
+            "healed follower stays on the workspace and is not cloned into the dispose animation"
+        );
         assert_eq!(effect.origin, origin, "clone.translateX_/Y_ is getSvgXY()");
         assert_eq!(effect.bbox, bounds.size(), "clone.bBox_ is the block's bounds");
         assert!((effect.scale - scale).abs() < 1e-6, "workspaceScale is captured");
