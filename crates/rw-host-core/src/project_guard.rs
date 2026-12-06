@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-//! Pre-work ceilings for untrusted project input (`.sb3` archives, `project.json`, block graphs).
+//! Pre-work ceilings for untrusted project input (`.sb3` archives, `project.json`, block graphs)
+//! and for uploaded `.sprite3` archives and SVG costumes.
 //!
 //! This is the Rust half of `web/project-guard.js`; the two must stay in sync, including the
 //! comments that justify each number against real projects.
@@ -40,6 +41,13 @@ pub struct ProjectLimits {
     pub max_project_json_bytes: usize,
     /// `*.svg` costume entries (rasterized on load).
     pub max_svg_bytes: usize,
+    /// SVG element nesting. The paint editor's vector importer caps parse depth at
+    /// `MAX_SVG_DEPTH = 128` (`rw-paint` `vector.rs`), so deeper markup can only fail later,
+    /// after the upload already reached the VM.
+    pub max_svg_depth: usize,
+    /// Elements in one SVG. Far above a real costume (~2,000 nodes) and below anything that
+    /// would make rasterization or the paint editor unusable.
+    pub max_svg_elements: usize,
     /// Archive entries (costumes + sounds + project.json). Paper Minecraft has ~850.
     pub max_zip_entries: usize,
     /// Targets, stage included. Paper Minecraft has 30.
@@ -73,6 +81,8 @@ impl Default for ProjectLimits {
             max_entry_bytes: 64 * 1024 * 1024,
             max_project_json_bytes: 32 * 1024 * 1024,
             max_svg_bytes: 16 * 1024 * 1024,
+            max_svg_depth: 128,
+            max_svg_elements: 100_000,
             max_zip_entries: 10_000,
             max_targets: 1_000,
             max_total_blocks: 250_000,
@@ -182,62 +192,10 @@ pub fn guard_project_json(
     let mut total_costumes = 0usize;
     let mut total_sounds = 0usize;
     for target in targets {
-        let costumes = target
-            .get("costumes")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0);
-        let sounds = target
-            .get("sounds")
-            .and_then(Value::as_array)
-            .map(Vec::len)
-            .unwrap_or(0);
-        total_costumes += costumes;
-        total_sounds += sounds;
-        if costumes > limits.max_costumes_per_target {
-            return Err(ProjectRejected::new(format!(
-                "A sprite has more than {} costumes.",
-                limits.max_costumes_per_target
-            )));
-        }
-        if sounds > limits.max_sounds_per_target {
-            return Err(ProjectRejected::new(format!(
-                "A sprite has more than {} sounds.",
-                limits.max_sounds_per_target
-            )));
-        }
-        if let Some(lists) = target.get("lists").and_then(Value::as_object) {
-            for (key, list) in lists {
-                let Some(list) = list.as_array() else { continue };
-                let name = list
-                    .first()
-                    .and_then(Value::as_str)
-                    .unwrap_or(key.as_str());
-                if let Some(items) = list.get(1).and_then(Value::as_array)
-                    && items.len() > limits.max_list_items
-                {
-                    return Err(ProjectRejected::new(format!(
-                        "List '{name}' has more than {} items.",
-                        limits.max_list_items
-                    )));
-                }
-            }
-        }
-        let Some(blocks) = target.get("blocks").and_then(Value::as_object) else {
-            continue;
-        };
-        if blocks.len() > limits.max_target_blocks {
-            return Err(ProjectRejected::new(format!(
-                "{} ({})",
-                BLOCK_LIMIT_MESSAGE.trim_end_matches('.'),
-                limits.max_target_blocks
-            )));
-        }
-        if validate_blocks {
-            total_blocks += count_reachable_blocks(blocks, limits)?;
-        } else {
-            total_blocks += blocks.len();
-        }
+        let counted = guard_target(target, limits, validate_blocks)?;
+        total_blocks += counted.blocks;
+        total_costumes += counted.costumes;
+        total_sounds += counted.sounds;
         if total_blocks > limits.max_total_blocks {
             return Err(ProjectRejected::new(format!(
                 "{} ({})",
@@ -261,8 +219,177 @@ pub fn guard_project_json(
     Ok(())
 }
 
+/// Enforce the per-target ceilings on a single `.sprite3` `sprite.json`.
+///
+/// `vm.addSprite` (scratch-parser `unzip.js`, then `sb3.deserialize`) ran none of the
+/// `project.json` checks, so a sprite could carry a 200,000-item list, a cyclic script or a giant
+/// SVG costume into a project that refuses the same content as `.sb3` (bug #50). This applies the
+/// same per-target limits to the one target before the buffer reaches the VM.
+pub fn guard_sprite_json(
+    sprite_json: &Value,
+    limits: ProjectLimits,
+    validate_blocks: bool,
+) -> Result<(), ProjectRejected> {
+    if !sprite_json.is_object() {
+        return Ok(());
+    }
+    guard_target(sprite_json, limits, validate_blocks)?;
+    Ok(())
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct TargetCounts {
+    blocks: usize,
+    costumes: usize,
+    sounds: usize,
+}
+
+/// Per-target checks shared by `project.json` and `sprite.json`.
+fn guard_target(
+    target: &Value,
+    limits: ProjectLimits,
+    validate_blocks: bool,
+) -> Result<TargetCounts, ProjectRejected> {
+    if !target.is_object() {
+        return Ok(TargetCounts::default());
+    }
+    let costumes = target
+        .get("costumes")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    let sounds = target
+        .get("sounds")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+        .unwrap_or(0);
+    if costumes > limits.max_costumes_per_target {
+        return Err(ProjectRejected::new(format!(
+            "A sprite has more than {} costumes.",
+            limits.max_costumes_per_target
+        )));
+    }
+    if sounds > limits.max_sounds_per_target {
+        return Err(ProjectRejected::new(format!(
+            "A sprite has more than {} sounds.",
+            limits.max_sounds_per_target
+        )));
+    }
+    if let Some(lists) = target.get("lists").and_then(Value::as_object) {
+        for (key, list) in lists {
+            let Some(list) = list.as_array() else { continue };
+            let name = list
+                .first()
+                .and_then(Value::as_str)
+                .unwrap_or(key.as_str());
+            if let Some(items) = list.get(1).and_then(Value::as_array)
+                && items.len() > limits.max_list_items
+            {
+                return Err(ProjectRejected::new(format!(
+                    "List '{name}' has more than {} items.",
+                    limits.max_list_items
+                )));
+            }
+        }
+    }
+    let Some(blocks) = target.get("blocks").and_then(Value::as_object) else {
+        return Ok(TargetCounts {
+            blocks: 0,
+            costumes,
+            sounds,
+        });
+    };
+    if blocks.len() > limits.max_target_blocks {
+        return Err(ProjectRejected::new(format!(
+            "{} ({})",
+            BLOCK_LIMIT_MESSAGE.trim_end_matches('.'),
+            limits.max_target_blocks
+        )));
+    }
+    let blocks = if validate_blocks {
+        count_reachable_blocks(blocks, limits)?
+    } else {
+        blocks.len()
+    };
+    Ok(TargetCounts {
+        blocks,
+        costumes,
+        sounds,
+    })
+}
+
 fn is_block_record(value: &Value) -> bool {
     value.is_object()
+}
+
+/// Reject a `next`/input cycle that no `topLevel` root reaches.
+///
+/// `count_reachable_blocks` walks only from the script roots, so two orphan records pointing at
+/// each other (`a.next = b`, `b.next = a`, neither `topLevel`) slipped through: scratch-vm installs
+/// both and any later stack walk that starts from an orphan spins forever (bug #39). This pass
+/// visits every record the root walk did not reach with an explicit stack and an on-path set, so it
+/// stays linear and non-recursive. Only a cycle is an error; a shared orphan is tolerated as before.
+/// Mirrors `assertNoOrphanCycles` in `web/project-guard.js`.
+fn reject_orphan_cycles(
+    blocks: &serde_json::Map<String, Value>,
+    reachable: &HashSet<&str>,
+) -> Result<(), ProjectRejected> {
+    let mut done: HashSet<&str> = reachable.clone();
+    for start in blocks.keys() {
+        let Some(start_block) = blocks.get(start) else {
+            continue;
+        };
+        if done.contains(start.as_str()) || !is_block_record(start_block) {
+            continue;
+        }
+        let mut on_path: HashSet<&str> = HashSet::new();
+        let mut stack: Vec<WalkFrame<'_>> = vec![WalkFrame {
+            id: start.as_str(),
+            depth: 0,
+            exit: false,
+        }];
+        while let Some(frame) = stack.pop() {
+            let id = frame.id;
+            if frame.exit {
+                on_path.remove(id);
+                continue;
+            }
+            let Some(block) = blocks.get(id) else {
+                continue;
+            };
+            if !is_block_record(block) {
+                continue;
+            }
+            if on_path.contains(id) {
+                return Err(ProjectRejected::new(BLOCK_CYCLE_MESSAGE));
+            }
+            if done.contains(id) {
+                continue;
+            }
+            done.insert(id);
+            on_path.insert(id);
+            stack.push(WalkFrame {
+                id,
+                depth: 0,
+                exit: true,
+            });
+            if let Some(next) = block.get("next").and_then(Value::as_str) {
+                stack.push(WalkFrame {
+                    id: next,
+                    depth: 0,
+                    exit: false,
+                });
+            }
+            for child in input_refs(block) {
+                stack.push(WalkFrame {
+                    id: child,
+                    depth: 0,
+                    exit: false,
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Serialized SB3 input descriptor kinds that name a block id (`scratch-vm/src/serialization/sb3.js`).
@@ -398,6 +525,19 @@ fn walk_blocks(
     limits: ProjectLimits,
 ) -> Result<usize, ProjectRejected> {
     let mut owned: HashSet<&str> = HashSet::with_capacity(roots.len().max(16));
+    walk_blocks_into(blocks, roots, limits, &mut owned)?;
+    // Script roots never reach orphan records; a loop between two of them still hangs any later
+    // stack walk, so it is rejected here too (bug #39).
+    reject_orphan_cycles(blocks, &owned)?;
+    Ok(owned.len())
+}
+
+fn walk_blocks_into<'a>(
+    blocks: &'a serde_json::Map<String, Value>,
+    roots: &[&'a str],
+    limits: ProjectLimits,
+    owned: &mut HashSet<&'a str>,
+) -> Result<(), ProjectRejected> {
     let mut on_chain: HashSet<&str> = HashSet::with_capacity(32);
     let mut stack: Vec<WalkFrame<'_>> = Vec::with_capacity(64);
     for id in roots.iter().rev() {
@@ -478,7 +618,7 @@ fn walk_blocks(
             stack.push(child);
         }
     }
-    Ok(owned.len())
+    Ok(())
 }
 
 /// Which assets an archive declares, for the per-entry ceilings `rw-host-core` applies while it
@@ -521,6 +661,190 @@ pub fn is_project_json_name(name: &str) -> bool {
             .is_some_and(|dir| !dir.is_empty() && !dir.contains('/')),
         None => false,
     }
+}
+
+/// A `.sprite3` archive's `sprite.json` (`vm.addSprite` → scratch-parser `unzip.js`).
+pub fn is_sprite_json_name(name: &str) -> bool {
+    name == "sprite.json"
+}
+
+/// `project.json` / `sprite.json` (`web/project-guard.js` `isArchiveJsonName`).
+pub fn is_archive_json_name(name: &str) -> bool {
+    is_project_json_name(name) || is_sprite_json_name(name)
+}
+
+/// Return the archive entry names that appear more than once, case-insensitively.
+///
+/// A repeated path lets the guard read one entry while JSZip/scratch-vm reads another: JSZip keeps
+/// the last `project.json` while a central-directory scan may keep the first, so an attacker can
+/// show the guard a benign file and the VM a malicious one (bug #37). Mirrors
+/// `duplicateEntryNames` in `web/project-guard.js`.
+pub fn duplicate_entry_names<'a, I>(names: I) -> Vec<String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut duplicates: Vec<String> = Vec::new();
+    for name in names {
+        let key = name.to_ascii_lowercase();
+        if !seen.insert(key) && !duplicates.iter().any(|existing| existing == name) {
+            duplicates.push(name.to_owned());
+        }
+    }
+    duplicates
+}
+
+/// Reject an archive that repeats an entry name (`project.json` shadowing, bug #37).
+///
+/// Also rejects an archive with more than one entry matching the `project.json` / `sprite.json`
+/// pattern: `dir/project.json` + `project.json` are distinct names, but scratch-parser's
+/// `unzip.js` takes the *first* regex match while the guard's `entries.get("project.json")` takes
+/// the root file, so the guard can validate a benign `{}` while the VM opens the malicious
+/// `dir/project.json`. Mirrors `guardDuplicateEntries` in `web/project-guard.js`.
+pub fn guard_duplicate_entries<'a, I>(names: I) -> Result<(), ProjectRejected>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut duplicates: Vec<String> = Vec::new();
+    let mut project_jsons = 0usize;
+    let mut sprite_jsons = 0usize;
+    for name in names {
+        let key = name.to_ascii_lowercase();
+        if !seen.insert(key) && !duplicates.iter().any(|existing| existing == name) {
+            duplicates.push(name.to_owned());
+        }
+        if is_project_json_name(name) {
+            project_jsons += 1;
+        }
+        if match_sprite_json_name(name) {
+            sprite_jsons += 1;
+        }
+    }
+    if let Some(name) = duplicates.first() {
+        return Err(ProjectRejected::new(format!(
+            "The archive contains more than one '{name}' entry."
+        )));
+    }
+    if project_jsons > 1 {
+        return Err(ProjectRejected::new(
+            "The archive contains more than one project.json.",
+        ));
+    }
+    if sprite_jsons > 1 {
+        return Err(ProjectRejected::new(
+            "The archive contains more than one sprite.json.",
+        ));
+    }
+    Ok(())
+}
+
+/// `sprite.json` or `<single_dir>/sprite.json`, the layout scratch-parser's `unzip.js` accepts.
+fn match_sprite_json_name(name: &str) -> bool {
+    if name == "sprite.json" {
+        return true;
+    }
+    match name.strip_suffix("sprite.json") {
+        Some(dir) => dir
+            .strip_suffix('/')
+            .is_some_and(|dir| !dir.is_empty() && !dir.contains('/')),
+        None => false,
+    }
+}
+
+/// Element count and maximum nesting depth of an SVG, scanned without building a DOM.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SvgComplexity {
+    pub elements: usize,
+    pub depth: usize,
+}
+
+/// Rough element/depth scan of SVG markup, matching `scanSvgComplexity` in
+/// `web/project-guard.js`: comments, CDATA, processing instructions and declarations are skipped,
+/// self-closing tags close immediately, and a stray close tag never drives the depth below zero.
+pub fn scan_svg_complexity(text: &str) -> SvgComplexity {
+    let bytes = text.as_bytes();
+    let mut elements = 0usize;
+    let mut depth = 0usize;
+    let mut max_depth = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        let Some(offset) = text[index..].find('<') else {
+            break;
+        };
+        let open = index + offset;
+        let rest = &text[open..];
+        let skip = if rest.starts_with("<!--") {
+            rest.find("-->").map(|end| end + 3)
+        } else if rest.starts_with("<![CDATA[") {
+            rest.find("]]>").map(|end| end + 3)
+        } else if rest.starts_with("<?") {
+            rest.find("?>").map(|end| end + 2)
+        } else if rest.starts_with("<!") {
+            rest.find('>').map(|end| end + 1)
+        } else {
+            None
+        };
+        if let Some(skip) = skip {
+            index = open + skip;
+            continue;
+        }
+        let Some(tag_end) = rest.find('>') else {
+            break;
+        };
+        let tag = &rest[..=tag_end];
+        let closing = tag.as_bytes().get(1) == Some(&b'/');
+        let self_closing = tag.len() >= 2 && tag.as_bytes()[tag.len() - 2] == b'/';
+        if closing {
+            depth = depth.saturating_sub(1);
+        } else {
+            elements += 1;
+            depth += 1;
+            max_depth = max_depth.max(depth);
+            if self_closing {
+                depth = depth.saturating_sub(1);
+            }
+        }
+        index = open + tag_end + 1;
+    }
+    SvgComplexity {
+        elements,
+        depth: max_depth,
+    }
+}
+
+/// Enforce the SVG byte-size, element-count and nesting ceilings on one uploaded costume.
+///
+/// `.sb3` loading checks the size from the ZIP central directory (`guard_entry`); upload paths
+/// (sprite/costume/backdrop, including a `.sprite3` entry) only have the decoded bytes, so this is
+/// the equivalent check before the VM or the paint editor sees them (bug #51). Mirrors
+/// `guardSvgUpload` in `web/project-guard.js`.
+pub fn guard_svg_upload(
+    name: &str,
+    bytes: &[u8],
+    limits: ProjectLimits,
+) -> Result<SvgComplexity, ProjectRejected> {
+    if bytes.len() > limits.max_svg_bytes {
+        return Err(ProjectRejected::new(format!(
+            "'{name}' is larger than the {} SVG limit.",
+            megabytes(limits.max_svg_bytes)
+        )));
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let complexity = scan_svg_complexity(&text);
+    if complexity.elements > limits.max_svg_elements {
+        return Err(ProjectRejected::new(format!(
+            "'{name}' has more than {} SVG elements.",
+            limits.max_svg_elements
+        )));
+    }
+    if complexity.depth > limits.max_svg_depth {
+        return Err(ProjectRejected::new(format!(
+            "'{name}' exceeds the maximum SVG nesting depth ({}).",
+            limits.max_svg_depth
+        )));
+    }
+    Ok(complexity)
 }
 
 /// Convenience wrapper that keeps `HashMap`-based asset maps honest about the total budget.
@@ -839,5 +1163,141 @@ mod tests {
     fn load_mode_decides_whether_blocks_are_validated() {
         assert!(ProjectLoadMode::Editor.validate_blocks());
         assert!(!ProjectLoadMode::Player.validate_blocks());
+    }
+
+    #[test]
+    fn duplicate_entry_names_are_case_insensitive() {
+        let duplicates = duplicate_entry_names([
+            "project.json",
+            "dir/project.json",
+            "PROJECT.JSON",
+            "a.svg",
+            "a.svg",
+        ]);
+        assert_eq!(duplicates, vec!["PROJECT.JSON".to_owned(), "a.svg".to_owned()]);
+    }
+
+    #[test]
+    fn guard_duplicate_entries_rejects_shadowed_project_json() {
+        // Distinct names, same pattern: the #37 bypass.
+        let err = guard_duplicate_entries(["dir/project.json", "project.json"]).unwrap_err();
+        assert_eq!(
+            err.message(),
+            "The archive contains more than one project.json."
+        );
+        let err = guard_duplicate_entries(["project.json", "project.json"]).unwrap_err();
+        assert!(err.message().contains("more than one 'project.json' entry"));
+        assert!(guard_duplicate_entries(["project.json", "a.svg", "b.png"]).is_ok());
+    }
+
+    #[test]
+    fn guard_duplicate_entries_rejects_shadowed_sprite_json() {
+        let err = guard_duplicate_entries(["dir/sprite.json", "sprite.json"]).unwrap_err();
+        assert_eq!(
+            err.message(),
+            "The archive contains more than one sprite.json."
+        );
+    }
+
+    #[test]
+    fn orphan_cycles_are_rejected_by_the_project_guard() {
+        // `a -> b -> b`, neither block topLevel: the root walk reaches nothing.
+        let blocks = serde_json::Map::from_iter([(
+            "a".to_owned(),
+            json!({"opcode": "motion_movesteps", "next": "b", "topLevel": false, "inputs": {}}),
+        ), (
+            "b".to_owned(),
+            json!({"opcode": "motion_movesteps", "next": "b", "topLevel": false, "inputs": {}}),
+        )]);
+        let project = json!({"targets": [{"isStage": true, "blocks": blocks}]});
+        let err = guard_project_json(&project, ProjectLimits::default(), true).unwrap_err();
+        assert_eq!(err.message(), BLOCK_CYCLE_MESSAGE);
+
+        // A linear orphan chain is fine.
+        let blocks = serde_json::Map::from_iter([(
+            "a".to_owned(),
+            json!({"opcode": "motion_movesteps", "next": "b", "topLevel": false, "inputs": {}}),
+        ), (
+            "b".to_owned(),
+            json!({"opcode": "motion_movesteps", "next": null, "topLevel": false, "inputs": {}}),
+        )]);
+        let project = json!({"targets": [{"isStage": true, "blocks": blocks}]});
+        assert!(guard_project_json(&project, ProjectLimits::default(), true).is_ok());
+    }
+
+    #[test]
+    fn guard_sprite_json_enforces_per_target_limits() {
+        let limits = ProjectLimits::default();
+        let huge_list = json!({
+            "isStage": false, "blocks": {}, "costumes": [], "sounds": [],
+            "lists": {"big": ["big", vec!["x"; limits.max_list_items + 1]]},
+        });
+        assert!(guard_sprite_json(&huge_list, limits, true).is_err());
+
+        let cyclic = json!({
+            "isStage": false, "costumes": [], "sounds": [], "lists": {},
+            "blocks": {
+                "a": {"opcode": "event_whenflagclicked", "next": "b", "topLevel": true},
+                "b": {"opcode": "motion_movesteps", "next": "b", "topLevel": false},
+            },
+        });
+        assert_eq!(
+            guard_sprite_json(&cyclic, limits, true).unwrap_err().message(),
+            BLOCK_CYCLE_MESSAGE
+        );
+
+        let normal = json!({
+            "isStage": false, "costumes": [{"name": "c"}], "sounds": [], "lists": {}, "blocks": {},
+        });
+        assert!(guard_sprite_json(&normal, limits, true).is_ok());
+    }
+
+    #[test]
+    fn scan_svg_complexity_counts_elements_and_depth() {
+        assert_eq!(
+            scan_svg_complexity("<svg><g><rect/></g><rect/></svg>"),
+            SvgComplexity {
+                elements: 4,
+                depth: 3
+            }
+        );
+        assert_eq!(
+            scan_svg_complexity("<svg/>"),
+            SvgComplexity {
+                elements: 1,
+                depth: 1
+            }
+        );
+        // Comments and CDATA do not count as elements.
+        assert_eq!(
+            scan_svg_complexity("<svg><!-- <rect> --><![CDATA[<x>]]></svg>"),
+            SvgComplexity {
+                elements: 1,
+                depth: 1
+            }
+        );
+    }
+
+    #[test]
+    fn guard_svg_upload_enforces_size_and_complexity() {
+        let limits = ProjectLimits::default();
+        assert!(guard_svg_upload("small.svg", b"<svg><rect/></svg>", limits).is_ok());
+
+        // Use a tiny byte ceiling so the test does not allocate 16 MB.
+        let tiny = ProjectLimits {
+            max_svg_bytes: 64,
+            ..ProjectLimits::default()
+        };
+        assert!(guard_svg_upload("big.svg", &vec![b'<'; 65], tiny).is_err());
+
+        let deep = format!("<svg>{}<rect/>{}</svg>", "<g>".repeat(200), "</g>".repeat(200));
+        let err = guard_svg_upload("deep.svg", deep.as_bytes(), limits).unwrap_err();
+        assert!(err.message().contains("nesting"), "got {}", err.message());
+
+        let mut wide = String::from("<svg>");
+        wide.push_str(&"<rect/>".repeat(limits.max_svg_elements + 1));
+        wide.push_str("</svg>");
+        let err = guard_svg_upload("wide.svg", wide.as_bytes(), limits).unwrap_err();
+        assert!(err.message().contains("elements"), "got {}", err.message());
     }
 }
