@@ -659,31 +659,18 @@ pub fn toggle_buttons(
         );
     }
     for i in 1..buttons.len() {
-        // The interior divider is a real 1px CSS border (`border: 1px solid
-        // $ui-black-transparent`), so it composites over the background of the button that owns
-        // it — the selected button's `$looks-light-transparent` or the plain `$ui-primary` — not
-        // over the raw translucent colour. Painting `$ui-black-transparent` alone leaves the line
-        // too faint (bug #7's "centre line colour differs"). The border belongs to the button on
-        // the inline-start side: otherwise `border-right`, RTL-mirrored to `border-left`.
-        let owner = if rtl { i - 1 } else { i };
-        let owner_bg = if !disabled && buttons[owner].selected {
-            // `.button[aria-pressed='true'] { background-color: $looks-light-transparent }`
-            // (toggle-buttons.css:69-72) over `$ui-white` (the `.stage-header` surface).
-            theme.ui_white.blend(looks_light_transparent(theme))
-        } else {
-            theme.ui_white
-        };
-        let divider = owner_bg.blend(stroke.color);
-        // The boundary between visual button `i-1` and `i` is always at `left + i*TOGGLE_SIZE`,
-        // so the divider sits on the same device column in both directions. `+0.5` centres the
-        // 1px band on that whole column (bug #7: RTL previously offset it one pixel).
+        // Paint the 1px border over its owner's background. The boundary between visual button
+        // `i-1` and `i` is always at `left + i*TOGGLE_SIZE`, so the divider occupies the same
+        // device column in both directions; the old RTL `-0.5` shifted it a pixel left, which is
+        // what the report saw as "the left/right halves differ slightly" (bug #7). `+0.5` centres
+        // the 1px band on that whole column (LTR was already correct).
         let x = rect.left() + i as f32 * TOGGLE_SIZE + 0.5;
         painter.line_segment(
             [
                 Pos2::new(x, rect.top() + 1.0),
                 Pos2::new(x, rect.bottom() - 1.0),
             ],
-            Stroke::new(1.0, divider),
+            stroke,
         );
     }
     clicked
