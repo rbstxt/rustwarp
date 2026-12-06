@@ -975,7 +975,10 @@ pub fn project_input(
     // value/focus, so the page's Tab order matches TurboWarp's real `<input>`.
     {
         let focused = ui.memory(|m| m.has_focus(input_id));
-        let text = text_val.clone();
+        let text = ui
+            .ctx()
+            .data(|d| d.get_temp::<String>(input_id))
+            .unwrap_or_default();
         probe(|p| {
             p.project_input_text = text;
             p.project_input_focused = focused;
