@@ -409,6 +409,15 @@ mod library_fit_tests {
         assert_eq!(fitted.size(), vec2(75.0, 100.0));
     }
 
+    /// True when a group subtree contains an `Image` node (a resolved `href`).
+    fn group_has_image(group: &resvg::usvg::Group) -> bool {
+        group.children().iter().any(|node| match node {
+            resvg::usvg::Node::Image(_) => true,
+            resvg::usvg::Node::Group(child) => group_has_image(child),
+            _ => false,
+        })
+    }
+
     #[test]
     fn svg_options_never_read_local_files() {
         // `<image href="/etc/passwd">` must not be opened from disk (bug #15): the string resolver
@@ -421,17 +430,10 @@ mod library_fit_tests {
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image width="10" height="10" href="{href}"/></svg>"#
         );
-        let has_image = |node: &resvg::usvg::Node| -> bool {
-            match node {
-                resvg::usvg::Node::Image(_) => true,
-                resvg::usvg::Node::Group(group) => group.children().iter().any(has_image),
-                _ => false,
-            }
-        };
         let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &safe_svg_options())
             .expect("an SVG with a file href still parses");
         assert!(
-            !has_image(tree.root()),
+            !group_has_image(tree.root()),
             "a file href must not be resolved to an image"
         );
         // Sanity check: the default resolver *is* the one that reads files, so this fix matters.
@@ -439,7 +441,7 @@ mod library_fit_tests {
             resvg::usvg::Tree::from_data(svg.as_bytes(), &resvg::usvg::Options::default())
         {
             assert!(
-                has_image(default_tree.root()),
+                group_has_image(default_tree.root()),
                 "sanity check: the default resolver reads the file"
             );
         }
@@ -454,15 +456,7 @@ mod library_fit_tests {
             r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10"><image width="10" height="10" xlink:href="data:image/png;base64,{png}"/></svg>"#
         );
         let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &safe_svg_options()).unwrap();
-        let has_image =
-            |node: &resvg::usvg::Node| -> bool {
-                match node {
-                    resvg::usvg::Node::Image(_) => true,
-                    resvg::usvg::Node::Group(group) => group.children().iter().any(has_image),
-                    _ => false,
-                }
-            };
-        assert!(has_image(tree.root()), "a data: URI must still resolve");
+        assert!(group_has_image(tree.root()), "a data: URI must still resolve");
     }
 }
 

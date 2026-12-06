@@ -207,17 +207,17 @@ mod tests {
         let svg = format!(
             r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image width="10" height="10" href="{href}"/></svg>"#
         );
-        fn has_image(node: &resvg::usvg::Node) -> bool {
-            match node {
+        fn group_has_image(group: &resvg::usvg::Group) -> bool {
+            group.children().iter().any(|node| match node {
                 resvg::usvg::Node::Image(_) => true,
-                resvg::usvg::Node::Group(group) => group.children().iter().any(has_image),
+                resvg::usvg::Node::Group(child) => group_has_image(child),
                 _ => false,
-            }
+            })
         }
         let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &svg_options())
             .expect("an SVG with a file href still parses");
         assert!(
-            !has_image(tree.root()),
+            !group_has_image(tree.root()),
             "a local-file href must never be resolved by the stage rasterizer"
         );
         let _ = std::fs::remove_file(&temp);
