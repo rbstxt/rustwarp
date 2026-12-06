@@ -9,6 +9,8 @@ use crate::{geometry, layout, render::View};
 
 // editor-stepping/highlighter.js:58–90 uses the same filter for a single path.
 const SIGMA: f32 = 4.0; // scratch-blocks core/colours.js:112, core/inject.js:142–147
+/// `Blockly.BlockDragSurfaceSvg.SHADOW_STD_DEVIATION = 6` (core/block_drag_surface.js:104).
+const DRAG_SIGMA: f32 = 6.0;
 const FLOOD_OPACITY: f32 = 1.0; // scratch-blocks core/colours.js:113, core/inject.js:157–163
 const TRANSFER_SCALE: f32 = 16.0; // scratch-blocks core/inject.js:148–155 (0 followed by 16 ones)
 const FILTER_MARGIN: Vec2 = vec2(0.40, 0.30); // scratch-blocks core/inject.js:133–141
@@ -22,10 +24,22 @@ pub(crate) enum StackFilter {
 }
 
 impl StackFilter {
+    /// `stdDeviation` of the SVG filter, in *screen* pixels.
+    ///
+    /// Only `blocklyStackGlowFilter` is rescaled. Its `feGaussianBlur` lives inside the
+    /// `scale()`-transformed block canvas, so `WorkspaceSvg.updateStackGlowScale_` rewrites the
+    /// deviation to `Blockly.Colours.stackGlowSize / this.scale` whenever the zoom changes
+    /// (scratch-blocks core/workspace_svg.js:1949-1956); the glow is therefore `stackGlowSize`
+    /// (4) screen px wide at every zoom level, never `4 × zoom`.
+    ///
+    /// The drag shadow is *not* rescaled: `blocklyDragShadowFilter` keeps its literal
+    /// `stdDeviation: 6` (core/block_drag_surface.js:144-152) and `translateAndScaleGroup`
+    /// scales the group with it (core/block_drag_surface.js:197-211), so the shadow grows with
+    /// the workspace zoom like the block it surrounds.
     fn sigma(self) -> f32 {
         match self {
             Self::Glow | Self::PathGlow => SIGMA,
-            Self::DragShadow => 6.0, // scratch-blocks core/block_drag_surface.js:106
+            Self::DragShadow => DRAG_SIGMA,
         }
     }
 
@@ -132,7 +146,16 @@ impl StackGlow {
         crate::GLOW_WALKS.with(|count| count.set(count.get() + 1));
         let screen_clip = painter.clip_rect();
         let pixels_per_point = painter.pixels_per_point();
-        let sigma = filter.sigma() * view.zoom * pixels_per_point;
+        // Device-pixel sigma. The glow's `stdDeviation` is pre-divided by the workspace scale
+        // (`updateStackGlowScale_`, core/workspace_svg.js:1949-1956) so its blur stays a constant
+        // screen size; the drag shadow's is not, so it follows the zoom like its block.
+        let sigma = filter.sigma()
+            * (if filter == StackFilter::DragShadow {
+                view.zoom
+            } else {
+                1.0
+            })
+            * pixels_per_point;
         let radius = kernel_radius(sigma);
         let kernel_margin = radius as f32 / pixels_per_point;
         // The drag group's filter is translated along with the SVG
@@ -622,7 +645,11 @@ mod tests {
     }
 
     #[test]
-    fn glow_reaches_farther_at_higher_zoom_with_no_seam_between_blocks() {
+    fn glow_keeps_a_constant_screen_size_at_every_zoom() {
+        // `updateStackGlowScale_` re-sets `stdDeviation` to `stackGlowSize / scale` whenever the
+        // workspace scale changes (scratch-blocks core/workspace_svg.js:1949-1956), so the blur
+        // rendered by the scaled SVG is always 4 CSS px wide on screen. Zooming in must not change
+        // the glow's thickness, which is what bug #47 reported.
         let width = 128;
         let mut mask = vec![0.0; width * width];
         for y in [32.0, 64.0] {
@@ -633,21 +660,24 @@ mod tests {
             rasterize_triangle(&mut mask, width, [a, b, c]);
             rasterize_triangle(&mut mask, width, [a, c, d]);
         }
-        let glow_at = |zoom| {
-            let sigma = SIGMA * zoom;
-            let kernel = gaussian_kernel(sigma, kernel_radius(sigma));
-            let mut intermediate = vec![0.0; mask.len()];
-            let mut blurred = vec![0.0; mask.len()];
-            blur_axis(&mask, &mut intermediate, width, &kernel, true);
-            blur_axis(&intermediate, &mut blurred, width, &kernel, false);
-            assert_eq!(transfer_alpha(blurred[64 * width + 64]), 1.0);
-            for x in 20..32 {
-                let seam = 64 * width + x;
-                assert!((blurred[seam] - intermediate[seam]).abs() < 0.001);
-            }
-            transfer_alpha(blurred[64 * width + 23])
-        };
-        assert!(glow_at(1.0) < 0.5);
-        assert_eq!(glow_at(2.0), 1.0);
+        // One device-pixel ratio-1 sample, independent of the workspace zoom.
+        let sigma = StackFilter::Glow.sigma();
+        assert_eq!(sigma, 4.0, "core/colours.js:112 stackGlowSize");
+        assert_eq!(StackFilter::DragShadow.sigma(), DRAG_SIGMA);
+        let kernel = gaussian_kernel(sigma, kernel_radius(sigma));
+        let mut intermediate = vec![0.0; mask.len()];
+        let mut blurred = vec![0.0; mask.len()];
+        blur_axis(&mask, &mut intermediate, width, &kernel, true);
+        blur_axis(&intermediate, &mut blurred, width, &kernel, false);
+        assert_eq!(transfer_alpha(blurred[64 * width + 64]), 1.0);
+        for x in 20..32 {
+            let seam = 64 * width + x;
+            assert!((blurred[seam] - intermediate[seam]).abs() < 0.001);
+        }
+        // The glow still extends a few pixels past the outline and does not saturate early: at
+        // sigma 4 the half-plane reaches half coverage ~4.5 px out and is opaque by ~6 px.
+        assert!(transfer_alpha(blurred[64 * width + 27]) > 0.5);
+        assert!(transfer_alpha(blurred[64 * width + 22]) < 0.5);
+        assert!(transfer_alpha(blurred[64 * width + 20]) > 0.0);
     }
 }
