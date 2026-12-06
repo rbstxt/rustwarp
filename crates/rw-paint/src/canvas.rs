@@ -2,7 +2,7 @@ use egui::{
     Color32, ColorImage, CursorIcon, Pos2, Sense, Stroke, StrokeKind, TextureFilter,
     TextureHandle, TextureOptions, TextureWrapMode, Ui, Vec2 as ScreenVec, pos2, vec2,
 };
-use kurbo::{Point, Rect, Shape as _, Vec2};
+use kurbo::{Point, Rect, Vec2};
 use rw_addons::paint::{SnapGuide, StageColorPatch};
 use rw_theme::Theme;
 

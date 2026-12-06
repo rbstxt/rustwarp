@@ -2495,10 +2495,11 @@ impl Vector {
             })
             .collect();
         let mut world_paths: Vec<Option<BezPath>> = vec![None; self.items.len()];
-        let get_world_path = |idx: usize,
-                              items: &[Item],
-                              cache: &mut [Option<BezPath>]|
-         -> Option<&BezPath> {
+        fn get_world_path<'a>(
+            idx: usize,
+            items: &[Item],
+            cache: &'a mut [Option<BezPath>],
+        ) -> Option<&'a BezPath> {
             if cache[idx].is_none() {
                 let item = &items[idx];
                 if item.node.tag != "g" {
@@ -2508,7 +2509,7 @@ impl Vector {
                 }
             }
             cache[idx].as_ref()
-        };
+        }
         let bboxes_touch = |a: Rect, b: Rect| {
             !(a.x1 < b.x0 - 1.0 || b.x1 < a.x0 - 1.0 || a.y1 < b.y0 - 1.0 || b.y1 < a.y0 - 1.0)
         };
