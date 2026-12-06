@@ -91,37 +91,47 @@ pub fn sync_cache(ctx: &egui::Context, state: &AppState) {
         return;
     }
 
+    let targets_by_id: std::collections::HashMap<&str, &rw_core::Target> =
+        state.targets.iter().map(|t| (t.id.as_str(), t)).collect();
+
     REQUESTED.with(|requests| {
-        requests.borrow_mut().retain(|(target_id, index), (asset_id, _)| {
-            state
-                .targets
-                .iter()
-                .find(|t| t.id == *target_id)
-                .and_then(|t| t.costumes.get(*index))
-                .is_some_and(|c| c.asset_id == *asset_id)
-        });
+        let mut requests = requests.borrow_mut();
+        if !requests.is_empty() {
+            requests.retain(|(target_id, index), (asset_id, _)| {
+                targets_by_id
+                    .get(target_id.as_str())
+                    .and_then(|t| t.costumes.get(*index))
+                    .is_some_and(|c| c.asset_id == *asset_id)
+            });
+        }
     });
 
     let mut candidates = Vec::new();
     LAST_TARGET_SOURCE.with(|last| {
-        last.borrow_mut().retain(|target_id, (uri, _)| {
-            if state.targets.iter().any(|t| t.id == *target_id) {
-                true
-            } else {
-                candidates.push(uri.clone());
-                false
-            }
-        });
+        let mut last = last.borrow_mut();
+        if !last.is_empty() {
+            last.retain(|target_id, (uri, _)| {
+                if targets_by_id.contains_key(target_id.as_str()) {
+                    true
+                } else {
+                    candidates.push(uri.clone());
+                    false
+                }
+            });
+        }
     });
     SOURCES.with(|sources| {
-        sources.borrow_mut().retain(|key, cached| {
-            if state.costume_thumbnails.contains_key(key) {
-                true
-            } else {
-                candidates.push(cached.uri.clone());
-                false
-            }
-        });
+        let mut sources = sources.borrow_mut();
+        if !sources.is_empty() {
+            sources.retain(|key, cached| {
+                if state.costume_thumbnails.contains_key(key) {
+                    true
+                } else {
+                    candidates.push(cached.uri.clone());
+                    false
+                }
+            });
+        }
     });
     STALE_URIS.with(|stale| {
         candidates.extend(stale.borrow_mut().drain(..));

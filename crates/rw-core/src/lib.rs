@@ -1130,18 +1130,24 @@ impl AppState {
                 self.modals.settings.stage_height_text = height.to_string();
             }
             Event::TargetsUpdate { targets, editing_target } => {
-                fn costume_asset<'a>(list: &'a [Target], id: &str, index: usize) -> Option<&'a str> {
-                    list.iter()
-                        .find(|target| target.id == id)
-                        .and_then(|target| target.costumes.get(index))
-                        .map(|costume| costume.asset_id.as_str())
+                if !self.costume_thumbnails.is_empty() {
+                    let next_by_id: HashMap<&str, &Target> =
+                        targets.iter().map(|t| (t.id.as_str(), t)).collect();
+                    let prev_by_id: HashMap<&str, &Target> =
+                        self.targets.iter().map(|t| (t.id.as_str(), t)).collect();
+                    let costume_asset =
+                        |map: &HashMap<&str, &Target>, id: &str, index: usize| -> Option<&str> {
+                            map.get(id)
+                                .and_then(|target| target.costumes.get(index))
+                                .map(|costume| costume.asset_id.as_str())
+                        };
+                    self.costume_thumbnails.retain(|(id, index), _| {
+                        let next = costume_asset(&next_by_id, id, *index);
+                        next.is_some() && costume_asset(&prev_by_id, id, *index) == next
+                    });
+                    self.costume_thumbnail_gen
+                        .retain(|key, _| self.costume_thumbnails.contains_key(key));
                 }
-                self.costume_thumbnails.retain(|(id, index), _| {
-                    let next = costume_asset(targets, id, *index);
-                    next.is_some() && costume_asset(&self.targets, id, *index) == next
-                });
-                self.costume_thumbnail_gen
-                    .retain(|key, _| self.costume_thumbnails.contains_key(key));
                 self.targets = targets.clone();
                 self.editing_target = editing_target.clone();
             }
