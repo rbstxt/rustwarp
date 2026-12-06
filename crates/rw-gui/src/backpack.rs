@@ -537,9 +537,16 @@ impl Backpack {
                 // expanded-backpack/backpack.css:8-15 sets the inner list to `flex-wrap: wrap`
                 // with `align-items: flex-start` and `height: auto; max-height: 100%`, so items
                 // flow left-to-right and wrap onto new rows that stack downward — wrapped rows
-                // are what makes the taller (`rows * 5.5rem`) picker show multiple rows. The
-                // default row height (row gap 0) is exactly the tile + its 0.25rem margins.
-                let cell_size = TILE + vec2(MARGIN * 2.0, MARGIN * 2.0);
+                // are what makes the taller (`rows * 5.5rem`) picker show multiple rows.
+                //
+                // The addon's square `0.25rem` item margins (`backpack.css:19-22`) give an
+                // 80px cell. The base row keeps its prior 88px row height (5.5rem picker) with the
+                // tile centred, so the no-addon picker is unchanged.
+                let cell_size = if grid {
+                    TILE + vec2(MARGIN * 2.0, MARGIN * 2.0)
+                } else {
+                    TILE + vec2(MARGIN * 2.0, ROW_HEIGHT - TILE.y)
+                };
                 let per_row = columns_for(rect.width(), grid);
                 let row_layout = if rtl {
                     egui::Layout::right_to_left(Align::Center)
@@ -555,10 +562,9 @@ impl Backpack {
                                 cell_size,
                                 Sense::hover(),
                             );
-                            // The base `.backpack-item` is `margin: 0 0.25rem` (18px tall margin
-                            // is absent) so a single row is vertically centred in the 5.5rem
-                            // picker; with the addon the 0.25rem margin is square and the item
-                            // sits at the row's top.
+                            // The base item (`margin: 0 0.25rem`) is centred in the 88px row; with
+                            // the addon the 0.25rem margin is square and the item sits at the
+                            // row's top-left (`align-items: flex-start`).
                             let tile = if grid {
                                 Rect::from_min_size(cell.min + vec2(MARGIN, MARGIN), TILE)
                             } else {
