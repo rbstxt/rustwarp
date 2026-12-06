@@ -150,13 +150,18 @@ pub fn guard_sprite_archive(bytes: &[u8], validate_blocks: bool) -> Result<(), S
         // an old `.sprite` (ScratchV) that has no sprite.json guard to apply.
         return Ok(());
     }
-    rw_host_core::sb3::Sb3Project::sprite_from_zip_bytes_limited(
+    match rw_host_core::sb3::Sb3Project::sprite_from_zip_bytes_limited(
         bytes,
         ProjectLimits::default(),
         validate_blocks,
-    )
-    .map(|_| ())
-    .map_err(|err| err.to_string())
+    ) {
+        Ok(_) => Ok(()),
+        // No `sprite.json`: this is not a sprite archive (e.g. an `.sb3` dropped in the sprite
+        // zone). Leave it to `vm.addSprite`, which rejects it itself; the guard only refuses
+        // archives that *are* sprites but break a ceiling.
+        Err(rw_host_core::Sb3Error::MissingProjectJson) => Ok(()),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 // ---------------------------------------------------------------------------
