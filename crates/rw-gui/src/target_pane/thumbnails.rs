@@ -356,9 +356,27 @@ pub(crate) fn load_boxed(
     }
 }
 
+/// `usvg` options that never read the local filesystem.
+///
+/// `usvg::Options::default()` installs `ImageHrefResolver::default_string_resolver()`, which treats
+/// any `<image href="…">` that is not a `data:` URI as a file path and `std::fs::read`s it. A
+/// project could therefore read `/etc/passwd` (or any absolute/relative path) on native builds
+/// (bug #15). `resolve_string` returning `None` keeps only `data:` images, which `resolve_data`
+/// still decodes, and `resources_dir: None` stops relative paths from resolving at all.
+pub(crate) fn safe_svg_options() -> resvg::usvg::Options<'static> {
+    resvg::usvg::Options {
+        resources_dir: None,
+        image_href_resolver: resvg::usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..Default::default()
+        },
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod library_fit_tests {
-    use super::library_image_rect;
+    use super::{library_image_rect, safe_svg_options};
     use egui::{Pos2, Rect, vec2};
 
     const BOX: Rect = Rect::from_min_max(Pos2::ZERO, egui::pos2(124.0, 100.0));
@@ -369,7 +387,7 @@ mod library_fit_tests {
         let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="496" height="372" viewBox="8 12 4 3">
             <rect x="8" y="12" width="4" height="3"/>
         </svg>"#;
-        let tree = resvg::usvg::Tree::from_data(svg, &resvg::usvg::Options::default()).unwrap();
+        let tree = resvg::usvg::Tree::from_data(svg, &safe_svg_options()).unwrap();
         let intrinsic = vec2(tree.size().width(), tree.size().height());
         let fitted = library_image_rect(BOX, intrinsic, BASELINE);
         assert_eq!(fitted.min, Pos2::ZERO);
@@ -389,6 +407,62 @@ mod library_fit_tests {
         let fitted = library_image_rect(BOX, vec2(120.0, 160.0), BASELINE);
         assert_eq!(fitted.min, egui::pos2(24.5, 0.0));
         assert_eq!(fitted.size(), vec2(75.0, 100.0));
+    }
+
+    #[test]
+    fn svg_options_never_read_local_files() {
+        // `<image href="/etc/passwd">` must not be opened from disk (bug #15): the string resolver
+        // returns `None`, so `usvg` keeps no image node with a file payload.
+        let temp = std::env::temp_dir().join("rustwarp-svg-guard-probe.png");
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(2, 2).expect("create probe pixmap");
+        pixmap.fill(resvg::tiny_skia::Color::from_rgba8(1, 2, 3, 255));
+        std::fs::write(&temp, pixmap.encode_png().expect("encode probe png")).unwrap();
+        let href = temp.to_string_lossy().replace('\\', "/");
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image width="10" height="10" href="{href}"/></svg>"#
+        );
+        let has_image = |node: &resvg::usvg::Node| -> bool {
+            match node {
+                resvg::usvg::Node::Image(_) => true,
+                resvg::usvg::Node::Group(group) => group.children().iter().any(has_image),
+                _ => false,
+            }
+        };
+        let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &safe_svg_options())
+            .expect("an SVG with a file href still parses");
+        assert!(
+            !has_image(tree.root()),
+            "a file href must not be resolved to an image"
+        );
+        // Sanity check: the default resolver *is* the one that reads files, so this fix matters.
+        if let Ok(default_tree) =
+            resvg::usvg::Tree::from_data(svg.as_bytes(), &resvg::usvg::Options::default())
+        {
+            assert!(
+                has_image(default_tree.root()),
+                "sanity check: the default resolver reads the file"
+            );
+        }
+        let _ = std::fs::remove_file(&temp);
+    }
+
+    #[test]
+    fn svg_data_uris_still_resolve() {
+        // `data:` images must keep working (Paper Minecraft's armour and inventory buttons).
+        let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10"><image width="10" height="10" xlink:href="data:image/png;base64,{png}"/></svg>"#
+        );
+        let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &safe_svg_options()).unwrap();
+        let has_image =
+            |node: &resvg::usvg::Node| -> bool {
+                match node {
+                    resvg::usvg::Node::Image(_) => true,
+                    resvg::usvg::Node::Group(group) => group.children().iter().any(has_image),
+                    _ => false,
+                }
+            };
+        assert!(has_image(tree.root()), "a data: URI must still resolve");
     }
 }
 
@@ -420,6 +494,7 @@ mod deferred {
         sync::{Arc, Mutex},
     };
 
+    use super::safe_svg_options;
     use egui::{
         Context, Id, ImageSource, Rect, TextureHandle, TextureOptions, Vec2, emath::GuiRounding,
         load::{BytesPoll, ImagePoll, LoadError, SizeHint, SizedTexture, TextureLoadResult, TexturePoll},
@@ -834,7 +909,8 @@ mod deferred {
         ppp: f32,
         baseline: Option<f32>,
     ) -> Option<Arc<egui::ColorImage>> {
-        let options = resvg::usvg::Options::default();
+        // Never let a library thumbnail read the local filesystem (bug #15).
+        let options = safe_svg_options();
         let tree = resvg::usvg::Tree::from_data(bytes, &options).ok()?;
         let natural = Vec2::new(tree.size().width(), tree.size().height());
         if natural.x <= 0.0 || natural.y <= 0.0 {

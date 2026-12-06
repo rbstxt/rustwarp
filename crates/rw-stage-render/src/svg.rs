@@ -95,8 +95,10 @@ pub fn svg_options() -> resvg::usvg::Options<'static> {
         // first `scratch-render-fonts` entry.
         font_family: SCRATCH_FAMILIES[0].to_owned(),
         fontdb: Arc::clone(&fonts.database),
-        // Scratch/SVG costumes never link to external files: a relative `xlink:href` would make
-        // `usvg` read from the filesystem, which a project must never be able to do.
+        // Scratch/SVG costumes never link to external files: a relative or absolute `xlink:href`
+        // would make `usvg` read from the filesystem (`Options::default`'s `default_string_resolver`
+        // calls `std::fs::read`), which a project must never be able to do (bug #15).
+        resources_dir: None,
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_string: Box::new(|_, _| None),
             ..Default::default()
@@ -190,6 +192,35 @@ mod tests {
                 "the `{family}` family rasterized to nothing"
             );
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn svg_options_never_read_local_files() {
+        // `<image href="/etc/passwd">` (or any temp path) must not be opened from disk (bug #15):
+        // the string resolver returns `None`, so `usvg` keeps no image node at all.
+        let temp = std::env::temp_dir().join("rustwarp-stage-svg-guard.png");
+        let mut pixmap = resvg::tiny_skia::Pixmap::new(2, 2).expect("create probe pixmap");
+        pixmap.fill(resvg::tiny_skia::Color::from_rgba8(9, 8, 7, 255));
+        std::fs::write(&temp, pixmap.encode_png().expect("encode probe png")).unwrap();
+        let href = temp.to_string_lossy().replace('\\', "/");
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><image width="10" height="10" href="{href}"/></svg>"#
+        );
+        fn has_image(node: &resvg::usvg::Node) -> bool {
+            match node {
+                resvg::usvg::Node::Image(_) => true,
+                resvg::usvg::Node::Group(group) => group.children().iter().any(has_image),
+                _ => false,
+            }
+        }
+        let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &svg_options())
+            .expect("an SVG with a file href still parses");
+        assert!(
+            !has_image(tree.root()),
+            "a local-file href must never be resolved by the stage rasterizer"
+        );
+        let _ = std::fs::remove_file(&temp);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
