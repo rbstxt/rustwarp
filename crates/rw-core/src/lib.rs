@@ -1137,12 +1137,15 @@ impl AppState {
                         targets.iter().map(|t| (t.id.as_str(), t)).collect();
                     let prev_by_id: HashMap<&str, &Target> =
                         self.targets.iter().map(|t| (t.id.as_str(), t)).collect();
-                    let costume_asset =
-                        |map: &HashMap<&str, &Target>, id: &str, index: usize| -> Option<&str> {
-                            map.get(id)
-                                .and_then(|target| target.costumes.get(index))
-                                .map(|costume| costume.asset_id.as_str())
-                        };
+                    fn costume_asset<'a>(
+                        map: &HashMap<&str, &'a Target>,
+                        id: &str,
+                        index: usize,
+                    ) -> Option<&'a str> {
+                        map.get(id)
+                            .and_then(|target| target.costumes.get(index))
+                            .map(|costume| costume.asset_id.as_str())
+                    }
                     self.costume_thumbnails.retain(|(id, index), _| {
                         let next = costume_asset(&next_by_id, id, *index);
                         next.is_some() && costume_asset(&prev_by_id, id, *index) == next
