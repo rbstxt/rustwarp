@@ -883,10 +883,16 @@ fn grid(
                 }
                 match &cell.kind {
                     CellKind::Separator => {
-                        let y = rect.center().y;
-                        ui.painter().line_segment(
-                            [pos2(rect.left(), y), pos2(rect.right(), y)],
-                            Stroke::new(2.0, pal.ui_black_transparent),
+                        // scratch-gui components/tw-extension-separator/separator.css:3-8:
+                        // `.separator { width: 100%; border: none; border-top: 2px solid
+                        // $ui-black-transparent; margin: 0.5rem 0; }`. As a full-width flex item it
+                        // occupies 8px top margin + the 2px border + 8px bottom margin (18px), and
+                        // the border spans the grid's content width (padding 8px each side). Fill
+                        // the 2px band so the gap above and below matches the reference.
+                        ui.painter().rect_filled(
+                            rect,
+                            0.0,
+                            pal.ui_black_transparent,
                         );
                     }
                     CellKind::Item {
@@ -1160,11 +1166,19 @@ fn place_cells(ui: &Ui, cells: &[Option<(usize, bool)>], items: &[Item], width: 
                     y += row_height;
                     row_height = 0.0;
                 }
-                let height = 20.0;
+                // `separator.css:3-8`: `border-top: 2px solid; margin: 0.5rem 0` → the row is
+                // 8px + 2px + 8px = 18px tall and the border spans the grid's 8px padding inset.
+                const SEPARATOR_BORDER: f32 = 2.0;
+                const SEPARATOR_MARGIN: f32 = 8.0;
+                let height = SEPARATOR_BORDER + SEPARATOR_MARGIN * 2.0;
+                let border_rect = Rect::from_min_size(
+                    pos2(8.0, y + SEPARATOR_MARGIN),
+                    vec2(width - 16.0, SEPARATOR_BORDER),
+                );
                 placed.push(Cell {
                     kind: CellKind::Separator,
-                    row_bottom: y + 12.0,
-                    outer: Rect::from_min_size(pos2(8.0, y + 8.0), vec2(width - 32.0, 4.0)),
+                    row_bottom: border_rect.bottom() + SEPARATOR_MARGIN,
+                    outer: border_rect,
                 });
                 y += height;
                 row_start = placed.len();
@@ -2429,6 +2443,34 @@ mod tests {
             out.drop_without_applying_deltas();
             assert_eq!(hint_is_visible, visible);
         }
+    }
+
+    #[test]
+    fn library_separator_matches_the_reference_flex_line() {
+        // `separator.css:3-8`: `border-top: 2px; margin: 0.5rem 0` inside an 8px-padded grid.
+        // The separator is its own 18px flex line between the favorite row and the full list.
+        let ui = egui::Ui::new(
+            egui::Context::default(),
+            egui::Id::new("sep"),
+            egui::UiBuilder::new()
+                .max_rect(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 600.0)))
+                .layout(egui::Layout::top_down(egui::Align::Min)),
+        );
+        let items = [Item::default()];
+        // One favorite copy, then the separator, then the full list (two entries).
+        let cells = [Some((0, true)), None, Some((0, false))];
+        let placed = place_cells(&ui, &cells, &items, 600.0);
+        let separator = placed
+            .cells
+            .iter()
+            .find(|c| matches!(c.kind, CellKind::Separator))
+            .expect("separator cell");
+        // The 2px border spans the grid's content width (600 - 2*8 = 584) and is 2px tall.
+        assert_eq!(separator.outer.width(), 600.0 - 16.0);
+        assert_eq!(separator.outer.height(), 2.0);
+        assert_eq!(separator.outer.left(), 8.0);
+        // Above: 8px padding + one 176px card row (160 + 2*8) + the separator's own 8px top margin.
+        assert_eq!(separator.outer.top(), 8.0 + 176.0 + 8.0);
     }
 
     #[test]
