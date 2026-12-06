@@ -1581,6 +1581,7 @@ impl Editor {
         let painter = ui
             .painter()
             .with_clip_rect(ui.painter().clip_rect().intersect(outer));
+        let view = self.view(workspace);
         for effect in &mut self.disposing {
             // Build the clone's own layout once, from the snapshot workspace left at the origin.
             if effect.layout.is_none() {
@@ -1614,7 +1615,7 @@ impl Editor {
             if scale <= 0.0 {
                 continue;
             }
-            let origin = self.view(workspace).point(center);
+            let origin = view.point(center);
             render::draw(
                 &painter,
                 layout,
