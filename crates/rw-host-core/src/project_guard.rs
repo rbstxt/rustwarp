@@ -519,12 +519,12 @@ pub fn count_reachable_blocks(
     walk_blocks(blocks, &roots, limits)
 }
 
-fn walk_blocks(
-    blocks: &serde_json::Map<String, Value>,
-    roots: &[&str],
+fn walk_blocks<'a>(
+    blocks: &'a serde_json::Map<String, Value>,
+    roots: &[&'a str],
     limits: ProjectLimits,
 ) -> Result<usize, ProjectRejected> {
-    let mut owned: HashSet<&str> = HashSet::with_capacity(roots.len().max(16));
+    let mut owned: HashSet<&'a str> = HashSet::with_capacity(roots.len().max(16));
     walk_blocks_into(blocks, roots, limits, &mut owned)?;
     // Script roots never reach orphan records; a loop between two of them still hangs any later
     // stack walk, so it is rejected here too (bug #39).
