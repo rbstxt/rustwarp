@@ -1085,13 +1085,14 @@ mod tests {
             Some(Color32::from_rgb(80, 60, 7))
         );
         assert_eq!(bitmap.bounds(), Some(Rect::new(10.0, 20.0, 13.0, 22.0)));
-        // Alpha-over of a half-transparent source over an opaque destination.
+        // Alpha-over of a half-transparent source over an opaque destination matches `blend()`.
         let mut overlay = RgbaImage::new(1, 1);
         overlay.put_pixel(0, 0, Rgba([255, 0, 0, 128]));
         bitmap.place(&overlay, Affine::translate((12.0, 21.0)));
+        let mut expected = Rgba([80, 60, 7, 255]);
+        blend(&mut expected, Rgba([255, 0, 0, 128]));
         let blended = bitmap.pixel(Point::new(12.0, 21.0)).unwrap();
-        assert_eq!(blended.a(), 255);
-        assert!(blended.r() > 80 && blended.r() < 200, "{blended:?}");
+        assert_eq!(blended.to_srgba_unmultiplied(), expected.0);
     }
 
     #[test]
