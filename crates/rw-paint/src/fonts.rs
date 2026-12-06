@@ -545,6 +545,10 @@ pub(crate) fn svg_options_with_crisp(
             }),
             ..Default::default()
         },
+        // Costume SVGs never link to external files: a non-`data:` `xlink:href` would otherwise
+        // make `usvg`'s default string resolver `std::fs::read` an absolute or relative path
+        // (bug #15). Only `data:` images stay supported.
+        resources_dir: None,
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_string: Box::new(|_, _| None),
             ..Default::default()
