@@ -2601,7 +2601,7 @@ mod tests {
             });
             editor.on_event(&Event::ProjectLoaded);
             let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
-            let run = |editor: &mut Editor, runtime: &mut RecordingRuntime, events| {
+            let mut run = |editor: &mut Editor, runtime: &mut RecordingRuntime, events| {
                 ctx.run_ui(
                     egui::RawInput {
                         screen_rect: Some(screen),
@@ -2700,11 +2700,11 @@ mod tests {
         editor.on_event(&Event::ProjectLoaded);
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
         let mut now = 10.0_f64;
-        let mut run = |editor: &mut Editor, runtime: &mut RecordingRuntime, events| {
+        let mut run = |editor: &mut Editor, runtime: &mut RecordingRuntime, time: f64, events| {
             ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
-                    time: Some(now),
+                    time: Some(time),
                     events,
                     ..Default::default()
                 },
@@ -2712,7 +2712,7 @@ mod tests {
             )
             .drop_without_applying_deltas();
         };
-        run(&mut editor, &mut runtime, vec![]);
+        run(&mut editor, &mut runtime, now, vec![]);
         editor.selected_block = Some("hat".into());
 
         let scale = editor.zoom;
@@ -2723,6 +2723,7 @@ mod tests {
         run(
             &mut editor,
             &mut runtime,
+            now,
             vec![egui::Event::Key {
                 key: Key::Backspace,
                 physical_key: None,
@@ -2745,10 +2746,10 @@ mod tests {
         // The clone lives for exactly 150 ms (`percent = ms / 150`, `:66`), and repaints while it
         // does.
         now += 0.100;
-        run(&mut editor, &mut runtime, vec![]);
+        run(&mut editor, &mut runtime, now, vec![]);
         assert_eq!(editor.disposing.len(), 1, "the clone is still animating at 100 ms");
         now += 0.060;
-        run(&mut editor, &mut runtime, vec![]);
+        run(&mut editor, &mut runtime, now, vec![]);
         assert!(
             editor.disposing.is_empty(),
             "past 150 ms the clone must be retired without leaving state behind"
