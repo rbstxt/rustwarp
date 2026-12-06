@@ -664,19 +664,32 @@ impl Editor {
                     StrokeKind::Middle,
                 );
                 if checked {
+                    // `.blocklyFlyoutCheckboxPath` is
+                    // `M6.25 12.5 L10.42 16.67 L18.75 8.33` in a 25x25 box
+                    // (scratch-blocks core/flyout_vertical.js:104-110) stroked with
+                    // `stroke-width: 3; stroke-linecap: round; stroke-linejoin: round`
+                    // (scratch-blocks core/css.js:1287-1293). egui's `Shape::line` uses butt caps
+                    // and miter joins, so the rounded ends and the elbow are added as filled
+                    // discs of the same half-width — otherwise the tick ends square, which is
+                    // bug #32.
                     let pts = [
                         (1.0 / 4.0, 1.0 / 2.0),
                         (5.0 / 12.0, 2.0 / 3.0),
                         (3.0 / 4.0, 1.0 / 3.0),
                     ];
+                    let half = 1.5 * fview.zoom; // `stroke-width: 3` half-width
+                    let color = palette.get("checkboxCheck");
+                    let points: Vec<Pos2> = pts
+                        .iter()
+                        .map(|(x, y)| rect.min + vec2(rect.width() * x, rect.height() * y))
+                        .collect();
                     fp.add(egui::Shape::line(
-                        pts.iter()
-                            .map(|(x, y)| rect.min + vec2(rect.width() * x, rect.height() * y))
-                            .collect(),
-                        // `.checked > .blocklyFlyoutCheckboxPath { stroke-width: 3 }`
-                        // (scratch-blocks core/css.js:1287-1297).
-                        Stroke::new(3.0 * fview.zoom, palette.get("checkboxCheck")),
+                        points.clone(),
+                        Stroke::new(2.0 * half, color),
                     ));
+                    for point in points {
+                        fp.add(egui::Shape::circle_filled(point, half, color));
+                    }
                 }
             }
         }
