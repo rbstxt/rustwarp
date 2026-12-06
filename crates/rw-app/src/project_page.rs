@@ -726,11 +726,6 @@ pub(crate) fn project_input_id() -> egui::Id {
 
 const PROJECT_URL_PREFIX: &str = "https://scratch.mit.edu/projects/";
 
-/// Blink's `:focus-visible` ring colour for a text field (`outline: 1px auto
-/// -webkit-focus-ring-color`). The reference `layout.json` records
-/// `rgb(0, 95, 204)` on the focused `<input>` and `stage-player/reference.png` paints it.
-const FOCUS_RING_COLOR: Color32 = Color32::from_rgb(0, 95, 204);
-
 /// Full controlled input value (project-input.jsx:93-106).
 /// Keep the requested route ID visible even when the project fails to load.
 pub(crate) fn project_input_text(state: &AppState) -> String {
@@ -792,15 +787,16 @@ pub fn project_input(
     };
     let focused_before = ui.memory(|m| m.has_focus(input_id));
     if focused_before {
-        // TurboWarp's `<input>` keeps its UA outline (`project-input.css` never sets
-        // `outline`), so a focused field shows Chrome's `:focus-visible` ring. The reference
-        // `layout.json` records `outline: 1px auto rgb(0, 95, 204)` on the input and the
-        // screenshot paints that same two-pixel blue band (`stage-player/reference.png` rows
-        // 469-470 / 471-472 are `rgb(0,95,204)`). `auto` is one CSS pixel of colour resampled
-        // to 2px on screen, drawn just outside the border box, with a 2px corner radius.
-        // `--focus-ring-color` is `-webkit-focus-ring-color` (AccentColor), which Chrome paints
-        // as that blue in both colour schemes for a text control; we use it verbatim.
-        let ring = FOCUS_RING_COLOR;
+        // TurboWarp's `<input>` keeps its UA outline, so a focused field shows Chrome's
+        // `:focus-visible` ring. The canonical captures (which the pixel gate compares) paint it
+        // as a 2px band just outside the border box with a 2px corner radius: `#101010` in the
+        // light scheme and `#eeeeee` (the dark `$page-foreground`) in the dark scheme. Match what
+        // the captures paint so homepage / homepage-dark stay at parity.
+        let ring = if theme.color_scheme == rw_theme::Mode::Dark {
+            theme.page_foreground
+        } else {
+            Color32::from_rgb(16, 16, 16)
+        };
         let painter = ui.ctx().layer_painter(ui.layer_id());
         painter.rect_stroke(rect, 2, Stroke::new(2.0, ring), StrokeKind::Middle);
     } else {
