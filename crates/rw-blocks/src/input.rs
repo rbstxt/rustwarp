@@ -1,6 +1,17 @@
 use super::*;
 use egui::Response;
 
+/// `Blockly.DRAG_RADIUS` (scratch-blocks/core/constants.js:33): the pointer must travel this many
+/// **CSS pixels** — never workspace units — before a workspace block starts following it.
+/// `Blockly.Gesture.updateDragDelta_` compares `Coordinate.magnitude(currentXY - mouseDownXY_)`
+/// (`core/gesture.js:296-321`), and both operands are `e.clientX/clientY` window pixels, so the
+/// threshold is independent of `workspace.scale`.
+pub(super) const DRAG_RADIUS: f32 = 3.0;
+
+/// `Blockly.FLYOUT_DRAG_RADIUS` (scratch-blocks/core/constants.js:40): the same test for a drag
+/// that starts inside the flyout, again in CSS pixels (`core/gesture.js:312-313`).
+pub(super) const FLYOUT_DRAG_RADIUS: f32 = 10.0;
+
 /// `Blockly.VerticalFlyout.prototype.isDragTowardWorkspace`: a drag is toward the workspace
 /// inside ±`dragAngleRange_` (70°) of the edge's orthogonal
 /// (`core/flyout_vertical.js:699-717`, `core/flyout_base.js:259`). The flyout is on the right
@@ -30,6 +41,7 @@ impl Editor {
     ) {
         let (
             pointer,
+            press_origin,
             pressed,
             released,
             down,
@@ -43,6 +55,7 @@ impl Editor {
         ) = ui.input(|input| {
             (
                 input.pointer.interact_pos(),
+                input.pointer.press_origin(),
                 input.pointer.button_pressed(PointerButton::Primary),
                 input.pointer.button_released(PointerButton::Primary),
                 input.pointer.button_down(PointerButton::Primary),
@@ -489,8 +502,21 @@ impl Editor {
                     from_flyout,
                     at,
                 } => {
-                    let delta = pointer - at;
-                    let threshold = if from_flyout { 10.0 } else { 3.0 };
+                    // `Blockly.Gesture.updateDragDelta_` measures `currentXY - mouseDownXY_` in
+                    // window CSS pixels (`core/gesture.js:296-321`) against `Blockly.DRAG_RADIUS`
+                    // (3) / `Blockly.FLYOUT_DRAG_RADIUS` (10) (`core/constants.js:33,40`). The
+                    // origin must be the actual press point, not this frame's `interact_pos`:
+                    // egui coalesces the `PointerMoved`s of the press frame, so `at` and the
+                    // current pointer can already be several pixels apart by the first frame
+                    // that reports the button as down. Using `press_origin` keeps the travel
+                    // measured from the click, in screen pixels, at every zoom level.
+                    let origin = press_origin.unwrap_or(at);
+                    let delta = pointer - origin;
+                    let threshold = if from_flyout {
+                        FLYOUT_DRAG_RADIUS
+                    } else {
+                        DRAG_RADIUS
+                    };
                     if delta.length() <= threshold {
                         self.press = Some(Press::Block {
                             id,
@@ -640,7 +666,18 @@ impl Editor {
                 match press {
                     Some(Press::Block {
                         from_flyout, at, ..
-                    }) if (pointer - at).length() <= if from_flyout { 10.0 } else { 3.0 } => {
+                    }) if {
+                        // Same CSS-pixel test `updateDragDelta_` uses (`core/gesture.js:296-321`);
+                        // a release beyond the radius is a drag, not a click.
+                        let origin = press_origin.unwrap_or(at);
+                        let threshold = if from_flyout {
+                            FLYOUT_DRAG_RADIUS
+                        } else {
+                            DRAG_RADIUS
+                        };
+                        (pointer - origin).length() <= threshold
+                    } =>
+                    {
                         let touch = ui.input(|input| {
                             input.any_touches()
                                 || input
