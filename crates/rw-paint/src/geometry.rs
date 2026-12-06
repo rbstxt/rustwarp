@@ -175,8 +175,45 @@ fn closed(path: &BezPath) -> BezPath {
     result
 }
 
+/// Winding contribution of a single implicit closing line, identical to the segment that
+/// `closed()` inserts as `PathEl::ClosePath` (kurbo's `PathSeg::winding` semantics).
+#[inline]
+fn closing_line_winding(from: Point, to: Point, point: Point) -> i32 {
+    // `Shape for [PathEl; N]` sums the exact `PathSeg::winding` contributions of the path.
+    [PathEl::MoveTo(from), PathEl::LineTo(to)].winding(point)
+}
+
 pub(crate) fn contains_with_rule(path: &BezPath, point: Point, even_odd: bool) -> bool {
-    let w = closed(path).winding(point);
+    // Zero-allocation equivalent of `closed(path).winding(point)`: the winding of the path's own
+    // segments plus the winding of every implicit closing line that `closed()` would insert
+    // (one per open subpath, right before the next `MoveTo` or at the end of the path).
+    let mut w = path.winding(point);
+    let mut start = Point::ORIGIN;
+    let mut last = Point::ORIGIN;
+    let mut open = false;
+    for (index, &element) in path.elements().iter().enumerate() {
+        if open && matches!(element, PathEl::MoveTo(_)) && last != start {
+            w += closing_line_winding(last, start, point);
+        }
+        match element {
+            PathEl::MoveTo(p) => {
+                start = p;
+                last = p;
+            }
+            PathEl::LineTo(p) | PathEl::QuadTo(_, p) | PathEl::CurveTo(_, _, p) => {
+                // `kurbo::segments` treats a (malformed) leading drawing element as the subpath start.
+                if index == 0 {
+                    start = p;
+                }
+                last = p;
+            }
+            PathEl::ClosePath => last = start,
+        }
+        open = !matches!(element, PathEl::ClosePath);
+    }
+    if open && last != start {
+        w += closing_line_winding(last, start, point);
+    }
     if even_odd {
         w.abs() % 2 == 1
     } else {
@@ -533,32 +570,62 @@ fn closing_segment_coincides(elements: &[PathEl], start: usize, last_seg: usize,
 pub(crate) fn unique_anchors(path: &BezPath) -> Vec<(usize, Point)> {
     let elements = path.elements();
     let mut out = Vec::new();
-    for (i, &el) in elements.iter().enumerate() {
-        let Some(p) = endpoint(el) else {
-            continue;
-        };
-        if let Some((start, last_seg, is_closed)) = subpath_range(elements, i)
-            && i == last_seg
-            && closing_segment_coincides(elements, start, last_seg, is_closed)
-        {
-            continue;
+    // Single forward pass: walk subpath by subpath (`start..end`, ending at the next `MoveTo`),
+    // so the closure / coincidence test runs once per subpath instead of once per element.
+    let mut start = 0;
+    while start < elements.len() {
+        let mut end = start + 1;
+        while end < elements.len() && !matches!(elements[end], PathEl::MoveTo(_)) {
+            end += 1;
         }
-        out.push((i, p));
+        // Everything before the first `MoveTo` has no subpath range: `subpath_range` returned `None`
+        // for those elements, so the original loop emitted them without any dedup check.
+        if matches!(elements[start], PathEl::MoveTo(_)) {
+            let is_closed = end > start + 1 && matches!(elements[end - 1], PathEl::ClosePath);
+            let last_seg = if is_closed {
+                (end - 2).max(start)
+            } else {
+                end - 1
+            };
+            let coincides = closing_segment_coincides(elements, start, last_seg, is_closed);
+            for (offset, element) in elements[start..end].iter().enumerate() {
+                let Some(p) = endpoint(*element) else {
+                    continue;
+                };
+                if start + offset == last_seg && coincides {
+                    continue;
+                }
+                out.push((start + offset, p));
+            }
+        } else {
+            // A leading drawing element before any `MoveTo`: `subpath_range` returns `None` for it,
+            // so the original per-element loop emits every endpoint without a dedup check.
+            for (offset, element) in elements[start..end].iter().enumerate() {
+                if let Some(p) = endpoint(*element) {
+                    out.push((start + offset, p));
+                }
+            }
+        }
+        start = end;
     }
     out
 }
 
-pub(crate) fn move_point(path: &BezPath, index: usize, point: Point) -> BezPath {
-    let elements = path.elements();
+/// Apply one anchor move in place. Uses the current elements for the previous point, the subpath
+/// range and the closure coincidence test, exactly like a single [`move_point`] call.
+fn move_point_in_place(elements: &mut [PathEl], index: usize, point: Point) {
     let Some(previous) = elements.get(index).copied().and_then(endpoint) else {
-        return path.clone();
+        return;
     };
     let delta = point - previous;
     let range = subpath_range(elements, index);
-    let mut next = elements.to_vec();
+    // The coincidence test must see the pre-move geometry (moving `start` would otherwise destroy it).
+    let coincides = range.is_some_and(|(start, last_seg, is_closed)| {
+        closing_segment_coincides(elements, start, last_seg, is_closed)
+    });
 
     // Update target anchor itself
-    next[index] = match next[index] {
+    elements[index] = match elements[index] {
         PathEl::MoveTo(_) => PathEl::MoveTo(point),
         PathEl::LineTo(_) => PathEl::LineTo(point),
         PathEl::QuadTo(c, _) => PathEl::QuadTo(c + delta, point),
@@ -566,18 +633,17 @@ pub(crate) fn move_point(path: &BezPath, index: usize, point: Point) -> BezPath 
         other => other,
     };
 
-    // Update outgoing segment handle (if the next element is in the same subpath)
-    if let Some((start, last_seg, is_closed)) = range {
+    if let Some((start, last_seg, _)) = range {
+        // Update outgoing segment handle (if the next element is in the same subpath)
         if index < last_seg
-            && let PathEl::CurveTo(a, b, end) = next[index + 1]
+            && let PathEl::CurveTo(a, b, end) = elements[index + 1]
         {
-            next[index + 1] = PathEl::CurveTo(a + delta, b, end);
+            elements[index + 1] = PathEl::CurveTo(a + delta, b, end);
         }
         // If moving anchor 0 (`start`) of a closed subpath whose closing segment coincides with `start`,
         // move that closing segment's endpoint and incoming handle together so closed shapes never rip!
-        let coincides = closing_segment_coincides(elements, start, last_seg, is_closed);
         if index == start && coincides {
-            next[last_seg] = match next[last_seg] {
+            elements[last_seg] = match elements[last_seg] {
                 PathEl::CurveTo(a, b, _) => PathEl::CurveTo(a, b + delta, point),
                 PathEl::QuadTo(c, _) => PathEl::QuadTo(c + delta, point),
                 PathEl::LineTo(_) => PathEl::LineTo(point),
@@ -585,22 +651,29 @@ pub(crate) fn move_point(path: &BezPath, index: usize, point: Point) -> BezPath 
             };
         }
     }
+}
 
+/// Move a single anchor to `point` (its adjacent handles follow), returning a new path.
+#[allow(dead_code)] // single-anchor entry point, exercised by the unit tests
+pub(crate) fn move_point(path: &BezPath, index: usize, point: Point) -> BezPath {
+    let mut next = path.elements().to_vec();
+    move_point_in_place(&mut next, index, point);
     BezPath::from_vec(next)
 }
 
 /// Move multiple unique anchors together by `delta` without double-shifting shared segments.
 pub(crate) fn move_points(path: &BezPath, indices: &[usize], delta: Vec2) -> BezPath {
-    let mut result = path.clone();
+    // One clone for the whole gesture: each anchor is moved in place on the shared buffer.
+    let mut elements = path.elements().to_vec();
     let mut unique: Vec<usize> = indices.to_vec();
     unique.sort_unstable();
     unique.dedup();
     for idx in unique {
-        if let Some(p) = result.elements().get(idx).copied().and_then(endpoint) {
-            result = move_point(&result, idx, p + delta);
+        if let Some(p) = elements.get(idx).copied().and_then(endpoint) {
+            move_point_in_place(&mut elements, idx, p + delta);
         }
     }
-    result
+    BezPath::from_vec(elements)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -965,6 +1038,83 @@ pub(crate) fn set_curved(path: &BezPath, index: usize, curved: bool) -> BezPath 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn contains_with_rule_matches_closed_winding_for_open_and_compound_paths() {
+        let paths = [
+            // Open triangle: implicit closing line must count exactly like `closed()`.
+            BezPath::from_svg("M0 0 L100 0 L50 80").unwrap(),
+            // Closed rectangle.
+            rectangle(Point::new(0.0, 0.0), Point::new(100.0, 100.0)),
+            // Two subpaths, one closed and one open.
+            BezPath::from_svg("M0 0 L40 0 L40 40 L0 40 Z M60 60 L100 60 L100 100").unwrap(),
+            // Curve-only open subpath.
+            BezPath::from_svg("M0 0 C30 60 60 60 90 0").unwrap(),
+            // Explicit closing line coinciding with the MoveTo.
+            BezPath::from_svg("M0 0 L40 0 L40 40 L0 0 Z").unwrap(),
+        ];
+        let points = [
+            Point::new(20.0, 20.0),
+            Point::new(70.0, 70.0),
+            Point::new(45.0, 10.0),
+            Point::new(-10.0, -10.0),
+            Point::new(50.0, 40.0),
+            Point::new(45.0, 55.0),
+            Point::new(200.0, 200.0),
+        ];
+        for path in &paths {
+            for &point in &points {
+                let w = closed(path).winding(point);
+                assert_eq!(
+                    contains_with_rule(path, point, false),
+                    w != 0,
+                    "{path:?} @ {point:?}"
+                );
+                assert_eq!(
+                    contains_with_rule(path, point, true),
+                    w.abs() % 2 == 1,
+                    "{path:?} @ {point:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unique_anchors_dedups_coinciding_closing_endpoint_per_subpath() {
+        let closed_curve = ellipse(Point::new(160.0, 100.0), Point::new(320.0, 260.0));
+        assert_eq!(unique_anchors(&closed_curve).len(), 4);
+        // Open path keeps both endpoints.
+        let open = line(Point::new(0.0, 0.0), Point::new(10.0, 0.0));
+        assert_eq!(unique_anchors(&open).len(), 2);
+        // Two subpaths: one closed (3 anchors after dedup, anchors at 0..3) plus one open line.
+        let compound = BezPath::from_svg("M0 0 L10 0 L10 10 L0 10 Z M20 20 L30 20").unwrap();
+        let anchors = unique_anchors(&compound);
+        assert_eq!(
+            anchors,
+            vec![
+                (0, Point::new(0.0, 0.0)),
+                (1, Point::new(10.0, 0.0)),
+                (2, Point::new(10.0, 10.0)),
+                (3, Point::new(0.0, 10.0)),
+                (5, Point::new(20.0, 20.0)),
+                (6, Point::new(30.0, 20.0)),
+            ]
+        );
+    }
+
+    #[test]
+    fn move_points_matches_repeated_move_point() {
+        let path = ellipse(Point::new(0.0, 0.0), Point::new(100.0, 100.0));
+        for indices in [vec![0usize], vec![1, 2], vec![0, 3], vec![0, 1, 2, 3]] {
+            let delta = Vec2::new(7.0, -3.0);
+            let mut expected = path.clone();
+            for &index in &indices {
+                let p = endpoint(expected.elements()[index]).unwrap();
+                expected = move_point(&expected, index, p + delta);
+            }
+            assert_eq!(move_points(&path, &indices, delta), expected);
+        }
+    }
 
     #[test]
     fn erasing_part_of_an_ellipse_keeps_curved_segments() {
