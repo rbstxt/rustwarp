@@ -3196,15 +3196,25 @@ impl Editor {
         let bounds = ui.max_rect().intersect(ui.ctx().content_rect());
         let now = ui.input(|input| input.time);
         let opened_at = *edit.opened_at.get_or_insert(now);
-        let animation = ((now - opened_at) / 0.25).clamp(0.0, 1.0) as f32;
-        let progress = 1.0 - (1.0 - animation).powi(3);
+        // `transition: transform 0.25s, opacity 0.25s` with the CSS default `ease` timing function
+        // (scratch-blocks core/dropdowndiv.js:126-129,247-256). Only the Y translation animates:
+        // `initialX = renderX` (`:329`) and the initial Y is the un-padded origin (`:331-338`).
+        let animation = ((now - opened_at) / dropdown_ui::ANIMATION_TIME).clamp(0.0, 1.0) as f32;
+        let progress = css_ease(animation);
         if dropdown && animation < 1.0 {
             ui.ctx().request_repaint();
         }
         let mut size = edit
             .popup_size
             .unwrap_or(vec2(170.0, if touch { 320.0 } else { 200.0 }));
-        if color {
+        if touch && !menu && arg.kind == "field_number" {
+            // The keypad's content box is fixed (`DROPDOWN_WIDTH = 168px`, 3x4/3x5 grid of 48px
+            // buttons with 4px margins: scratch-blocks core/field_number.js:82, core/css.js:298-310),
+            // so resolve it before the first frame instead of adopting the measured size on the
+            // second one. Otherwise X changes on frame 2 and the whole pad slides sideways, which
+            // TurboWarp never does (`initialX == finalX`, core/dropdowndiv.js:329-339).
+            size = special_fields::keypad_size(arg) + Vec2::splat(dropdown_ui::FRAME_INSETS);
+        } else if color {
             size.x = COLOUR_PICKER_WIDTH + dropdown_ui::FRAME_INSETS;
         }
         let padding_y = dropdown_ui::PADDING_Y;
@@ -5976,6 +5986,8 @@ mod dropdown_ui {
     // The drop-down border and padding are on each side (scratch-blocks core/css.js:245–248).
     pub(super) const FRAME_INSETS: f32 = 2.0 * (1.0 + 4.0);
     pub(super) const PADDING_Y: f32 = 20.0; // scratch-blocks core/dropdowndiv.js:89
+    /// `Blockly.DropDownDiv.ANIMATION_TIME = 0.25` (`transition: transform .25s, opacity .25s`).
+    pub(super) const ANIMATION_TIME: f64 = 0.25; // scratch-blocks core/dropdowndiv.js:96,126-129
     /// `.blocklyDropDownDiv .goog-menuitem`: `min-height: 24px` + `padding: 4px 0` (content-box).
     pub(super) const ROW_H: f32 = 32.0;
     /// `.blocklyDropDownContent`: `max-height: 300px`.

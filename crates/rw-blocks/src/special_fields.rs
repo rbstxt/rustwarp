@@ -363,6 +363,20 @@ pub(crate) fn edit_note(
     played
 }
 
+/// Content-box size of Scratch Blocks' numeric keypad.
+///
+/// `.blocklyNumPadButton` is 48x48 with `margin: 4px` and `border: 1px`
+/// (scratch-blocks core/css.js:298-311), and `addButtons_` appends the erase button after the
+/// 13-entry `NUMPAD_BUTTONS` grid, so a negative-capable field is 5 rows tall
+/// (core/field_number.js:92-94,239-277). The content div is then given an explicit
+/// `DROPDOWN_WIDTH = 168px` (core/field_number.js:82,198), i.e. 3 * (48 + 2 * 4) = 168.
+pub(crate) fn keypad_size(arg: &crate::definitions::Arg) -> egui::Vec2 {
+    let negative = arg.min.is_none_or(|min| min < 0.0);
+    let rows = if negative { 5.0 } else { 4.0 };
+    let cell_pitch = NUMPAD_BUTTON_SIZE + NUMPAD_BUTTON_MARGIN * 2.0;
+    egui::vec2(NUMPAD_DROPDOWN_WIDTH, rows * cell_pitch)
+}
+
 /// Scratch Blocks' numeric keypad edits the same selection as the inline input.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn edit_keypad(
@@ -376,12 +390,8 @@ pub(crate) fn edit_keypad(
 ) {
     let negative = arg.min.is_none_or(|min| min < 0.0);
     let decimal = arg.precision.is_none_or(|precision| precision < 1.0);
-    let rows = if negative { 5.0 } else { 4.0 };
     let cell_pitch = NUMPAD_BUTTON_SIZE + NUMPAD_BUTTON_MARGIN * 2.0; // 48 + 2*4 = 56px (scratch-blocks/core/css.js:306-308)
-    let (board, _) = ui.allocate_exact_size(
-        vec2(NUMPAD_DROPDOWN_WIDTH, rows * cell_pitch),
-        Sense::hover(),
-    );
+    let (board, _) = ui.allocate_exact_size(keypad_size(arg), Sense::hover());
     for (index, label) in [
         "7", "8", "9", "4", "5", "6", "1", "2", "3", ".", "0", "-", "", "⌫",
     ]
