@@ -1,6 +1,8 @@
 //! エディタ全体で共有する状態と、ランタイム（scratch-vm）とのやり取りに使う型。
 //! UI フレームワークに依存しない。
 
+use std::collections::HashMap;
+
 use serde::{Deserialize, Serialize};
 
 pub mod modals;
