@@ -4,7 +4,9 @@ import {library_catalog_json} from './pkg/rw_app.js';
 import {getAsset, getTarget} from './assets.js';
 import {download, withExtension} from './download.js';
 import {getEditorAudioContext} from './editor-audio.js';
+import {guardSpriteArchive} from './fast-sb3.js';
 import {guiText, guiTextArgs} from './i18n.js';
+import {guardSvgUpload} from './project-guard.js';
 
 const MP3_TYPES = new Set(['audio/mp3', 'audio/mpeg']);
 const WAV_TYPES = new Set(['audio/wav', 'audio/wave', 'audio/x-wav', 'audio/x-pn-wav']);
@@ -264,12 +266,18 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
         if (isSvg) {
             // scratch-gui lib/file-uploader.js processes SVGs before any VM asset is created.
             let bytes = new Uint8Array(await file.arrayBuffer());
+            // The same byte/element/nesting ceilings `.sb3` loading applies (bug #51), before the
+            // fixup and sanitiser allocate anything for a hostile SVG.
+            guardSvgUpload(bytes, undefined, name);
             try {
                 bytes = fixForVanilla(bytes);
             } catch (error) {
                 console.warn('SVG compatibility fixup failed', error);
             }
             bytes = sanitizeSvg.sanitizeByteStream(bytes);
+            // The fixup can only shrink or keep the markup, but re-check so the VM sees the
+            // guarded bytes.
+            guardSvgUpload(bytes, undefined, name);
             return [{name, dataFormat: 'svg', bitmapResolution: 1, bytes}];
         }
         const isGif = format === 'gif' || file.type === 'image/gif';
@@ -363,6 +371,10 @@ export function assetActions(vm, assets, enqueue, rememberDeletion) {
             hasSpriteMagic(bytes) ||
             !isKnownImageFile(file, format);
         if (isSprite) {
+            // `vm.addSprite` applies none of the malicious-project ceilings (bug #50); validate
+            // the archive (sprite.json, duplicate entries, SVG complexity) before handing it over.
+            // Sprite upload is an editor action, so the block-graph walk always runs.
+            await guardSpriteArchive(buffer);
             await vm.addSprite(buffer);
             return;
         }

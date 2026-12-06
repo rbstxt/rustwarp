@@ -13,8 +13,14 @@ import {
     BLOCK_SHARED_MESSAGE,
     PROJECT_LIMITS,
     ProjectRejected,
+    assertNoOrphanCycles,
+    duplicateEntryNames,
+    guardDuplicateEntries,
     guardProjectInput,
     guardProjectJson,
+    guardSpriteJson,
+    guardSvgUpload,
+    scanSvgComplexity,
     scanZipEntries,
     traverseBlockGraph,
 } from '../project-guard.js';
@@ -491,5 +497,181 @@ describe('guardProjectInput', () => {
     it('rejects a raw project.json above the JSON ceiling', () => {
         const body = `{"targets":[],"pad":"${'x'.repeat(PROJECT_LIMITS.maxProjectJsonBytes)}"}`;
         assert.throws(() => guardProjectInput(body), error => error.message.includes('project.json'));
+    });
+});
+
+describe('duplicate ZIP entries (#37)', () => {
+    it('names every repeated entry case-insensitively', () => {
+        const entries = [
+            {name: 'project.json'},
+            {name: 'dir/project.json'},
+            {name: 'PROJECT.JSON'},
+            {name: 'a.svg'},
+            {name: 'a.svg'},
+        ];
+        const duplicates = duplicateEntryNames(entries);
+        assert.deepEqual(duplicates, ['PROJECT.JSON', 'a.svg']);
+    });
+
+    it('rejects an archive that shadows project.json', () => {
+        // The attachment: a benign `project.json` plus a malicious `dir/project.json`.
+        const zip = buildZip([
+            ['dir/project.json', '{"targets":[]}'],
+            ['project.json', '{}'],
+            ['dir/a.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>'],
+            ['a.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>'],
+        ]);
+        assert.throws(() => guardProjectInput(zip), (error) => {
+            assert.ok(error instanceof ProjectRejected);
+            assert.match(error.message, /more than one 'project\.json' entry|more than one/);
+            return true;
+        });
+    });
+
+    it('rejects any duplicated asset name, not just project.json', () => {
+        const zip = buildZip([
+            ['project.json', '{"targets":[]}'],
+            ['asset.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>'],
+            ['asset.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>'],
+        ]);
+        assert.throws(() => guardProjectInput(zip), error => /more than one/.test(error.message));
+    });
+
+    it('accepts a normal archive with unique entries', () => {
+        const zip = buildZip([
+            ['project.json', '{"targets":[]}'],
+            ['a.svg', '<svg xmlns="http://www.w3.org/2000/svg"/>'],
+            ['b.png', new Uint8Array(4)],
+        ]);
+        assert.doesNotThrow(() => guardProjectInput(zip));
+    });
+
+    it('guardDuplicateEntries throws with the offending name', () => {
+        assert.throws(
+            () => guardDuplicateEntries([{name: 'project.json'}, {name: 'project.json'}]),
+            error => error.message.includes('project.json'),
+        );
+    });
+});
+
+describe('orphan block cycles (#39)', () => {
+    it('rejects a self-referencing next pointer that no root reaches', () => {
+        // `a -> b -> b` with neither block topLevel: the root walk sees nothing, but any stack
+        // walk from `b` spins forever.
+        const blocks = {
+            a: record({next: 'b'}),
+            b: record({next: 'b'}),
+        };
+        assert.throws(
+            () => guardProjectJson({targets: [{isStage: true, blocks}]}),
+            (error) => {
+                assert.equal(error.message, BLOCK_CYCLE_MESSAGE);
+                return true;
+            },
+        );
+    });
+
+    it('rejects a two-record orphan cycle', () => {
+        const blocks = {x: record({next: 'y'}), y: record({next: 'x'})};
+        assert.throws(
+            () => guardProjectJson({targets: [{isStage: true, blocks}]}),
+            error => error.message === BLOCK_CYCLE_MESSAGE,
+        );
+    });
+
+    it('accepts an orphan chain that is linear', () => {
+        const blocks = {
+            root: record({topLevel: true, next: 'o0'}),
+            o0: record({next: 'o1'}),
+            o1: record({next: null}),
+        };
+        assert.doesNotThrow(() => guardProjectJson({targets: [{isStage: true, blocks}]}));
+    });
+
+    it('assertNoOrphanCycles tolerates a shared orphan tail', () => {
+        const blocks = {
+            a: record({next: 'tail'}),
+            b: record({next: 'tail'}),
+            tail: record({next: null}),
+        };
+        assert.doesNotThrow(() => assertNoOrphanCycles(blocks, new Set()));
+    });
+
+    it('rejects the player-next-cycle shape (a -> b -> b)', () => {
+        // The attachment's sprite1: `a(next=b, topLevel)` and `b(next=b, parent=a)`.
+        const blocks = {
+            a: record({topLevel: true, next: 'b'}),
+            b: record({next: 'b', inputs: {STEPS: [1, [4, '10']]}}),
+        };
+        assert.throws(
+            () => guardProjectJson({targets: [{isStage: true, blocks}]}),
+            error => error.message === BLOCK_CYCLE_MESSAGE,
+        );
+    });
+});
+
+describe('guardSpriteJson (#50)', () => {
+    it('rejects a sprite with an oversized list', () => {
+        const sprite = {
+            isStage: false,
+            lists: {big: ['big', new Array(PROJECT_LIMITS.maxListItems + 1).fill('x')]},
+            blocks: {},
+        };
+        assert.throws(() => guardSpriteJson(sprite), error => error.message.includes('items'));
+    });
+
+    it('rejects a sprite with a cyclic script', () => {
+        const blocks = {
+            a: record({topLevel: true, next: 'b'}),
+            b: record({next: 'b'}),
+        };
+        assert.throws(
+            () => guardSpriteJson({blocks}),
+            error => error.message === BLOCK_CYCLE_MESSAGE,
+        );
+    });
+
+    it('rejects a sprite with too many costumes', () => {
+        const sprite = {costumes: new Array(PROJECT_LIMITS.maxCostumesPerTarget + 1).fill({}), blocks: {}};
+        assert.throws(() => guardSpriteJson(sprite), error => error.message.includes('costumes'));
+    });
+
+    it('accepts a normal sprite', () => {
+        const sprite = {costumes: [{name: 'c'}], sounds: [], lists: {}, blocks: {}, variables: {}};
+        assert.deepEqual(guardSpriteJson(sprite), {blocks: 0, costumes: 1, sounds: 0});
+    });
+});
+
+describe('SVG upload ceilings (#51)', () => {
+    it('counts elements and nesting depth', () => {
+        const flat = '<svg><g><rect/></g><rect/></svg>';
+        assert.deepEqual(scanSvgComplexity(flat), {elements: 4, depth: 3});
+        // Self-closing and close tags are balanced.
+        assert.deepEqual(scanSvgComplexity('<svg/>'), {elements: 1, depth: 1});
+        // Comments and CDATA do not count as elements.
+        assert.deepEqual(scanSvgComplexity('<svg><!-- <rect> --><![CDATA[<x>]]></svg>'), {elements: 1, depth: 1});
+    });
+
+    it('rejects an oversized SVG byte stream', () => {
+        const bytes = new Uint8Array(PROJECT_LIMITS.maxSvgBytes + 1);
+        assert.throws(() => guardSvgUpload(bytes), error => error.message.includes('SVG'));
+    });
+
+    it('rejects an SVG nested deeper than the editor cap', () => {
+        const depth = PROJECT_LIMITS.maxSvgDepth + 1;
+        const svg = `<svg>${'<g>'.repeat(depth)}</g>`.replace(/<\/g>$/g, '') + '</g>'.repeat(depth) + '</svg>';
+        assert.throws(() => guardSvgUpload(svg), error => error.message.includes('nesting'));
+    });
+
+    it('rejects an SVG with too many elements', () => {
+        const count = PROJECT_LIMITS.maxSvgElements + 1;
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg">${'<rect/>'.repeat(count)}</svg>`;
+        assert.throws(() => guardSvgUpload(svg), error => error.message.includes('elements'));
+    });
+
+    it('accepts a normal costume SVG', () => {
+        const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><rect width="10" height="10"/></svg>';
+        assert.doesNotThrow(() => guardSvgUpload(svg));
+        assert.doesNotThrow(() => guardSvgUpload(new TextEncoder().encode(svg)));
     });
 });
