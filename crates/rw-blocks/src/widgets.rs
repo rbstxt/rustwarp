@@ -5592,22 +5592,43 @@ fn inline_field_colors(
     (bg, fg, shadow)
 }
 
-/// Paint the `dropdown-arrow.svg` chevron directly with `egui::Painter`
-/// (`scratch-blocks/media/dropdown-arrow.svg`, `dropdown-arrow-dark.svg`,
-/// `high-contrast-media/blocks-media/dropdown-arrow.svg`).
+/// Paint the `dropdown-arrow.svg` chevron with `egui::Painter`, for the places that draw in
+/// screen space outside the block solid batch (`scratch-blocks/media/dropdown-arrow.svg`,
+/// `dropdown-arrow-dark.svg`, `high-contrast-media/blocks-media/dropdown-arrow.svg`).
+///
+/// The block solid batch bakes the same two outlines in `geometry::push_dropdown_arrow`; here the
+/// analytic AA fringe vertex encoding would be meaningless, so the polygons are filled directly
+/// with egui's own concave-capable fan and the shadow's 10% alpha is preserved.
 fn paint_dropdown_chevron(painter: &Painter, rect: Rect, color: Color32) {
-    let mut verts = Vec::with_capacity(20);
-    let mut idxs = Vec::with_capacity(48);
-    geometry::push_dropdown_arrow(&mut verts, &mut idxs, rect, 1.0, color);
+    // `<g opacity="0.1" fill="#231f20">` then the tinted inner path.
+    let shadow = geometry::dropdown_arrow_path(rect, true);
+    fill_polygon(
+        painter,
+        &shadow,
+        Color32::from_rgba_unmultiplied(0x23, 0x1f, 0x20, 26),
+    );
+    let arrow = geometry::dropdown_arrow_path(rect, false);
+    fill_polygon(painter, &arrow, color);
+}
+
+/// Triangle-fan fill of a star-shaped polygon around its centroid.
+fn fill_polygon(painter: &Painter, polygon: &[Pos2], color: Color32) {
+    if polygon.len() < 3 {
+        return;
+    }
+    let center = polygon
+        .iter()
+        .fold(Vec2::ZERO, |sum, p| sum + p.to_vec2())
+        / polygon.len() as f32;
     let mut mesh = egui::Mesh::default();
-    mesh.vertices.extend(verts.into_iter().map(|v| {
-        egui::epaint::Vertex {
-            pos: pos2(v.pos[0], v.pos[1]),
-            uv: egui::epaint::WHITE_UV,
-            color: Color32::from_rgba_premultiplied(v.color[0], v.color[1], v.color[2], v.color[3]),
-        }
-    }));
-    mesh.indices.extend(idxs);
+    mesh.colored_vertex(center.to_pos2(), color);
+    for point in polygon {
+        mesh.colored_vertex(*point, color);
+    }
+    for index in 0..polygon.len() as u32 {
+        let next = (index + 1) % polygon.len() as u32;
+        mesh.add_triangle(0, 1 + index, 1 + next);
+    }
     painter.add(egui::Shape::mesh(mesh));
 }
 
