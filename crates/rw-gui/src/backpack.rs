@@ -36,6 +36,21 @@ const MORE_RADIUS: u8 = 8; // scratch-gui components/backpack/backpack.css:96 (b
 const MORE_PAD: f32 = 8.0; // scratch-gui components/backpack/backpack.css:98 (padding: 0.5rem = 8px)
 const MORE_MARGIN: f32 = 8.0; // scratch-gui components/backpack/backpack.css:99 (margin: 0.5rem = 8px)
 
+/// Tiles per row for the backpack list at `width` CSS pixels.
+///
+/// Without the `expanded-backpack` addon the inner list is the base flex row
+/// (`components/backpack/backpack.css:40-49`, a single sideways-scrolling `flex-direction: row`),
+/// so everything stays in one unwrapped row. The addon switches the list to `flex-wrap: wrap` with
+/// square `0.25rem` item margins (`addons/expanded-backpack/backpack.css:8-22`), so the tiles wrap
+/// into as many columns as fit and stack into the taller `rows * 5.5rem` picker. Each wrapping cell
+/// is the 64px tile plus `0.25rem` on both sides.
+fn columns_for(width: f32, grid: bool) -> usize {
+    if !grid {
+        return usize::MAX;
+    }
+    (((width - 1.0) / (TILE.x + MARGIN * 2.0)).floor().max(1.0)) as usize
+}
+
 fn header_height(ctx: &Context) -> f32 {
     let label = t("gui.backpack.header", "Backpack");
     // scratch-gui components/backpack/backpack.css:11,13,15 (font-size: 0.85rem; padding: 0.25rem; border: 1px solid)
@@ -519,34 +534,36 @@ impl Backpack {
             .auto_shrink([false, false])
             .show(&mut child, |ui| {
                 ui.set_min_width(rect.width());
-                let columns = ((rect.width() - 1.0) / (TILE.x + MARGIN * 2.0))
-                    .floor()
-                    .max(1.0) as usize;
-                let per_row = if grid { columns } else { usize::MAX };
+                // expanded-backpack/backpack.css:8-15 sets the inner list to `flex-wrap: wrap`
+                // with `align-items: flex-start` and `height: auto; max-height: 100%`, so items
+                // flow left-to-right and wrap onto new rows that stack downward — wrapped rows
+                // are what makes the taller (`rows * 5.5rem`) picker show multiple rows. The
+                // default row height (row gap 0) is exactly the tile + its 0.25rem margins.
+                let cell_size = TILE + vec2(MARGIN * 2.0, MARGIN * 2.0);
+                let per_row = columns_for(rect.width(), grid);
                 let row_layout = if rtl {
                     egui::Layout::right_to_left(Align::Center)
                 } else {
                     egui::Layout::left_to_right(Align::Center)
                 };
-                for row in self.contents.items.chunks(per_row) {
+                for row in self.contents.items.chunks(per_row.max(1)) {
+                    // `align-items: flex-start` keeps each wrapped row at its natural height.
                     ui.with_layout(row_layout, |ui| {
                         ui.set_min_width(rect.width());
                         for item in row {
                             let (cell, _) = ui.allocate_exact_size(
-                                TILE + vec2(
-                                    MARGIN * 2.0,
-                                    // expanded-backpack/backpack.css:19-22 sets `margin: 0.25rem` on
-                                    // every `.backpack-item` (the base rule is `margin: 0 0.25rem`),
-                                    // so the grid cell carries the vertical margin too.
-                                    if grid {
-                                        MARGIN * 2.0
-                                    } else {
-                                        ROW_HEIGHT - TILE.y
-                                    },
-                                ),
+                                cell_size,
                                 Sense::hover(),
                             );
-                            let tile = Rect::from_center_size(cell.center(), TILE);
+                            // The base `.backpack-item` is `margin: 0 0.25rem` (18px tall margin
+                            // is absent) so a single row is vertically centred in the 5.5rem
+                            // picker; with the addon the 0.25rem margin is square and the item
+                            // sits at the row's top.
+                            let tile = if grid {
+                                Rect::from_min_size(cell.min + vec2(MARGIN, MARGIN), TILE)
+                            } else {
+                                Rect::from_center_size(cell.center(), TILE)
+                            };
                             let painter = ui.painter_at(tile);
                             painter.rect_filled(tile, 8, theme.ui_primary);
                             let thumb_source = ImageSource::Bytes {
@@ -1096,5 +1113,16 @@ mod tests {
             saw_header_border,
             "Expected backpack header 1px border rect {expected_header_rect:?}"
         );
+    }
+
+    #[test]
+    fn expanded_backpack_wraps_into_multiple_columns() {
+        // 782px picker, 72px cells → 10 whole columns (782-1 = 781, 781/72 = 10.8).
+        assert_eq!(columns_for(782.0, true), 10);
+        assert_eq!(columns_for(152.0, true), 2);
+        // A narrower strip still keeps one column (never zero).
+        assert_eq!(columns_for(30.0, true), 1);
+        // Without the addon the list stays a single sideways-scrolling row.
+        assert_eq!(columns_for(782.0, false), usize::MAX);
     }
 }
