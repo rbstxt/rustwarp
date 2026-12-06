@@ -894,18 +894,26 @@ fn draw_cat_faces(
             continue;
         }
 
-        // The two ear-pad hit regions are the halves of `ears.svg` split at x = 48 (the cat's
-        // nose). `ear` is the right pad, `ear2` the left (`userscript.js:111-112,139-182`).
-        let ears_screen_left = if outline.rtl { ears.right() } else { ears.left() };
-        let half = ears.width() * 0.5;
-        let right_pad = Rect::from_min_max(
-            if outline.rtl { ears.min } else { pos2(ears_screen_left + half, ears.top()) },
-            if outline.rtl { pos2(ears.right() - half, ears.bottom()) } else { pos2(ears.right(), ears.bottom()) },
-        );
-        let left_pad = Rect::from_min_max(
-            if outline.rtl { pos2(ears.right() - half, ears.top()) } else { pos2(ears.left(), ears.top()) },
-            if outline.rtl { ears.max } else { pos2(ears.left() + half, ears.bottom()) },
-        );
+        // The two ear-pad hit regions are `ears.svg`'s two authored `path` elements. `ear` is the
+        // right pad and `ear2` the left (`userscript.js:111-112,139-182`), and each is only that
+        // outline's bounds — `y -24.10..-8.11`, ~11 units wide. The eyes and mouth sit below
+        // `y -8.11` inside the same 96x31 hat box, so testing the whole box made hovering an eye
+        // flick its ear (bug #33). `ears` is painted flipped when RTL (userscript.js:113-116),
+        // which mirrors the pads about the block's right edge.
+        let (hat_x, hat_y) = (origin.x, origin.y);
+        let pad_world = |x: [f32; 2]| {
+            let (min_x, max_x) = if outline.rtl {
+                (hat_x - x[1], hat_x - x[0])
+            } else {
+                (hat_x + x[0], hat_x + x[1])
+            };
+            Rect::from_min_max(
+                view.point(pos2(min_x, hat_y + crate::geometry::CAT_EAR_Y[0])),
+                view.point(pos2(max_x, hat_y + crate::geometry::CAT_EAR_Y[1])),
+            )
+        };
+        let right_pad = pad_world(crate::geometry::CAT_EAR_RIGHT_X);
+        let left_pad = pad_world(crate::geometry::CAT_EAR_LEFT_X);
         let pointer_on_pad = |pad: Rect| {
             pointer.is_some_and(|p| painter.clip_rect().contains(p) && pad.contains(p))
         };
