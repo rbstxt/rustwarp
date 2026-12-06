@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use rw_core::ProjectLoadErrorKind;
-use rw_host_core::project_guard::guard_project_json;
+use rw_host_core::project_guard::{guard_project_json, guard_svg_upload};
 use rw_host_core::sb3::{Sb3Project, plan_initial_asset_priority};
 use rw_host_core::ProjectLimits;
 use serde_json::Value;
@@ -535,6 +535,16 @@ fn project_body_to_sb3(
             return Err(RemoteProjectError::invalid(
                 "Could not load project: the project assets exceed the size limit",
             ));
+        }
+        // An SVG asset must satisfy the same element/nesting ceilings as an uploaded costume
+        // (bug #51); a remote `.sb3` gets this from `Sb3Project::from_zip_bytes_limited`, but this
+        // bare-`project.json` path re-packs the assets itself.
+        if md5ext.to_ascii_lowercase().ends_with(".svg")
+            && let Err(err) = guard_svg_upload(md5ext, &bytes, limits)
+        {
+            return Err(RemoteProjectError::invalid(format!(
+                "Could not load project: {err}"
+            )));
         }
         assets.insert(md5ext.clone(), bytes);
     }

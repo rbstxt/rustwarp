@@ -2195,6 +2195,9 @@ impl DesktopRuntimeState {
             UploadKind::Sprite => {
                 if assets::looks_like_zip(bytes) || (!is_image(format) && assets::has_sprite_magic(bytes))
                 {
+                    // `vm.addSprite` applies no malicious-project ceilings (bug #50): validate the
+                    // archive (sprite.json, duplicate entries, SVG complexity) before sending it.
+                    assets::guard_sprite_archive(bytes, self.in_editor)?;
                     let args = json!({ "bytes": base64_strict(bytes) });
                     self.vm.send(Command::Raw {
                         method: "nativeAddSpriteFile".into(),
