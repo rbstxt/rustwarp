@@ -496,6 +496,22 @@ pub fn close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str) -> bool 
     draw_close_button(ui, pal, header, id, false)
 }
 
+/// Stroke a polyline with round caps and round joins, matching the SVG's
+/// `stroke-linecap="round"; stroke-linejoin="round"`. egui's `Shape::line` uses butt caps, so an
+/// SVG like `icon--close.svg` / `tw-fancy-checkbox/checkbox.svg` would end in square tips. Fill a
+/// disc of the stroke radius at each vertex and at both ends so every tip is a semicircle (and the
+/// elbow is rounded), then stroke the polyline itself.
+fn rounded_polyline(painter: &egui::Painter, points: &[Pos2], stroke: Stroke) {
+    if points.len() < 2 {
+        return;
+    }
+    painter.add(egui::Shape::line(points.to_vec(), stroke));
+    let radius = stroke.width * 0.5;
+    for point in points {
+        painter.circle_filled(*point, radius, stroke.color);
+    }
+}
+
 fn draw_close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str, animate: bool) -> bool {
     // scratch-gui components/modal/modal.css:81 (padding: 1rem = 16px)
     // + components/close-button/close-button.css:36 (width: 1.75rem = 28px -> radius 14px)
@@ -544,12 +560,17 @@ fn draw_close_button(ui: &mut Ui, pal: &Palette, header: Rect, id: &str, animate
     let icon_scale = if animate { scale } else { 1.0 };
     let half = (3.74 - 1.0) * 12.0 / 7.48 / std::f32::consts::SQRT_2 * icon_scale;
     let stroke = Stroke::new(CLOSE_ICON_STROKE * icon_scale, pal.header_foreground);
-    ui.painter().line_segment(
-        [center + vec2(-half, -half), center + vec2(half, half)],
+    // `icon--close.svg:1` draws with `stroke-linecap="round"; stroke-linejoin="round"`, so the X's
+    // four tips are semicircles rather than square (bug #35). `rounded_polyline` fills the round
+    // caps that egui's butt-capped line leaves off.
+    rounded_polyline(
+        ui.painter(),
+        &[center + vec2(-half, -half), center + vec2(half, half)],
         stroke,
     );
-    ui.painter().line_segment(
-        [center + vec2(half, -half), center + vec2(-half, half)],
+    rounded_polyline(
+        ui.painter(),
+        &[center + vec2(half, -half), center + vec2(-half, half)],
         stroke,
     );
     resp.clicked()
@@ -565,19 +586,29 @@ pub fn checkbox(ui: &mut Ui, rect: Rect, checked: bool, pal: &Palette, id: &str)
     let resp = ui
         .interact(rect, ui.scope_id().with(id), Sense::click())
         .on_hover_cursor(egui::CursorIcon::PointingHand);
+    // A DOM `<input type="checkbox">` receives focus on click; egui's `Sense::click()` widget does
+    // not, so without this the `:focus`/`:active` halo below would never appear (bug #34's
+    // "no semi-transparent square around the checkbox when selected"). Claim focus on the press so
+    // the ring shows while the pointer is down and stays after release.
+    if resp.clicked() || resp.is_pointer_button_down_on() {
+        resp.request_focus();
+    }
     // scratch-gui components/tw-fancy-checkbox/checkbox.css:12,15-17
-    let stroke_color =
-        if checked || resp.hovered() || resp.has_focus() || resp.is_pointer_button_down_on() {
-            pal.looks_secondary
-        } else {
-            pal.ui_black_transparent
-        };
+    let highlight = checked || resp.hovered() || resp.has_focus() || resp.is_pointer_button_down_on();
+    let stroke_color = if highlight {
+        pal.looks_secondary
+    } else {
+        pal.ui_black_transparent
+    };
     let fill = if checked {
         pal.looks_secondary // scratch-gui components/tw-fancy-checkbox/checkbox.css:22
     } else {
         pal.input_background
     };
-    // scratch-gui components/tw-fancy-checkbox/checkbox.css:18-20 (box-shadow: 0 0 0 3px $looks-transparent)
+    // `.checkbox:focus, .checkbox:active { box-shadow: 0 0 0 3px $looks-transparent }`
+    // (checkbox.css:18-20). A CSS spread shadow grows the element's own 4px border radius by the
+    // 3px spread, so the halo is an 8px-radius rounded square, not a 7px square grown only in
+    // radius. Draw it behind the box when focused or pressed.
     if resp.has_focus() || resp.is_pointer_button_down_on() {
         ui.painter().rect_filled(
             rect.expand(CHECKBOX_FOCUS_SPREAD),
@@ -600,14 +631,17 @@ pub fn checkbox(ui: &mut Ui, rect: Rect, checked: bool, pal: &Palette, id: &str)
         // 参考画像で y 385..392 / x 322..331（チェックボックス y 379..396, x 317..334 の内側）。
         let s = rect.width();
         let p = |x: f32, y: f32| pos2(rect.left() + x * s, rect.top() + y * s);
-        ui.painter().add(egui::Shape::line(
-            vec![
+        // `checkbox.svg:1` uses `stroke-linecap="round"; stroke-linejoin="round"`, so both the two
+        // ends and the elbow are rounded (bug #34). `rounded_polyline` adds those round caps.
+        rounded_polyline(
+            ui.painter(),
+            &[
                 p(4.0 / 24.0, 12.0 / 24.0),
                 p(10.0 / 24.0, 18.0 / 24.0),
                 p(20.0 / 24.0, 6.0 / 24.0),
             ],
             Stroke::new(2.0 * s / 24.0, Color32::WHITE),
-        ));
+        );
     }
     resp.clicked()
 }
