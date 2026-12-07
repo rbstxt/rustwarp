@@ -5,10 +5,41 @@ import {frameCostumeThumbnail, frameSoundData, frameSoundSamples} from './worksp
 // A timed-out VM encoder can still finish later. Keep its asset reference so
 // another edit cannot overtake it.
 const pendingBitmapAssets = new WeakMap();
-// LRU cache of encoded PNG thumbnail bytes keyed by assetId so duplicate costumes
-// (hundreds in massive projects) never re-decode or re-rasterize.
+// LRU cache of rasterized thumbnail `ImageData` keyed by assetId so duplicate costumes
+// (hundreds in massive projects) never re-decode or re-rasterize. Bounded by *bytes* as well as
+// by count: a browser-zoomed vector raster is up to 1024² × 4 B = 4 MiB, so a fixed count of 256
+// would let the cache grow to a gigabyte.
 const thumbnailCache = new Map();
 const THUMBNAIL_CACHE_MAX = 256;
+const THUMBNAIL_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+let thumbnailCacheBytes = 0;
+
+function thumbnailCacheEvict() {
+    while (
+        thumbnailCache.size > 0 &&
+        (thumbnailCache.size >= THUMBNAIL_CACHE_MAX ||
+            thumbnailCacheBytes > THUMBNAIL_CACHE_MAX_BYTES)
+    ) {
+        const [key, value] = thumbnailCache.entries().next().value;
+        thumbnailCache.delete(key);
+        thumbnailCacheBytes -= value.data.byteLength;
+    }
+}
+
+function thumbnailCacheGet(cacheKey) {
+    const hit = thumbnailCache.get(cacheKey);
+    if (hit === undefined) return null;
+    thumbnailCache.delete(cacheKey);
+    thumbnailCache.set(cacheKey, hit);
+    return hit;
+}
+
+function thumbnailCacheSet(cacheKey, raster) {
+    thumbnailCache.delete(cacheKey);
+    thumbnailCacheBytes += raster.data.byteLength;
+    thumbnailCache.set(cacheKey, raster);
+    thumbnailCacheEvict();
+}
 
 export function getTarget(vm, id) {
     const target = id == null ? vm.editingTarget : vm.runtime.getTargetById(id);
@@ -44,13 +75,20 @@ function canvasFor(width, height) {
  * The sprite tile paints `.sprite-image` at `max-width/max-height: 32px`
  * (`reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:57-62`) as an
  * `<img>` of the costume's own data URL (`lib/get-costume-url.js`), so upstream is a fresh vector
- * rasterization at 32 CSS px × `devicePixelRatio` × browser zoom. Rendering the PNG at that same
+ * rasterization at 32 CSS px × `devicePixelRatio` × browser zoom. Rendering the raster at that same
  * device-pixel size is what keeps a zoomed-in browser sharp.
  */
 const THUMBNAIL_DEFAULT_SIZE = 96;
 const THUMBNAIL_MAX_SIZE = 1024;
 
-async function thumbnailPngBytes(costume, customFonts, requestedSize) {
+/**
+ * The raw raster of one costume thumbnail: straight-alpha RGBA plus its pixel size.
+ *
+ * The Rust side only ever uploads these texels to a wgpu texture, so the old PNG round trip
+ * (`canvas.toBlob('image/png')` here, `createImageBitmap` there) was two full encodes/decodes of
+ * every tile. `ImageData` is already the canvas's own buffer format.
+ */
+async function thumbnailRaster(costume, customFonts, requestedSize) {
     const asset = costume.asset;
     if (!asset?.data) throw new Error('Missing costume thumbnail asset');
     const fmt = (costume.dataFormat || asset.dataFormat || '').toLowerCase();
@@ -64,11 +102,9 @@ async function thumbnailPngBytes(costume, customFonts, requestedSize) {
     const fontKey = fmt === 'svg' && customFonts ? Object.keys(customFonts).sort().join(',') : '';
     const cacheKey = costume.assetId ?
         `${costume.assetId}:${costume.dataFormat ?? ''}:${fontKey}:${requestedForRaster}` : null;
-    if (cacheKey && thumbnailCache.has(cacheKey)) {
-        const hit = thumbnailCache.get(cacheKey);
-        thumbnailCache.delete(cacheKey);
-        thumbnailCache.set(cacheKey, hit);
-        return hit;
+    if (cacheKey) {
+        const hit = thumbnailCacheGet(cacheKey);
+        if (hit) return hit;
     }
     const mime = fmt === 'svg' ? 'image/svg+xml' :
         fmt === 'jpg' || fmt === 'jpeg' ? 'image/jpeg' :
@@ -112,7 +148,7 @@ async function thumbnailPngBytes(costume, customFonts, requestedSize) {
         naturalHeight = image.naturalHeight;
     }
 
-    let pngBytes;
+    let raster;
     try {
         const [width, height] = costume.size?.every(value => value > 0) ?
             costume.size : [naturalWidth, naturalHeight];
@@ -120,25 +156,20 @@ async function thumbnailPngBytes(costume, customFonts, requestedSize) {
         const w = Math.max(1, Math.round(width * scale));
         const h = Math.max(1, Math.round(height * scale));
         const canvas = canvasFor(w, h);
-        // This canvas is read back immediately by toBlob. Keep that work off the GPU queue.
+        // Read the texels back immediately, so keep that work off the GPU queue.
         const ctx = canvas.getContext('2d', {willReadFrequently: true});
         if (!ctx) throw new Error('2D canvas context unavailable');
         ctx.drawImage(source, 0, 0, w, h);
-        const outBlob = await new Promise((resolve, reject) => {
-            canvas.toBlob(b => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
-        });
-        pngBytes = new Uint8Array(await outBlob.arrayBuffer());
+        // The canvas buffer is exactly what the Rust texture upload wants; no PNG encode.
+        // The loader scales it to the painted box (`paint_bitmap`), keeping the historical
+        // area-average downscale for 32px tiles and the full-resolution minify for the stage.
+        raster = ctx.getImageData(0, 0, w, h);
     } finally {
         cleanup();
     }
 
-    if (cacheKey) {
-        if (thumbnailCache.size >= THUMBNAIL_CACHE_MAX) {
-            thumbnailCache.delete(thumbnailCache.keys().next().value);
-        }
-        thumbnailCache.set(cacheKey, pngBytes);
-    }
-    return pngBytes;
+    if (cacheKey) thumbnailCacheSet(cacheKey, raster);
+    return raster;
 }
 
 export function emitCostumeAsset(vm, emit, {target, index}) {
@@ -155,11 +186,11 @@ export async function emitCostumeThumbnail(vm, emitBinary, {target, index, size}
     if (!costume) return;
     const asset = costume.asset;
     if (!asset?.data) return;
-    const bytes = await thumbnailPngBytes(costume, vm.renderer?.customFonts, size);
-    if (!bytes) return;
+    const raster = await thumbnailRaster(costume, vm.renderer?.customFonts, size);
+    if (!raster) return;
     if (vm.runtime.getTargetById(owner.id) !== owner ||
         owner.getCostumes()[index] !== costume || costume.asset !== asset) return;
-    emitBinary(frameCostumeThumbnail(owner.id, index, bytes));
+    emitBinary(frameCostumeThumbnail(owner.id, index, raster));
 }
 
 function soundBuffer(sprite, index) {

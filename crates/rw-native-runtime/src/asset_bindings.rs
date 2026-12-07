@@ -195,8 +195,8 @@ fn emit_thumbnail(
     args: v8::FunctionCallbackArguments,
     mut rv: v8::ReturnValue,
 ) {
-    // web/assets.js thumbnailPngBytes scales the longest side to 96 px, except a vector costume
-    // that the GUI asked for at a bigger device-pixel size (`Command::GetCostumeThumbnail.size`).
+    // rw-gui asks for a raster whose longest side tracks the sprite tile's device size
+    // (`Command::GetCostumeThumbnail.size`); bitmaps stay at the historical 96 px.
     const DEFAULT_SIZE: u32 = 96;
     // Same cap as `rw-gui`'s `THUMBNAIL_MAX_PX`.
     const MAX_SIZE: u32 = 1024;
@@ -231,10 +231,19 @@ fn emit_thumbnail(
                 .into_rgba8()
         })
     };
-    if let Some(img) = img
-        && let Ok(png) = png(&img)
-    {
-        emit_event(scope, Event::CostumeThumbnail { target, index, png });
+    if let Some(img) = img {
+        emit_event(
+            scope,
+            Event::CostumeThumbnail {
+                target,
+                index,
+                image: rw_core::ThumbnailImage {
+                    width: img.width(),
+                    height: img.height(),
+                    rgba: img.into_raw(),
+                },
+            },
+        );
         rv.set_bool(true);
     }
 }

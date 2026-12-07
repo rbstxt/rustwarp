@@ -204,21 +204,25 @@ export function createHost(editorCanvas) {
         else emitBinary(frame);
     };
 
-    // Dedicated serialized priority lane for costume thumbnails:
+    // Dedicated priority lane for costume thumbnails:
     // deduplicates by (target, index), promotes newest visible requests (LIFO),
     // drops stale animation frames, and emits compact binary TAG_COSTUME_THUMBNAIL frames.
-    // Keeping concurrency at 1 guarantees that awaiting a `getCostumeThumbnail` command
-    // finishes without an overlapping background thumbnail overtaking its binary frame.
+    //
+    // Concurrency used to be 1, which made a 5-sprite project paint its tiles one after the other
+    // (each one waiting for a full canvas rasterize + readback). The raster work is synchronous, so
+    // this lane now starts a small batch per task instead: the first tile of a screenful is still
+    // immediate, and the rest run in the same microtask chain without a round trip per tile.
     const thumbQueue = [];
     const thumbByKey = new Map();
     let activeThumbs = 0;
+    const THUMB_CONCURRENCY = 8;
     const resolveThumbJob = job => {
         const resolvers = job.resolvers;
         job.resolvers = [];
         for (let i = 0; i < resolvers.length; i++) resolvers[i]();
     };
     const drainThumbs = () => {
-        while (activeThumbs < 1 && thumbQueue.length > 0) {
+        while (activeThumbs < THUMB_CONCURRENCY && thumbQueue.length > 0) {
             const job = thumbQueue.pop(); // LIFO: newest visible UI request first
             thumbByKey.delete(job.key);
             if (job.gen !== loads.generation() || !loads.canUseVm()) {
@@ -243,8 +247,6 @@ export function createHost(editorCanvas) {
                 .finally(() => {
                     activeThumbs--;
                     resolveThumbJob(job);
-                    // Decode/encode already yields to the browser. A frame per thumbnail
-                    // starves visible tiles when the editor paints slowly.
                     drainThumbs();
                 });
         }

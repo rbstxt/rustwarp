@@ -43,7 +43,7 @@ command name inside the linked file rather than relying on a line anchor.
 | `blockEvent` | [rw-blocks/src/lib.rs](../crates/rw-blocks/src/lib.rs) | `json`, a serialized Blockly event | Routes the event to the requested VM listener. |
 | `getToolbox` | [rw-blocks/src/lib.rs](../crates/rw-blocks/src/lib.rs) | `target`, optional target ID | Emits `toolboxUpdate`. |
 | `getCostumeAsset` | [rw-paint/src/editor.rs](../crates/rw-paint/src/editor.rs) | `target`, `index` | Emits `costumeAsset`. |
-| `getCostumeThumbnail` | [rw-gui/src/target_pane/thumbnails.rs](../crates/rw-gui/src/target_pane/thumbnails.rs) | `target`, `index` | Emits a PNG decoded from the costume asset. |
+| `getCostumeThumbnail` | [rw-gui/src/target_pane/thumbnails.rs](../crates/rw-gui/src/target_pane/thumbnails.rs) | `target`, `index`, optional `size` | Emits a `costumeThumbnail` binary frame: straight-alpha RGBA (`u32` width, `u32` height, then `width * height * 4` bytes) rasterized from the costume asset. No PNG is encoded on either side. |
 | `getSoundSamples` | Public bridge method | `target`, `index` | Emits deinterleaved `soundSamples`. |
 
 A Blockly event uses the normal `toJson()` fields. Include the serialized block XML as `xml` for a create event. The host parses it as XML and passes the DOM element to the VM. The optional `listener` field accepts `workspace` (default), `flyout` (also updates monitor blocks), `variable` (the stage variable map), or `monitor`. A move needs `blockId`, `newParentId` and `newInputName` when attaching to an input. For a top-level position, `newCoordinate` accepts either the Blockly `"x, y"` string or an object with numeric `x` and `y`.

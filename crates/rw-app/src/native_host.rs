@@ -3084,7 +3084,7 @@ pub fn run_smoke_sb3(path: Option<&Path>, realtime_audio: bool) -> Result<SmokeR
                 Event::CostumeAsset { data_url, .. } => {
                     costume_asset_loaded = !data_url.is_empty();
                 }
-                Event::CostumeThumbnail { png, .. } => costume_bytes = png.len(),
+                Event::CostumeThumbnail { image, .. } => costume_bytes = image.rgba.len(),
                 Event::SoundData { samples, .. } => sound_frames = samples.len(),
                 Event::Error { message, .. } => return Err(message),
                 _ => {}

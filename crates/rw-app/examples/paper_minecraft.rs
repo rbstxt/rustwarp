@@ -441,11 +441,11 @@ mod desktop {
             let mut produced: std::collections::HashSet<usize> = std::collections::HashSet::new();
             for event in rt.poll() {
                 match event {
-                    Event::CostumeThumbnail { index, png, .. } => {
+                    Event::CostumeThumbnail { index, image, .. } => {
                         thumbnails += 1;
                         produced.insert(index);
-                        if png.is_empty() {
-                            missing.push(format!("{} costume #{index}: empty PNG", target.name));
+                        if image.rgba.is_empty() {
+                            missing.push(format!("{} costume #{index}: empty raster", target.name));
                         }
                     }
                     Event::Error { message, .. } => {

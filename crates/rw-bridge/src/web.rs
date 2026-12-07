@@ -151,14 +151,23 @@ fn decode_binary_batch(bytes: &[u8], out: &mut Vec<Event>) {
                 }
             }
             TAG_COSTUME_THUMBNAIL => {
-                let (Some(target), Some(index), Some(png)) = (r.string(), r.u32(), r.bytes())
+                // `target`, `index`, then the raw straight-alpha RGBA raster: `width`, `height`
+                // (`u32` little-endian) and `width * height * 4` bytes. Sending pixels instead of
+                // a PNG removes the host's `canvas.toBlob` encode and the decoder's
+                // `createImageBitmap` step from the frame path.
+                let (Some(target), Some(index), Some(width), Some(height), Some(rgba)) =
+                    (r.string(), r.u32(), r.u32(), r.u32(), r.bytes())
                 else {
                     break;
                 };
                 Event::CostumeThumbnail {
                     target,
                     index: index as usize,
-                    png: png.to_vec(),
+                    image: rw_core::ThumbnailImage {
+                        width,
+                        height,
+                        rgba: rgba.to_vec(),
+                    },
                 }
             }
             TAG_SOUND_SAMPLES => {

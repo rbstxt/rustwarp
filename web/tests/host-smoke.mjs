@@ -97,8 +97,10 @@ try {
                         else if (tag === 2) {
                             const target = readStr();
                             const index = readU32();
-                            const png = Array.from(readBytes());
-                            window.testEvents.push({type: 'costumeThumbnail', target, index, png});
+                            const width = readU32();
+                            const height = readU32();
+                            const rgba = Array.from(readBytes());
+                            window.testEvents.push({type: 'costumeThumbnail', target, index, width, height, rgba});
                         } else if (tag === 3) {
                             readStr(); readU32(); readStr(); readU32();
                             const ch = readU32();
@@ -192,22 +194,20 @@ try {
 
     // Inspect the unsolicited thumbnails before an explicit retry can mask a startup race.
     await page.waitForFunction(() => window.testEvents.filter(event => event.type === 'costumeThumbnail').length >= 2);
-    assert.ok(await page.evaluate(async () => {
+    assert.ok(await page.evaluate(() => {
         const thumbnails = window.testEvents.filter(event => event.type === 'costumeThumbnail').slice(0, 2);
-        const checks = await Promise.all(thumbnails.map(async ({png, target}) => {
-            const bitmap = await createImageBitmap(new Blob([Uint8Array.from(png)], {type: 'image/png'}));
-            const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-            const ctx = canvas.getContext('2d');
-            ctx.drawImage(bitmap, 0, 0);
+        const checks = thumbnails.map(({rgba, width, height, target}) => {
+            if (!(width > 0 && height > 0)) return false;
+            if (rgba.length !== width * height * 4) return false;
             if (window.vm.runtime.getTargetById(target)?.isStage) {
                 // TurboWarp's bundled backdrop is an empty SVG.
-                return bitmap.width > 0 && bitmap.height > 0;
+                return true;
             }
-            return ctx.getImageData(0, 0, bitmap.width, bitmap.height).data
-                .some((value, index) => index % 4 === 3 && value > 0);
-        }));
+            // The frame is straight-alpha RGBA, so look for any opaque texel.
+            return rgba.some((value, index) => index % 4 === 3 && value > 0);
+        });
         return checks.every(Boolean);
-    }), 'first sprite thumbnail must have visible pixels and the stage thumbnail must decode');
+    }), 'first sprite thumbnail must have visible RGBA pixels and the stage thumbnail must be non-empty');
 
     await raw('tw.setProjectTitle', 'Smoke project');
     await raw('setProjectTitle', 'Smoke project');
@@ -305,7 +305,11 @@ try {
         return {target: stage.id, index: stage.currentCostume};
     });
     await command('getCostumeThumbnail', stageThumbnail);
-    assert.ok((await event('costumeThumbnail')).png.length > 1000);
+    {
+        const thumbnail = await event('costumeThumbnail');
+        assert.ok(thumbnail.width > 0 && thumbnail.height > 0);
+        assert.equal(thumbnail.rgba.length, thumbnail.width * thumbnail.height * 4);
+    }
     await raw('paintNewCostume');
     await raw('paintNewBackdrop');
     await surprise('Costume');

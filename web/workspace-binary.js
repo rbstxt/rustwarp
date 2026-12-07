@@ -385,12 +385,17 @@ export function frameWorkspaceBinary(targetId, payload) {
     return w.finish();
 }
 
-export function frameCostumeThumbnail(targetId, index, pngBytes) {
-    const w = new BinWriter(pngBytes.byteLength + 64);
+export function frameCostumeThumbnail(targetId, index, raster) {
+    // `raster` is `ImageData` (`width`, `height`, `data`). The receiver reads
+    // `target, index, width, height, rgba` (rw-bridge `decode_binary_batch`).
+    const rgba = raster.data;
+    const w = new BinWriter(rgba.byteLength + 64);
     w.u8(TAG_COSTUME_THUMBNAIL);
     w.str(targetId);
     w.u32(index);
-    w.bytes(pngBytes);
+    w.u32(raster.width);
+    w.u32(raster.height);
+    w.bytes(rgba);
     return w.finish();
 }
 

@@ -117,6 +117,34 @@ pub struct Costume {
     pub size: Option<[f64; 2]>,
 }
 
+/// One costume thumbnail, already rasterized at the size the editor paints it.
+///
+/// The host hands over raw RGBA instead of a PNG: the only consumer is the texture upload, so a
+/// PNG encode (JS `canvas.toBlob`) followed by a PNG decode (`createImageBitmap`) was pure
+/// overhead on the frame path — and it happened for every tile of the sprite pane, the costume
+/// list and the stage selector. `width`/`height` are the raster's pixel size; `rgba` is
+/// `width * height * 4` bytes of straight (un-premultiplied) alpha.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThumbnailImage {
+    pub width: u32,
+    pub height: u32,
+    #[serde(default)]
+    pub rgba: Vec<u8>,
+}
+
+impl ThumbnailImage {
+    /// Bytes this raster keeps alive (the RGBA payload plus the struct).
+    pub fn byte_len(&self) -> usize {
+        self.rgba.len() + std::mem::size_of::<Self>()
+    }
+
+    /// Longest side in pixels. A thumbnail is always rasterized from a costume's own aspect, so
+    /// this is the number the request is compared by.
+    pub fn longest_side(&self) -> u32 {
+        self.width.max(self.height)
+    }
+}
+
 /// A font listed by the TurboWarp project's font manager.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CostumeFont {
@@ -205,7 +233,8 @@ pub enum Command {
     GetCostumeThumbnail {
         target: TargetId,
         index: usize,
-        /// Longest-side raster size in device pixels, for vector costumes only.
+        /// Longest-side raster size in device pixels for a *vector* costume, so the source stays
+        /// sharp at any browser zoom.
         ///
         /// Upstream paints the sprite selector with an `<img src="{costume data URL}">`
         /// (`containers/sprite-selector-item.jsx:50`, `lib/get-costume-url.js`), so a vector
@@ -451,7 +480,8 @@ pub enum Event {
     CostumeThumbnail {
         target: TargetId,
         index: usize,
-        png: Vec<u8>,
+        /// The rasterized thumbnail, straight-alpha RGBA at `width × height`.
+        image: ThumbnailImage,
     },
     SoundSamples {
         target: TargetId,
@@ -557,9 +587,9 @@ pub struct AppState {
     /// ステージ（scratch-render の canvas）を置く領域。論理ピクセル、ウィンドウ左上原点。
     /// rw-app が毎フレーム書き込み、rw-bridge が DOM の canvas 位置に反映する。
     pub stage_rect: Option<[f32; 4]>,
-    /// サムネイルの PNG バイト列。`(target id, costume index)` をキーにする。
+    /// サムネイルの RGBA ピクセル。`(target id, costume index)` をキーにする。
     /// `Event::CostumeThumbnail` で届いたものを保持し、rw-gui がテクスチャにする。
-    pub costume_thumbnails: std::collections::HashMap<(TargetId, usize), Vec<u8>>,
+    pub costume_thumbnails: std::collections::HashMap<(TargetId, usize), ThumbnailImage>,
     /// サムネイル変更世代（`(ptr, len)` ABA 問題を回避する単調増加カウンター）。
     pub costume_thumbnail_gen: std::collections::HashMap<(TargetId, usize), u64>,
     /// プロジェクト読込ごとに増加する世代（`thumbnails.rs` のキャッシュ全破棄トリガー）。
@@ -1182,7 +1212,11 @@ impl AppState {
                 }
             }
             Event::TurboModeChanged { enabled } => self.turbo = *enabled,
-            Event::CostumeThumbnail { target, index, png } => {
+            Event::CostumeThumbnail {
+                target,
+                index,
+                image,
+            } => {
                 if self
                     .targets
                     .iter()
@@ -1192,8 +1226,17 @@ impl AppState {
                 {
                     let key = (target.clone(), *index);
                     self.next_thumbnail_gen = self.next_thumbnail_gen.wrapping_add(1);
-                    self.costume_thumbnails.insert(key.clone(), png.clone());
-                    self.costume_thumbnail_gen.insert(key, self.next_thumbnail_gen);
+                    self.costume_thumbnail_gen.insert(key.clone(), self.next_thumbnail_gen);
+                    // The event is dropped right after `apply`, so hand the raster over instead of
+                    // copying a whole RGBA buffer (up to 512² × 4 B) per tile.
+                    match self.costume_thumbnails.entry(key) {
+                        std::collections::hash_map::Entry::Occupied(mut slot) => {
+                            slot.get_mut().clone_from(image);
+                        }
+                        std::collections::hash_map::Entry::Vacant(slot) => {
+                            slot.insert(image.clone());
+                        }
+                    }
                 }
             }
             _ => {}
