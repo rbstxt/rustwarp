@@ -1936,7 +1936,16 @@ fn color_indicator(
             se: 0,
         }
     };
-    if !mixed {
+    if mixed {
+        // scratch-paint components/color-button/color-button.jsx:14 (`colorToBackground` returns the
+        // CSS keyword `white` for MIXED) - a theme-independent literal, unlike `$ui-white`, which is
+        // `#111111` in Dark mode (scratch-gui src/lib/themes/gui/dark.js:14).
+        ui.painter().rect_filled(
+            swatch,
+            swatch_radius,
+            Color32::WHITE.gamma_multiply(opacity),
+        );
+    } else {
         swatch_paint(ui, swatch, paint, swatch_radius, opacity);
     }
     if outline && !mixed {
@@ -2044,12 +2053,19 @@ fn color_indicator(
     }
 }
 
+/// CSS background for one swatch colour stop.
+///
+/// scratch-paint components/color-button/color-button.jsx:15-16 (`if (color === null) color =
+/// 'white';`, and the same for `color2`) and components/color-picker/color-picker.jsx:159-160,192-193
+/// (`backgroundColor: this.props.color === null || MIXED ? 'white' : …`). The CSS keyword `white`
+/// is a literal, so a `null` colour stays white in Dark mode too, unlike `$ui-white`, which is
+/// `#111111` there (scratch-gui src/lib/themes/gui/dark.js:14).
+fn swatch_background(color: Option<Color32>) -> Color32 {
+    color.unwrap_or(Color32::WHITE)
+}
+
 fn swatch_paint(ui: &Ui, rect: Rect, paint: Paint, radius: CornerRadius, opacity: f32) {
-    let color = |index: usize| {
-        paint.colors[index]
-            .unwrap_or(Color32::TRANSPARENT)
-            .gamma_multiply(opacity)
-    };
+    let color = |index: usize| swatch_background(paint.colors[index]).gamma_multiply(opacity);
     if paint.gradient == Gradient::Solid {
         ui.painter().rect_filled(rect, radius, color(0));
         return;
@@ -3738,7 +3754,21 @@ fn menu_row_sized(
 
 #[cfg(test)]
 mod tests {
-    use super::{dashed_intervals, parse_number, step_outline_width};
+    use super::{dashed_intervals, parse_number, step_outline_width, swatch_background};
+    use egui::Color32;
+
+    /// Bug #44: the "no fill / no outline" swatch keeps a WHITE background in Dark mode too,
+    /// because scratch-paint paints the CSS keyword `white`, not the themed `$ui-white`
+    /// (components/color-button/color-button.jsx:14-16, components/color-picker/color-picker.jsx:159-160;
+    /// scratch-gui src/lib/themes/gui/dark.js:14 makes `$ui-white` `#111111`).
+    #[test]
+    fn null_swatch_colours_stay_white_in_dark_mode() {
+        assert_eq!(swatch_background(None), Color32::WHITE);
+        assert_eq!(
+            swatch_background(Some(Color32::from_rgb(0x99, 0x66, 0xFF))),
+            Color32::from_rgb(0x99, 0x66, 0xFF)
+        );
+    }
 
     #[test]
     fn outline_width_steps_from_four_and_stays_within_bounds() {

@@ -498,6 +498,15 @@ pub struct Editor {
     pub(crate) capture_picker: Option<ColorField>,
     pub(crate) font_preview: Option<FontPreview>,
     pub(crate) color_preview: Option<Document>,
+    /// Vector Fill tool hover preview: the untouched document echoed by the preview.
+    ///
+    /// scratch-paint helper/tools/fill-tool.js:95-155 (`updateFillPreview`) recolours the hovered
+    /// item live and restores `fillItemOrigColor` when the pointer leaves it; the hover pass runs on
+    /// every mouse move without pushing an undo snapshot (only `onUpdateImage` on mouse up, :199).
+    /// We mirror that by swapping in a preview document and never calling `record`.
+    pub(crate) fill_preview: Option<Document>,
+    /// Hovered item, pointer position and paint colour currently being previewed.
+    pub(crate) fill_hover: Option<(usize, Point, Paint)>,
     pub(crate) popover_open: bool,
     pub(crate) font_dropdown_active: bool,
     pub(crate) font_dropdown_rect: Option<egui::Rect>,
@@ -571,6 +580,8 @@ impl Default for Editor {
             capture_picker: None,
             font_preview: None,
             color_preview: None,
+            fill_preview: None,
+            fill_hover: None,
             popover_open: false,
             font_dropdown_active: false,
             font_dropdown_rect: None,
@@ -599,6 +610,7 @@ impl Editor {
         self.commit_style();
         self.commit_text();
         self.commit_floating();
+        self.clear_fill_preview();
         if let Some(gesture) = self.gesture.take() {
             self.document = gesture.original;
             self.invalidate();
@@ -1027,6 +1039,7 @@ impl Editor {
             self.commit_style();
             self.commit_text();
             self.commit_floating();
+            self.clear_fill_preview();
             self.flush(runtime);
             // scratch-paint containers/paper-canvas.jsx:87-90 only saves an initialized view.
             if let Some(active) = &self.active
@@ -1087,6 +1100,8 @@ impl Editor {
             self.drag_scene = None;
             self.font_preview = None;
             self.color_preview = None;
+            self.fill_preview = None;
+            self.fill_hover = None;
             self.snap_guides.clear();
             match result {
                 Ok((document, prebuilt_tree)) => {
@@ -1133,6 +1148,8 @@ impl Editor {
         self.text = None;
         self.font_preview = None;
         self.color_preview = None;
+        self.fill_preview = None;
+        self.fill_hover = None;
         self.snap_guides.clear();
         self.error = None;
         self.eyedropper = None;
@@ -1214,6 +1231,8 @@ impl Editor {
         if !std::mem::take(&mut self.dirty) {
             return;
         }
+        // Never export a hover preview: it is a transient overlay, not a costume edit.
+        self.clear_fill_preview();
         let Some(active) = &mut self.active else {
             return;
         };
@@ -1581,6 +1600,7 @@ impl Editor {
 
     /// Live-update color/gradient without pushing undo or exporting SVG (used while dragging HSB sliders).
     pub(crate) fn preview_style(&mut self, field: ColorField, paint: Paint) {
+        self.clear_fill_preview();
         let old = match field {
             ColorField::Fill => self.fill,
             ColorField::Stroke => self.stroke,
@@ -1934,8 +1954,28 @@ impl Editor {
             let previous_stroke = (self.stroke.colors[0], self.stroke_mixed);
             self.cancel_font_preview();
             self.commit_style();
+            // Switching Text -> Select keeps the just-edited text selected. scratch-paint's text
+            // tool commits on deactivate (`helper/tools/text-tool.js:377-408` then :422-432) but
+            // only *ends text edit mode*; the item stays `selected` in paper
+            // (`endTextEdit`/`endSelect` never run for a mode switch) and SelectTool's constructor
+            // re-publishes it with `setSelectedItems()` (helper/selection-tools/select-tool.js:64-66),
+            // which is what draws the blue box in TurboWarp.
+            // Vector only: scratch-paint activates BitSelectTool without re-publishing a selection
+            // (containers/bit-select-mode.jsx:49-58 only calls `boundingBoxTool.setSelectionBounds`),
+            // so a bitmap text commit leaves nothing selected.
+            let text_mode_target =
+                (self.mode == Mode::Text && mode == Mode::Select && !self.document.is_bitmap())
+                    .then_some(self.text.as_ref().and_then(|entry| entry.item))
+                    .flatten();
             self.commit_text();
             self.commit_floating();
+            // scratch-paint helper/tools/fill-tool.js:236-246 (`deactivateTool` restores
+            // `fillItemOrigColor` and clears the hover guide) runs as soon as FILL mode stops.
+            self.clear_fill_preview();
+            let text_mode_kept = text_mode_target.is_some_and(|index| {
+                matches!(self.selection.items(), [only] if *only == index)
+                    && self.is_editable_text(index)
+            });
             let single_text = (mode == Mode::Text)
                 .then(|| match self.selection.items() {
                     &[idx] => Some(idx).filter(|&idx| self.is_editable_text(idx)),
@@ -1947,7 +1987,7 @@ impl Editor {
             self.mode = mode;
             if let Some(index) = single_text {
                 self.open_text_item(index);
-            } else if !keep_selection {
+            } else if !keep_selection && !text_mode_kept {
                 self.clear_selection();
             }
             self.anchors.clear();
@@ -2172,6 +2212,7 @@ impl Editor {
         // cannot invalidate selection indices between `can()` and execution!
         self.commit_text();
         self.commit_style();
+        self.clear_fill_preview();
         if !self.can(action) {
             return;
         }
@@ -2712,6 +2753,9 @@ impl Editor {
 
     pub(crate) fn begin(&mut self, point: Point, kind: GestureKind) {
         self.snap_guides.clear();
+        // The hover preview is a transient overlay; drop it before snapshotting `original` so a
+        // gesture never starts from a previewed document.
+        self.clear_fill_preview();
         self.gesture = Some(Gesture {
             start: point,
             original: self.document.clone(),
@@ -3376,6 +3420,8 @@ impl Editor {
 
     pub(crate) fn cancel(&mut self) {
         self.snap_guides.clear();
+        // Escape must discard a Fill hover preview, exactly like moving the pointer off the canvas.
+        self.clear_fill_preview();
         self.drag_scene = None;
         if let Some(gesture) = self.gesture.take() {
             self.document = gesture.original;
@@ -3680,6 +3726,8 @@ impl Editor {
     }
 
     pub(crate) fn fill_at(&mut self, point: Point, global: bool) {
+        // A click that lands on the hover preview target commits exactly what was shown.
+        self.clear_fill_preview();
         let before = self.document.clone();
         let hit = self.hit(point);
         match &mut self.document {
@@ -3693,6 +3741,94 @@ impl Editor {
         if before != self.document {
             self.invalidate();
             self.record(before);
+        }
+    }
+
+    /// Live Fill-tool hover preview (vector only).
+    ///
+    /// scratch-paint helper/tools/fill-tool.js:162-164 (`onMouseMove` -> `updateFillPreview`) recolours
+    /// the hovered item's fill or stroke on every mouse move and returns the item to
+    /// `fillItemOrigColor` when the pointer leaves (:117-127). Nothing reaches the undo stack until
+    /// the click (`handleMouseUp`, :165-201, is the only `onUpdateImage`), and
+    /// `bit-tools/fill-tool.js` has no `onMouseMove` at all, so bitmap filling stays preview-free.
+    ///
+    /// The preview is produced by running the very same `Vector::fill_at` on a scratch copy, so what
+    /// the pointer shows is exactly what the click will commit (including compound-path holes).
+    pub(crate) fn preview_fill_hover(&mut self, point: Option<Point>) {
+        if self.mode != Mode::Fill || self.document.is_bitmap() {
+            self.clear_fill_preview();
+            return;
+        }
+        // Hit-test against the pristine artwork, never against the preview itself, so recolouring
+        // the hovered item cannot change which item is under the pointer (no fill/stroke flicker).
+        // scratch-paint relies on `hitUnstrokedPaths` (helper/tools/fill-tool.js:66-72) for the same
+        // stability; testing the untouched document achieves it without a special case.
+        let base = self.fill_preview.as_ref().unwrap_or(&self.document);
+        let paint = self.fill;
+        // The hit result owns its data, so the shared borrow of `self` ends here.
+        let hit = match (point, base) {
+            (Some(point), Document::Vector(vector)) => vector
+                // scratch-paint helper/tools/fill-tool.js:8-10,73 (TOLERANCE = 2 / paper.view.zoom).
+                .fill_hit_at(point, 2.0 / self.view.zoom)
+                .map(|item| (item, point, paint)),
+            _ => None,
+        };
+        // A solid or gradient fill does not depend on where inside the item the pointer is
+        // (scratch-paint only re-derives the item's colour when the *target* changes, or for a
+        // radial gradient per move - helper/tools/fill-tool.js:106-116), so moving within one item
+        // must not restart the preview.
+        let unchanged = match (&self.fill_hover, &hit) {
+            (Some((hovered, _, shown)), Some((current, _, paint))) => {
+                hovered == current && shown == paint
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        // Always rebuild from the pristine document so moving between items cannot accumulate edits.
+        self.restore_fill_preview();
+        let Some((item, point, _)) = hit else {
+            self.fill_hover = None;
+            return;
+        };
+        let before = self.document.clone();
+        let mut preview = before.clone();
+        if let Document::Vector(vector) = &mut preview {
+            vector.fill_at(point, self.fill, 2.0 / self.view.zoom, Some(item));
+        }
+        self.fill_hover = Some((item, point, paint));
+        if preview == before {
+            return;
+        }
+        // Swap in the preview and only re-raster the recoloured item's pixels when the document can
+        // be patched, so moving across shapes stays as cheap as the existing shape preview.
+        self.document = preview;
+        self.fill_preview = Some(before);
+        self.invalidate_vector_items(&[item]);
+    }
+
+    /// Drop the Fill-tool hover preview and put the document back exactly as it was.
+    pub(crate) fn clear_fill_preview(&mut self) {
+        // Restore first: `restore_fill_preview` uses `fill_hover` to pick the texture patch.
+        self.restore_fill_preview();
+        self.fill_hover = None;
+    }
+
+    fn restore_fill_preview(&mut self) {
+        let Some(before) = self.fill_preview.take() else {
+            return;
+        };
+        if self.document == before {
+            return;
+        }
+        let item = self.fill_hover.map(|(index, _, _)| index);
+        self.document = before;
+        if let Some(index) = item {
+            self.invalidate_vector_items(&[index]);
+        } else {
+            self.invalidate();
         }
     }
 
@@ -3887,6 +4023,13 @@ impl Editor {
         true
     }
 
+    /// End text editing, keeping the item selected.
+    ///
+    /// scratch-paint `TextTool.endTextEdit()` (helper/tools/text-tool.js:377-408) ends text edit mode
+    /// without touching the selection: the item is still paper-selected, which is why switching to
+    /// the Select tool shows the blue box (`SelectTool` re-publishes the selection in its
+    /// constructor, helper/selection-tools/select-tool.js:64-66). Only empty text, which is removed
+    /// with `this.textBox.remove()`, also drops the selection.
     pub(crate) fn commit_text(&mut self) {
         if self.text.is_none() {
             return;
@@ -5213,5 +5356,177 @@ mod tests {
             Mode::Text,
             "Cmd/Ctrl+A must preserve Bitmap Mode::Text"
         );
+    }
+
+    /// Builds a Fill-mode vector editor from `svg`, centred on the artboard.
+    fn fill_test_editor(svg: &str) -> Editor {
+        let vector = Vector::import(svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let mut editor = Editor {
+            document: Document::Vector(vector),
+            mode: Mode::Fill,
+            fill: Paint::solid(Some(Color32::from_rgb(0, 128, 255))),
+            ..Default::default()
+        };
+        editor.invalidate();
+        editor
+    }
+
+    const CIRCLE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360">
+        <circle cx="240" cy="180" r="80" fill="#ff0000"/>
+    </svg>"##;
+
+    #[test]
+    fn switching_from_text_to_select_keeps_the_edited_text_selected() {
+        // Bug #46: TurboWarp commits the text on tool switch but leaves it selected, so the blue
+        // box appears in Select mode.
+        let original = Element::text(Point::new(100.0, 100.0), "Editable", "Serif");
+        let mut vector = Vector::default();
+        vector.items.push(Item::new(original));
+        let mut editor = Editor {
+            document: Document::Vector(vector),
+            selection: Selection::Vector(vec![0]),
+            mode: Mode::Select,
+            ..Default::default()
+        };
+        editor.invalidate();
+        editor.set_mode(Mode::Text);
+        assert_eq!(editor.text.as_ref().and_then(|entry| entry.item), Some(0));
+
+        editor.text.as_mut().unwrap().text = "Committed".into();
+        editor.set_mode(Mode::Select);
+        assert!(editor.text.is_none());
+        assert_eq!(editor.selection.items(), &[0]);
+        let Document::Vector(vector) = &editor.document else {
+            panic!("vector costume expected");
+        };
+        assert_eq!(vector.items[0].editable_text().unwrap().1, "Committed");
+    }
+
+    #[test]
+    fn switching_away_from_text_drops_a_text_that_was_emptied() {
+        // The item is removed and nothing stays selected (TextTool "Remove invisible textboxes").
+        let original = Element::text(Point::new(100.0, 100.0), "Existing", "Serif");
+        let mut vector = Vector::default();
+        vector.items.push(Item::new(original));
+        let mut editor = Editor {
+            document: Document::Vector(vector),
+            selection: Selection::Vector(vec![0]),
+            ..Default::default()
+        };
+        editor.invalidate();
+        editor.set_mode(Mode::Text);
+        editor.text.as_mut().unwrap().text = String::new();
+        editor.set_mode(Mode::Select);
+        let Document::Vector(vector) = &editor.document else {
+            panic!("vector costume expected");
+        };
+        assert!(vector.items.is_empty());
+        assert!(editor.selection.is_empty());
+    }
+
+    #[test]
+    fn selection_contours_follow_the_shape_outline() {
+        // Bug #48: TurboWarp strokes each selected leaf's own path on top of the bounding box.
+        let vector = Vector::import(CIRCLE_SVG, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let editor = Editor {
+            document: Document::Vector(vector),
+            selection: Selection::Vector(vec![0]),
+            ..Default::default()
+        };
+        let Document::Vector(vector) = &editor.document else {
+            panic!("vector costume expected");
+        };
+        let contours = vector.selection_contours(&[0]);
+        assert_eq!(contours.len(), 1);
+        // The contour traces the circle itself, not its bounding box: mapping it to the artboard
+        // gives the 2x-imported 160 project-unit radius, i.e. a 320x320 circle.
+        let (path, transform) = &contours[0];
+        let mut world = path.clone();
+        world.apply_affine(*transform);
+        let bounds = world.bounding_box();
+        assert!((bounds.width() - 320.0).abs() < 2.0, "bounds={bounds:?}");
+        assert!((bounds.height() - 320.0).abs() < 2.0, "bounds={bounds:?}");
+        assert!(vector.bounds_only_selection(&[0]).is_empty());
+
+        // Text falls back to its bounding box.
+        let mut text_vector = Vector::default();
+        text_vector.items.push(Item::new(Element::text(
+            Point::new(100.0, 100.0),
+            "Hi",
+            "Serif",
+        )));
+        assert!(text_vector.selection_contours(&[0]).is_empty());
+        assert_eq!(text_vector.bounds_only_selection(&[0]), vec![0]);
+    }
+
+    #[test]
+    fn fill_hover_previews_the_click_result_without_touching_history() {
+        // Bug #49: hovering a vector shape must show the post-fill colour before the click.
+        let mut editor = fill_test_editor(CIRCLE_SVG);
+        let center = ARTBOARD.center();
+        let before = editor.document.clone();
+
+        editor.preview_fill_hover(Some(center));
+        assert!(editor.fill_preview.is_some());
+        assert!(editor.fill_hover.is_some());
+        assert_ne!(
+            editor.document, before,
+            "hover must visibly preview the fill"
+        );
+        assert!(
+            editor.undo.is_empty(),
+            "hover must not touch the undo stack"
+        );
+        assert!(!editor.dirty, "hover must not mark the costume dirty");
+
+        // Leaving the item restores the original artwork.
+        editor.preview_fill_hover(Some(Point::new(5.0, 5.0)));
+        assert_eq!(editor.document, before);
+        assert!(editor.fill_preview.is_none());
+
+        // Leaving the canvas restores it too.
+        editor.preview_fill_hover(Some(center));
+        assert!(editor.fill_preview.is_some());
+        editor.preview_fill_hover(None);
+        assert_eq!(editor.document, before);
+
+        // Moving to another tool drops the preview.
+        editor.preview_fill_hover(Some(center));
+        editor.set_mode(Mode::Select);
+        assert_eq!(editor.document, before);
+        assert!(editor.fill_preview.is_none());
+    }
+
+    #[test]
+    fn clicking_a_previewed_shape_commits_it_as_one_undo_step() {
+        let mut editor = fill_test_editor(CIRCLE_SVG);
+        let center = ARTBOARD.center();
+        let before = editor.document.clone();
+        editor.preview_fill_hover(Some(center));
+        let previewed = editor.document.clone();
+        editor.fill_at(center, false);
+        assert!(editor.fill_preview.is_none());
+        assert_eq!(
+            editor.document, previewed,
+            "click commits what the hover showed"
+        );
+        assert_eq!(editor.undo.len(), 1);
+        assert!(editor.dirty);
+        assert_ne!(editor.document, before);
+    }
+
+    #[test]
+    fn fill_hover_is_vector_only() {
+        // scratch-paint helper/bit-tools/fill-tool.js has no onMouseMove, so bitmaps never preview.
+        let mut editor = Editor {
+            document: Document::Bitmap(Bitmap::default()),
+            mode: Mode::Fill,
+            ..Default::default()
+        };
+        let before = editor.document.clone();
+        editor.preview_fill_hover(Some(ARTBOARD.center()));
+        assert!(editor.fill_preview.is_none());
+        assert!(editor.fill_hover.is_none());
+        assert_eq!(editor.document, before);
     }
 }
