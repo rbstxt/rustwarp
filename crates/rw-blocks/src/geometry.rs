@@ -33,6 +33,18 @@ pub(crate) const START_HAT_MIN_WIDTH: f32 = 100.0; // scratch-blocks/core/block_
 pub(crate) const NOTCH_START_PADDING: f32 = 3.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:189
 pub(crate) const NOTCH_PATH_SPAN: f32 = 9.0 * GRID_UNIT; // scratch-blocks/core/block_render_svg_vertical.js:161-169 (4+4+4+12+4+4+4 = 36)
 pub(crate) const CAT_HAT_HEIGHT: f32 = 31.0; // scratch-gui/src/addons/addons/cat-blocks/userscript.js:13
+/// Min/max of each pink ear pad in `ears.svg` view-box units.
+///
+/// The two `path` elements of `ears.svg` are the authored `ear`/`ear2` outlines from
+/// `cat-blocks/userscript.js:88-107`. Each spans `y -24.10..-8.11` and is roughly 11 units wide,
+/// so the pads occupy only the top third of the 96x31 hat box. Hover has to be tested against
+/// the pads, not the whole hat: `svgFace_` (the eyes, `y -6.7..0.1`) sits below them, and in the
+/// reference only `ear.addEventListener('mouseenter')` / `ear2.addEventListener('mouseenter')`
+/// (`userscript.js:139,167`) flick an ear. Treating the hat box as the hit region made hovering an
+/// eye flick its ear, which is bug #33.
+pub(crate) const CAT_EAR_LEFT_X: [f32; 2] = [11.60, 22.80];
+pub(crate) const CAT_EAR_RIGHT_X: [f32; 2] = [72.77, 83.90];
+pub(crate) const CAT_EAR_Y: [f32; 2] = [-24.10, -8.11];
 // Minimum y of the ear cubics, rounded outward to 0.001 px.
 // scratch-gui/src/addons/addons/cat-blocks/userscript.js:15-19 (START_HAT_PATH)
 const CAT_HAT_TOP: f32 = -31.151;
@@ -766,45 +778,172 @@ pub(crate) fn push_dropdown_arrow(
     opacity: f32,
     arrow_color: Color32,
 ) {
-    // dropdown-arrow.svg viewBox is 12.71 x 8.79, fitted with aspect-preserving contain inside rect (12x12).
-    let vb_w = 12.71_f32;
-    let vb_h = 8.79_f32;
-    let scale = (rect.width() / vb_w).min(rect.height() / vb_h);
-    let ox = rect.center().x - vb_w * scale * 0.5;
-    let oy = rect.center().y - vb_h * scale * 0.5;
-    let pt = |x: f32, y: f32| pos2(ox + x * scale, oy + y * scale);
-
-    // Outer subtle shadow (#231f20 at 10% alpha)
-    let shadow_pts = [
-        pt(0.71, 0.71),
-        pt(6.36, 0.0),
-        pt(12.0, 0.71),
-        pt(12.71, 2.44),
-        pt(12.0, 4.16),
-        pt(8.08, 8.08),
-        pt(6.36, 8.79),
-        pt(4.63, 8.08),
-        pt(0.72, 4.16),
-        pt(0.0, 2.44),
-    ];
+    // `dropdown-arrow.svg` is `width="12.71" height="8.79"`, fitted with aspect-preserving
+    // contain inside the field's 12x12 arrow box (scratch-blocks core/field_dropdown.js:125-134).
+    // Outer shadow: `<g opacity="0.1" fill="#231f20">`; inner path tinted to match block text
+    // color (white by default, #000 under High Contrast, #575E75 on light textField).
     let shadow_col = Color32::from_rgba_unmultiplied(0x23, 0x1f, 0x20, (25.5 * opacity).round() as u8);
-    triangulate_convex_fan(&shadow_pts, Vec2::ZERO, shadow_col, vertices, indices);
+    triangulate_chevron(
+        &dropdown_arrow_path(rect, true),
+        shadow_col,
+        vertices,
+        indices,
+    );
+    triangulate_chevron(
+        &dropdown_arrow_path(rect, false),
+        arrow_color.gamma_multiply(opacity),
+        vertices,
+        indices,
+    );
+}
 
-    // Inner arrow tinted to match block text color (white by default, #000 under High Contrast, #575E75 on light textField)
-    let arrow_pts = [
-        pt(1.42, 1.45),
-        pt(6.36, 1.03),
-        pt(11.29, 1.45),
-        pt(11.71, 2.45),
-        pt(11.29, 3.45),
-        pt(7.37, 7.37),
-        pt(6.36, 7.79),
-        pt(5.36, 7.37),
-        pt(1.42, 3.45),
-        pt(1.0, 2.45),
-    ];
-    let fg_col = arrow_color.gamma_multiply(opacity);
-    triangulate_convex_fan(&arrow_pts, Vec2::ZERO, fg_col, vertices, indices);
+/// Screen-space outline of `dropdown-arrow.svg`'s shadow or fill path.
+pub(crate) fn dropdown_arrow_path(rect: Rect, shadow: bool) -> Vec<Pos2> {
+    // `dropdown-arrow.svg` is `width="12.71" height="8.79"`, fitted with aspect-preserving
+    // contain inside the field's 12x12 arrow box (scratch-blocks core/field_dropdown.js:125-134).
+    let view_box = vec2(12.71, 8.79);
+    let scale = (rect.width() / view_box.x).min(rect.height() / view_box.y);
+    let ox = rect.center().x - view_box.x * scale * 0.5;
+    let oy = rect.center().y - view_box.y * scale * 0.5;
+    // Segment count per authored arc/curve, scaled with the chevron's on-screen size. The largest
+    // arc radius in the glyph is 2.48 view-box units, so six segments put the sagitta at ~0.005
+    // view-box units (under a hundredth of a pixel at the default 12 px box) and the 45-degree
+    // corners stay crisp at maximum zoom. The old ten-point polygon collapsed the shallow top
+    // curve into a single chord, which is the faceted edge of bug #31.
+    let steps = (scale * 6.0).round().clamp(4.0, 16.0) as usize;
+    let mut path = Vec::with_capacity(2 * 3 * steps + 8);
+    dropdown_arrow_outline(&mut path, steps, shadow);
+    for point in &mut path {
+        *point = pos2(ox + point.x * scale, oy + point.y * scale);
+    }
+    path
+}
+
+/// Fill a convex chevron polygon with the same analytic edge coverage the block outlines get.
+///
+/// `triangulate_convex_fan` writes untextured vertices (`extrude = 0`), which `fs_main` treats as
+/// fully covered, so a chevron baked that way is rasterized on the GPU's triangle grid and its
+/// shallow top curve comes out as a staircase — bug #31. The block body instead pairs a
+/// one-device-pixel-inset interior with a `AA_FILL_FRINGE` ring that evaluates Skia's area
+/// coverage per fragment (geometry.rs `triangulate_fill_fringe`, blocks.wgsl `edge_coverage`).
+fn triangulate_chevron(
+    poly: &[Pos2],
+    color: Color32,
+    vertices: &mut Vec<SolidVertex>,
+    indices: &mut Vec<u32>,
+) {
+    let mut clean = Vec::with_capacity(poly.len());
+    let mut normals = Vec::with_capacity(poly.len());
+    triangulate_convex_fan_inset(
+        poly,
+        Vec2::ZERO,
+        color,
+        vertices,
+        indices,
+        &mut clean,
+        &mut normals,
+    );
+    triangulate_fill_fringe(
+        poly,
+        Vec2::ZERO,
+        color,
+        vertices,
+        indices,
+        &mut clean,
+        &mut normals,
+    );
+}
+
+/// The authored `dropdown-arrow.svg` outlines in view-box coordinates.
+///
+/// Both `d` attributes are transcribed verbatim, including the smooth-cubic shorthand: the
+/// shadow path's `S11.75,0.46 12,.71` mirrors the previous second control point `(6.36,0)` about
+/// the current point `(6.36,0)`, so its first control point is `(11.29,0)` (SVG 2 §9.6).
+fn dropdown_arrow_outline(path: &mut Vec<Pos2>, steps: usize, shadow: bool) {
+    path.clear();
+    if shadow {
+        // M12.71,2.44 A2.41,2.41 0 0 1 12,4.16 L8.08,8.08 a2.45,2.45 0 0 1 -3.45,0
+        // L0.72,4.16 A2.42,2.42 0 0 1 0,2.44 A2.48,2.48 0 0 1 0.71,.71
+        // C1,0.47 1.43,0 6.36,0 S11.75,0.46 12,.71 A2.44,2.44 0 0 1 12.71,2.44 Z
+        path.push(pos2(12.71, 2.44));
+        svg_arc(path, 2.41, 2.41, false, true, pos2(12.0, 4.16), steps);
+        path.push(pos2(8.08, 8.08));
+        svg_arc(path, 2.45, 2.45, false, true, pos2(4.63, 8.08), steps);
+        path.push(pos2(0.72, 4.16));
+        svg_arc(path, 2.42, 2.42, false, true, pos2(0.0, 2.44), steps);
+        svg_arc(path, 2.48, 2.48, false, true, pos2(0.71, 0.71), steps);
+        cubic(path, pos2(1.0, 0.47), pos2(1.43, 0.0), pos2(6.36, 0.0), steps);
+        cubic(path, pos2(11.29, 0.0), pos2(11.75, 0.46), pos2(12.0, 0.71), steps);
+        svg_arc(path, 2.44, 2.44, false, true, pos2(12.71, 2.44), steps);
+    } else {
+        // M6.36,7.79 a1.43,1.43 0 0 1 -1,-0.42 L1.42,3.45 a1.44,1.44 0 0 1 0,-2
+        // c0.56,-0.56 9.31,-0.56 9.87,0 a1.44,1.44 0 0 1 0,2 L7.37,7.37
+        // A1.43,1.43 0 0 1 6.36,7.79 Z
+        path.push(pos2(6.36, 7.79));
+        svg_arc(path, 1.43, 1.43, false, true, pos2(5.36, 7.37), steps);
+        path.push(pos2(1.42, 3.45));
+        svg_arc(path, 1.44, 1.44, false, true, pos2(1.42, 1.45), steps);
+        cubic(path, pos2(1.98, 0.89), pos2(10.73, 0.89), pos2(11.29, 1.45), steps);
+        svg_arc(path, 1.44, 1.44, false, true, pos2(11.29, 3.45), steps);
+        path.push(pos2(7.37, 7.37));
+        svg_arc(path, 1.43, 1.43, false, true, pos2(6.36, 7.79), steps);
+    }
+    // The closing `Z` returns to the first point; drop the sampled duplicate so the convex fan
+    // gets a strictly convex ring (a repeated endpoint contributes a zero-length edge).
+    if path.len() >= 2 && (path[path.len() - 1] - path[0]).length_sq() < 1e-8 {
+        path.pop();
+    }
+}
+
+/// Sample an SVG elliptical arc without x-axis rotation — the `A rx,ry 0 large-arc,sweep x,y`
+/// form that `dropdown-arrow.svg` uses — starting at `path.last()`.
+///
+/// Center parameterisation follows SVG 2 §9.5.1 (implementation notes F.6.5/F.6.6), including
+/// the out-of-range radius correction.
+fn svg_arc(
+    path: &mut Vec<Pos2>,
+    rx: f32,
+    ry: f32,
+    large_arc: bool,
+    sweep: bool,
+    to: Pos2,
+    steps: usize,
+) {
+    let from = *path.last().expect("arc starts at a point");
+    let half = (from.to_vec2() - to.to_vec2()) * 0.5;
+    // F.6.6.2: grow the radii when they cannot span the endpoints.
+    let lambda = half.x * half.x / (rx * rx) + half.y * half.y / (ry * ry);
+    let (rx, ry) = if lambda > 1.0 {
+        let grow = lambda.sqrt();
+        (rx * grow, ry * grow)
+    } else {
+        (rx, ry)
+    };
+    let numerator = (rx * rx * ry * ry - rx * rx * half.y * half.y - ry * ry * half.x * half.x)
+        .max(0.0);
+    let denominator = rx * rx * half.y * half.y + ry * ry * half.x * half.x;
+    let sign = if large_arc == sweep { -1.0 } else { 1.0 };
+    let factor = sign * (numerator / denominator).sqrt();
+    let center_offset = vec2(
+        factor * rx * half.y / ry,
+        -factor * ry * half.x / rx,
+    );
+    let center = (from.to_vec2() + to.to_vec2()) * 0.5 + center_offset;
+    let u = vec2((half.x - center_offset.x) / rx, (half.y - center_offset.y) / ry);
+    let v = vec2((-half.x - center_offset.x) / rx, (-half.y - center_offset.y) / ry);
+    let start = u.y.atan2(u.x);
+    let mut sweep_angle = (u.x * v.y - u.y * v.x).atan2(u.x * v.x + u.y * v.y);
+    if !sweep && sweep_angle > 0.0 {
+        sweep_angle -= TAU;
+    }
+    if sweep && sweep_angle < 0.0 {
+        sweep_angle += TAU;
+    }
+    for step in 1..=steps {
+        let angle = start + sweep_angle * step as f32 / steps as f32;
+        let (sin, cos) = angle.sin_cos();
+        path.push(pos2(center.x + rx * cos, center.y + ry * sin));
+    }
 }
 
 /// Bake the 5x5 LED matrix field thumbnail directly into the solid geometry batch.

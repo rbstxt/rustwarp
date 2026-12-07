@@ -402,12 +402,18 @@ pub(crate) fn show(
             for (index, entry) in entries.iter().enumerate() {
                 let item = layout.item_rects[index].translate(Vec2::new(0.0, offset));
                 if entry.section {
-                    let y = item.top() - 1.0;
-                    if y >= inner.top() - 1.0 && y <= inner.bottom() {
-                        painter.line_segment(
-                            [Pos2::new(inner.left(), y), Pos2::new(inner.right(), y)],
-                            Stroke::new(1.0, border_color),
-                        );
+                    // `.menu-section { border-top: 1px solid $ui-black-transparent }`
+                    // (menu.css:43-45). CSS paints that border as one whole device row on top of
+                    // the item's box, so fill the 1px band above `item.top()` instead of stroking
+                    // a line centred on it (a centred 1px stroke anti-aliases across two rows,
+                    // which is the "different height" the report saw).
+                    let band = Rect::from_min_max(
+                        Pos2::new(inner.left(), item.top() - 1.0),
+                        Pos2::new(inner.right(), item.top()),
+                    );
+                    let band = band.intersect(inner);
+                    if band.is_positive() {
+                        painter.rect_filled(band, 0.0, border_color);
                     }
                 }
                 if !item.intersects(inner) {

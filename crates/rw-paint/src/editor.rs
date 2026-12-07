@@ -334,6 +334,25 @@ pub(crate) enum GestureKind {
     },
 }
 
+pub(crate) enum DragLayer {
+    Static(Scene),
+    Active {
+        tree: Scene,
+        delta: Vec2,
+    },
+}
+
+pub(crate) struct DragScene {
+    pub(crate) layers: Vec<DragLayer>,
+    active_layer_indices: Vec<usize>,
+    active_item_groups: Vec<Vec<usize>>,
+    active_bounds: Option<Rect>,
+    static_bounds: Option<Rect>,
+    orig_item_visual: Vec<(usize, Option<Rect>)>,
+    orig_item_geometry: Vec<(usize, Option<Rect>)>,
+    pub(crate) supports_partial: bool,
+}
+
 pub(crate) struct Gesture {
     pub start: Point,
     pub kind: GestureKind,
@@ -346,6 +365,7 @@ pub(crate) struct Gesture {
     clone_selection: bool,
     bitmap_preview_bounds: Option<Rect>,
     bitmap_transform_origin: Option<Affine>,
+    cached_siblings: Option<Vec<[f64; 4]>>,
 }
 
 pub(crate) struct TextEntry {
@@ -355,7 +375,7 @@ pub(crate) struct TextEntry {
     pub size: f32,
     pub item: Option<usize>,
     original: (Document, String),
-    history_before_edit: Option<(Vec<Document>, Vec<Document>)>,
+    history_before_edit: Option<(VecDeque<Arc<Document>>, VecDeque<Arc<Document>>)>,
     last_typed_at: Option<f64>,
 }
 
@@ -422,6 +442,8 @@ pub struct Editor {
     pub(crate) document: Document,
     pub(crate) board: Rect,
     pub(crate) scene: Option<Scene>,
+    pub(crate) scene_bounds: vector::SceneBounds,
+    pub(crate) drag_scene: Option<DragScene>,
     pub(crate) shape_preview: Option<Scene>,
     pub(crate) line_preview_endpoints: Option<[Point; 2]>,
     pub(crate) vector_damage: Option<ArtworkDamage>,
@@ -459,8 +481,8 @@ pub struct Editor {
     eyedropper_pressed_in_stage: bool,
     pub(crate) error: Option<String>,
     active: Option<ActiveCostume>,
-    undo: Vec<Document>,
-    redo: Vec<Document>,
+    undo: VecDeque<Arc<Document>>,
+    redo: VecDeque<Arc<Document>>,
     clipboard: Option<Clipboard>,
     paste_offset_count: usize,
     /// Addon presence for `disable-paste-offset`, used to run its CLEAR/INCREMENT transitions
@@ -476,6 +498,15 @@ pub struct Editor {
     pub(crate) capture_picker: Option<ColorField>,
     pub(crate) font_preview: Option<FontPreview>,
     pub(crate) color_preview: Option<Document>,
+    /// Vector Fill tool hover preview: the untouched document echoed by the preview.
+    ///
+    /// scratch-paint helper/tools/fill-tool.js:95-155 (`updateFillPreview`) recolours the hovered
+    /// item live and restores `fillItemOrigColor` when the pointer leaves it; the hover pass runs on
+    /// every mouse move without pushing an undo snapshot (only `onUpdateImage` on mouse up, :199).
+    /// We mirror that by swapping in a preview document and never calling `record`.
+    pub(crate) fill_preview: Option<Document>,
+    /// Hovered item, pointer position and paint colour currently being previewed.
+    pub(crate) fill_hover: Option<(usize, Point, Paint)>,
     pub(crate) popover_open: bool,
     pub(crate) font_dropdown_active: bool,
     pub(crate) font_dropdown_rect: Option<egui::Rect>,
@@ -495,6 +526,8 @@ impl Default for Editor {
             document: Document::default(),
             board: ARTBOARD,
             scene: None,
+            scene_bounds: vector::SceneBounds::default(),
+            drag_scene: None,
             shape_preview: None,
             line_preview_endpoints: None,
             vector_damage: None,
@@ -532,8 +565,8 @@ impl Default for Editor {
             eyedropper_pressed_in_stage: false,
             error: None,
             active: None,
-            undo: Vec::new(),
-            redo: Vec::new(),
+            undo: VecDeque::new(),
+            redo: VecDeque::new(),
             clipboard: None,
             paste_offset_count: 0,
             paste_offset_addon: None,
@@ -547,6 +580,8 @@ impl Default for Editor {
             capture_picker: None,
             font_preview: None,
             color_preview: None,
+            fill_preview: None,
+            fill_hover: None,
             popover_open: false,
             font_dropdown_active: false,
             font_dropdown_rect: None,
@@ -575,6 +610,7 @@ impl Editor {
         self.commit_style();
         self.commit_text();
         self.commit_floating();
+        self.clear_fill_preview();
         if let Some(gesture) = self.gesture.take() {
             self.document = gesture.original;
             self.invalidate();
@@ -687,7 +723,6 @@ impl Editor {
                 .get(index)
                 .map(|costume| (target.id.as_str(), index, costume))
         });
-        let previous = self.active.as_ref().map(|active| active.key.clone());
         let stage = state.custom_stage_size;
         let board = Rect::new(
             0.0,
@@ -698,7 +733,7 @@ impl Editor {
         if board != self.board {
             self.resize_board(board);
         }
-        self.sync(costume, runtime);
+        let costume_changed = self.sync(costume, runtime);
         if self.active.as_ref().is_some_and(|active| active.loaded)
             && let Some((bitmap, mode)) = self.capture_state.take()
         {
@@ -732,11 +767,6 @@ impl Editor {
                         || current.stroke_width != defaults.stroke_width
                         || current.persist_last_colors != defaults.persist_last_colors
                 });
-            let costume_changed = previous.as_ref().map(|key| (&key.target, key.index))
-                != self
-                    .active
-                    .as_ref()
-                    .map(|active| (&active.key.target, active.key.index));
             let first_load = self.addon_defaults.is_none();
             if first_load || settings_changed || (!defaults.persist_last_colors && costume_changed) {
                 self.fill = Paint::solid((defaults.fill.a() > 0).then_some(defaults.fill));
@@ -942,23 +972,22 @@ impl Editor {
         self.reshape_target = None;
         let offset = board.center() - self.board.center();
         let shift = Affine::translate(offset);
-        for document in std::iter::once(&mut self.document)
-            .chain(&mut self.undo)
-            .chain(&mut self.redo)
-        {
-            match document {
-                Document::Vector(vector) => {
-                    vector.board = board;
-                    for item in &mut vector.items {
-                        item.transform = shift * item.transform;
-                    }
-                }
-                Document::Bitmap(bitmap) => {
-                    let mut resized = Bitmap::new(board);
-                    resized.place(bitmap.pixels(), shift);
-                    *bitmap = resized;
+        let resize_doc = |document: &mut Document| match document {
+            Document::Vector(vector) => {
+                vector.board = board;
+                for item in &mut vector.items {
+                    item.transform = shift * item.transform;
                 }
             }
+            Document::Bitmap(bitmap) => {
+                let mut resized = Bitmap::new(board);
+                resized.place(bitmap.pixels(), shift);
+                *bitmap = resized;
+            }
+        };
+        resize_doc(&mut self.document);
+        for document in self.undo.iter_mut().chain(self.redo.iter_mut()) {
+            resize_doc(Arc::make_mut(document));
         }
         self.view.center += offset;
         for view in self.views.values_mut() {
@@ -978,18 +1007,14 @@ impl Editor {
         );
     }
 
-    fn sync(&mut self, meta: Option<(&str, usize, &Costume)>, runtime: &mut dyn Runtime) {
+    fn sync(&mut self, meta: Option<(&str, usize, &Costume)>, runtime: &mut dyn Runtime) -> bool {
         let Some((target, index, costume)) = meta else {
-            if self.active.take().is_some() {
+            let had_active = self.active.take().is_some();
+            if had_active {
                 self.reset_active_document(None);
                 self.name.clear();
             }
-            return;
-        };
-        let key = CostumeKey {
-            target: target.into(),
-            index,
-            asset_id: costume.asset_id.clone(),
+            return had_active;
         };
         let folders_enabled = self
             .addon_settings
@@ -1000,12 +1025,21 @@ impl Editor {
         } else {
             costume.name.as_str()
         };
-        let changed = self.active.as_ref().is_none_or(|active| active.key != key);
+        let target_or_index_changed = self
+            .active
+            .as_ref()
+            .is_none_or(|active| active.key.target != target || active.key.index != index);
+        let changed = target_or_index_changed
+            || self
+                .active
+                .as_ref()
+                .is_none_or(|active| active.key.asset_id != costume.asset_id);
         if changed {
             self.cancel_font_preview();
             self.commit_style();
             self.commit_text();
             self.commit_floating();
+            self.clear_fill_preview();
             self.flush(runtime);
             // scratch-paint containers/paper-canvas.jsx:87-90 only saves an initialized view.
             if let Some(active) = &self.active
@@ -1018,7 +1052,11 @@ impl Editor {
             self.fit_next = remembered.is_none();
             self.name = display_name.to_owned();
             self.active = Some(ActiveCostume {
-                key: key.clone(),
+                key: CostumeKey {
+                    target: target.into(),
+                    index,
+                    asset_id: costume.asset_id.clone(),
+                },
                 loaded: false,
                 full_name: costume.name.clone(),
                 last_name: display_name.to_owned(),
@@ -1038,16 +1076,19 @@ impl Editor {
             active.last_name = display_name.to_owned();
         }
         if let Some((received, data_url)) = self.awaiting_asset.take()
-            && received == key
+            && received.target == target
+            && received.index == index
+            && received.asset_id == costume.asset_id
         {
             let center = Point::new(costume.rotation_center_x, costume.rotation_center_y);
             let result = bitmap::decode_data_url(&data_url).and_then(|bytes| {
                 if costume.data_format.eq_ignore_ascii_case("svg") {
                     let svg = std::str::from_utf8(&bytes).map_err(|error| error.to_string())?;
-                    Vector::import(svg, center, self.board).map(Document::Vector)
+                    Vector::import_with_fonts(svg, center, self.board, &self.project_fonts)
+                        .map(|(vector, tree)| (Document::Vector(vector), Some(tree)))
                 } else {
                     Bitmap::import(&bytes, center, costume.bitmap_resolution, self.board)
-                        .map(Document::Bitmap)
+                        .map(|bitmap| (Document::Bitmap(bitmap), None))
                 }
             });
             // Always clear transient state referencing item indices before replacing `self.document`!
@@ -1056,17 +1097,29 @@ impl Editor {
             self.reshape_target = None;
             self.text = None;
             self.gesture = None;
+            self.drag_scene = None;
             self.font_preview = None;
             self.color_preview = None;
+            self.fill_preview = None;
+            self.fill_hover = None;
             self.snap_guides.clear();
             match result {
-                Ok(document) => {
+                Ok((document, prebuilt_tree)) => {
                     self.document = document;
                     if self.mode == Mode::Reshape && self.document.is_bitmap() {
                         self.mode = Mode::Select;
                     }
                     self.error = None;
-                    self.invalidate();
+                    if let Some(tree) = prebuilt_tree {
+                        self.generation = self.generation.wrapping_add(1);
+                        self.bitmap_dirty = None;
+                        self.shape_preview = None;
+                        self.line_preview_endpoints = None;
+                        self.vector_damage = None;
+                        self.install_scene(Some(Arc::new(tree)));
+                    } else {
+                        self.invalidate();
+                    }
                     if let Some(active) = &mut self.active {
                         active.loaded = true;
                     }
@@ -1081,6 +1134,7 @@ impl Editor {
                 }
             }
         }
+        target_or_index_changed
     }
 
     fn reset_document(&mut self, document: Document, view: View) {
@@ -1090,9 +1144,12 @@ impl Editor {
         self.anchors.clear();
         self.reshape_target = None;
         self.gesture = None;
+        self.drag_scene = None;
         self.text = None;
         self.font_preview = None;
         self.color_preview = None;
+        self.fill_preview = None;
+        self.fill_hover = None;
         self.snap_guides.clear();
         self.error = None;
         self.eyedropper = None;
@@ -1174,6 +1231,8 @@ impl Editor {
         if !std::mem::take(&mut self.dirty) {
             return;
         }
+        // Never export a hover preview: it is a transient overlay, not a costume edit.
+        self.clear_fill_preview();
         let Some(active) = &mut self.active else {
             return;
         };
@@ -1212,14 +1271,32 @@ impl Editor {
     pub(crate) fn invalidate(&mut self) {
         self.generation = self.generation.wrapping_add(1);
         self.bitmap_dirty = None;
+        self.drag_scene = None;
         self.shape_preview = None;
         self.line_preview_endpoints = None;
         self.vector_damage = None;
         self.rebuild_scene();
     }
 
+    fn install_scene(&mut self, scene: Option<Scene>) {
+        self.scene = scene;
+        match (&self.document, self.scene.as_deref()) {
+            (Document::Vector(vector), Some(tree)) => {
+                self.scene_bounds = vector::compute_scene_bounds(tree, vector.items.len());
+                self.vector_artwork_bounds = self.scene_bounds.artwork;
+                self.can_patch_vector =
+                    vector.has_independent_items() && self.scene_bounds.supports_partial;
+            }
+            _ => {
+                self.scene_bounds = vector::SceneBounds::default();
+                self.vector_artwork_bounds = None;
+                self.can_patch_vector = false;
+            }
+        }
+    }
+
     fn rebuild_scene(&mut self) {
-        self.scene = match &self.document {
+        let scene = match &self.document {
             Document::Vector(vector) => match vector.tree_with_fonts(&self.project_fonts) {
                 Ok(tree) => Some(Arc::new(tree)),
                 Err(error) => {
@@ -1229,9 +1306,7 @@ impl Editor {
             },
             Document::Bitmap(_) => None,
         };
-        self.vector_artwork_bounds = self.scene.as_deref().and_then(vector::artwork_bounds);
-        self.can_patch_vector = matches!(&self.document, Document::Vector(vector) if vector.has_independent_items())
-            && self.scene.as_deref().is_some_and(vector::supports_partial_render);
+        self.install_scene(scene);
     }
 
     fn set_shape_preview(&mut self, preview: Option<Vector>) {
@@ -1255,20 +1330,189 @@ impl Editor {
     }
 
     fn invalidate_vector_items(&mut self, indices: &[usize]) {
-        let bounds = |tree: Option<&resvg::usvg::Tree>| {
-            tree.and_then(|tree| {
-                vector::union_bounds(indices.iter().filter_map(|&i| vector::visual_bounds(tree, i)))
-            })
-        };
-        let before = bounds(self.scene.as_deref());
+        let before = vector::union_bounds(
+            indices
+                .iter()
+                .filter_map(|&i| self.scene_bounds.visual.get(i).copied().flatten()),
+        );
         let was_patchable = self.can_patch_vector;
+        self.drag_scene = None;
         self.rebuild_scene();
+        let after = vector::union_bounds(
+            indices
+                .iter()
+                .filter_map(|&i| self.scene_bounds.visual.get(i).copied().flatten()),
+        );
         if was_patchable && self.can_patch_vector {
-            self.add_vector_damage(before, bounds(self.scene.as_deref()));
+            self.add_vector_damage(before, after);
         } else {
             self.vector_damage = None;
             self.generation = self.generation.wrapping_add(1);
         }
+    }
+
+    fn init_drag_scene(&mut self, original: &Vector, active_indices: &[usize]) -> bool {
+        if !self.can_patch_vector || active_indices.is_empty() || original.items.is_empty() {
+            return false;
+        }
+        let mut active_mask = vec![false; original.items.len()];
+        let mut sorted_active = Vec::with_capacity(active_indices.len());
+        for &idx in active_indices {
+            if idx < active_mask.len() && !active_mask[idx] {
+                active_mask[idx] = true;
+                sorted_active.push(idx);
+            }
+        }
+        if sorted_active.is_empty() {
+            return false;
+        }
+        sorted_active.sort_unstable();
+
+        // Partition items into minimal alternating static/active runs in exact z-order.
+        let mut layers = Vec::new();
+        let mut active_layer_indices = Vec::new();
+        let mut active_item_groups = Vec::new();
+        let mut run_indices = Vec::new();
+        let mut run_is_active = active_mask[0];
+        let mut static_bounds = Vec::new();
+        for (i, &is_active) in active_mask.iter().enumerate() {
+            if is_active != run_is_active && !run_indices.is_empty() {
+                let Ok(tree) = original.tree_for_indices(&run_indices, &self.project_fonts, false)
+                else {
+                    return false;
+                };
+                if run_is_active {
+                    active_layer_indices.push(layers.len());
+                    active_item_groups.push(std::mem::take(&mut run_indices));
+                    layers.push(DragLayer::Active {
+                        tree: Arc::new(tree),
+                        delta: Vec2::ZERO,
+                    });
+                } else {
+                    layers.push(DragLayer::Static(Arc::new(tree)));
+                    run_indices.clear();
+                }
+                run_is_active = is_active;
+            }
+            if !is_active
+                && let Some(rect) = self.scene_bounds.visual.get(i).copied().flatten()
+            {
+                static_bounds.push(rect);
+            }
+            run_indices.push(i);
+        }
+        if !run_indices.is_empty() {
+            let Ok(tree) = original.tree_for_indices(&run_indices, &self.project_fonts, false)
+            else {
+                return false;
+            };
+            if run_is_active {
+                active_layer_indices.push(layers.len());
+                active_item_groups.push(run_indices);
+                layers.push(DragLayer::Active {
+                    tree: Arc::new(tree),
+                    delta: Vec2::ZERO,
+                });
+            } else {
+                layers.push(DragLayer::Static(Arc::new(tree)));
+            }
+        }
+
+        let orig_item_visual: Vec<(usize, Option<Rect>)> = sorted_active
+            .iter()
+            .map(|&i| (i, self.scene_bounds.visual.get(i).copied().flatten()))
+            .collect();
+        let orig_item_geometry: Vec<(usize, Option<Rect>)> = sorted_active
+            .iter()
+            .map(|&i| (i, self.scene_bounds.geometry.get(i).copied().flatten()))
+            .collect();
+        let active_bounds =
+            vector::union_bounds(orig_item_visual.iter().filter_map(|(_, rect)| *rect));
+        let static_bounds = vector::union_bounds(static_bounds.into_iter());
+        self.drag_scene = Some(DragScene {
+            layers,
+            active_layer_indices,
+            active_item_groups,
+            active_bounds,
+            static_bounds,
+            orig_item_visual,
+            orig_item_geometry,
+            supports_partial: self.scene_bounds.supports_partial,
+        });
+        true
+    }
+
+    fn update_drag_scene_translation(&mut self, delta: Vec2) -> bool {
+        let Some(drag) = &mut self.drag_scene else {
+            return false;
+        };
+        let before = drag.active_bounds;
+        for &layer_idx in &drag.active_layer_indices {
+            if let DragLayer::Active { delta: d, .. } = &mut drag.layers[layer_idx] {
+                *d = delta;
+            }
+        }
+        let mut next_active = Vec::with_capacity(drag.orig_item_visual.len());
+        for &(idx, rect) in &drag.orig_item_visual {
+            let shifted = rect.map(|r| r + delta);
+            if let Some(slot) = self.scene_bounds.visual.get_mut(idx) {
+                *slot = shifted;
+            }
+            if let Some(r) = shifted {
+                next_active.push(r);
+            }
+        }
+        for &(idx, rect) in &drag.orig_item_geometry {
+            if let Some(slot) = self.scene_bounds.geometry.get_mut(idx) {
+                *slot = rect.map(|r| r + delta);
+            }
+        }
+        let after = vector::union_bounds(next_active.into_iter());
+        drag.active_bounds = after;
+        self.add_vector_damage(before, after);
+        true
+    }
+
+    fn update_drag_scene_rebuild_active(&mut self) -> bool {
+        let Document::Vector(vector) = &self.document else {
+            return false;
+        };
+        let Some(mut drag) = self.drag_scene.take() else {
+            return false;
+        };
+        let before = drag.active_bounds;
+        let mut next_active = Vec::new();
+        for (&layer_idx, group) in drag
+            .active_layer_indices
+            .iter()
+            .zip(drag.active_item_groups.iter())
+        {
+            let Ok(tree) = vector.tree_for_indices(group, &self.project_fonts, false) else {
+                self.drag_scene = None;
+                return false;
+            };
+            let partial = vector::compute_scene_bounds(&tree, vector.items.len());
+            for &idx in group {
+                if let Some(slot) = self.scene_bounds.visual.get_mut(idx) {
+                    *slot = partial.visual.get(idx).copied().flatten();
+                    if let Some(r) = *slot {
+                        next_active.push(r);
+                    }
+                }
+                if let Some(slot) = self.scene_bounds.geometry.get_mut(idx) {
+                    *slot = partial.geometry.get(idx).copied().flatten();
+                }
+            }
+            drag.layers[layer_idx] = DragLayer::Active {
+                tree: Arc::new(tree),
+                delta: Vec2::ZERO,
+            };
+        }
+        let after = vector::union_bounds(next_active.into_iter());
+        drag.active_bounds = after;
+        self.drag_scene = Some(drag);
+        self.add_vector_damage(before, after);
+        true
     }
 
     /// Increment generation with a tight dirty rect for `set_partial` Bitmap GPU uploads.
@@ -1292,9 +1536,9 @@ impl Editor {
             entry.last_typed_at = None;
         }
         if self.undo.len() == 40 {
-            self.undo.remove(0);
+            self.undo.pop_front();
         }
-        self.undo.push(before);
+        self.undo.push_back(Arc::new(before));
         self.redo.clear();
         self.dirty = true;
     }
@@ -1343,14 +1587,20 @@ impl Editor {
             && floating.rerender(self.board, &self.project_fonts)
             && let Document::Bitmap(bitmap) = &mut self.document
         {
+            let previous = match self.selection {
+                Selection::Bitmap(rect) => Some(rect),
+                _ => None,
+            };
             let rect = floating.compose(bitmap);
             self.selection = Selection::Bitmap(rect);
-            self.invalidate();
+            let dirty = previous.map_or(rect, |old| old.union(rect));
+            self.invalidate_bitmap_rect(dirty);
         }
     }
 
     /// Live-update color/gradient without pushing undo or exporting SVG (used while dragging HSB sliders).
     pub(crate) fn preview_style(&mut self, field: ColorField, paint: Paint) {
+        self.clear_fill_preview();
         let old = match field {
             ColorField::Fill => self.fill,
             ColorField::Stroke => self.stroke,
@@ -1393,11 +1643,12 @@ impl Editor {
             } else {
                 "stroke"
             };
-            vector.apply_paint(self.selection.items(), property, paint);
+            vector.apply_paint_preview(self.selection.items(), property, paint);
             if let Some(w) = synced_width {
                 vector.set_outline_width(self.selection.items(), w);
             }
-            self.invalidate();
+            let selected = self.selection.items().to_vec();
+            self.invalidate_vector_items(&selected);
         } else if self.document.is_bitmap() && field == ColorField::Fill {
             self.sync_floating_style();
         }
@@ -1703,8 +1954,28 @@ impl Editor {
             let previous_stroke = (self.stroke.colors[0], self.stroke_mixed);
             self.cancel_font_preview();
             self.commit_style();
+            // Switching Text -> Select keeps the just-edited text selected. scratch-paint's text
+            // tool commits on deactivate (`helper/tools/text-tool.js:377-408` then :422-432) but
+            // only *ends text edit mode*; the item stays `selected` in paper
+            // (`endTextEdit`/`endSelect` never run for a mode switch) and SelectTool's constructor
+            // re-publishes it with `setSelectedItems()` (helper/selection-tools/select-tool.js:64-66),
+            // which is what draws the blue box in TurboWarp.
+            // Vector only: scratch-paint activates BitSelectTool without re-publishing a selection
+            // (containers/bit-select-mode.jsx:49-58 only calls `boundingBoxTool.setSelectionBounds`),
+            // so a bitmap text commit leaves nothing selected.
+            let text_mode_target =
+                (self.mode == Mode::Text && mode == Mode::Select && !self.document.is_bitmap())
+                    .then_some(self.text.as_ref().and_then(|entry| entry.item))
+                    .flatten();
             self.commit_text();
             self.commit_floating();
+            // scratch-paint helper/tools/fill-tool.js:236-246 (`deactivateTool` restores
+            // `fillItemOrigColor` and clears the hover guide) runs as soon as FILL mode stops.
+            self.clear_fill_preview();
+            let text_mode_kept = text_mode_target.is_some_and(|index| {
+                matches!(self.selection.items(), [only] if *only == index)
+                    && self.is_editable_text(index)
+            });
             let single_text = (mode == Mode::Text)
                 .then(|| match self.selection.items() {
                     &[idx] => Some(idx).filter(|&idx| self.is_editable_text(idx)),
@@ -1716,7 +1987,7 @@ impl Editor {
             self.mode = mode;
             if let Some(index) = single_text {
                 self.open_text_item(index);
-            } else if !keep_selection {
+            } else if !keep_selection && !text_mode_kept {
                 self.clear_selection();
             }
             self.anchors.clear();
@@ -1776,7 +2047,8 @@ impl Editor {
             && !self.selection.items().is_empty()
         {
             vector.apply_property(self.selection.items(), "font-family", font);
-            self.invalidate();
+            let selected = self.selection.items().to_vec();
+            self.invalidate_vector_items(&selected);
         } else if self.document.is_bitmap() {
             self.sync_floating_style();
         }
@@ -1940,6 +2212,7 @@ impl Editor {
         // cannot invalidate selection indices between `can()` and execution!
         self.commit_text();
         self.commit_style();
+        self.clear_fill_preview();
         if !self.can(action) {
             return;
         }
@@ -1952,8 +2225,9 @@ impl Editor {
                 } else {
                     (&mut self.redo, &mut self.undo)
                 };
-                if let Some(document) = source.pop() {
-                    dest.push(std::mem::replace(&mut self.document, document));
+                if let Some(document) = source.pop_back() {
+                    let next = Arc::try_unwrap(document).unwrap_or_else(|arc| (*arc).clone());
+                    dest.push_back(Arc::new(std::mem::replace(&mut self.document, next)));
                     self.dirty = true;
                     self.clear_selection();
                     self.anchors.clear();
@@ -2272,7 +2546,11 @@ impl Editor {
                 else {
                     return None;
                 };
-                vector::union_bounds(indices.iter().filter_map(|&i| vector.item_bounds(tree, i)))
+                vector::union_bounds(
+                    indices
+                        .iter()
+                        .filter_map(|&i| vector.item_bounds_indexed(tree, &self.scene_bounds, i)),
+                )
             }
         }
     }
@@ -2281,10 +2559,15 @@ impl Editor {
         let (Document::Vector(vector), Some(tree)) = (&self.document, self.scene.as_deref()) else {
             return Vec::new();
         };
-        let sel = self.selection.items();
+        let mut selected = vec![false; vector.items.len()];
+        for &idx in self.selection.items() {
+            if let Some(slot) = selected.get_mut(idx) {
+                *slot = true;
+            }
+        }
         (0..vector.items.len())
-            .filter(|i| !sel.contains(i))
-            .filter_map(|i| vector.item_bounds(tree, i))
+            .filter(|&i| !selected[i])
+            .filter_map(|i| vector.item_bounds_indexed(tree, &self.scene_bounds, i))
             .map(|r| [r.x0, r.y0, r.x1, r.y1])
             .collect()
     }
@@ -2348,8 +2631,13 @@ impl Editor {
     }
 
     pub(crate) fn vector_artwork_bounds(&self) -> Option<Rect> {
+        let base = if let Some(drag) = &self.drag_scene {
+            vector::union_bounds(drag.static_bounds.into_iter().chain(drag.active_bounds))
+        } else {
+            self.vector_artwork_bounds
+        };
         vector::union_bounds(
-            self.vector_artwork_bounds.into_iter().chain(
+            base.into_iter().chain(
                 self.shape_preview.as_deref().and_then(vector::artwork_bounds),
             ),
         )
@@ -2379,9 +2667,9 @@ impl Editor {
             Document::Vector(vector) => {
                 let tree = self.scene.as_deref()?;
                 // scratch-paint helper/view.js:187-195 fits the geometry of root items.
-                vector::union_bounds(
-                    (0..vector.items.len()).filter_map(|index| vector.item_bounds(tree, index)),
-                )
+                vector::union_bounds((0..vector.items.len()).filter_map(|index| {
+                    vector.item_bounds_indexed(tree, &self.scene_bounds, index)
+                }))
             }
             Document::Bitmap(bitmap) => {
                 // scratch-paint helper/view.js:18,185 (BUFFER = 50 -> paper.js expand(50) = 25 per side)
@@ -2420,14 +2708,25 @@ impl Editor {
         } else {
             2.0
         };
-        vector::hit(tree, &vector.items, point, tolerance / self.view.zoom)
+        vector::hit_with_bounds(
+            tree,
+            Some(&self.scene_bounds.visual),
+            &vector.items,
+            point,
+            tolerance / self.view.zoom,
+        )
     }
 
     pub(crate) fn hit_leaf(&self, point: Point) -> Option<NodePath> {
         let Document::Vector(vector) = &self.document else {
             return None;
         };
-        vector.hit_leaf(self.scene.as_deref()?, point, 6.25 / self.view.zoom)
+        vector.hit_leaf_with_bounds(
+            self.scene.as_deref()?,
+            Some(&self.scene_bounds.visual),
+            point,
+            6.25 / self.view.zoom,
+        )
     }
 
     pub(crate) fn select_hit(&mut self, index: usize, extend: bool) -> bool {
@@ -2454,6 +2753,9 @@ impl Editor {
 
     pub(crate) fn begin(&mut self, point: Point, kind: GestureKind) {
         self.snap_guides.clear();
+        // The hover preview is a transient overlay; drop it before snapshotting `original` so a
+        // gesture never starts from a previewed document.
+        self.clear_fill_preview();
         self.gesture = Some(Gesture {
             start: point,
             original: self.document.clone(),
@@ -2465,6 +2767,7 @@ impl Editor {
             clone_selection: false,
             bitmap_preview_bounds: None,
             bitmap_transform_origin: None,
+            cached_siblings: None,
             kind,
         });
     }
@@ -2488,6 +2791,7 @@ impl Editor {
             clone_selection: false,
             bitmap_preview_bounds: None,
             bitmap_transform_origin: None,
+            cached_siblings: None,
             kind: GestureKind::BitFill { last_pixel: px },
         });
     }
@@ -2618,13 +2922,15 @@ impl Editor {
                                     bounds.x1 + delta.x,
                                     bounds.y1 + delta.y,
                                 );
-                                let siblings = self.sibling_bounds();
+                                let siblings = gesture
+                                    .cached_siblings
+                                    .get_or_insert_with(|| self.sibling_bounds());
                                 let ([sx, sy], guides) = compute_snap_move(
                                     snap,
                                     [moved.x0, moved.y0, moved.x1, moved.y1],
                                     [delta.x, delta.y],
                                     [self.board.x0, self.board.y0, self.board.x1, self.board.y1],
-                                    &siblings,
+                                    siblings,
                                     self.view.zoom,
                                 );
                                 self.snap_guides = guides;
@@ -2669,7 +2975,9 @@ impl Editor {
                                 let effective_delta = if !modifiers.shift
                                     && let Some(snap) = &self.snap_state
                                 {
-                                    let siblings = self.sibling_bounds();
+                                    let siblings = gesture
+                                        .cached_siblings
+                                        .get_or_insert_with(|| self.sibling_bounds());
                                     let ([dx, dy], guides) = compute_snap_scale(
                                         snap,
                                         [bounds.x0, bounds.y0, bounds.x1, bounds.y1],
@@ -2682,7 +2990,7 @@ impl Editor {
                                             self.board.x1,
                                             self.board.y1,
                                         ],
-                                        &siblings,
+                                        siblings,
                                         self.view.zoom,
                                     );
                                     self.snap_guides = guides;
@@ -2733,7 +3041,34 @@ impl Editor {
                         bitmap_dirty = Some(previous.union(*rect));
                     } else if matches!(self.document, Document::Vector(_)) {
                         self.transform(transform);
-                        self.invalidate_vector_items(&self.selection.items().to_vec());
+                        let selected = self.selection.items().to_vec();
+                        let [a, b, c, d, tx, ty] = transform.as_coeffs();
+                        let is_translation = (a - 1.0).abs() < 1e-9
+                            && b.abs() < 1e-9
+                            && c.abs() < 1e-9
+                            && (d - 1.0).abs() < 1e-9;
+                        let used_drag = if !gesture.clone_selection
+                            && let Document::Vector(orig_vector) = &gesture.original
+                        {
+                            if self.drag_scene.is_none() {
+                                self.init_drag_scene(orig_vector, &selected);
+                            }
+                            if self.drag_scene.is_some() {
+                                if is_translation {
+                                    self.update_drag_scene_translation(Vec2::new(tx, ty))
+                                } else {
+                                    self.update_drag_scene_rebuild_active()
+                                }
+                            } else {
+                                false
+                            }
+                        } else {
+                            self.drag_scene = None;
+                            false
+                        };
+                        if !used_drag {
+                            self.invalidate_vector_items(&selected);
+                        }
                     }
                     if let Some(dirty) = bitmap_dirty {
                         self.invalidate_bitmap_rect(dirty);
@@ -2765,7 +3100,12 @@ impl Editor {
                             {
                                 vector.items[index] = orig_vector.items[index].clone();
                                 vector.replace_path_at(&primary.path, &moved);
-                                self.invalidate_vector_items(&[index]);
+                                if self.drag_scene.is_none() {
+                                    self.init_drag_scene(orig_vector, &[index]);
+                                }
+                                if !self.update_drag_scene_rebuild_active() {
+                                    self.invalidate_vector_items(&[index]);
+                                }
                             }
                         }
                     } else {
@@ -2798,7 +3138,12 @@ impl Editor {
                             }
                         }
                         if !changed.is_empty() {
-                            self.invalidate_vector_items(&changed);
+                            if self.drag_scene.is_none() {
+                                self.init_drag_scene(orig_vector, &changed);
+                            }
+                            if !self.update_drag_scene_rebuild_active() {
+                                self.invalidate_vector_items(&changed);
+                            }
                         }
                     }
                 }
@@ -2961,8 +3306,10 @@ impl Editor {
                         };
                         let color = if is_erase { None } else { self.fill.colors[0] };
                         if let Document::Bitmap(bitmap) = &mut self.document {
-                            bitmap.brush(&points, width, color, is_erase);
-                            self.invalidate();
+                            if let Some(dirty) = bitmap.brush_dirty(&points, width, color, is_erase)
+                            {
+                                self.invalidate_bitmap_rect(dirty);
+                            }
                         }
                     }
                 } else {
@@ -3062,6 +3409,9 @@ impl Editor {
             }
             _ => {}
         }
+        if self.drag_scene.take().is_some() {
+            self.rebuild_scene();
+        }
         self.record(gesture.original);
         if !was_line {
             self.refresh_styles(&previous);
@@ -3070,6 +3420,9 @@ impl Editor {
 
     pub(crate) fn cancel(&mut self) {
         self.snap_guides.clear();
+        // Escape must discard a Fill hover preview, exactly like moving the pointer off the canvas.
+        self.clear_fill_preview();
+        self.drag_scene = None;
         if let Some(gesture) = self.gesture.take() {
             self.document = gesture.original;
             self.floating = gesture.floating;
@@ -3373,6 +3726,8 @@ impl Editor {
     }
 
     pub(crate) fn fill_at(&mut self, point: Point, global: bool) {
+        // A click that lands on the hover preview target commits exactly what was shown.
+        self.clear_fill_preview();
         let before = self.document.clone();
         let hit = self.hit(point);
         match &mut self.document {
@@ -3386,6 +3741,94 @@ impl Editor {
         if before != self.document {
             self.invalidate();
             self.record(before);
+        }
+    }
+
+    /// Live Fill-tool hover preview (vector only).
+    ///
+    /// scratch-paint helper/tools/fill-tool.js:162-164 (`onMouseMove` -> `updateFillPreview`) recolours
+    /// the hovered item's fill or stroke on every mouse move and returns the item to
+    /// `fillItemOrigColor` when the pointer leaves (:117-127). Nothing reaches the undo stack until
+    /// the click (`handleMouseUp`, :165-201, is the only `onUpdateImage`), and
+    /// `bit-tools/fill-tool.js` has no `onMouseMove` at all, so bitmap filling stays preview-free.
+    ///
+    /// The preview is produced by running the very same `Vector::fill_at` on a scratch copy, so what
+    /// the pointer shows is exactly what the click will commit (including compound-path holes).
+    pub(crate) fn preview_fill_hover(&mut self, point: Option<Point>) {
+        if self.mode != Mode::Fill || self.document.is_bitmap() {
+            self.clear_fill_preview();
+            return;
+        }
+        // Hit-test against the pristine artwork, never against the preview itself, so recolouring
+        // the hovered item cannot change which item is under the pointer (no fill/stroke flicker).
+        // scratch-paint relies on `hitUnstrokedPaths` (helper/tools/fill-tool.js:66-72) for the same
+        // stability; testing the untouched document achieves it without a special case.
+        let base = self.fill_preview.as_ref().unwrap_or(&self.document);
+        let paint = self.fill;
+        // The hit result owns its data, so the shared borrow of `self` ends here.
+        let hit = match (point, base) {
+            (Some(point), Document::Vector(vector)) => vector
+                // scratch-paint helper/tools/fill-tool.js:8-10,73 (TOLERANCE = 2 / paper.view.zoom).
+                .fill_hit_at(point, 2.0 / self.view.zoom)
+                .map(|item| (item, point, paint)),
+            _ => None,
+        };
+        // A solid or gradient fill does not depend on where inside the item the pointer is
+        // (scratch-paint only re-derives the item's colour when the *target* changes, or for a
+        // radial gradient per move - helper/tools/fill-tool.js:106-116), so moving within one item
+        // must not restart the preview.
+        let unchanged = match (&self.fill_hover, &hit) {
+            (Some((hovered, _, shown)), Some((current, _, paint))) => {
+                hovered == current && shown == paint
+            }
+            (None, None) => true,
+            _ => false,
+        };
+        if unchanged {
+            return;
+        }
+        // Always rebuild from the pristine document so moving between items cannot accumulate edits.
+        self.restore_fill_preview();
+        let Some((item, point, _)) = hit else {
+            self.fill_hover = None;
+            return;
+        };
+        let before = self.document.clone();
+        let mut preview = before.clone();
+        if let Document::Vector(vector) = &mut preview {
+            vector.fill_at(point, self.fill, 2.0 / self.view.zoom, Some(item));
+        }
+        self.fill_hover = Some((item, point, paint));
+        if preview == before {
+            return;
+        }
+        // Swap in the preview and only re-raster the recoloured item's pixels when the document can
+        // be patched, so moving across shapes stays as cheap as the existing shape preview.
+        self.document = preview;
+        self.fill_preview = Some(before);
+        self.invalidate_vector_items(&[item]);
+    }
+
+    /// Drop the Fill-tool hover preview and put the document back exactly as it was.
+    pub(crate) fn clear_fill_preview(&mut self) {
+        // Restore first: `restore_fill_preview` uses `fill_hover` to pick the texture patch.
+        self.restore_fill_preview();
+        self.fill_hover = None;
+    }
+
+    fn restore_fill_preview(&mut self) {
+        let Some(before) = self.fill_preview.take() else {
+            return;
+        };
+        if self.document == before {
+            return;
+        }
+        let item = self.fill_hover.map(|(index, _, _)| index);
+        self.document = before;
+        if let Some(index) = item {
+            self.invalidate_vector_items(&[index]);
+        } else {
+            self.invalidate();
         }
     }
 
@@ -3439,7 +3882,7 @@ impl Editor {
                 .rev()
                 .find_map(|(index, item)| {
                     vector
-                        .item_bounds(tree, index)
+                        .item_bounds_indexed(tree, &self.scene_bounds, index)
                         .filter(|bounds| {
                             // scratch-paint helper/tools/text-tool.js:24-26,118 (TOLERANCE = 2)
                             bounds
@@ -3471,14 +3914,14 @@ impl Editor {
     pub(crate) fn update_text(&mut self, time: f64) {
         // scratch-paint helper/tools/text-tool.js:38-40 (TYPING_TIMEOUT_MILLIS)
         const TYPING_TIMEOUT_SECONDS: f64 = 1.0;
-        let before = self.document.clone();
-        self.preview_text();
-        if self.document == before {
+        let previous = self.text.as_ref().and_then(|entry| entry.last_typed_at);
+        let should_record = previous.is_none_or(|previous| time - previous > TYPING_TIMEOUT_SECONDS);
+        let before = should_record.then(|| self.document.clone());
+        if !self.preview_text() {
             return;
         }
         self.dirty = true;
-        let previous = self.text.as_ref().and_then(|entry| entry.last_typed_at);
-        if previous.is_none_or(|previous| time - previous > TYPING_TIMEOUT_SECONDS) {
+        if let Some(before) = before {
             self.record(before);
         }
         if let Some(entry) = &mut self.text {
@@ -3486,23 +3929,29 @@ impl Editor {
         }
     }
 
-    fn preview_text(&mut self) {
+    fn preview_text(&mut self) -> bool {
         let Some(entry) = &mut self.text else {
-            return;
+            return false;
         };
-        match &mut self.document {
+        enum TextInvalidation {
+            Full,
+            VectorItem(usize),
+            BitmapRect(Rect),
+        }
+        let invalidation = match &mut self.document {
             Document::Vector(vector) => {
                 if let Some(index) = entry.item {
                     let Some(item) = vector.items.get_mut(index) else {
-                        return;
+                        return false;
                     };
                     let Some((_, text, font, _)) = item.editable_text() else {
-                        return;
+                        return false;
                     };
                     if text == entry.text && font == self.font {
-                        return;
+                        return false;
                     }
                     item.replace_text(&entry.text, (font != self.font).then_some(self.font.as_str()));
+                    TextInvalidation::VectorItem(index)
                 } else if !entry.text.trim().is_empty() {
                     let mut node = Element::text(entry.point, &entry.text, &self.font);
                     let (fill, opacity) = vector.paint_parts(self.fill);
@@ -3511,13 +3960,14 @@ impl Editor {
                     vector.items.push(Item::new(node));
                     entry.item = Some(index);
                     self.selection = Selection::Vector(vec![index]);
+                    TextInvalidation::Full
                 } else {
-                    return;
+                    return false;
                 }
             }
             Document::Bitmap(bitmap) => {
                 let Document::Bitmap(base) = &entry.original.0 else {
-                    return;
+                    return false;
                 };
                 if let Some(FloatingBitmap {
                     kind: FloatingKind::Text { text, font, paint, .. },
@@ -3527,11 +3977,15 @@ impl Editor {
                     && font == &self.font
                     && *paint == self.fill
                 {
-                    return;
+                    return false;
                 }
                 if self.floating.is_none() && entry.text.trim().is_empty() {
-                    return;
+                    return false;
                 }
+                let prev_rect = match self.selection {
+                    Selection::Bitmap(rect) => Some(rect),
+                    _ => None,
+                };
                 self.floating = if entry.text.trim().is_empty() {
                     None
                 } else {
@@ -3546,17 +4000,36 @@ impl Editor {
                         &self.project_fonts,
                     )
                 };
-                self.selection = if let Some(floating) = &self.floating {
-                    Selection::Bitmap(floating.compose(bitmap))
+                let next_rect = if let Some(floating) = &self.floating {
+                    let rect = floating.compose(bitmap);
+                    self.selection = Selection::Bitmap(rect);
+                    Some(rect)
                 } else {
                     *bitmap = base.clone();
-                    Selection::None
+                    self.selection = Selection::None;
+                    None
                 };
+                match vector::union_bounds(prev_rect.into_iter().chain(next_rect)) {
+                    Some(dirty) => TextInvalidation::BitmapRect(dirty),
+                    None => TextInvalidation::Full,
+                }
             }
+        };
+        match invalidation {
+            TextInvalidation::Full => self.invalidate(),
+            TextInvalidation::VectorItem(index) => self.invalidate_vector_items(&[index]),
+            TextInvalidation::BitmapRect(rect) => self.invalidate_bitmap_rect(rect),
         }
-        self.invalidate();
+        true
     }
 
+    /// End text editing, keeping the item selected.
+    ///
+    /// scratch-paint `TextTool.endTextEdit()` (helper/tools/text-tool.js:377-408) ends text edit mode
+    /// without touching the selection: the item is still paper-selected, which is why switching to
+    /// the Select tool shows the blue box (`SelectTool` re-publishes the selection in its
+    /// constructor, helper/selection-tools/select-tool.js:64-66). Only empty text, which is removed
+    /// with `this.textBox.remove()`, also drops the selection.
     pub(crate) fn commit_text(&mut self) {
         if self.text.is_none() {
             return;
@@ -3697,21 +4170,28 @@ impl Editor {
             let mut copy_ev = false;
             let mut cut_ev = false;
             let mut paste_ev = false;
-            input.events.retain(|ev| match ev {
-                egui::Event::Copy => {
-                    copy_ev = true;
-                    false
-                }
-                egui::Event::Cut => {
-                    cut_ev = true;
-                    false
-                }
-                egui::Event::Paste(_) => {
-                    paste_ev = true;
-                    false
-                }
-                _ => true,
-            });
+            if input.events.iter().any(|ev| {
+                matches!(
+                    ev,
+                    egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)
+                )
+            }) {
+                input.events.retain(|ev| match ev {
+                    egui::Event::Copy => {
+                        copy_ev = true;
+                        false
+                    }
+                    egui::Event::Cut => {
+                        cut_ev = true;
+                        false
+                    }
+                    egui::Event::Paste(_) => {
+                        paste_ev = true;
+                        false
+                    }
+                    _ => true,
+                });
+            }
             if copy_ev {
                 action = Some(Action::Copy);
             }
@@ -4876,5 +5356,177 @@ mod tests {
             Mode::Text,
             "Cmd/Ctrl+A must preserve Bitmap Mode::Text"
         );
+    }
+
+    /// Builds a Fill-mode vector editor from `svg`, centred on the artboard.
+    fn fill_test_editor(svg: &str) -> Editor {
+        let vector = Vector::import(svg, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let mut editor = Editor {
+            document: Document::Vector(vector),
+            mode: Mode::Fill,
+            fill: Paint::solid(Some(Color32::from_rgb(0, 128, 255))),
+            ..Default::default()
+        };
+        editor.invalidate();
+        editor
+    }
+
+    const CIRCLE_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="480" height="360">
+        <circle cx="240" cy="180" r="80" fill="#ff0000"/>
+    </svg>"##;
+
+    #[test]
+    fn switching_from_text_to_select_keeps_the_edited_text_selected() {
+        // Bug #46: TurboWarp commits the text on tool switch but leaves it selected, so the blue
+        // box appears in Select mode.
+        let original = Element::text(Point::new(100.0, 100.0), "Editable", "Serif");
+        let mut vector = Vector::default();
+        vector.items.push(Item::new(original));
+        let mut editor = Editor {
+            document: Document::Vector(vector),
+            selection: Selection::Vector(vec![0]),
+            mode: Mode::Select,
+            ..Default::default()
+        };
+        editor.invalidate();
+        editor.set_mode(Mode::Text);
+        assert_eq!(editor.text.as_ref().and_then(|entry| entry.item), Some(0));
+
+        editor.text.as_mut().unwrap().text = "Committed".into();
+        editor.set_mode(Mode::Select);
+        assert!(editor.text.is_none());
+        assert_eq!(editor.selection.items(), &[0]);
+        let Document::Vector(vector) = &editor.document else {
+            panic!("vector costume expected");
+        };
+        assert_eq!(vector.items[0].editable_text().unwrap().1, "Committed");
+    }
+
+    #[test]
+    fn switching_away_from_text_drops_a_text_that_was_emptied() {
+        // The item is removed and nothing stays selected (TextTool "Remove invisible textboxes").
+        let original = Element::text(Point::new(100.0, 100.0), "Existing", "Serif");
+        let mut vector = Vector::default();
+        vector.items.push(Item::new(original));
+        let mut editor = Editor {
+            document: Document::Vector(vector),
+            selection: Selection::Vector(vec![0]),
+            ..Default::default()
+        };
+        editor.invalidate();
+        editor.set_mode(Mode::Text);
+        editor.text.as_mut().unwrap().text = String::new();
+        editor.set_mode(Mode::Select);
+        let Document::Vector(vector) = &editor.document else {
+            panic!("vector costume expected");
+        };
+        assert!(vector.items.is_empty());
+        assert!(editor.selection.is_empty());
+    }
+
+    #[test]
+    fn selection_contours_follow_the_shape_outline() {
+        // Bug #48: TurboWarp strokes each selected leaf's own path on top of the bounding box.
+        let vector = Vector::import(CIRCLE_SVG, (240.0, 180.0).into(), ARTBOARD).unwrap();
+        let editor = Editor {
+            document: Document::Vector(vector),
+            selection: Selection::Vector(vec![0]),
+            ..Default::default()
+        };
+        let Document::Vector(vector) = &editor.document else {
+            panic!("vector costume expected");
+        };
+        let contours = vector.selection_contours(&[0]);
+        assert_eq!(contours.len(), 1);
+        // The contour traces the circle itself, not its bounding box: mapping it to the artboard
+        // gives the 2x-imported 160 project-unit radius, i.e. a 320x320 circle.
+        let (path, transform) = &contours[0];
+        let mut world = path.clone();
+        world.apply_affine(*transform);
+        let bounds = world.bounding_box();
+        assert!((bounds.width() - 320.0).abs() < 2.0, "bounds={bounds:?}");
+        assert!((bounds.height() - 320.0).abs() < 2.0, "bounds={bounds:?}");
+        assert!(vector.bounds_only_selection(&[0]).is_empty());
+
+        // Text falls back to its bounding box.
+        let mut text_vector = Vector::default();
+        text_vector.items.push(Item::new(Element::text(
+            Point::new(100.0, 100.0),
+            "Hi",
+            "Serif",
+        )));
+        assert!(text_vector.selection_contours(&[0]).is_empty());
+        assert_eq!(text_vector.bounds_only_selection(&[0]), vec![0]);
+    }
+
+    #[test]
+    fn fill_hover_previews_the_click_result_without_touching_history() {
+        // Bug #49: hovering a vector shape must show the post-fill colour before the click.
+        let mut editor = fill_test_editor(CIRCLE_SVG);
+        let center = ARTBOARD.center();
+        let before = editor.document.clone();
+
+        editor.preview_fill_hover(Some(center));
+        assert!(editor.fill_preview.is_some());
+        assert!(editor.fill_hover.is_some());
+        assert_ne!(
+            editor.document, before,
+            "hover must visibly preview the fill"
+        );
+        assert!(
+            editor.undo.is_empty(),
+            "hover must not touch the undo stack"
+        );
+        assert!(!editor.dirty, "hover must not mark the costume dirty");
+
+        // Leaving the item restores the original artwork.
+        editor.preview_fill_hover(Some(Point::new(5.0, 5.0)));
+        assert_eq!(editor.document, before);
+        assert!(editor.fill_preview.is_none());
+
+        // Leaving the canvas restores it too.
+        editor.preview_fill_hover(Some(center));
+        assert!(editor.fill_preview.is_some());
+        editor.preview_fill_hover(None);
+        assert_eq!(editor.document, before);
+
+        // Moving to another tool drops the preview.
+        editor.preview_fill_hover(Some(center));
+        editor.set_mode(Mode::Select);
+        assert_eq!(editor.document, before);
+        assert!(editor.fill_preview.is_none());
+    }
+
+    #[test]
+    fn clicking_a_previewed_shape_commits_it_as_one_undo_step() {
+        let mut editor = fill_test_editor(CIRCLE_SVG);
+        let center = ARTBOARD.center();
+        let before = editor.document.clone();
+        editor.preview_fill_hover(Some(center));
+        let previewed = editor.document.clone();
+        editor.fill_at(center, false);
+        assert!(editor.fill_preview.is_none());
+        assert_eq!(
+            editor.document, previewed,
+            "click commits what the hover showed"
+        );
+        assert_eq!(editor.undo.len(), 1);
+        assert!(editor.dirty);
+        assert_ne!(editor.document, before);
+    }
+
+    #[test]
+    fn fill_hover_is_vector_only() {
+        // scratch-paint helper/bit-tools/fill-tool.js has no onMouseMove, so bitmaps never preview.
+        let mut editor = Editor {
+            document: Document::Bitmap(Bitmap::default()),
+            mode: Mode::Fill,
+            ..Default::default()
+        };
+        let before = editor.document.clone();
+        editor.preview_fill_hover(Some(ARTBOARD.center()));
+        assert!(editor.fill_preview.is_none());
+        assert!(editor.fill_hover.is_none());
+        assert_eq!(editor.document, before);
     }
 }

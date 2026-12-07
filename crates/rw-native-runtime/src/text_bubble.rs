@@ -44,6 +44,14 @@ static FONTS: LazyLock<Arc<fontdb::Database>> = LazyLock::new(|| {
 fn options() -> usvg::Options<'static> {
     usvg::Options {
         fontdb: Arc::clone(&FONTS),
+        // Never let an `<image href="…">` in any SVG this function parses read the local
+        // filesystem: `Options::default()` installs a resolver that `std::fs::read`s absolute and
+        // relative paths (bug #15). Only `data:` images stay supported.
+        resources_dir: None,
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_string: Box::new(|_, _| None),
+            ..Default::default()
+        },
         ..Default::default()
     }
 }

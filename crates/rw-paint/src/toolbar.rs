@@ -139,43 +139,8 @@ impl Icon {
         flip_x: bool,
         theme: Option<&Theme>,
     ) {
-        let source = if let Some(accent) = accent {
-            let replaced = if accent == Color32::WHITE {
-                self.svg
-                    .replace("#575E75", "#FFFFFF")
-                    .replace("#575e75", "#FFFFFF")
-            } else {
-                self.svg
-                    .replace("#855CD6", &color_hex(accent))
-                    .replace("#855cd6", &color_hex(accent))
-            };
-            egui::Image::from_bytes(
-                // URI に `#` を入れると以降がフラグメント扱いになり、拡張子で SVG と判定されなくなる。
-                format!(
-                    "bytes://rw-paint/{}/{}",
-                    color_hex(accent).trim_start_matches('#'),
-                    self.name
-                ),
-                replaced.into_bytes(),
-            )
-        } else if let Some(theme) = theme.filter(|t| t.mode == rw_theme::Mode::Dark) {
-            let dark_gray = color_hex(
-                theme.apply_paint_filter_icon_gray(Color32::from_rgb(0x57, 0x5E, 0x75)),
-            );
-            let replaced = self
-                .svg
-                .replace("#575E75", &dark_gray)
-                .replace("#575e75", &dark_gray);
-            egui::Image::from_bytes(
-                format!("bytes://rw-paint/dark/{}", self.name),
-                replaced.into_bytes(),
-            )
-        } else {
-            egui::Image::from_bytes(
-                format!("bytes://rw-paint/{}", self.name),
-                self.svg.as_bytes(),
-            )
-        };
+        let (uri, bytes) = cached_icon_source(self, accent, theme);
+        let source = egui::Image::from_bytes(uri, bytes);
         let image = source
             .tint(Color32::from_white_alpha(alpha))
             .show_loading_spinner(false);
@@ -186,6 +151,96 @@ impl Icon {
         };
         image.paint_at(ui, rect);
     }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+struct IconCacheKey {
+    name: &'static str,
+    variant: u8,
+    rgb: [u8; 3],
+}
+
+fn cached_icon_source(
+    icon: Icon,
+    accent: Option<Color32>,
+    theme: Option<&Theme>,
+) -> (&'static str, egui::load::Bytes) {
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    static CACHE: OnceLock<Mutex<HashMap<IconCacheKey, (&'static str, Option<Arc<[u8]>>)>>> =
+        OnceLock::new();
+
+    let (variant, rgb) = if let Some(accent) = accent {
+        let [r, g, b, _] = accent.to_srgba_unmultiplied();
+        (1, [r, g, b])
+    } else if let Some(theme) = theme.filter(|t| t.mode == rw_theme::Mode::Dark) {
+        let [r, g, b, _] = theme
+            .apply_paint_filter_icon_gray(Color32::from_rgb(0x57, 0x5E, 0x75))
+            .to_srgba_unmultiplied();
+        (2, [r, g, b])
+    } else {
+        (0, [0, 0, 0])
+    };
+    let key = IconCacheKey {
+        name: icon.name,
+        variant,
+        rgb,
+    };
+    let mut map = CACHE
+        .get_or_init(|| Mutex::new(HashMap::new()))
+        .lock()
+        .unwrap();
+    if let Some(&(uri, ref bytes)) = map.get(&key) {
+        let out = match bytes {
+            Some(shared) => egui::load::Bytes::Shared(Arc::clone(shared)),
+            None => egui::load::Bytes::Static(icon.svg.as_bytes()),
+        };
+        return (uri, out);
+    }
+    let (uri_string, shared): (String, Option<Arc<[u8]>>) = match variant {
+        1 => {
+            let color = Color32::from_rgb(rgb[0], rgb[1], rgb[2]);
+            let hex = color_hex(color);
+            let replaced = if color == Color32::WHITE {
+                icon.svg
+                    .replace("#575E75", "#FFFFFF")
+                    .replace("#575e75", "#FFFFFF")
+            } else {
+                icon.svg
+                    .replace("#855CD6", &hex)
+                    .replace("#855cd6", &hex)
+            };
+            (
+                // URI に `#` を入れると以降がフラグメント扱いになり、拡張子で SVG と判定されなくなる。
+                format!(
+                    "bytes://rw-paint/{}/{}",
+                    hex.trim_start_matches('#'),
+                    icon.name
+                ),
+                Some(Arc::from(replaced.into_bytes())),
+            )
+        }
+        2 => {
+            let dark_gray = color_hex(Color32::from_rgb(rgb[0], rgb[1], rgb[2]));
+            let replaced = icon
+                .svg
+                .replace("#575E75", &dark_gray)
+                .replace("#575e75", &dark_gray);
+            (
+                format!("bytes://rw-paint/dark/{}", icon.name),
+                Some(Arc::from(replaced.into_bytes())),
+            )
+        }
+        _ => (format!("bytes://rw-paint/{}", icon.name), None),
+    };
+    let uri: &'static str = Box::leak(uri_string.into_boxed_str());
+    let out = match &shared {
+        Some(arc) => egui::load::Bytes::Shared(Arc::clone(arc)),
+        None => egui::load::Bytes::Static(icon.svg.as_bytes()),
+    };
+    map.insert(key, (uri, shared));
+    (uri, out)
 }
 
 /// Direction-aware horizontal cursor for LTR / RTL toolbar rows.
@@ -1881,7 +1936,16 @@ fn color_indicator(
             se: 0,
         }
     };
-    if !mixed {
+    if mixed {
+        // scratch-paint components/color-button/color-button.jsx:14 (`colorToBackground` returns the
+        // CSS keyword `white` for MIXED) - a theme-independent literal, unlike `$ui-white`, which is
+        // `#111111` in Dark mode (scratch-gui src/lib/themes/gui/dark.js:14).
+        ui.painter().rect_filled(
+            swatch,
+            swatch_radius,
+            Color32::WHITE.gamma_multiply(opacity),
+        );
+    } else {
         swatch_paint(ui, swatch, paint, swatch_radius, opacity);
     }
     if outline && !mixed {
@@ -1989,12 +2053,19 @@ fn color_indicator(
     }
 }
 
+/// CSS background for one swatch colour stop.
+///
+/// scratch-paint components/color-button/color-button.jsx:15-16 (`if (color === null) color =
+/// 'white';`, and the same for `color2`) and components/color-picker/color-picker.jsx:159-160,192-193
+/// (`backgroundColor: this.props.color === null || MIXED ? 'white' : …`). The CSS keyword `white`
+/// is a literal, so a `null` colour stays white in Dark mode too, unlike `$ui-white`, which is
+/// `#111111` there (scratch-gui src/lib/themes/gui/dark.js:14).
+fn swatch_background(color: Option<Color32>) -> Color32 {
+    color.unwrap_or(Color32::WHITE)
+}
+
 fn swatch_paint(ui: &Ui, rect: Rect, paint: Paint, radius: CornerRadius, opacity: f32) {
-    let color = |index: usize| {
-        paint.colors[index]
-            .unwrap_or(Color32::TRANSPARENT)
-            .gamma_multiply(opacity)
-    };
+    let color = |index: usize| swatch_background(paint.colors[index]).gamma_multiply(opacity);
     if paint.gradient == Gradient::Solid {
         ui.painter().rect_filled(rect, radius, color(0));
         return;
@@ -3363,6 +3434,8 @@ fn dashed_line(painter: &egui::Painter, from: Pos2, to: Pos2, thickness: f32, co
     let centre = if horizontal { from.y } else { from.x };
     let band = (centre - thickness / 2.0).round();
     let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(count * 12);
+    mesh.indices.reserve(count * 18);
     let mut quad = |lo: f32, hi: f32, coverage: f32| {
         if hi <= lo || coverage <= 0.0 {
             return;
@@ -3681,7 +3754,21 @@ fn menu_row_sized(
 
 #[cfg(test)]
 mod tests {
-    use super::{dashed_intervals, parse_number, step_outline_width};
+    use super::{dashed_intervals, parse_number, step_outline_width, swatch_background};
+    use egui::Color32;
+
+    /// Bug #44: the "no fill / no outline" swatch keeps a WHITE background in Dark mode too,
+    /// because scratch-paint paints the CSS keyword `white`, not the themed `$ui-white`
+    /// (components/color-button/color-button.jsx:14-16, components/color-picker/color-picker.jsx:159-160;
+    /// scratch-gui src/lib/themes/gui/dark.js:14 makes `$ui-white` `#111111`).
+    #[test]
+    fn null_swatch_colours_stay_white_in_dark_mode() {
+        assert_eq!(swatch_background(None), Color32::WHITE);
+        assert_eq!(
+            swatch_background(Some(Color32::from_rgb(0x99, 0x66, 0xFF))),
+            Color32::from_rgb(0x99, 0x66, 0xFF)
+        );
+    }
 
     #[test]
     fn outline_width_steps_from_four_and_stays_within_bounds() {

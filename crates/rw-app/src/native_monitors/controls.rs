@@ -8,15 +8,17 @@ use rw_host_core::MonitorRect;
 use rw_theme::{Theme, text::TextStyle};
 use serde_json::{Value, json};
 
-use super::{BORDER, FONT, LIST_ROW_HEIGHT, Monitor, MonitorCommand, PADDING, RADIUS, value_text};
+use super::{
+    BORDER, FONT, LIST_ROW_HEIGHT, LIST_VALUE_HEIGHT, LIST_VALUE_INNER_PADDING, Monitor,
+    MonitorCommand, PADDING, RADIUS, list_row_offsets, list_value_width, value_text,
+};
 
 // web/monitors.js connectListResize and web/style.css monitor list controls.
 const MIN_LIST_WIDTH: f64 = 100.0;
 const MIN_LIST_HEIGHT: f64 = 60.0;
-const LIST_INDEX_WIDTH: f32 = 16.0;
-const LIST_ROW_GAP: f32 = 4.0;
-const LIST_VALUE_HEIGHT: f32 = 22.0;
-const LIST_FOOTER_HEIGHT: f32 = 18.0;
+// `components/monitor/monitor.css:170-179`: the ✖︎ `.remove-button` pads 5px on the
+// right inside `.list-value`, leaving room for the glyph in the active row editor.
+const LIST_REMOVE_WIDTH: f32 = 16.0;
 
 pub(super) struct Surface<'a> {
     pub stage: Rect,
@@ -125,7 +127,8 @@ impl MonitorUi {
         bounds: MonitorRect,
         rect: Rect,
         commands: &mut Vec<MonitorCommand>,
-    ) {        if surface.blocked || !surface.editor {
+    ) {
+        if surface.blocked || !surface.editor {
             self.drag = None;
             if let Some(edit) = self.edit.take() {
                 commit_edit(commands, &monitor.id, &edit);
@@ -330,13 +333,12 @@ impl ListUi<'_, '_> {
         monitor: &mut Monitor,
         bounds: MonitorRect,
         header: f32,
+        footer: f32,
     ) {
         let surface = self.surface;
         let rect = surface.rect(bounds);
         let scale = surface.scale;
         let font_scale = surface.font_scale();
-        let footer = ((LIST_FOOTER_HEIGHT + 2.0 * PADDING + BORDER) * scale.y)
-            .min((rect.height() - header).max(0.0));
         let body = Rect::from_min_max(
             pos2(
                 rect.left() + BORDER * scale.x,
@@ -349,6 +351,9 @@ impl ListUi<'_, '_> {
         let items = monitor.value.as_array().map_or(&[][..], Vec::as_slice);
         let controls_font = TextStyle::gui(FONT * font_scale).bold().egui_id();
         let text_color = surface.theme.text_primary;
+        // components/monitor/list-monitor.jsx:35-44 renders `length {length}` inside
+        // `.footer-length { text-align: center }`; `.list-footer` justifies its three
+        // children with `space-between` (monitor.css:123-133,186-188).
         let footer_text = self.ui.painter().layout_no_wrap(
             format!("length {}", items.len()),
             controls_font.clone(),
@@ -360,24 +365,34 @@ impl ListUi<'_, '_> {
             text_color,
         ));
 
-        // Footer controls use the glyph width plus the horizontal padding in web/style.css.
+        // The `.add-button` / `.resize-handle` glyphs sit on the footer's 3px content
+        // edge (`monitor.css:123-133`); `.add-button` has `margin-right: 3px` and
+        // `.resize-handle` `margin-left: 3px` (`monitor.css:176-184`).
         if surface.editor && footer_rect.is_positive() {
-            let control_w = (LIST_INDEX_WIDTH + 2.0 * LIST_ROW_GAP) * scale.x;
-            let add_rect =
-                Rect::from_min_size(footer_rect.min, vec2(control_w, footer_rect.height()));
-            let resize_rect = Rect::from_min_max(
-                pos2(footer_rect.right() - control_w, footer_rect.top()),
-                footer_rect.max,
-            );
-            for (symbol, control) in [("+", add_rect), ("=", resize_rect)] {
-                let text = self.ui.painter().layout_no_wrap(
-                    symbol.into(),
-                    controls_font.clone(),
-                    text_color,
-                );
+            let content = footer_rect.shrink2(vec2(PADDING * scale.x, 0.0));
+            let add_glyph =
+                self.ui
+                    .painter()
+                    .layout_no_wrap("+".into(), controls_font.clone(), text_color);
+            let resize_glyph =
+                self.ui
+                    .painter()
+                    .layout_no_wrap("=".into(), controls_font.clone(), text_color);
+            let glyph_y = footer_rect.center().y - add_glyph.size().y * 0.5;
+            // `.add-button { margin-right: 3px }` / `.resize-handle { margin-left: 3px }`
+            // (monitor.css:176-179) are part of the button spacing, not the glyph edge.
+            let add_x = content.left();
+            let resize_x = content.right() - resize_glyph.size().x;
+            for (glyph, x) in [(&add_glyph, add_x), (&resize_glyph, resize_x)] {
                 self.shapes
-                    .push(super::center_text(control.center(), text, text_color));
+                    .push(Shape::galley(pos2(x, glyph_y), glyph.clone(), text_color));
             }
+            let add_rect = Rect::from_min_max(
+                footer_rect.min,
+                pos2(add_x + add_glyph.size().x, footer_rect.bottom()),
+            );
+            let resize_rect =
+                Rect::from_min_max(pos2(resize_x, footer_rect.top()), footer_rect.max);
             if editable
                 && self
                     .ui
@@ -414,6 +429,9 @@ impl ListUi<'_, '_> {
         }
         let items = monitor.value.as_array().map_or(&[][..], Vec::as_slice);
         if items.is_empty() {
+            // components/monitor/monitor.css:135-139 `.list-empty`: the element also
+            // carries `.list-row`, so it is a 24px `align-items: center` flex row with
+            // 5px padding (measured: text box at 5..19 inside the row).
             let text = self.ui.painter().layout_no_wrap(
                 "(empty)".into(),
                 TextStyle::gui(FONT * font_scale).egui_id(),
@@ -421,7 +439,7 @@ impl ListUi<'_, '_> {
             );
             let center = pos2(
                 body.center().x,
-                body.top() + text.size().y * 0.5 + super::LABEL_GAP * scale.y,
+                body.top() + LIST_ROW_HEIGHT * scale.y * 0.5,
             );
             self.shapes
                 .push(super::center_text(center, text, text_color));
@@ -471,23 +489,32 @@ impl ListUi<'_, '_> {
                             vec2(ui.available_width(), row_height),
                             Sense::hover(),
                         );
-                        let row = row.shrink2(vec2(PADDING * scale.x, 0.0));
-                        let value = Rect::from_min_size(
-                            pos2(
-                                row.left() + (LIST_INDEX_WIDTH + LIST_ROW_GAP) * scale.x,
-                                row.center().y - LIST_VALUE_HEIGHT * scale.y * 0.5,
-                            ),
-                            vec2(
-                                (row.width() - (LIST_INDEX_WIDTH + LIST_ROW_GAP) * scale.x)
-                                    .max(0.0),
-                                LIST_VALUE_HEIGHT * scale.y,
-                            ),
-                        );
-                        ui.painter().text(
-                            pos2(value.left() - LIST_ROW_GAP * scale.x, row.center().y),
-                            Align2::RIGHT_CENTER,
+                        // `components/monitor/monitor.css:107-111`: `.list-index` is a
+                        // shrink-to-fit box, so each row's number is measured on its own.
+                        let index_glyph = ui.painter().layout_no_wrap(
                             (index + 1).to_string(),
                             controls_font.clone(),
+                            text_color,
+                        );
+                        // components/monitor/monitor.css:97-121: `.list-row` pads 2px,
+                        // `.list-index` is shrink-to-fit with 3px side margins, and
+                        // `.list-value` grows behind its own 3px margins.
+                        let index_w = index_glyph.size().x / scale.x;
+                        let (index_left, value_left) = list_row_offsets(index_w);
+                        let value_width = list_value_width(row.width() / scale.x, index_w);
+                        let value = Rect::from_min_size(
+                            pos2(
+                                row.left() + value_left * scale.x,
+                                row.center().y - LIST_VALUE_HEIGHT * scale.y * 0.5,
+                            ),
+                            vec2(value_width * scale.x, LIST_VALUE_HEIGHT * scale.y),
+                        );
+                        ui.painter().galley(
+                            pos2(
+                                row.left() + index_left * scale.x,
+                                row.center().y - index_glyph.size().y * 0.5,
+                            ),
+                            index_glyph,
                             text_color,
                         );
                         let item = value_text(&items[index]);
@@ -515,9 +542,15 @@ impl ListUi<'_, '_> {
                                 ),
                                 StrokeKind::Inside,
                             );
+                            // components/monitor/monitor.css:149-156 `.value-inner`
+                            // pads `3px 5px` inside `.list-value`'s 1px border, and its
+                            // 22px `min-height` carries the rest of the row height.
                             background.text(
-                                pos2(value.left() + super::LABEL_GAP * scale.x, value.center().y),
-                                Align2::LEFT_CENTER,
+                                pos2(
+                                    value.left() + (BORDER + LIST_VALUE_INNER_PADDING) * scale.x,
+                                    value.top() + (BORDER + PADDING) * scale.y,
+                                ),
+                                Align2::LEFT_TOP,
                                 &item,
                                 TextStyle::gui(FONT * font_scale).egui_id(),
                                 Color32::WHITE,
@@ -555,7 +588,7 @@ impl ListUi<'_, '_> {
         let text_color = self.surface.theme.text_primary;
         let font = TextStyle::gui(FONT * self.surface.font_scale()).egui_id();
         let remove = Rect::from_min_max(
-            pos2(rect.right() - LIST_INDEX_WIDTH * scale.x, rect.top()),
+            pos2(rect.right() - LIST_REMOVE_WIDTH * scale.x, rect.top()),
             rect.max,
         );
         let input = Rect::from_min_max(rect.min, pos2(remove.left(), rect.bottom()));

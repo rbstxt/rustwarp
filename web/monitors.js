@@ -65,6 +65,18 @@ const OPCODE_MAP = {
 
 const ROW_HEIGHT = 24;
 const ROW_OVERSCAN = 4;
+// Keep the physical spacer within browser CSS layout limits, while mapping the
+// scrollbar onto every logical row. Normal lists keep a 1:1 pixel mapping.
+// react-virtualized 9.20.1, Grid/utils/maxElementSize.js (used by Scratch GUI's List).
+const MAX_LIST_SCROLL_HEIGHT = globalThis.chrome?.webstore ? 16_777_100 : 1_500_000;
+
+function listScrollMetrics(length, viewportHeight) {
+    const height = length * ROW_HEIGHT;
+    const spacerHeight = Math.min(height, MAX_LIST_SCROLL_HEIGHT);
+    const physicalRange = Math.max(0, spacerHeight - viewportHeight);
+    const logicalRange = Math.max(0, height - viewportHeight);
+    return {spacerHeight, scale: physicalRange > 0 ? logicalRange / physicalRange : 1};
+}
 
 // `components/monitor/list-monitor.jsx:31-43` renders `gui.monitor.listMonitor.listLength`
 // (`length {length}`); `(empty)` is `gui.monitor.listMonitor.empty`
@@ -335,10 +347,12 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
         if (!view.listBody) return;
         const top = index * ROW_HEIGHT;
         const bottom = top + ROW_HEIGHT;
-        const viewTop = view.listBody.scrollTop;
-        const viewBottom = viewTop + view.listBody.clientHeight;
-        if (top < viewTop) view.listBody.scrollTop = top;
-        else if (bottom > viewBottom) view.listBody.scrollTop = bottom - view.listBody.clientHeight;
+        const height = view.listBody.clientHeight;
+        const {scale} = listScrollMetrics(getListValues(view).length, height);
+        const viewTop = view.listBody.scrollTop * scale;
+        const viewBottom = viewTop + height;
+        if (top < viewTop) view.listBody.scrollTop = Math.floor(top / scale);
+        else if (bottom > viewBottom) view.listBody.scrollTop = Math.ceil((bottom - height) / scale);
     }
 
     function activateListRow(view, index, {focus = true, scroll = true} = {}) {
@@ -377,7 +391,9 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
         const len = values.length;
         view.listEmpty.hidden = len > 0;
         view.listSpacer.hidden = len === 0;
-        view.listSpacer.style.height = `${len * ROW_HEIGHT}px`;
+        const bodyH = view.listBody.clientHeight || (parseFloat(view.element.style.height) || 200);
+        const {spacerHeight, scale} = listScrollMetrics(len, bodyH);
+        view.listSpacer.style.height = `${spacerHeight}px`;
 
         if (len === 0) {
             if (view.listSpacer.childElementCount > 0) view.listSpacer.replaceChildren();
@@ -385,8 +401,15 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             return;
         }
 
-        const scrollTop = view.listBody.scrollTop;
-        const bodyH = view.listBody.clientHeight || (parseFloat(view.element.style.height) || 200);
+        const physicalTop = view.listBody.scrollTop;
+        const scrollTop = physicalTop * scale;
+        const offset = physicalTop - scrollTop;
+        if (view.renderedRange?.offset !== offset) {
+            for (const row of view.listSpacer.children) {
+                row.style.top = `${Number(row.dataset.index) * ROW_HEIGHT + offset}px`;
+            }
+            if (view.renderedRange) view.renderedRange.offset = offset;
+        }
         const startIdx = Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - ROW_OVERSCAN);
         const endIdx = Math.min(len, Math.ceil((scrollTop + bodyH) / ROW_HEIGHT) + ROW_OVERSCAN);
 
@@ -413,13 +436,13 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             return;
         }
 
-        view.renderedRange = {start: startIdx, end: endIdx, values, len, activeIndex: view.activeIndex, draggable};
+        view.renderedRange = {start: startIdx, end: endIdx, values, len, offset, activeIndex: view.activeIndex, draggable};
         const frag = document.createDocumentFragment();
         for (let i = startIdx; i < endIdx; i++) {
             const row = document.createElement('div');
             row.className = 'monitor-list-row';
             row.dataset.index = String(i);
-            row.style.top = `${i * ROW_HEIGHT}px`;
+            row.style.top = `${i * ROW_HEIGHT + offset}px`;
 
             const idx = document.createElement('span');
             idx.className = 'monitor-list-index';
@@ -577,15 +600,17 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             dismissPopups();
             closeMenu();
             handle.setPointerCapture(event.pointerId);
+            // `containers/list-monitor.jsx:31-32,153-160`: TurboWarp stores the *inner*
+            // `.list-monitor` size in the monitor record, so the list box is 2px larger
+            // than `width`/`height`. `clientWidth` is that inner size (the list element
+            // is content-box and has no padding); `offsetWidth` is the bordered box.
             resizeDrag = {
                 view,
                 pointer: event.pointerId,
                 clientX: event.clientX,
                 clientY: event.clientY,
-                startW: view.element.offsetWidth || view.monitor.width || 100,
-                startH: view.element.offsetHeight || view.monitor.height || 200,
-                width: view.element.offsetWidth || view.monitor.width || 100,
-                height: view.element.offsetHeight || view.monitor.height || 200,
+                startW: view.element.clientWidth || view.monitor.width || 100,
+                startH: view.element.clientHeight || view.monitor.height || 200,
             };
         });
         handle.addEventListener('pointermove', event => {
@@ -597,8 +622,6 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             const dy = (event.clientY - resizeDrag.clientY) * nativeHeight / height;
             const nextW = Math.round(Math.max(100, Math.min(nativeWidth, resizeDrag.startW + dx)));
             const nextH = Math.round(Math.max(60, Math.min(nativeHeight, resizeDrag.startH + dy)));
-            resizeDrag.width = nextW;
-            resizeDrag.height = nextH;
             view.element.style.width = `${nextW}px`;
             view.element.style.height = `${nextH}px`;
             renderVisibleRows(view);
@@ -607,7 +630,9 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             if (resizeDrag?.view !== view || resizeDrag.pointer !== event.pointerId) return;
             const {width, height} = resizeDrag;
             resizeDrag = null;
-            layout.resize(view.monitor.id, width, height);
+            // `containers/monitor.jsx:110-114` resizes the collision rect with the
+            // rendered (bordered) box, while the record keeps the inner size.
+            layout.resize(view.monitor.id, view.element.offsetWidth, view.element.offsetHeight);
             change(view.monitor, {width, height});
         };
         handle.addEventListener('pointerup', finishResize);
@@ -650,7 +675,6 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             addBtn.className = 'monitor-list-add no-drag';
             addBtn.setAttribute('aria-label', 'Add item');
             addBtn.textContent = '+';
-            addBtn.hidden = !draggable;
             addBtn.addEventListener('click', event => {
                 if (!draggable) return;
                 event.stopPropagation();
@@ -670,7 +694,6 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             resizeHandle.className = 'monitor-list-resize no-drag';
             resizeHandle.setAttribute('aria-label', 'Resize list');
             resizeHandle.textContent = '=';
-            resizeHandle.hidden = !draggable;
 
             footer.append(addBtn, lengthSpan, resizeHandle);
             element.append(label, body, footer);
@@ -683,6 +706,8 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             view.listAdd = addBtn;
             view.listLength = lengthSpan;
             view.listResize = resizeHandle;
+            addBtn.classList.toggle('is-draggable', draggable);
+            resizeHandle.classList.toggle('is-draggable', draggable);
 
             container.append(element);
             connectPointer(view);
@@ -756,8 +781,8 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             draggable = Boolean(value);
             closeMenu();
             for (const view of elements.values()) {
-                if (view.listAdd) view.listAdd.hidden = !draggable;
-                if (view.listResize) view.listResize.hidden = !draggable;
+                if (view.listAdd) view.listAdd.classList.toggle('is-draggable', draggable);
+                if (view.listResize) view.listResize.classList.toggle('is-draggable', draggable);
                 if (!draggable && view.activeIndex !== null) {
                     view.activeIndex = null;
                 }
@@ -793,8 +818,8 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
                         view.element.style.width = `${monitor.width || 100}px`;
                         view.element.style.height = `${monitor.height || 200}px`;
                     }
-                    if (view.listAdd) view.listAdd.hidden = !draggable;
-                    if (view.listResize) view.listResize.hidden = !draggable;
+                    if (view.listAdd) view.listAdd.classList.toggle('is-draggable', draggable);
+                    if (view.listResize) view.listResize.classList.toggle('is-draggable', draggable);
                     view.listLength.textContent = listLengthLabel(values.length);
                     renderVisibleRows(view);
                 } else {

@@ -602,7 +602,10 @@ pub fn toggle_buttons(
             se: if last { 4 } else { 0 },
         };
         // scratch-gui components/toggle-buttons/toggle-buttons.css:13,32-39,69-81
-        // The interior border belongs to the next button in DOM order.
+        // A button keeps `border: 1px solid` on every side; `.button:not(:last-child)` drops the
+        // inline-end border, which the `[dir="rtl"]` rule flips. `buttons` is in visual
+        // left-to-right order, so the DOM-last button (the one that keeps both borders) is the
+        // visual *left* button in RTL.
         let left_border = !rtl || i == 0;
         let right_border = rtl || last;
         let inner_b = Rect::from_min_max(
@@ -656,8 +659,12 @@ pub fn toggle_buttons(
         );
     }
     for i in 1..buttons.len() {
-        // Paint the 1px border over its owner's background.
-        let x = rect.left() + i as f32 * TOGGLE_SIZE + if rtl { -0.5 } else { 0.5 };
+        // Paint the 1px border over its owner's background. The boundary between visual button
+        // `i-1` and `i` is always at `left + i*TOGGLE_SIZE`, so the divider occupies the same
+        // device column in both directions; the old RTL `-0.5` shifted it a pixel left, which is
+        // what the report saw as "the left/right halves differ slightly" (bug #7). `+0.5` centres
+        // the 1px band on that whole column (LTR was already correct).
+        let x = rect.left() + i as f32 * TOGGLE_SIZE + 0.5;
         painter.line_segment(
             [
                 Pos2::new(x, rect.top() + 1.0),

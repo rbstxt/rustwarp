@@ -162,12 +162,6 @@ fn blocks_theme_attr(blocks: BlockTheme) -> &'static str {
 
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
 fn document_css_properties(theme: &Theme) -> [(&'static str, egui::Color32); 30] {
-    let text_primary_transparent = if theme.mode == Mode::Dark {
-        let [r, g, b, _] = theme.text_primary.to_srgba_unmultiplied();
-        egui::Color32::from_rgba_unmultiplied(r, g, b, 191)
-    } else {
-        theme.text_primary_transparent
-    };
     let stage = theme.stage_block_palette();
     [
         ("--ui-primary", theme.ui_primary),
@@ -187,7 +181,7 @@ fn document_css_properties(theme: &Theme) -> [(&'static str, egui::Color32); 30]
         ("--ui-modal-overlay", theme.ui_modal_overlay),
         ("--ui-black-transparent", theme.ui_black_transparent),
         ("--text-primary", theme.text_primary),
-        ("--text-primary-transparent", text_primary_transparent),
+        ("--text-primary-transparent", theme.text_primary_transparent),
         ("--input-background", theme.input_background),
         ("--popover-background", theme.popover_background),
         ("--shadow", theme.shadow),

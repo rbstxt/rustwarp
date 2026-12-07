@@ -92,8 +92,13 @@ html, body {
 .monitor.dragging { z-index: 1; box-shadow: 3px 3px 5px #888; }
 .monitor[data-mode="default"], .monitor[data-mode="slider"] { padding: 3px; }
 
-.monitor-row { display: flex; }
+/* components/monitor/monitor.css:62-65,33-37 */
+.monitor-row { display: flex; flex-direction: row; }
 .monitor-label { font-weight: bold; text-align: center; margin: 0 5px; }
+/* components/monitor/monitor.css:39-50. TurboWarp's `.body-wrapper *` border-box
+   (components/gui/gui.css:17) covers the monitor subtree, so `min-width: 40px`
+   already includes the 0 2px padding: content-box here made every readout 4px too
+   wide (Discord #36). */
 .monitor-value {
     display: flex;
     justify-content: center;
@@ -107,8 +112,12 @@ html, body {
     color: var(--stage-block-text, white);
     white-space: pre-wrap;
     transform: translateZ(0);
+    box-sizing: border-box;
 }
 
+/* components/monitor/monitor.css:52-60. `.large-value` is a different element from
+   `.value`, so it has no border-radius of its own; the container's 0.25rem radius
+   (monitor.css:10) does the clipping. */
 .monitor[data-mode="large"] .monitor-value {
     display: block;
     min-height: 1.4rem;
@@ -116,20 +125,38 @@ html, body {
     margin: 0;
     padding: 0.1rem 0.25rem;
     font-size: 1rem;
+    border-radius: 0;
+    box-sizing: border-box;
 }
 
+/* components/gui/gui.css:17 `.body-wrapper * { box-sizing: border-box }` covers the
+   whole monitor subtree in TurboWarp; `width: 100%` and `min-width: 40px` on the list
+   header/footer/value only include their padding because of it. */
+.monitor * {
+    box-sizing: border-box;
+}
+
+/* components/monitor/monitor.css:5-16,72-75: `.monitor-container` has no width/height
+   of its own; `components/monitor/list-monitor.jsx:8-15` applies the VM's `width` /
+   `height` to the inner `.list-monitor`, which is content-box, so the bordered box is
+   `width + 2`. Keeping `border-box` here shaved 2px off every list (Discord #26). */
 .monitor[data-mode="list"] {
     display: flex;
     flex-direction: column;
+    box-sizing: content-box;
 }
 
+/* components/monitor/monitor.css:77-86 */
 .monitor-list-header {
     background: white;
-    text-align: center;
-    margin: 0;
-    padding: 3px;
-    font-weight: bold;
     border-bottom: 1px solid rgb(0 0 0 / 15%);
+    text-align: center;
+    padding: 3px;
+    font-size: 0.75rem;
+    font-weight: bold;
+    color: #575e75;
+    width: 100%;
+    margin: 0;
     flex-shrink: 0;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -147,58 +174,78 @@ html, body {
 }
 
 .monitor-list-empty {
-    padding: 5px;
+    /* components/monitor/monitor.css:135-139 (`.list-empty`): the element also carries
+       `.list-row`, so `display: flex; justify-content: space-around` and
+       `transform: translateZ(0)` apply, and `.list-empty`'s `padding: 5px` overrides
+       the row's 2px. */
+    display: flex;
+    flex-direction: row;
+    justify-content: space-around;
+    align-items: center;
     text-align: center;
+    width: 100%;
+    padding: 5px;
     color: #575e75;
+    transform: translateZ(0); /* monitor.css:104 */
 }
 
 .monitor-list-spacer {
     position: relative;
     width: 100%;
+    overflow: clip;
 }
 
+/* components/monitor/monitor.css:97-105 */
 .monitor-list-row {
     position: absolute;
     left: 0;
     right: 0;
     height: 24px;
     display: flex;
+    flex-direction: row;
+    justify-content: space-around;
     align-items: center;
-    padding: 2px 3px;
+    padding: 2px;
     box-sizing: border-box;
-    gap: 4px;
+    flex-shrink: 0;
+    transform: translateZ(0); /* monitor.css:104 — keep sharp when scaled */
 }
 
+/* components/monitor/monitor.css:107-111. `.list-index` is a shrink-to-fit box with
+   3px side margins; right-aligning a fixed-width column pushed the number away from
+   the left edge (Discord #26). */
 .monitor-list-index {
-    min-width: 16px;
-    text-align: right;
+    margin: 0 3px;
     font-weight: bold;
     color: #575e75;
     flex-shrink: 0;
 }
 
+/* components/monitor/monitor.css:113-121 — a plain block; only `.input-wrapper`
+   (monitor.css:141-147) is a flex row. Centring here shifted the value text 1px. */
 .monitor-list-value {
+    margin: 0 3px;
     background: var(--monitor-color, var(--stage-block-data-lists, #ff661a));
     color: var(--stage-block-text, #fff);
     border: 1px solid rgb(0 0 0 / 15%);
     border-radius: 0.25rem;
-    flex: 1;
+    flex-grow: 1;
     min-width: 40px;
     height: 22px;
     box-sizing: border-box;
     overflow: hidden;
-    display: flex;
-    align-items: center;
 }
 
+/* components/monitor/monitor.css:149-156 */
 .monitor-list-value-inner {
     width: 100%;
-    padding: 0 5px;
+    padding: 3px 5px;
+    min-height: 22px;
     white-space: pre;
     overflow: hidden;
     text-overflow: ellipsis;
     user-select: text;
-    line-height: 20px;
+    box-sizing: border-box;
 }
 
 .monitor-list-input-wrap {
@@ -235,19 +282,26 @@ html, body {
     line-height: 1;
 }
 
+/* components/monitor/monitor.css:123-133 */
 .monitor-footer {
     display: flex;
+    flex-direction: row;
     justify-content: space-between;
     align-items: center;
     background: white;
     margin: 0;
     padding: 3px;
+    font-size: 0.75rem;
     font-weight: bold;
     border-top: 1px solid rgb(0 0 0 / 15%);
+    box-sizing: border-box;
     flex-shrink: 0;
-    min-height: 18px;
 }
 
+/* components/monitor/monitor.css:170-184: `.add-button` / `.resize-handle` only add
+   the cursor and the 3px margin that spaces the footer text; the glyphs themselves are
+   always rendered (`components/monitor/list-monitor.jsx:28-51` renders them in the
+   player too, just without those classes). */
 .monitor-list-add,
 .monitor-list-resize {
     border: 0;
@@ -255,13 +309,18 @@ html, body {
     color: #575e75;
     font: inherit;
     font-weight: bold;
-    padding: 0 4px;
+    padding: 0;
     line-height: 1;
     flex-shrink: 0;
 }
 
-.monitor-list-add { cursor: pointer; }
-.monitor-list-resize { cursor: nwse-resize; user-select: none; }
+.monitor-list-add.is-draggable { cursor: pointer; margin-right: 3px; }
+.monitor-list-resize.is-draggable {
+    cursor: nwse-resize;
+    user-select: none;
+    margin-left: 3px;
+}
+/* components/monitor/monitor.css:186-188 */
 .monitor-list-length {
     flex: 1;
     text-align: center;
@@ -270,7 +329,14 @@ html, body {
     white-space: nowrap;
 }
 
-.monitor input[type="range"] { display: block; width: 100%; transform: translateZ(0); }
+/* components/monitor/monitor.css:67-70. `width: 100%` plus the UA `margin: 2px`
+   (which TurboWarp's lib/normalize.css zeroes) added 4px to the monitor box. */
+.monitor input[type="range"] {
+    display: block;
+    width: 100%;
+    margin: 0;
+    transform: translateZ(0);
+}
 
 .monitor-menu {
     position: fixed;

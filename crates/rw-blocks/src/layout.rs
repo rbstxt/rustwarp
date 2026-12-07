@@ -2213,6 +2213,85 @@ mod tests {
         out.expect("layout built")
     }
 
+    /// Bug #6: `touching [mouse-pointer v]?`, `touching [colour v]?` and `[ ] > [ ]` are all
+    /// `OUTPUT_SHAPE_HEXAGONAL` reporters with one inline row, so scratch-blocks gives them the
+    /// identical `MIN_BLOCK_Y_REPORTER` body (`core/block_render_svg_vertical.js:962-976`) and the
+    /// same `computeRightEdge_` floor (`:1014-1027`). Their measured heights, their `at.y` and the
+    /// y of their inline input must therefore be equal — the reported 1-2px lift means one of them
+    /// is being measured taller, which moves its top edge up after grid snapping.
+    #[test]
+    fn boolean_reporters_with_one_inline_row_share_their_vertical_geometry() {
+        let layout = build_layout(
+            r#"<xml>
+                <block id="touch_obj" type="sensing_touchingobject" x="40" y="40">
+                    <value name="TOUCHINGOBJECTMENU">
+                        <shadow id="obj_menu" type="sensing_touchingobjectmenu">
+                            <field name="TOUCHINGOBJECTMENU">_mouse_</field>
+                        </shadow>
+                    </value>
+                </block>
+                <block id="touch_col" type="sensing_touchingcolor" x="40" y="160">
+                    <value name="COLOR"><shadow id="picker" type="colour_picker"/></value>
+                </block>
+                <block id="gt" type="operator_gt" x="40" y="280">
+                    <value name="OPERAND1"><shadow id="n1" type="math_number"/></value>
+                    <value name="OPERAND2"><shadow id="n2" type="math_number"/></value>
+                </block>
+            </xml>"#,
+            Mode::Light,
+            BlockTheme::Three,
+        );
+        let measure = |id: &str| layout.block(id).unwrap_or_else(|| panic!("{id} laid out"));
+        let obj = measure("touch_obj");
+        let col = measure("touch_col");
+        let gt = measure("gt");
+        // Same output shape: all three are hexagonal.
+        for (name, block) in [
+            ("touching mouse-pointer", obj),
+            ("touching colour", col),
+            ("gt", gt),
+        ] {
+            assert_eq!(
+                block.measure.outline.shape,
+                Shape::Boolean,
+                "{name} must be a hexagonal boolean reporter"
+            );
+        }
+        // Same row height -> same outline height (notch-less reporters add nothing below).
+        assert_eq!(
+            obj.measure.outline.size.y, col.measure.outline.size.y,
+            "touching mouse-pointer vs touching colour height"
+        );
+        assert_eq!(
+            gt.measure.outline.size.y, col.measure.outline.size.y,
+            "gt vs touching colour height"
+        );
+        // `MIN_BLOCK_Y_REPORTER` is 40wu (`block_render_svg_vertical.js:100`).
+        assert_eq!(obj.measure.outline.size.y, REPORTER_HEIGHT);
+        // Every boolean reporter's inline value port sits on the block's vertical centre
+        // (`renderDrawRight_`'s `connectionY = cursorY + row.height / 2`, with `cursorY = 0` on the
+        // single inline row, `block_render_svg_vertical.js:1300-1312`). Because the port Y is
+        // `row.height / 2`, it is the row height itself, so a differing value is the measuring bug.
+        let value_port_y = |block: &PlacedBlock| {
+            block
+                .measure
+                .ports
+                .iter()
+                .find(|port| !port.statement)
+                .map(|port| port.at.y)
+                .expect("an inline value input")
+        };
+        let obj_port = value_port_y(obj);
+        assert_eq!(obj_port * 2.0, obj.measure.outline.size.y);
+        for (name, block) in [("touching colour", col), ("gt", gt)] {
+            assert_eq!(
+                value_port_y(block),
+                obj_port,
+                "{name} inline input is not on the same row centre as touching mouse-pointer"
+            );
+        }
+    }
+
     #[test]
     fn block_field_whitespace_is_normalized_before_shaping() {
         assert_eq!(block_field_display_text("ひょうじ"), "ひょうじ");

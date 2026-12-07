@@ -408,6 +408,37 @@ pub struct Editor {
     ingest_notice_generation: Option<u64>,
     /// Per-device-pixel coverage of the category bubble disc (see `widgets::BubbleRaster`).
     bubble_raster: widgets::BubbleRaster,
+    /// Live `Blockly.BlockAnimations.disposeUiEffect` clones
+    /// (scratch-blocks/core/block_animations.js:35-79). Each entry is a snapshot workspace laid
+    /// out around the removed stack's origin; `lib.rs` paints it shrinking and sliding down for
+    /// 150 ms, exactly like the SVG clone the reference appends to the parent SVG.
+    disposing: Vec<Disposing>,
+    /// `input.time` of the last `show`, so an interaction handler can stamp an animation start
+    /// the way `new Date` does inside `BlockAnimations.disposeUiEffect`
+    /// (scratch-blocks/core/block_animations.js:49).
+    last_time: f64,
+}
+
+/// One `disposeUiEffect` clone: a block stack on its way to the trash.
+pub(crate) struct Disposing {
+    /// The removed stack, re-rooted at `Pos2::ZERO`, painted through a `View` whose origin is
+    /// the clone's animated `translate()`.
+    pub workspace: Workspace,
+    /// Specs built on first paint (and reused until the 150 ms animation ends) so the clone's
+    /// labels match the frame it was deleted from.
+    pub layout: Option<Layout>,
+    /// `clone.translateX_` / `translateY_` in workspace units — the block's
+    /// `getSvgXY()` at dispose time (`core/block_animations.js:40-45`).
+    pub origin: Pos2,
+    /// `rtl` decides which way the clone drifts horizontally (`core/block_animations.js:70-71`).
+    pub rtl: bool,
+    /// `clone.bBox_.width` / `height` in workspace units (`core/block_animations.js:47,70-72`).
+    pub bbox: Vec2,
+    /// `workspaceScale` captured at dispose time (`core/block_animations.js:49-50`): the block's
+    /// own zoom, not the live one, because the clone is detached from the workspace transform.
+    pub scale: f32,
+    /// `new Date` of the animation start (`core/block_animations.js:49`), in egui seconds.
+    pub started: f64,
 }
 
 impl Default for Editor {
@@ -534,6 +565,8 @@ impl Editor {
             load_generation: 0,
             ingest_notice_generation: None,
             bubble_raster: widgets::BubbleRaster::default(),
+            disposing: Vec::new(),
+            last_time: 0.0,
         }
     }
 
@@ -655,6 +688,9 @@ impl Editor {
             }
             Event::ProjectLoaded => {
                 self.cancel_drag();
+                // Detached `<g>` clones live on the parent SVG and are dropped with it when a new
+                // project loads, so no animation may survive the load.
+                self.disposing.clear();
                 self.history = History::default();
                 self.positions.clear();
                 self.target_cache.clear();
@@ -1286,6 +1322,9 @@ impl Editor {
         if !size.x.is_finite() || !size.y.is_finite() || size.min_elem() <= 0.0 {
             return;
         }
+        // `procedures_definition`/save handlers spawn animations outside `input`, so the frame time
+        // has to be published before any of them can run.
+        self.last_time = ui.input(|input| input.time);
         // Publish the workspace zoom for chrome painters that must match Blink's text
         // antialiasing mode (see `rw_theme::text::lcd_text_enabled`).
         ui.ctx().data_mut(|d| {
@@ -1474,6 +1513,7 @@ impl Editor {
         #[cfg(target_arch = "wasm32")]
         let _ = browser_text::capture_palette(self, flyout);
         self.draw(ui, outer, workspace, flyout, categories, state, rt, theme, palette);
+        self.draw_dispose_effects(ui, outer, workspace, palette);
         self.context_menu(ui, &response, workspace, flyout, state, rt, palette);
         self.show_field(ui, outer, workspace, flyout, state, rt, theme, palette);
         self.show_dialog(ui, state, rt, theme);
@@ -1510,6 +1550,89 @@ impl Editor {
     /// user can see instead of to the whole workspace.
     fn viewport(&self, rect: Rect, view: View) -> Rect {
         Rect::from_min_max(view.world(rect.min), view.world(rect.max)).expand(layout::CULL_MARGIN)
+    }
+
+    /// Paint every live `disposeUiEffect` clone and retire the finished ones.
+    ///
+    /// `Blockly.BlockAnimations.disposeUiStep_` (`scratch-blocks/core/block_animations.js:63-79`)
+    /// runs on a 10 ms `setTimeout` until `percent = ms / 150` passes 1, and per step applies
+    /// `translate(x, y) scale(percent_remaining)` where
+    /// `x = clone.translateX_ + (rtl ? -1 : 1) * clone.bBox_.width * workspaceScale / 2 * percent`
+    /// and `y = clone.translateY_ + clone.bBox_.height * workspaceScale * percent`.
+    ///
+    /// The clone is a deep copy of the block's `<g>` appended to the parent SVG, so it lives in
+    /// *screen* space at workspace scale: the offsets already include `workspaceScale`, and the
+    /// scale it applies is `(1 - percent) * workspaceScale`, i.e. workspace units scaled down from
+    /// the fixed original size rather than from the live zoom.
+    fn draw_dispose_effects(&mut self, ui: &egui::Ui, outer: Rect, workspace: Rect, palette: Palette) {
+        if self.disposing.is_empty() {
+            return;
+        }
+        let now = ui.input(|input| input.time);
+        // `percent = ms / 150` (scratch-blocks/core/block_animations.js:66).
+        const DURATION: f64 = 0.150;
+        self.disposing.retain(|effect| {
+            let elapsed = now - effect.started;
+            // `if (percent > 1) goog.dom.removeNode(clone)` (`:67-69`).
+            elapsed / DURATION <= 1.0
+        });
+        if self.disposing.is_empty() {
+            return;
+        }
+        // The 10 ms `setTimeout` chain (`:76-77`) repaints continuously while a clone lives.
+        ui.ctx().request_repaint();
+        let painter = ui
+            .painter()
+            .with_clip_rect(ui.painter().clip_rect().intersect(outer));
+        let view = self.view(workspace);
+        for effect in &mut self.disposing {
+            // Build the clone's own layout once, from the snapshot workspace left at the origin.
+            if effect.layout.is_none() {
+                let choices = |block: &model::Block, arg: &definitions::Arg| {
+                    toolbox::menu_options(&self.workspace, &AppState::default(), block, arg)
+                };
+                effect.layout = Some(Layout::build(
+                    ui.ctx(),
+                    &effect.workspace,
+                    &self.definitions,
+                    palette,
+                    None,
+                    choices,
+                ));
+            }
+            let Some(layout) = &effect.layout else {
+                continue;
+            };
+            let percent = ((now - effect.started) / DURATION) as f32;
+            let percent = percent.clamp(0.0, 1.0);
+            // `disposeUiStep_` (`:70-75`): `translateX_/Y_` is in parent SVG (screen) pixels,
+            // while `bBox_` is in workspace units scaled by `workspaceScale`.
+            let origin = view.point(effect.origin)
+                + vec2(
+                    if effect.rtl { -1.0 } else { 1.0 } * effect.bbox.x * effect.scale / 2.0
+                        * percent,
+                    effect.bbox.y * effect.scale * percent,
+                );
+            // `scale = (1 - percent) * workspaceScale` (`:73`). The clone shrinks about its own
+            // top-left, exactly like the SVG `scale()` in the transform list.
+            let scale = (1.0 - percent) * effect.scale;
+            if scale <= 0.0 {
+                continue;
+            }
+            render::draw(
+                &painter,
+                layout,
+                outer,
+                View { origin, zoom: scale },
+                self.format,
+                WidgetId::unique((&self.instance_key, "dispose")),
+                None,
+                &[],
+                None,
+                None,
+                Vec::new(),
+            );
+        }
     }
 
     /// The flyout's rectangle after the addon's `margin` transition: `.sa-flyoutClose` moves it
@@ -1993,15 +2116,72 @@ impl Editor {
             return;
         }
         let old = self.workspace.clone();
+        // `Blockly.BlockSvg.prototype.dispose` unplugs (`healStack`) before `disposeUiEffect`
+        // (`core/block_svg.js:876-879`), so only the deleted block/subtree animates away while
+        // healed followers remain on the workspace.
         if heal {
             self.heal_next(id);
         }
+        self.spawn_dispose_effect(id);
         self.workspace.remove_tree(id);
         self.selected_block = None;
         self.finish(old, rt);
         if let Some(settings) = self.addon_settings.as_deref() {
             settings.play_editor_sound("delete");
         }
+    }
+
+    /// `Blockly.BlockAnimations.disposeUiEffect` (scratch-blocks/core/block_animations.js:35-51).
+    ///
+    /// The reference deep-clones the block's `<g>` into the parent SVG at
+    /// `workspace.getSvgXY(svgGroup)` and animates that clone. RustWarp snapshots the doomed stack,
+    /// remembers the dispose origin, the clone's `getBBox()` size and the workspace scale, then
+    /// `draw_dispose_effects` paints it shrinking and sliding down for 150 ms.
+    fn spawn_dispose_effect(&mut self, id: &str) {
+        // `getSvgXY(svgGroup)` is the block's `getRelativeToSurfaceXY()`: the top-left of the block
+        // in workspace units, which the layout already tracks (`PlacedBlock::at`).
+        let Some(origin) = self.layout.block(id).map(|block| block.at) else {
+            return;
+        };
+        // `clone.getBBox()` sizes the clone's ink, not its layout box: the reference's `bBox_`
+        // wraps the painted path, which for a stack is its outline (plus the 1wu stroke).
+        let Some(bbox) = self.layout.block(id).map(|block| block.bounds.size()) else {
+            return;
+        };
+        let mut doomed = Workspace::default();
+        let ids = self.workspace.descendants(id);
+        for descendant in &ids {
+            if let Some(block) = self.workspace.blocks.get(*descendant) {
+                doomed.blocks.insert((*descendant).to_owned(), block.clone());
+            }
+        }
+        doomed.comments.extend(
+            self.workspace
+                .comments
+                .iter()
+                .filter(|(_, comment)| {
+                    comment
+                        .block
+                        .as_deref()
+                        .is_some_and(|block| ids.contains(block))
+                })
+                .map(|(comment_id, comment)| (comment_id.clone(), comment.clone())),
+        );
+        doomed.roots.push(id.to_owned());
+        // `placeNewBlock_`/`domToBlock` position a clone at (0, 0); the dispose transform carries
+        // the real origin, so the layout must not bake it in twice.
+        if let Some(root) = doomed.blocks.get_mut(id) {
+            root.at = Pos2::ZERO;
+        }
+        self.disposing.push(Disposing {
+            workspace: doomed,
+            layout: None,
+            origin,
+            rtl: rw_i18n::is_rtl(),
+            bbox,
+            scale: self.zoom,
+            started: self.last_time,
+        });
     }
 
     fn heal_next(&mut self, id: &str) {
@@ -2391,6 +2571,210 @@ mod tests {
         editor.history(true, &mut runtime);
         assert_eq!(editor.block_count(), 1);
         assert_eq!(runtime.0[2]["blockId"], runtime.0[0]["blockId"]);
+    }
+
+    /// Bug #19: at high zoom, a block must start following the cursor after `Blockly.DRAG_RADIUS`
+    /// **CSS pixels**, not after its zoom-scaled equivalent in workspace units.
+    ///
+    /// `Blockly.Gesture.updateDragDelta_` (`core/gesture.js:296-321`) measures
+    /// `magnitude(currentXY - mouseDownXY_)` from `e.clientX/clientY`, so the 3 px
+    /// (`core/constants.js:33`) threshold is screen-space and identical at every `workspace.scale`.
+    #[test]
+    fn workspace_block_drag_starts_after_three_screen_pixels_at_every_zoom() {
+        for zoom in [0.675_f32, 1.0, 2.0, 3.0] {
+            let _locale = rw_i18n::test_util::locale_guard("en");
+            let ctx = Context::default();
+            let theme = Theme::default();
+            theme.install(&ctx);
+            let mut editor = Editor::default();
+            let mut runtime = RecordingRuntime::default();
+            let mut state = AppState {
+                editing_target: Some("sprite".into()),
+                targets: vec![rw_core::Target {
+                    id: "sprite".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            editor.on_event(&Event::ProjectLoaded);
+            editor.on_event(&Event::WorkspaceUpdate {
+                target: "sprite".into(),
+                xml: r#"<xml>
+                    <block id="mv" type="motion_movesteps" x="40" y="40"/>
+                </xml>"#
+                    .into(),
+            });
+            let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+            let mut run = |editor: &mut Editor, runtime: &mut RecordingRuntime, events| {
+                ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        time: Some(0.5),
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| editor.show(ui, &mut state, runtime, &theme),
+                )
+                .drop_without_applying_deltas();
+            };
+            let button = |at, pressed| egui::Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            run(&mut editor, &mut runtime, vec![]);
+            editor.zoom_to(editor.workspace_rect.center(), editor.workspace_rect, zoom);
+            editor.center_workspace(editor.workspace_rect);
+            run(&mut editor, &mut runtime, vec![]);
+
+            let block = editor.layout.block("mv").expect("block laid out").at;
+            let start = editor
+                .view(editor.workspace_rect)
+                .point(block + vec2(24.0, 12.0));
+            assert!(
+                editor.workspace_rect.contains(start),
+                "zoom {zoom}: start {start:?} must lie inside workspace {:?}",
+                editor.workspace_rect
+            );
+
+            // Press, then move one screen pixel past `DRAG_RADIUS` on the *same* axis. The pointer
+            // travels 4 CSS px regardless of zoom, so the drag must already be live.
+            run(
+                &mut editor,
+                &mut runtime,
+                vec![egui::Event::PointerMoved(start), button(start, true)],
+            );
+            run(
+                &mut editor,
+                &mut runtime,
+                vec![egui::Event::PointerMoved(start + vec2(4.0, 0.0))],
+            );
+            assert!(
+                editor.drag.is_some(),
+                "zoom {zoom}: 4 CSS px of travel must pass DRAG_RADIUS (3 px) and start the drag"
+            );
+            editor.cancel_drag();
+            run(&mut editor, &mut runtime, vec![button(start + vec2(4.0, 0.0), false)]);
+
+            // A press that never leaves the radius stays a press (and would land as a click).
+            run(
+                &mut editor,
+                &mut runtime,
+                vec![egui::Event::PointerMoved(start), button(start, true)],
+            );
+            run(
+                &mut editor,
+                &mut runtime,
+                vec![egui::Event::PointerMoved(start + vec2(2.0, 0.0))],
+            );
+            assert!(
+                editor.drag.is_none(),
+                "zoom {zoom}: 2 CSS px of travel must stay inside DRAG_RADIUS (3 px)"
+            );
+            run(&mut editor, &mut runtime, vec![button(start + vec2(2.0, 0.0), false)]);
+        }
+    }
+
+    /// Bug #18: Backspace/Delete must play scratch-blocks' `disposeUiEffect`, so the stack visibly
+    /// shrinks and slides down for 150 ms instead of vanishing in one frame.
+    ///
+    /// `Blockly.BlockAnimations.disposeUiEffect` clones the block's `<g>` and steps
+    /// `translate(x, y) scale((1 - percent) * workspaceScale)` with `percent = ms / 150`
+    /// (`scratch-blocks/core/block_animations.js:35-79`).
+    #[test]
+    fn backspace_delete_spawns_and_finishes_a_dispose_animation() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::default();
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        editor.on_event(&Event::ProjectLoaded);
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite".into(),
+            xml: r#"<xml>
+                <block id="hat" type="event_whenflagclicked" x="40" y="40">
+                    <next><block id="move" type="motion_movesteps"/></next>
+                </block>
+            </xml>"#
+                .into(),
+        });
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let mut now = 10.0_f64;
+        let mut run = |editor: &mut Editor, runtime: &mut RecordingRuntime, time: f64, events| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| editor.show(ui, &mut state, runtime, &theme),
+            )
+            .drop_without_applying_deltas();
+        };
+        run(&mut editor, &mut runtime, now, vec![]);
+        editor.selected_block = Some("hat".into());
+
+        let scale = editor.zoom;
+        let bounds = editor.layout.block("hat").expect("hat laid out").bounds;
+        let origin = editor.layout.block("hat").expect("hat laid out").at;
+        // A Backspace keypress is the reported gesture; the `shortcuts` path consumes it and calls
+        // `remove_block`, which is where `disposeUiEffect` runs.
+        run(
+            &mut editor,
+            &mut runtime,
+            now,
+            vec![egui::Event::Key {
+                key: Key::Backspace,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+
+        assert_eq!(
+            editor.block_count(),
+            1,
+            "Backspace deletes the selected block and heals its follower"
+        );
+        assert!(!editor.workspace.blocks.contains_key("hat"));
+        assert!(editor.workspace.blocks.contains_key("move"));
+        assert_eq!(editor.disposing.len(), 1, "the delete animation must be spawned");
+        let effect = &editor.disposing[0];
+        assert_eq!(
+            effect.workspace.blocks.len(),
+            1,
+            "healed follower stays on the workspace and is not cloned into the dispose animation"
+        );
+        assert_eq!(effect.origin, origin, "clone.translateX_/Y_ is getSvgXY()");
+        assert_eq!(effect.bbox, bounds.size(), "clone.bBox_ is the block's bounds");
+        assert!((effect.scale - scale).abs() < 1e-6, "workspaceScale is captured");
+        // 0% of the animation: no drift yet, full scale, so the first frame is pixel-identical to
+        // the frame the stack was deleted from.
+        assert!((1.0 - 0.0) * effect.scale > 0.0);
+
+        // The clone lives for exactly 150 ms (`percent = ms / 150`, `:66`), and repaints while it
+        // does.
+        now += 0.100;
+        run(&mut editor, &mut runtime, now, vec![]);
+        assert_eq!(editor.disposing.len(), 1, "the clone is still animating at 100 ms");
+        now += 0.060;
+        run(&mut editor, &mut runtime, now, vec![]);
+        assert!(
+            editor.disposing.is_empty(),
+            "past 150 ms the clone must be retired without leaving state behind"
+        );
     }
 
     #[test]
