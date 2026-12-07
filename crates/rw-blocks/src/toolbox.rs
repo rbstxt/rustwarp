@@ -33,6 +33,31 @@ const FLYOUT_BUTTON_MARGIN: f32 = 40.0; // scratch-blocks/core/flyout_button.js:
 /// flyout default `GAP_Y = MARGIN` (scratch-blocks/core/flyout_base.js:199, 526).
 pub(crate) const DATA_CATEGORY_BLOCK_GAP: f32 = 10.0; // scratch-blocks/core/data_category.js:433
 
+/// `Blockly.VerticalFlyout.CHECKBOX_SIZE + CHECKBOX_MARGIN` — the span a monitored reporter's
+/// checkbox takes out of the flyout row (`scratch-blocks/core/flyout_vertical.js:94-96,123-133`:
+/// 25 + 12), used as `CHECKBOX_SPACE_X` in `layout_` (`:522-527`).
+pub(crate) const CHECKBOX_SPACE_X: f32 = 37.0;
+
+/// Horizontal origin of a flyout block's top-left corner, in flyout **workspace units**.
+///
+/// `Blockly.VerticalFlyout.layout_` places every block with
+/// `moveX = this.RTL ? (flyoutWidth - MARGIN) - oldX : MARGIN` and then `block.moveBy(moveX, …)`
+/// (`scratch-blocks/core/flyout_vertical.js:515-535`), where `flyoutWidth` is
+/// `this.getWidth() / this.workspace_.scale` (`:498`). With a checkbox it additionally shifts by
+/// `CHECKBOX_SPACE_X` on the side away from the flyout edge (`:522-527`). Because `moveBy` sets the
+/// block's *top-left* translation, the RTL branch anchors the block's **right** edge at
+/// `flyoutWidth - MARGIN`, which mirrors the LTR **left** edge at `MARGIN` exactly — the flyout's
+/// `SCROLLBAR_PADDING` is a top/bottom inset and never enters the horizontal placement
+/// (`core/flyout_base.js:205-206`, `core/flyout_vertical.js:248-252`).
+pub(crate) fn flyout_block_x(flyout_world_w: f32, width: f32, monitored: bool, rtl: bool) -> f32 {
+    let checkbox = if monitored { CHECKBOX_SPACE_X } else { 0.0 };
+    if rtl {
+        flyout_world_w - MARGIN - checkbox - width
+    } else {
+        MARGIN + checkbox
+    }
+}
+
 pub(crate) fn flyout_label_anchor(edge: Rect, width: f32, rtl: bool) -> egui::Pos2 {
     // The label box is measured before the SVG transform and the text is
     // anchored at width / 2 (scratch-blocks/core/flyout_button.js:206-222).
@@ -408,16 +433,12 @@ impl Flyout {
                                     ),
                                 });
                             }
-                            let x_pos = if rtl {
-                                // scratch-blocks/core/flyout_vertical.js:515-535 anchors RTL
-                                // at the right edge, even when the block overflows on the left.
-                                flyout_world_w
-                                    - MARGIN
-                                    - if monitor.is_some() { 37.0 } else { 0.0 }
-                                    - first.stack_width
-                            } else {
-                                MARGIN + if monitor.is_some() { 37.0 } else { 0.0 }
-                            };
+                            let x_pos = flyout_block_x(
+                                flyout_world_w,
+                                first.stack_width,
+                                monitor.is_some(),
+                                rtl,
+                            );
                             (y_pos, pos2(x_pos, y_pos))
                         };
                         if let Some(block) = result.workspace.blocks.get_mut(&id) {
@@ -1983,6 +2004,49 @@ mod tests {
         let bounds = Rect::from_min_size(pos2(61.0, 93.0), vec2(250.0, 594.0));
         assert_eq!(editor.flyout_view(bounds).origin.y, 93.0 - 524.0);
         assert_eq!(editor.flyout_view(bounds).point(pos2(0.0, 780.0)).y, 95.5);
+    }
+
+    #[test]
+    fn flyout_block_x_mirrors_the_margin_between_ltr_and_rtl() {
+        // Bug #14. scratch-blocks/core/flyout_vertical.js:497-535 pins the block's top-left at
+        // `MARGIN` in LTR and its right edge at `flyoutWidth - MARGIN` in RTL, both in flyout
+        // workspace units, and both are `moveBy` translations of the same layout_ cursor.
+        let flyout_world_w = FLYOUT_WIDTH / START_SCALE; // core/flyout_vertical.js:498
+        let width = 188.78_f32;
+        let ltr = flyout_block_x(flyout_world_w, width, false, false);
+        let rtl = flyout_block_x(flyout_world_w, width, false, true);
+        assert_eq!(ltr, MARGIN);
+        assert_eq!(rtl + width, flyout_world_w - MARGIN);
+        // The gap to the flyout edge is the same on both sides: MARGIN * scale == 8.1 CSS px at
+        // the default 0.675 flyout scale. This is the invariant the report measured against
+        // TurboWarp (tools/pixeldiff/reference/code-sensing/layout.json: flyout x=61, block
+        // x=69.1, so the gap is 8.1).
+        let ltr_gap = ltr * START_SCALE;
+        let rtl_gap = (flyout_world_w - (rtl + width)) * START_SCALE;
+        assert!((ltr_gap - MARGIN * START_SCALE).abs() < 1e-4);
+        assert!(
+            (rtl_gap - ltr_gap).abs() < 1e-4,
+            "RTL gap {rtl_gap} != LTR gap {ltr_gap}"
+        );
+        assert!((ltr_gap - 8.1).abs() < 1e-4, "reference gap is 8.1 CSS px");
+    }
+
+    #[test]
+    fn flyout_block_x_reserves_the_checkbox_span_on_the_edge_side() {
+        // scratch-blocks/core/flyout_vertical.js:522-527 shifts the block by
+        // CHECKBOX_SIZE + CHECKBOX_MARGIN (25 + 12 = 37) away from the flyout edge for a monitored
+        // reporter; the direction of that shift mirrors with the flyout.
+        let flyout_world_w = FLYOUT_WIDTH / START_SCALE;
+        let width = 60.0_f32;
+        assert_eq!(CHECKBOX_SPACE_X, 37.0);
+        assert_eq!(
+            flyout_block_x(flyout_world_w, width, true, false),
+            MARGIN + CHECKBOX_SPACE_X
+        );
+        assert_eq!(
+            flyout_block_x(flyout_world_w, width, true, true) + width,
+            flyout_world_w - MARGIN - CHECKBOX_SPACE_X
+        );
     }
 
     #[test]
