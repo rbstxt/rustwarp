@@ -526,6 +526,7 @@ mod tests {
         assert!(rw_i18n::set_locale_code("ja"));
         assert_eq!(Addons::block_count_label(1), "1 ブロック");
         assert_eq!(Addons::block_count_label(42), "42 ブロック");
+        assert_eq!(Addons::block_count_label(2097), "2,097 ブロック");
     }
 
     #[test]

@@ -3,8 +3,8 @@
 //!
 //! Supported: `{name}`, `{name, number}`, `{name, plural, …}`,
 //! `{name, selectordinal, …}`, `{name, select, …}`, nested arguments, ICU
-//! apostrophe quoting and `#` inside plural cases. Numbers are rendered without
-//! locale-specific grouping; plural categories follow the CLDR cardinal rules
+//! apostrophe quoting and `#` inside plural cases. Integers are grouped the way
+//! `Intl.NumberFormat` groups them; plural categories follow the CLDR cardinal rules
 //! for the locales TurboWarp supports.
 
 /// Formats `message` with `args` for `locale` (a scratch-l10n code such as
@@ -87,7 +87,7 @@ fn format_into(
                 }
             },
             '#' if in_plural => {
-                out.push_str(&format_number(plural.unwrap_or(0.0)));
+                out.push_str(&format_number(plural.unwrap_or(0.0), locale));
                 i += 1;
             }
             _ => {
@@ -312,9 +312,36 @@ fn parse_cases(style: &str, in_plural: bool) -> Vec<(&str, &str)> {
     cases
 }
 
-fn format_number(number: f64) -> String {
+/// CLDR grouping separator and `minimumGroupingDigits` for `locale`.
+fn grouping(locale: &str) -> (char, usize) {
+    match locale {
+        "de" | "nl" | "it" | "tr" | "pt-br" | "id" | "el" | "da" | "ro" | "sl" | "hr" | "sr"
+        | "vi" | "is" | "gl" => ('.', 1),
+        "eu" => ('.', 1),
+        "es" | "ca" => ('.', 2),
+        "fr" => ('\u{202f}', 1),
+        "pl" | "pt" | "bg" | "et" | "lv" => ('\u{a0}', 2),
+        "ru" | "uk" | "be" | "cs" | "sk" | "hu" | "fi" | "sv" | "nb" | "nn" | "lt" => ('\u{a0}', 1),
+        _ => (',', 1),
+    }
+}
+
+fn format_number(number: f64, locale: &str) -> String {
     if number.fract() == 0.0 && number.abs() < 9.0e15 {
-        (number as i64).to_string()
+        let digits = (number.abs() as i64).to_string();
+        let (separator, minimum) = grouping(&locale.to_ascii_lowercase());
+        let mut out = String::new();
+        if number < 0.0 {
+            out.push('-');
+        }
+        for (i, digit) in digits.chars().enumerate() {
+            let rest = digits.len() - i;
+            if i > 0 && rest % 3 == 0 && digits.len() >= 3 + minimum {
+                out.push(separator);
+            }
+            out.push(digit);
+        }
+        out
     } else {
         number.to_string()
     }
