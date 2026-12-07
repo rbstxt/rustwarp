@@ -235,9 +235,6 @@ struct MenuEntry {
 /// Radius of the `.injectionDiv` corner arc (scratch-gui/src/components/blocks/blocks.css:21-36:
 /// `border-top-right-radius: $space`, and `css/units.css` `$space: 0.5rem` = 8px).
 const INJECTION_RADIUS: u8 = 8;
-/// Inner radius of the same arc: the 1px border (`blocks.css:25`) sits on the outside, so content
-/// clipped by the border box follows `8 - 1 = 7`, like `asset-panel`'s `editor_panel_content_radius`.
-const INJECTION_INNER_RADIUS: u8 = INJECTION_RADIUS - 1;
 
 /// Repaint the four corner squares outside the `border-radius` arc in `color`.
 ///
@@ -369,18 +366,8 @@ impl Editor {
     ) {
         let rtl = rw_i18n::is_rtl();
         let painter = ui.painter().clone();
-        // `.injectionDiv` has an 8px `border-radius` on the stage-facing side
-        // (scratch-gui/src/components/blocks/blocks.css:21-36) and `core/css.js:152-157` clips
-        // its whole subtree (`overflow: hidden`). The 1px border occupies the outermost pixel, so
-        // the workspace fill and grid are clipped to the inner 7px arc; otherwise the square
-        // `.blocklySvg` background shows as a slightly-different-coloured corner outside the
-        // border. `scratch-gui/src/addons/addons/hide-stage/style.css:6-10` squares the corners
-        // while the stage is hidden (see [`Self::panel_corners`]).
-        // The workspace `blocklySvg` sits one pixel inside the `.injectionDiv` border (in `show`,
-        // `rect = outer.translate(Vec2::splat(1.0))`), so its own corner arc is the inner radius.
-        let corners = self.panel_corners(ui.ctx(), rtl, INJECTION_INNER_RADIUS);
         // .blocklySvg owns the workspace color (scratch-blocks/core/css.js:131-132).
-        painter.rect_filled(workspace, corners, palette.get("workspace"));
+        painter.rect_filled(workspace, 0.0, palette.get("workspace"));
         let flyout_painter = if self.hide_flyout_active {
             painter.with_clip_rect(toolbox::flyout_slide_clip(self.hide_flyout_open_rect, rtl))
         } else {
@@ -872,14 +859,14 @@ impl Editor {
         // The extension button sits above the injection div border and toolbox
         // divider (scratch-gui/src/components/gui/gui.css:236-247).
         let border = Stroke::new(1.0, theme.ui_black_transparent);
-        // The workspace fill, grid and blocks were painted square. Clip them to the content box's
-        // inner arc: repaint whatever sits outside the 7px arc on `workspace` (outer shrunk by the
-        // 1px border) with the page background, then stroke the 8px border arc on `outer` on top,
-        // exactly like the browser's `overflow: hidden` clip plus border
-        // (scratch-gui/src/components/blocks/blocks.css:21-36, scratch-blocks/core/css.js:152-157).
-        paint_corner_masks(&painter, workspace, corners, 0.0, page_background);
-        let outer_corners = self.panel_corners(ui.ctx(), rtl, INJECTION_RADIUS);
-        painter.rect_stroke(outer, outer_corners, border, StrokeKind::Inside);
+        // The workspace was painted square. `.injectionDiv` clips its subtree to the arc inside its
+        // 1px border (scratch-blocks/core/css.js:152-157 `overflow: hidden`,
+        // scratch-gui/src/components/blocks/blocks.css:21-36), so cover what is outside that arc
+        // with the page background, then stroke the border. Both use `outer`, because with
+        // `editor-stage-left` the rounded side is the toolbox rather than `workspace`.
+        let corners = self.panel_corners(ui.ctx(), rtl, INJECTION_RADIUS);
+        paint_corner_masks(&painter, outer, corners, 1.0, page_background);
+        painter.rect_stroke(outer, corners, border, StrokeKind::Inside);
         let bars = self.scrollbars(workspace, flyout);
         let hovered_bar = ui.ctx().pointer_hover_pos().and_then(|pointer| {
             bars.iter().rposition(|bar| self.scrollbar_track(bar).contains(pointer))
@@ -921,6 +908,23 @@ impl Editor {
         }
         // hide-flyout/style.css:105-110 puts the toolbox above the flyout scrollbar.
         self.draw_categories(ui, outer, category_rect, state, palette, theme);
+        // The toolbox just covered its own top corner, which `editor-stage-left` rounds. The bottom
+        // one is under the extension button (scratch-gui/src/components/gui/gui.css:236-247).
+        let (toolbox_corner, radius) = if rtl {
+            (outer.right_top(), corners.ne)
+        } else {
+            (outer.left_top(), corners.nw)
+        };
+        if radius > 0 {
+            let side = f32::from(radius);
+            let corner = Rect::from_two_pos(
+                toolbox_corner,
+                toolbox_corner + vec2(if rtl { -side } else { side }, side),
+            );
+            let painter = painter.with_clip_rect(painter.clip_rect().intersect(corner));
+            paint_corner_masks(&painter, outer, corners, 1.0, page_background);
+            painter.rect_stroke(outer, corners, border, StrokeKind::Inside);
+        }
         if self.options.show_zoom_controls {
             let icons = if theme.mode == rw_theme::Mode::Dark {
                 [

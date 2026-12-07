@@ -737,6 +737,23 @@ mod deferred {
         {
             let mut cache = cache.lock().unwrap();
             let pass = ctx.cumulative_pass_nr();
+            // The device-pixel key changed (scroll, zoom or a resize): keep painting the texture
+            // the grid already had for this URI while the new size decodes, and count it as used
+            // so eviction cannot drop the texture that is still on screen. A job for the new key is
+            // enqueued below and `store` repoints `ready_by_uri` at it. Without this the card drops
+            // to its dark placeholder for every device-pixel of scroll and every zoom step.
+            // It also stands in while the new key is queued or after its decode failed.
+            let previous = cache.ready_by_uri.get(uri.as_ref()).copied().filter(|id| *id != key);
+            let stale_texture = previous.and_then(|id| match cache.entries.get(&id) {
+                Some(Tile::Ready(handle, size)) => Some((id, SizedTexture::new(handle.id(), *size))),
+                _ => None,
+            });
+            if let Some((previous, texture)) = stale_texture
+                && !matches!(cache.entries.get(&key), Some(Tile::Ready(..)))
+            {
+                cache.used.insert(previous, pass);
+                stale = Some(texture);
+            }
             let keyed = match cache.entries.get(&key) {
                 Some(Tile::Queued) => Some(Err(TexturePoll::Pending { size: None })),
                 Some(Tile::Failed(error)) => Some(Ok(Err(error.clone()))),
@@ -748,8 +765,14 @@ mod deferred {
             if let Some(keyed) = keyed {
                 cache.used.insert(key, pass);
                 match keyed {
-                    Err(poll) => return Ok(poll),
-                    Ok(Err(error)) => return Err(error),
+                    Err(poll) => {
+                        return Ok(stale.map_or(poll, |texture| TexturePoll::Ready { texture }));
+                    }
+                    Ok(Err(error)) => {
+                        return stale
+                            .map(|texture| TexturePoll::Ready { texture })
+                            .ok_or(error);
+                    }
                     Ok(Ok(texture)) => {
                         // Keep `loaded` as an MRU-ordered list; `evict` rebuilds it into the LRU
                         // policy view.
@@ -760,20 +783,6 @@ mod deferred {
                         return Ok(TexturePoll::Ready { texture });
                     }
                 }
-            }
-            // The device-pixel key changed (scroll, zoom or a resize): keep painting the texture
-            // the grid already had for this URI while the new size decodes, and count it as used
-            // so eviction cannot drop the texture that is still on screen. A job for the new key is
-            // enqueued below and `store` repoints `ready_by_uri` at it. Without this the card drops
-            // to its dark placeholder for every device-pixel of scroll and every zoom step.
-            let previous = cache.ready_by_uri.get(uri.as_ref()).copied();
-            let stale_texture = previous.and_then(|id| match cache.entries.get(&id) {
-                Some(Tile::Ready(handle, size)) => Some((id, SizedTexture::new(handle.id(), *size))),
-                _ => None,
-            });
-            if let Some((previous, texture)) = stale_texture {
-                cache.used.insert(previous, pass);
-                stale = Some(texture);
             }
             // Remote loaders repaint when the fetch finishes. Check for bytes before enqueuing
             // so a stalled request never drives a retry/repaint loop.

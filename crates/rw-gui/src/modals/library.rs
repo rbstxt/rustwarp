@@ -876,14 +876,6 @@ fn grid(
             let mut any_hovered = false;
             let mut hovered_sound_now: Option<usize> = None;
 
-            // Prefetch the rows just past the viewport edge. A CSS `<img>` that enters the
-            // scrollport has already finished decoding (`loading="lazy"`, but the browser starts
-            // the fetch roughly a screen ahead), so a wheel notch never reveals a dark
-            // placeholder card. The cache keeps prefetched tiles hot for two passes, and the
-            // stale-texture fallback in `thumbnails::load` covers the row that scrolls in before
-            // its decode lands.
-            prefetch_cells(ui, &placed, items, kind, clip, origin, prefetch_margin(clip));
-
             for cell in placed.visible_cells(clip.translate(-origin.to_vec2())) {
                 let rect = cell.outer.translate(origin.to_vec2());
                 if !clip.intersects(rect) {
@@ -941,6 +933,15 @@ fn grid(
                     }
                 }
             }
+
+            // Prefetch the rows just past the viewport edge. A CSS `<img>` that enters the
+            // scrollport has already finished decoding (`loading="lazy"`, but the browser starts
+            // the fetch roughly a screen ahead), so a wheel notch never reveals a dark
+            // placeholder card. The cache keeps prefetched tiles hot for two passes, and the
+            // stale-texture fallback in `thumbnails::load` covers the row that scrolls in before
+            // its decode lands.
+            // It runs after the visible cards, so their decodes are queued first.
+            prefetch_cells(ui, &placed, items, kind, clip, origin, prefetch_margin(clip));
 
             if !any_hovered {
                 lib.hovered = None;
