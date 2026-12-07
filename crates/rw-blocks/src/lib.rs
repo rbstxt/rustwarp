@@ -317,7 +317,6 @@ pub struct Editor {
     hide_flyout_origin_offset: Vec2,
     zoom_speed_multiplier: f32,
     zoom_controls_alpha: f32,
-    zoom_initialized: bool,
     pending_copy_report: Option<Id>,
     pending_clipboard_text: Option<String>,
     report_copy_rect: Option<Rect>,
@@ -485,7 +484,6 @@ impl Editor {
             hide_flyout_origin_offset: Vec2::ZERO,
             zoom_speed_multiplier: 1.0,
             zoom_controls_alpha: 1.0,
-            zoom_initialized: false,
             pending_copy_report: None,
             pending_clipboard_text: None,
             report_copy_rect: None,
@@ -706,10 +704,7 @@ impl Editor {
                 self.flyout_fields.clear();
                 self.layout_dirty = true;
                 self.flyout_dirty = true;
-                self.zoom = self
-                    .options
-                    .start_zoom
-                    .clamp(self.min_zoom(), self.max_zoom());
+                self.zoom = self.default_zoom();
                 self.pan = Vec2::ZERO;
                 self.flyout_scroll = 0.0;
                 self.flyout_scroll_target = None;
@@ -873,12 +868,7 @@ impl Editor {
                 .as_ref()
                 .and_then(|id| self.positions.get(id))
                 .copied()
-                .unwrap_or((
-                    Vec2::ZERO,
-                    self.options
-                        .start_zoom
-                        .clamp(self.min_zoom(), self.max_zoom()),
-                ));
+                .unwrap_or_else(|| (Vec2::ZERO, self.default_zoom()));
             self.highlight_reset();
             let restored = self
                 .target
@@ -1682,6 +1672,20 @@ impl Editor {
     }
     fn max_zoom(&self) -> f32 {
         self.options.max_zoom.max(self.min_zoom())
+    }
+
+    /// The zoom a fresh workspace starts at.
+    ///
+    /// Upstream fixes this at inject time from `Blocks.defaultOptions.zoom.startScale`
+    /// (scratch-gui/src/containers/blocks.jsx:781-786, `BLOCKS_DEFAULT_SCALE` from
+    /// lib/layout-constants.js:39), before any addon can touch the live
+    /// `zoomOptions.startScale` (scratch-blocks/core/inject.js:278). `custom-zoom` only rewrites
+    /// that option afterwards, so it changes the zoom *reset* button
+    /// (scratch-blocks/core/zoom_controls.js:295) and never the starting scale.
+    fn default_zoom(&self) -> f32 {
+        self.base_options
+            .start_zoom
+            .clamp(self.min_zoom(), self.max_zoom())
     }
 
     fn zoom_to(&mut self, point: Pos2, workspace: Rect, zoom: f32) {
@@ -3830,6 +3834,54 @@ mod tests {
         editor.zoom_to(ws.center(), ws, 5.0);
         assert!((editor.zoom - 5.0).abs() < 1e-6);
         assert!((editor.options.zoom_step - 1.3).abs() < 1e-6);
+    }
+
+    /// `custom-zoom` rewrites `zoomOptions.startScale` on the live workspace, but Blockly read the
+    /// starting scale out of `Blocks.defaultOptions` at inject time, long before the addon ran
+    /// (scratch-gui/src/containers/blocks.jsx:781-786, scratch-blocks/core/inject.js:278,
+    /// core/zoom_controls.js:295). A fresh workspace and a per-target default therefore start at
+    /// `BLOCKS_DEFAULT_SCALE`, while the zoom reset button follows the addon.
+    #[test]
+    fn custom_zoom_start_zoom_does_not_move_the_initial_or_per_target_scale() {
+        let mut editor = Editor::new(None);
+        // `custom-zoom` defaults: minZoom 30, maxZoom 300, startZoom 68
+        // (scratch-gui/src/addons/addons/custom-zoom/_manifest_entry.js:19-31).
+        // `refresh_addon_options` writes those onto `self.options` only; `base_options` keeps the
+        // app default (`Blocks.defaultOptions`, i.e. BLOCKS_DEFAULT_SCALE).
+        editor.options.min_zoom = 0.3;
+        editor.options.max_zoom = 3.0;
+        editor.options.start_zoom = 0.68;
+        assert!((editor.default_zoom() - 0.675).abs() < 1e-6);
+        assert!((editor.zoom - 0.675).abs() < 1e-6);
+
+        // The reset button (`core/zoom_controls.js:295`) does use the addon's startScale.
+        let ws = Rect::from_min_size(Pos2::ZERO, vec2(900.0, 600.0));
+        editor.zoom_to(ws.center(), ws, editor.options.start_zoom);
+        assert!((editor.zoom - 0.68).abs() < 1e-6);
+
+        // A newly injected target starts from the base default again.
+        let mut state = AppState {
+            editing_target: Some("sprite1".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite1".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        editor.on_event(&Event::ProjectLoaded);
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let mut rt = rw_bridge::NullRuntime::default();
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0))),
+                ..Default::default()
+            },
+            |ui| editor.show(ui, &mut state, &mut rt, &Theme::default()),
+        )
+        .drop_without_applying_deltas();
+        assert!((editor.zoom - 0.675).abs() < 1e-6);
     }
 
     #[test]

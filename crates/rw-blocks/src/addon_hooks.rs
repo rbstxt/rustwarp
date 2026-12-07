@@ -172,16 +172,19 @@ impl Editor {
         let dt = ui.input(|i| i.stable_dt).clamp(0.0, 0.1);
 
         if let Some(zoom) = settings.as_deref().and_then(SettingsStore::custom_zoom) {
-            // scratch-gui/src/addons/addons/custom-zoom/userscript.js:21-24
+            // scratch-gui/src/addons/addons/custom-zoom/userscript.js:21-24 only rewrites
+            // `zoomOptions.{min,max}Scale`, `startScale` and `scaleSpeed` on the live workspace.
+            // `startScale` is read by the *reset* button
+            // (scratch-blocks/core/zoom_controls.js:295) and by nothing else: the initial scale
+            // comes from `Blocks.defaultOptions.zoom.startScale = BLOCKS_DEFAULT_SCALE`
+            // (scratch-gui/src/containers/blocks.jsx:785) at inject time
+            // (scratch-blocks/core/inject.js:278), which happens before the addon's userscript
+            // can touch the options. The addon therefore never changes the starting zoom.
             self.options.min_zoom = zoom.min;
             self.options.max_zoom = zoom.max;
             self.options.start_zoom = zoom.start;
             self.options.zoom_step = 1.0 + (DEFAULT_ZOOM_STEP - 1.0) * zoom.speed_multiplier;
             self.zoom_speed_multiplier = zoom.speed_multiplier;
-            if !self.zoom_initialized {
-                self.zoom = zoom.start;
-                self.zoom_initialized = true;
-            }
             // `custom-zoom/style.css:1-14`: a 60×148 hit rectangle pinned to the injection div's
             // bottom-right, and each zoom control translates +80px when hidden. There is no alpha
             // animation; `--sa-custom-zoom-speed` only sets the transform transition duration, so
@@ -215,7 +218,6 @@ impl Editor {
         } else {
             self.zoom_speed_multiplier = 1.0;
             self.zoom_controls_alpha = 1.0;
-            self.zoom_initialized = false;
         }
         self.zoom = self.zoom.clamp(self.min_zoom(), self.max_zoom());
 

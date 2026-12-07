@@ -675,6 +675,18 @@ fn show_editor_buttons(
             content.center(),
             vec2(content.width().max(12.0), content.height().max(12.0)),
         );
+        // `.sa-hide-stage-button .stage-button-icon { height: auto }`
+        // (scratch-gui/src/addons/addons/hide-stage/style.css:1-4) keeps the SVG's 1:1 aspect
+        // ratio: `width: 100%` of the 25px content box (`34 - 1px border-left - 8px padding`; the
+        // non-last button keeps only its start-side border, see the comment above) and a `height`
+        // that is `auto`, so the 20x20 icon renders 25x25 and the button's flex `align-items:
+        // center` centres it in the 34px box. Every other button uses the CSS `height: 100%`
+        // (scratch-gui components/stage-header/stage-header.css:80-84), i.e. 25x24.
+        let icon_size = match *item {
+            ToggleItem::HideStage => vec2(content.width(), content.width()),
+            _ => vec2(content.width().max(12.0), content.height().max(12.0)),
+        };
+        let icon_rect = Rect::from_center_size(content.center(), icon_size);
         if flip_toggle_icons {
             icons::paint_flipped(ui, icon, filter, theme.looks_secondary, icon_rect);
         } else {

@@ -254,6 +254,67 @@ impl SettingsStore {
         }
     }
 
+    /// `hide-stage/style.css:6-10` squares every editor panel corner while the stage is hidden:
+    ///
+    /// ```css
+    /// .sa-stage-hidden [class*="blocks_blocks_"] .injectionDiv,
+    /// .sa-stage-hidden [class*="asset-panel_wrapper_"],
+    /// .sa-stage-hidden [class*="backpack_backpack-header_"] {
+    ///   border-radius: 0;
+    /// }
+    /// ```
+    ///
+    /// It sits after the base and `editor-stage-left` rules, so it zeroes the rounded corners
+    /// that [`Self::editor_panel_radius`] / [`Self::backpack_header_radius`] produce.
+    pub fn stage_hidden_panel_radius(&self, radius: [u8; 4], hidden: bool) -> [u8; 4] {
+        if hidden && self.enabled("hide-stage") {
+            [0; 4]
+        } else {
+            radius
+        }
+    }
+
+    /// [`Self::editor_panel_radius`] plus the `hide-stage/style.css:6-10` override.
+    pub fn editor_panel_radius_when(&self, rtl: bool, radius: u8, stage_hidden: bool) -> [u8; 4] {
+        self.stage_hidden_panel_radius(self.editor_panel_radius(rtl, radius), stage_hidden)
+    }
+
+    /// [`Self::backpack_header_radius`] plus the `hide-stage/style.css:6-10` override.
+    pub fn backpack_header_radius_when(
+        &self,
+        rtl: bool,
+        radius: u8,
+        stage_hidden: bool,
+    ) -> [u8; 4] {
+        self.stage_hidden_panel_radius(self.backpack_header_radius(rtl, radius), stage_hidden)
+    }
+
+    /// Corner radius a fill *inside* the asset-panel wrapper must use.
+    ///
+    /// `.wrapper` is a border box with `border: 1px solid $ui-black-transparent` and an 8px
+    /// `border-radius` on the stage-facing side (scratch-gui
+    /// `components/asset-panel/asset-panel.css:4-20`), and `.detail-area` sets no background of
+    /// its own (`:26-37`), so the wrapper's border arc is meant to stay visible. A content fill
+    /// that reaches the wrapper edge has to stop at the inner radius, which is the outer radius
+    /// minus the 1px border (`8 - 1`), or it paints over the arc and the corner turns square.
+    ///
+    /// The wrapper only has an arc on its stage-facing side, so this is `[0; 4]` unless the fill
+    /// itself sits on that side. `fill_on_right` is the physical side of the fill, i.e. `!rtl`
+    /// for the detail pane and `rtl` for the selector column.
+    pub fn editor_panel_content_radius(
+        &self,
+        rtl: bool,
+        stage_hidden: bool,
+        fill_on_right: bool,
+    ) -> [u8; 4] {
+        let stage_left = self.enabled("editor-stage-left");
+        // Same stage-facing side as `editor_panel_radius`.
+        if fill_on_right != !(rtl ^ stage_left) {
+            return [0; 4];
+        }
+        self.stage_hidden_panel_radius(self.editor_panel_radius(rtl, 7), stage_hidden)
+    }
+
     pub fn block_opacity(&self, appearance: StackAppearance) -> f32 {
         if !self.enabled("transparent-orphans") {
             return 1.0;
@@ -556,6 +617,79 @@ mod tests {
         assert_eq!(settings.editor_panel_radius(true, 8), [0, 8, 0, 8]);
         assert_eq!(settings.backpack_header_radius(false, 16), [16, 0, 0, 0]);
         assert_eq!(settings.backpack_header_radius(true, 16), [0, 16, 0, 0]);
+    }
+
+    /// `hide-stage/style.css:6-10` zeroes every editor panel corner while the stage is hidden,
+    /// for both stage sides and both writing directions.
+    #[test]
+    fn hide_stage_squares_editor_panels_and_backpack_header() {
+        for stage_left in [false, true] {
+            for rtl in [false, true] {
+                let mut settings = SettingsStore::default();
+                settings
+                    .set_enabled("hide-stage", Some(true))
+                    .unwrap();
+                if stage_left {
+                    settings
+                        .set_enabled("editor-stage-left", Some(true))
+                        .unwrap();
+                }
+                // The stage is visible: unchanged.
+                assert_eq!(
+                    settings.editor_panel_radius_when(rtl, 8, false),
+                    settings.editor_panel_radius(rtl, 8)
+                );
+                assert_eq!(
+                    settings.backpack_header_radius_when(rtl, 16, false),
+                    settings.backpack_header_radius(rtl, 16)
+                );
+                // Hidden: every corner becomes square.
+                assert_eq!(settings.editor_panel_radius_when(rtl, 8, true), [0; 4]);
+                assert_eq!(settings.backpack_header_radius_when(rtl, 16, true), [0; 4]);
+                assert_eq!(settings.editor_panel_content_radius(rtl, true, !rtl), [0; 4]);
+            }
+        }
+
+        // The override only exists while the addon is enabled.
+        let mut settings = SettingsStore::default();
+        assert_eq!(settings.editor_panel_radius_when(false, 8, true), [0, 8, 0, 8]);
+        assert_eq!(
+            settings.backpack_header_radius_when(false, 16, true),
+            [0, 16, 0, 0]
+        );
+    }
+
+    /// A content fill inside `.wrapper` stops at the inner (7px) radius so the 8px border arc
+    /// stays visible (scratch-gui components/asset-panel/asset-panel.css:4-20,26-37). Only the
+    /// fill that actually sits on the wrapper's rounded side gets the radius; the other side is an
+    /// interior edge.
+    #[test]
+    fn editor_panel_content_radius_is_the_inner_border_radius() {
+        let mut settings = SettingsStore::default();
+        // Detail pane in LTR: the panel's rounded (right) side. Selector: interior.
+        assert_eq!(
+            settings.editor_panel_content_radius(false, false, true),
+            [0, 7, 0, 7]
+        );
+        assert_eq!(settings.editor_panel_content_radius(false, false, false), [0; 4]);
+        // RTL mirrors both.
+        assert_eq!(
+            settings.editor_panel_content_radius(true, false, false),
+            [7, 0, 7, 0]
+        );
+        assert_eq!(settings.editor_panel_content_radius(true, false, true), [0; 4]);
+
+        settings
+            .set_enabled("editor-stage-left", Some(true))
+            .unwrap();
+        assert_eq!(
+            settings.editor_panel_content_radius(false, false, false),
+            [7, 0, 7, 0]
+        );
+        assert_eq!(
+            settings.editor_panel_content_radius(true, false, true),
+            [0, 7, 0, 7]
+        );
     }
 
     #[test]
