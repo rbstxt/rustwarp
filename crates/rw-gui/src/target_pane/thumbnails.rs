@@ -470,6 +470,99 @@ mod library_fit_tests {
     }
 }
 
+/// Eviction order for the library thumbnail texture cache.
+///
+/// `last_used[i]` is the `egui::Context::cumulative_pass_nr` of the last frame that handed tile
+/// `i` to the grid, `bytes[i]` its decoded size. Returns the indices to drop, least recently used
+/// first, so the caller can remove them in reverse index order.
+///
+/// A tile painted in `pass` or `pass - 1` is *hot*. The grid looks every visible tile up again on
+/// the next frame, so evicting one blanks its card for a frame and re-enqueues the identical
+/// decode, which is the "thumbnails blink forever" bug at a far zoom-out where the whole gallery
+/// is on screen at once (the visible set is larger than any fixed count budget). Hot tiles are
+/// therefore never victims: the cache grows to the visible set, and only cold scroll-back is
+/// dropped to meet `max_tiles` / `max_bytes`.
+///
+/// Tiles never handed to the grid yet (a decode that finished between frames) carry `last_used`
+/// equal to the pass that stored them, which is what keeps a freshly decoded tile from being
+/// evicted in the same call that inserted it.
+pub(crate) fn eviction_victims(
+    last_used: &[u64],
+    bytes: &[usize],
+    pass: u64,
+    max_tiles: usize,
+    max_bytes: usize,
+) -> Vec<usize> {
+    debug_assert_eq!(last_used.len(), bytes.len());
+    let hot_floor = pass.saturating_sub(1);
+    let mut count = last_used.len();
+    let mut total: usize = bytes.iter().copied().sum();
+    if count <= max_tiles && total <= max_bytes {
+        return Vec::new();
+    }
+    // Cold candidates in LRU order. Hot tiles are simply absent from this list.
+    let mut cold: Vec<usize> = (0..last_used.len())
+        .filter(|&i| last_used[i] < hot_floor)
+        .collect();
+    cold.sort_by_key(|&i| (last_used[i], i));
+    let mut victims = Vec::new();
+    for index in cold {
+        if count <= max_tiles && total <= max_bytes {
+            break;
+        }
+        count -= 1;
+        total = total.saturating_sub(bytes[index]);
+        victims.push(index);
+    }
+    victims
+}
+
+#[cfg(test)]
+mod eviction_policy_tests {
+    use super::eviction_victims;
+
+    #[test]
+    fn a_tile_used_this_frame_or_the_last_is_never_evicted() {
+        // 120 tiles all on screen at once, far above a 112-tile budget: every frame must keep
+        // every one of them, which is the fix for the "all cards visible" blink.
+        let last_used: Vec<u64> = (0..120).map(|i| if i % 3 == 0 { 7 } else { 6 }).collect();
+        let bytes = vec![1024; 120];
+        let victims = eviction_victims(&last_used, &bytes, 7, 112, 84 * 1024 * 1024);
+        assert!(
+            victims.is_empty(),
+            "visible tiles were evicted: {victims:?}"
+        );
+        // Even a budget of zero keeps the visible set: that is the hard floor.
+        assert!(eviction_victims(&last_used, &bytes, 7, 0, 0).is_empty());
+    }
+
+    #[test]
+    fn cold_tiles_are_dropped_least_recently_used_first() {
+        // Passes 1..=5 used tiles 0..=4; pass 7 paints 5..=9. Tiles 0..=4 are cold.
+        let last_used = [1, 2, 3, 4, 5, 7, 7, 7, 7, 7];
+        let bytes = [10; 10];
+        let victims = eviction_victims(&last_used, &bytes, 7, 7, 1000);
+        assert_eq!(victims, vec![0, 1, 2]);
+        // Same input, byte bound only: one victim is enough to get under 80 bytes.
+        let victims = eviction_victims(&last_used, &bytes, 7, 1000, 80);
+        assert_eq!(victims, vec![0, 1]);
+    }
+
+    #[test]
+    fn a_freshly_stored_tile_counts_as_used_in_the_storing_pass() {
+        // `store` records the current pass, so the tile it just inserted is hot for that pass and
+        // the next one; it may only be evicted once it has been off screen for a full frame.
+        let last_used = [9, 9, 8];
+        let bytes = [1; 3];
+        assert!(eviction_victims(&last_used, &bytes, 9, 1, 1).is_empty());
+        // One pass later, tile 2 (stored at pass 8) is cold and can go.
+        assert_eq!(
+            eviction_victims(&last_used, &bytes, 10, 2, 100),
+            vec![2]
+        );
+    }
+}
+
 /// Number of library/target thumbnails the deferred loader still has queued.
 ///
 /// The wasm loader above renders a tile as [`egui::load::TexturePoll::Pending`] while its job is in
@@ -520,6 +613,11 @@ mod deferred {
     /// The previous 512/32MiB pair was smaller than the *decoded* size of one screenful of
     /// full-resolution backdrops (a 960×720 costume is 2.64MiB of `Color32`, so 32MiB held only 12
     /// tiles against ~28 visible ones) and evicted tiles that were still on screen.
+    ///
+    /// This budget is a soft ceiling: [`evict`] never drops a tile the grid painted in the last two
+    /// passes, so the extension gallery at a far zoom-out (all ~120 cards visible at once) keeps
+    /// every one of them even though it exceeds `MAX_TILES`. Blinking every visible thumbnail to
+    /// meet a count budget is far worse than holding one extra screenful of textures.
     const MAX_TILES: usize = VISIBLE_TILES * 4;
 
     /// Worst retained tile after `fitted_target`: the widest library image is a featured extension
@@ -566,6 +664,10 @@ mod deferred {
         loaded: VecDeque<(Id, usize)>,
         /// Pass number in which a tile was last handed to the UI, for second-chance eviction.
         used: HashMap<Id, u64>,
+        /// The ready key currently standing in for a URI. A tile whose device-pixel key changed
+        /// (scroll or zoom) keeps painting this texture until the new size decodes, so scrolling
+        /// never flashes an empty card (see [`load`]).
+        ready_by_uri: HashMap<String, Id>,
         bytes: usize,
         scheduled: bool,
     }
@@ -631,10 +733,28 @@ mod deferred {
         let cache = ctx.data_mut(|data| {
             data.get_temp_mut_or_default::<SharedCache>(Id::new("rw-thumbnail-textures")).clone()
         });
+        let mut stale: Option<SizedTexture> = None;
         {
             let mut cache = cache.lock().unwrap();
             let pass = ctx.cumulative_pass_nr();
-            let hit = match cache.entries.get(&key) {
+            // The device-pixel key changed (scroll, zoom or a resize): keep painting the texture
+            // the grid already had for this URI while the new size decodes, and count it as used
+            // so eviction cannot drop the texture that is still on screen. A job for the new key is
+            // enqueued below and `store` repoints `ready_by_uri` at it. Without this the card drops
+            // to its dark placeholder for every device-pixel of scroll and every zoom step.
+            // It also stands in while the new key is queued or after its decode failed.
+            let previous = cache.ready_by_uri.get(uri.as_ref()).copied().filter(|id| *id != key);
+            let stale_texture = previous.and_then(|id| match cache.entries.get(&id) {
+                Some(Tile::Ready(handle, size)) => Some((id, SizedTexture::new(handle.id(), *size))),
+                _ => None,
+            });
+            if let Some((previous, texture)) = stale_texture
+                && !matches!(cache.entries.get(&key), Some(Tile::Ready(..)))
+            {
+                cache.used.insert(previous, pass);
+                stale = Some(texture);
+            }
+            let keyed = match cache.entries.get(&key) {
                 Some(Tile::Queued) => Some(Err(TexturePoll::Pending { size: None })),
                 Some(Tile::Failed(error)) => Some(Ok(Err(error.clone()))),
                 Some(Tile::Ready(handle, size)) => {
@@ -642,14 +762,20 @@ mod deferred {
                 }
                 None => None,
             };
-            if let Some(hit) = hit {
+            if let Some(keyed) = keyed {
                 cache.used.insert(key, pass);
-                match hit {
-                    Err(poll) => return Ok(poll),
-                    Ok(Err(error)) => return Err(error),
+                match keyed {
+                    Err(poll) => {
+                        return Ok(stale.map_or(poll, |texture| TexturePoll::Ready { texture }));
+                    }
+                    Ok(Err(error)) => {
+                        return stale
+                            .map(|texture| TexturePoll::Ready { texture })
+                            .ok_or(error);
+                    }
                     Ok(Ok(texture)) => {
-                        // Move the tile to the back of the LRU order so `evict` keeps everything
-                        // that is currently on screen.
+                        // Keep `loaded` as an MRU-ordered list; `evict` rebuilds it into the LRU
+                        // policy view.
                         if let Some(index) = cache.loaded.iter().position(|(id, _)| *id == key) {
                             let entry = cache.loaded.remove(index).unwrap_or((key, 0));
                             cache.loaded.push_back(entry);
@@ -665,7 +791,10 @@ mod deferred {
             } else {
                 match ctx.try_load_bytes(&uri)? {
                     egui::load::BytesPoll::Pending { size } => {
-                        return Ok(TexturePoll::Pending { size });
+                        return Ok(stale.map_or(
+                            TexturePoll::Pending { size },
+                            |texture| TexturePoll::Ready { texture },
+                        ));
                     }
                     egui::load::BytesPoll::Ready { .. } => {}
                 }
@@ -685,12 +814,18 @@ mod deferred {
                 baseline,
             });
             if cache.scheduled {
-                return Ok(TexturePoll::Pending { size: None });
+                return Ok(stale.map_or(
+                    TexturePoll::Pending { size: None },
+                    |texture| TexturePoll::Ready { texture },
+                ));
             }
             cache.scheduled = true;
         }
         schedule(ctx.clone(), cache);
-        Ok(TexturePoll::Pending { size: None })
+        Ok(stale.map_or(
+            TexturePoll::Pending { size: None },
+            |texture| TexturePoll::Ready { texture },
+        ))
     }
 
     fn schedule(ctx: Context, cache: SharedCache) {
@@ -802,7 +937,7 @@ mod deferred {
             Ok(image) => {
                 let source_size = image.source_size;
                 let bytes = image.pixels.len() * size_of::<egui::Color32>();
-                let handle = ctx.load_texture(uri, image, TextureOptions::LINEAR);
+                let handle = ctx.load_texture(uri.clone(), image, TextureOptions::LINEAR);
                 (Tile::Ready(handle, source_size), bytes)
             }
             Err(error) => (Tile::Failed(error), 0),
@@ -815,38 +950,72 @@ mod deferred {
             }
         }
         // Dropping the previous handle frees that texture after this pass.
+        let ready = matches!(tile, Tile::Ready(..));
         cache.entries.insert(key, tile);
         cache.inflight.remove(&key);
+        if ready {
+            // The newest size for this URI supersedes any older key standing in for it.
+            cache.ready_by_uri.insert(uri, key);
+        }
         cache.loaded.push_back((key, bytes));
         cache.bytes += bytes;
+        // `load` marks a hit as used on the frame that hands it out; a tile that finishes between
+        // frames is stamped with the pass that stored it so it cannot be evicted before the grid
+        // ever sees it. The policy treats `pass` and `pass - 1` as hot, so this is enough.
+        cache.used.insert(key, ctx.cumulative_pass_nr());
         evict(&mut cache, ctx.cumulative_pass_nr());
     }
 
-    /// Evict least-recently-used tiles, but never one the UI asked for in the current pass: a tile
-    /// on screen is re-requested every frame, so dropping it paints the frame blank and re-enqueues
-    /// the same decode forever.
+    /// Drop least-recently-used tiles until the cache fits [`MAX_TILES`] / [`MAX_BYTES`], but never
+    /// one the grid painted in this pass or the previous one.
     ///
-    /// The previous loop was FIFO and could empty the whole cache on the byte bound — `a || b && c`
-    /// binds as `a || (b && c)` — which is how a visible backdrop tile ended up white while the
-    /// sprite library (SVG tiles, cheap path) did not.
+    /// A visible tile is looked up again every frame, so evicting it paints the frame blank and
+    /// re-enqueues an identical decode: the "thumbnails blink forever" bug when a far zoom-out puts
+    /// the whole ~120-card gallery on screen, where every fixed count/byte budget is smaller than
+    /// the visible set. The policy therefore treats the last two passes as a hard floor (the cache
+    /// grows past the budget instead of blinking) and only reclaims cold scroll-back.
     fn evict(cache: &mut Cache, pass: u64) {
-        while cache.loaded.len() > MAX_TILES || cache.bytes > MAX_BYTES {
-            // `loaded` is in least-recently-used-first order (`load` moves a hit to the back).
-            let Some(index) = cache
-                .loaded
-                .iter()
-                .position(|(id, _)| cache.used.get(id) != Some(&pass))
-            else {
-                // Every resident tile is on screen this frame; the next frame will evict.
-                break;
-            };
-            let Some((old, bytes)) = cache.loaded.remove(index) else {
-                break;
-            };
-            cache.bytes -= bytes;
-            cache.entries.remove(&old);
-            cache.used.remove(&old);
+        // Rebuild the flat view the policy expects. `loaded` is the authoritative set of resident
+        // tiles; `used`/bytes are keyed by the same ids.
+        let mut ids = Vec::with_capacity(cache.loaded.len());
+        let mut last_used = Vec::with_capacity(cache.loaded.len());
+        let mut sizes = Vec::with_capacity(cache.loaded.len());
+        for (id, bytes) in &cache.loaded {
+            ids.push(*id);
+            last_used.push(cache.used.get(id).copied().unwrap_or(0));
+            sizes.push(*bytes);
         }
+        let victims = super::eviction_victims(&last_used, &sizes, pass, MAX_TILES, MAX_BYTES);
+        if !victims.is_empty() {
+            let mut drop: Vec<bool> = vec![false; ids.len()];
+            for &index in &victims {
+                drop[index] = true;
+            }
+            let mut keep = Vec::with_capacity(ids.len() - victims.len());
+            for (i, (id, bytes)) in cache.loaded.drain(..).enumerate() {
+                if drop[i] {
+                    cache.bytes = cache.bytes.saturating_sub(bytes);
+                    cache.entries.remove(&id);
+                } else {
+                    keep.push((id, bytes));
+                }
+            }
+            cache.loaded = keep.into();
+        }
+        // Both maps are memo tables over `entries`/`loaded`; prune anything no longer resident so
+        // they cannot grow with every device-pixel phase a scrolled tile passed through.
+        let resident: std::collections::HashSet<Id> =
+            cache.loaded.iter().map(|(id, _)| *id).collect();
+        let ready_ids: std::collections::HashSet<Id> = cache
+            .entries
+            .iter()
+            .filter(|(_, tile)| matches!(tile, Tile::Ready(..)))
+            .map(|(id, _)| *id)
+            .collect();
+        cache.used.retain(|id, _| resident.contains(id));
+        cache
+            .ready_by_uri
+            .retain(|_, key| resident.contains(key) && ready_ids.contains(key));
     }
 
     /// Decode an already-fetched raster at the tile's size instead of its source resolution.
