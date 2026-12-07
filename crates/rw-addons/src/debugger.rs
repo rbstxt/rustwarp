@@ -203,7 +203,7 @@ pub fn addon_block_display(proccode: &str) -> Option<&'static str> {
 
 /// Whether `proccode` names one of the debugger's addon blocks.
 pub fn is_addon_block(proccode: &str) -> bool {
-    ADDON_BLOCKS.iter().any(|(code, _, _)| *code == proccode)
+    proccode == HIDDEN_PAUSE_BLOCK || ADDON_BLOCKS.iter().any(|(code, _, _)| *code == proccode)
 }
 
 /// Whether the debugger addon's block appearance patches are active this frame
@@ -646,7 +646,7 @@ pub fn show(
                 *tab,
                 input,
                 timing,
-                inner.width() - 1.0,
+                inner.width() - FOOTER_PAD_X * 2.0,
             );
             let body_top = header.bottom() + warning_height;
             let body_bottom = (inner.bottom() - footer).max(body_top);
@@ -2281,8 +2281,8 @@ mod tests {
         assert!(is_addon_block("\u{200B}\u{200B}log\u{200B}\u{200B} %s"));
         assert!(!is_addon_block("my custom block"));
         assert!(!is_addon_block("\u{200B}\u{200B}not a debugger block\u{200B}\u{200B}"));
-        // The hidden `sa-pause` alias is not a palette block and has no display name.
-        assert!(!is_addon_block(HIDDEN_PAUSE_BLOCK));
+        // The hidden `sa-pause` alias is an addon block without a display name.
+        assert!(is_addon_block(HIDDEN_PAUSE_BLOCK));
         assert!(addon_block_display(HIDDEN_PAUSE_BLOCK).is_none());
         // English display names come from `addons-l10n/en.json`.
         assert_eq!(

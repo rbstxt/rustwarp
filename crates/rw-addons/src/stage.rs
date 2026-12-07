@@ -857,16 +857,6 @@ impl Addons {
                 &mut self.stage.timing,
                 &input,
             );
-            // Tell the runtime whether the Threads tab is on screen so it only builds the thread
-            // payload while it is rendered (`threads.js:99-103`). Cheap: only sent on change.
-            let threads_visible = self.stage.debugger_tab == DebuggerTab::Threads;
-            if self.stage.debugger_threads_visible != Some(threads_visible) {
-                self.stage.debugger_threads_visible = Some(threads_visible);
-                self.invoke(
-                    "setDebuggerThreadsVisible",
-                    &json!({ "visible": threads_visible }),
-                );
-            }
             if let Some(action) = result {
                 if action.open_settings {
                     state.modals.open(rw_core::ModalKind::Settings);
@@ -908,6 +898,19 @@ impl Addons {
                     _ => {}
                 }
             }
+        }
+        // Tell the runtime whether the Threads tab is on screen so it only builds the thread payload
+        // while it is rendered (`threads.js:99-103`), including when the window closes.
+        let threads_visible = self.active.enabled("debugger")
+            && self.desired.enabled("debugger")
+            && self.stage.debugger
+            && self.stage.debugger_tab == DebuggerTab::Threads;
+        if self.stage.debugger_threads_visible.unwrap_or(false) != threads_visible {
+            self.stage.debugger_threads_visible = Some(threads_visible);
+            self.invoke(
+                "setDebuggerThreadsVisible",
+                &json!({ "visible": threads_visible }),
+            );
         }
         if self.active.enabled("gamepad") && self.desired.enabled("gamepad") && self.stage.gamepad {
             let mut open = true;

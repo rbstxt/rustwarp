@@ -1106,6 +1106,7 @@ impl Editor {
             .is_some_and(|settings| settings.enabled("debugger"));
         if self.debugger_blocks != debugger_blocks {
             self.debugger_blocks = debugger_blocks;
+            self.target_cache.clear();
             self.layout_dirty = true;
             self.flyout_dirty = true;
         }
