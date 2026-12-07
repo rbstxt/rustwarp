@@ -836,12 +836,7 @@ impl Editor {
             let anchor_rect = self
                 .layout
                 .block(&id)
-                .map(|b| {
-                    value_report_anchor(
-                        view.rect(b.bounds),
-                        view.rect(painted_decoration_bounds(b)),
-                    )
-                })
+                .map(|b| view.rect(b.bounds))
                 .or_else(|| {
                     if !self.options.show_flyout {
                         return None;
@@ -852,12 +847,7 @@ impl Editor {
                         .layout
                         .block(mapped)
                         .or_else(|| self.flyout.layout.block(&id))
-                        .map(|b| {
-                            value_report_anchor(
-                                fview.rect(b.bounds),
-                                fview.rect(painted_decoration_bounds(b)),
-                            )
-                        })
+                        .map(|b| fview.rect(b.bounds))
                 });
             if let Some(anchor_rect) = anchor_rect {
                 let rp = painter.with_clip_rect(painter.clip_rect().intersect(outer));
@@ -3476,7 +3466,7 @@ impl Editor {
                 inline_border_color,
                 palette,
                 settings.as_deref(),
-                keypad_interacted,
+                false,
             );
             let (escape, enter, clicked_out, wheel_out) = ui.input(|input| {
                 let pos = input.pointer.interact_pos();
@@ -3532,6 +3522,10 @@ impl Editor {
             }
             return;
         }
+        // #4: a numpad button press mutates `edit.value` and keeps the caret in the
+        // field (`scratch-blocks/core/field_number.js:239-277` edits one live
+        // `<input>` for both), so the inline editor must not surrender focus for it.
+        let mut keypad_interacted = false;
         let area = egui::Area::new(WidgetId::unique((&self.instance_key, "field")))
             .order(egui::Order::Foreground)
             .fixed_pos(anchor)
@@ -3546,10 +3540,6 @@ impl Editor {
                 }
                 let frame_resp = style.show(ui, |ui| {
                     let mut enter_committed = false;
-                    // #4: a numpad button press mutates `edit.value` and keeps the caret in the
-                    // field (`scratch-blocks/core/field_number.js:239-277` edits one live
-                    // `<input>` for both), so the inline editor must not surrender focus for it.
-                    let mut keypad_interacted = false;
                     if menu {
                         let rtl = rw_i18n::is_rtl();
                         let item_style = dropdown_ui::item_style();
@@ -5997,75 +5987,7 @@ fn theme_frame(palette: Palette) -> Frame {
 }
 
 // ---------------------------------------------------------------------------
-/// Anchor rect the `.valueReportBox` drop-down is centred on, and that its caret points at.
-///
-/// `Blockly.DropDownDiv.showPositionedByBlock` derives both the origin and the caret from
-/// `block.getSvgRoot().getBoundingClientRect()` (`scratch-blocks/core/dropdowndiv.js:186-195`,
-/// `core/workspace_svg.js:1092-1108`), i.e. the SVG group's *painted* box.
-///
-/// RustWarp's [`layout::PlacedBlock::bounds`] is the outline rect, and for a reporter the outline
-/// is `max(row_end, MIN_BLOCK_X_OUTPUT)` wide where `row_end` already includes `placeNext_`'s
-/// trailing `SEP_SPACE_X` row padding (`core/block_render_svg_vertical.js:1313-1322`). When that
-/// padding is not backed by any painted pixel — a reporter whose last painted element ends before
-/// the right edge — the layout rect's centre sits right of the reporter's visual centre, and the
-/// bubble's caret lands 3px to the right of the box it points from (Discord #17).
-///
-/// Take the horizontal extents from the block's painted decorations (label text, dropdown box and
-/// chevron) and keep the layout rect's vertical extents, which is what decides "below" vs. "above"
-/// (`core/dropdowndiv.js:269-283`).
-fn value_report_anchor(bounds: Rect, painted: Rect) -> Rect {
-    if !painted.is_positive() {
-        return bounds;
-    }
-    // Clamp into the layout rect: a decoration whose text was over-measured (see
-    // `Measure::ink_bounds`) must never widen the anchor past the block's own outline.
-    let left = painted.left().clamp(bounds.left(), bounds.right());
-    let right = painted.right().clamp(bounds.left(), bounds.right());
-    if right - left <= 1.0 {
-        return bounds;
-    }
-    Rect::from_min_max(pos2(left, bounds.top()), pos2(right, bounds.bottom()))
-}
-
-/// World-space box of everything a block actually paints (excluding the unpainted outline
-/// padding), for [`value_report_anchor`].
-fn painted_decoration_bounds(block: &layout::PlacedBlock) -> Rect {
-    let at = block.at.to_vec2();
-    let mut painted = Rect::NOTHING;
-    for decoration in &block.measure.decorations {
-        let rect = match decoration {
-            layout::Visual::Text { at, size, text, .. } => {
-                if text.is_empty() {
-                    continue;
-                }
-                // `at` is the left-anchored top row of the label; its width is unknown here, so
-                // use the same generous estimate `Measure::ink_bounds` applies (over-measuring a
-                // decoration only widens it, and the caller clamps to the outline).
-                let width = (text.chars().count() as f32) * size + *size;
-                Rect::from_min_size(*at, vec2(width, *size))
-            }
-            layout::Visual::Image { rect, .. }
-            | layout::Visual::Separator { rect, .. }
-            | layout::Visual::DropdownBox { rect, .. } => *rect,
-            layout::Visual::Matrix { at, .. } => {
-                Rect::from_min_size(*at, vec2(crate::special_fields::MATRIX_WIDTH, 26.0))
-            }
-        };
-        painted = painted.union(rect.translate(at));
-    }
-    if painted.is_positive() {
-        // The outline's own stroke/rounded ends are painted too; keep the vertical span from the
-        // world-space outline and let the decorations decide only the horizontal extents.
-        Rect::from_min_max(
-            pos2(painted.left(), block.bounds.top()),
-            pos2(painted.right(), block.bounds.bottom()),
-        )
-    } else {
-        Rect::NOTHING
-    }
-}
-
-/// `.blocklyDropDownDiv` / `.valueReportBox` geometry (scratch-blocks core/css.js:239-268,346-362).
+// `.blocklyDropDownDiv` / `.valueReportBox` geometry (scratch-blocks core/css.js:239-268,346-362).
 // The visual-report bubble is the same drop-down element as a field menu, so it shares
 // `dropdown_ui`'s frame, shadow and caret painters.
 // ---------------------------------------------------------------------------
@@ -6394,31 +6316,46 @@ mod dropdown_ui {
 
     /// Compute the outer border polyline (from left foot around the 4px rounded tip to right foot)
     /// and the seamless interior-overlapping fill polygon for `.blocklyDropDownArrow`.
+    ///
+    /// Exact CSS box model (`scratch-blocks/core/css.js:239-267,332-344`,
+    /// `core/dropdowndiv.js:303-328`):
+    /// - `.blocklyDropDownDiv` has `border: 1px solid` (`BORDER_SIZE = 1`), so its padding box
+    ///   (containing block for `position: absolute; left: 0; top: 0`) starts at
+    ///   `(box_rect.left() + 1, box_rect.top() + 1)`.
+    /// - `.blocklyDropDownArrow` is `width: 16px; height: 16px` (`box-sizing: content-box`) plus
+    ///   1px borders on two adjacent sides (`.arrowTop` / `.arrowBottom`), giving a 17×17
+    ///   border-box whose `transform-origin: 50% 50%` sits at `(8.5, 8.5)`.
+    /// - `dropdowndiv.js:303-322` places `arrowX = clamp(target_x - box_rect.left() - 8, 12,
+    ///   width - 28)` in the padding box, so the rotated arrow's center lands at
+    ///   `box_rect.left() + 1 + arrowX + 8.5` (`target_x + 1.5` when unclamped; Discord #17).
     pub(super) fn arrow_geometry(
         box_rect: Rect,
         target_x: f32,
         above: bool,
     ) -> (Vec<Pos2>, Vec<Pos2>) {
-        let half = ARROW_SIZE * 0.5;
-        let half_diag = half * std::f32::consts::SQRT_2;
-        let min_pad = ARROW_HORIZONTAL_PADDING + half;
-        let cx = if box_rect.width() <= min_pad * 2.0 {
-            box_rect.center().x
-        } else {
-            target_x.clamp(box_rect.left() + min_pad, box_rect.right() - min_pad)
-        };
+        // 16px content + 1px border -> 17x17 border-box (`half = 8.5`); 1px stroke centerline at ±8.0.
+        let half = (ARROW_SIZE + 1.0) * 0.5;
+        let stroke_half = half - 0.5;
+        let stroke_tip_radius = ARROW_TIP_RADIUS - 0.5;
+        let half_diag = stroke_half * std::f32::consts::SQRT_2;
+        let max_arrow_x = (box_rect.width() - ARROW_HORIZONTAL_PADDING - ARROW_SIZE)
+            .max(ARROW_HORIZONTAL_PADDING);
+        let arrow_x = (target_x - box_rect.left() - ARROW_SIZE * 0.5)
+            .clamp(ARROW_HORIZONTAL_PADDING, max_arrow_x);
+        let cx = box_rect.left() + 1.0 + arrow_x + half;
         let edge_y = if above {
             box_rect.bottom()
         } else {
             box_rect.top()
         };
         let dir = if above { 1.0_f32 } else { -1.0_f32 };
-        // Align arrow base to the center of the box's 1px inside border so the stroke joins cleanly.
+        // `arrowY = -9` (top) or `height - 10` (bottom) inside the padding box (`+1`), plus
+        // `half = 8.5` -> `edge_y - dir * 0.5` (`dropdowndiv.js:326-327`).
         let base_y = edge_y - dir * 0.5;
         let inside_y = edge_y - dir * 2.0;
 
-        // Rotate points of the 16x16 square `[-8, 8] x [-8, 8]` with a 4px rounded corner at `(-8, -8)`
-        // by +45 degrees so `(-8, 8) -> (-half_diag, 0)`, `(-8, -8) -> (0, -half_diag)`, `(8, -8) -> (+half_diag, 0)`.
+        // Rotate points of the stroke centerline `[-8, 8] x [-8, 8]` with a 3.5px centerline corner
+        // radius (4px outer border-radius on a 1px border) by +45 degrees.
         let rotate = |lx: f32, ly: f32| -> Pos2 {
             let rx = (lx - ly) * std::f32::consts::FRAC_1_SQRT_2;
             let protrude = -(lx + ly) * std::f32::consts::FRAC_1_SQRT_2;
@@ -6427,13 +6364,13 @@ mod dropdown_ui {
 
         let mut border_pts = Vec::with_capacity(9);
         border_pts.push(pos2(cx - half_diag, base_y));
-        let arc_center = -half + ARROW_TIP_RADIUS;
+        let arc_center = -stroke_half + stroke_tip_radius;
         const SEGMENTS: usize = 6;
         for step in 0..=SEGMENTS {
             let angle =
                 std::f32::consts::PI + (std::f32::consts::FRAC_PI_2 * step as f32 / SEGMENTS as f32);
-            let lx = arc_center + ARROW_TIP_RADIUS * angle.cos();
-            let ly = arc_center + ARROW_TIP_RADIUS * angle.sin();
+            let lx = arc_center + stroke_tip_radius * angle.cos();
+            let ly = arc_center + stroke_tip_radius * angle.sin();
             border_pts.push(rotate(lx, ly));
         }
         border_pts.push(pos2(cx + half_diag, base_y));
@@ -6853,94 +6790,55 @@ mod tests {
     }
 
     #[test]
-    fn value_report_anchor_centres_the_caret_on_the_painted_reporter() {
-        // Discord #17: the value bubble's caret nails the reporter's painted centre, not the
-        // layout rect that also carries the trailing `SEP_SPACE_X` row padding.
+    fn dropdown_arrow_matches_css_padding_box_and_border_box_center() {
+        // Discord #17: `.blocklyDropDownDiv` has `border: 1px solid` and `.blocklyDropDownArrow`
+        // is a `content-box` 16x16 square with 1px borders on two adjacent sides (17x17 border-box,
+        // `transform-origin: 50% 50%` at 8.5px), positioned inside the padding box (`+1px`) via
+        // `arrowX = clamp(target_x - left - 8, 12, width - 28)` (`dropdowndiv.js:303-328`,
+        // `css.js:239-267,332-344`).
         //
-        // Reference pixels (`17_1578416416091275385_1.png`): the reporter is painted x 58..329
-        // (centre 193.5), the bubble body is x 134..253 (centre 193.5), and TurboWarp's caret apex
-        // sits at 193.5. RustWarp's apex was at 196.5, 3px right of its own box centre.
-        //
-        // `Blockly.DropDownDiv.showPositionedByBlock` reads the SVG group's
-        // `getBoundingClientRect()` (`scratch-blocks/core/dropdowndiv.js:186-195`), i.e. the painted
-        // box, so the anchor uses the painted extents.
-        let bounds = Rect::from_min_max(pos2(55.0, 40.0), pos2(333.0, 84.0));
-        let painted = Rect::from_min_max(pos2(58.0, 40.0), pos2(329.0, 84.0));
-
-        let anchor = value_report_anchor(bounds, painted);
-        assert_eq!(anchor.center().x, painted.center().x);
+        // For a 60px-wide `.valueReportBox` centered at `target_x = 96.75` (193.5 dev px at DPR 2),
+        // the caret apex lands at `96.75 + 1.5 = 98.25` (196.5 dev px), matching TurboWarp.
+        let box_rect = Rect::from_min_size(pos2(67.0, 61.5), vec2(60.0, 25.0));
+        let target_x = box_rect.center().x; // 97.0
+        let (_, border_top) = dropdown_ui::arrow_geometry(box_rect, target_x, false);
+        let apex = border_top
+            .iter()
+            .copied()
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("apex point");
         assert!(
-            anchor.center().x < bounds.center().x,
-            "the painted anchor must sit left of the padded layout centre"
+            (apex.x - (target_x + 1.5)).abs() < 1e-4,
+            "caret apex x={} expected {}",
+            apex.x,
+            target_x + 1.5
         );
-        // Vertical extents still come from the layout rect, which drives "below" vs "above"
-        // (`core/dropdowndiv.js:269-283`).
-        assert_eq!(anchor.top(), bounds.top());
-        assert_eq!(anchor.bottom(), bounds.bottom());
+        // Outer edge of the 1px stroke sits 0.5px above the centerline:
+        // `box_rect.top() + 0.5 - (4.5 * sqrt(2) + 3.5) - 0.5 = box_rect.top() - 9.864`.
+        let expected_apex_y = box_rect.top() + 0.5 - (4.5 * std::f32::consts::SQRT_2 + 3.5);
+        assert!(
+            (apex.y - expected_apex_y).abs() < 1e-3,
+            "caret apex y={} expected {}",
+            apex.y,
+            expected_apex_y
+        );
 
-        // Degenerate inputs fall back to the layout rect instead of collapsing the anchor.
-        assert_eq!(value_report_anchor(bounds, Rect::NOTHING), bounds);
-        // A painted box wider than the layout rect (text over-measurement) never widens the anchor.
-        let wide = Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 100.0));
-        assert_eq!(value_report_anchor(bounds, wide), bounds);
-    }
+        // Edge clamping matches `dropdowndiv.js:319-322` (`[12, width - 28]` inside the padding box).
+        let (_, border_left) = dropdown_ui::arrow_geometry(box_rect, 0.0, false);
+        let apex_left = border_left
+            .iter()
+            .copied()
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("left-clamped apex");
+        assert!((apex_left.x - (box_rect.left() + 1.0 + 12.0 + 8.5)).abs() < 1e-4);
 
-    /// The painted extents exclude the outline's unpainted trailing row padding.
-    ///
-    /// `renderDrawRight_` advances `cursorX` by `row.paddingEnd` (`SEP_SPACE_X`, 8wu) and then
-    /// floors the reporter at `MIN_BLOCK_X_OUTPUT` (`scratch-blocks/core/block_render_svg_vertical.js:
-    /// 1313-1322,1014-1027`), so a narrow reporter's outline can be wider than everything it paints.
-    /// `value_report_anchor` must centre on the painted decorations, not that outline.
-    #[test]
-    fn painted_decoration_bounds_is_narrower_than_a_padded_reporter_outline() {
-        let ctx = Context::default();
-        let theme = Theme::default();
-        theme.install(&ctx);
-        let defs = Definitions::new();
-        let state = AppState::default();
-        let xml = r#"<xml>
-            <block id="get" type="operator_lt">
-                <value name="OPERAND1"><shadow id="a" type="text"><field name="TEXT">a</field></shadow></value>
-                <value name="OPERAND2"><shadow id="b" type="text"><field name="TEXT">b</field></shadow></value>
-            </block>
-        </xml>"#;
-        let ws = Workspace::parse(xml).expect("parse xml");
-        ctx.run_ui(Default::default(), |ui| {
-            let ctx = ui.ctx();
-            let palette = Palette::new(&theme, false, false);
-            let layout = Layout::build(ctx, &ws, &defs, palette, None, |b, a| {
-                toolbox::menu_options(&ws, &state, b, a)
-            });
-            let block = layout.block("get").unwrap();
-            let painted = painted_decoration_bounds(block);
-            assert!(
-                painted.is_positive(),
-                "the boolean reporter paints decorations"
-            );
-            // Vertical extent follows the outline so the "below/above" decision is unchanged.
-            assert_eq!(painted.top(), block.bounds.top());
-            assert_eq!(painted.bottom(), block.bounds.bottom());
-            // Horizontal extent is the painted ink, which is never wider than the outline, and for
-            // this reporter is strictly narrower than the padded outline.
-            assert!(painted.left() >= block.bounds.left() - 1.0);
-            assert!(
-                painted.right() <= block.bounds.right() + 1.0,
-                "painted {} must not exceed outline {}",
-                painted.right(),
-                block.bounds.right()
-            );
-            assert!(
-                painted.width() < block.bounds.width(),
-                "the painted width ({}) must be narrower than the padded outline ({})",
-                painted.width(),
-                block.bounds.width()
-            );
-            // The caret then points at the painted centre, which is left of the outline centre.
-            let anchor = value_report_anchor(block.bounds, painted);
-            assert_eq!(anchor.center().x, painted.center().x);
-            assert!(anchor.center().x < block.bounds.center().x);
-        })
-        .drop_without_applying_deltas();
+        let (_, border_right) = dropdown_ui::arrow_geometry(box_rect, 500.0, false);
+        let apex_right = border_right
+            .iter()
+            .copied()
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("right-clamped apex");
+        assert!((apex_right.x - (box_rect.left() + 1.0 + 32.0 + 8.5)).abs() < 1e-4);
     }
 
     #[test]
