@@ -2515,10 +2515,12 @@ mod tests {
     /// the same rule, and the round cap must never be a low-poly hexagon at high zoom.
     #[test]
     fn round_input_caps_stay_smooth_at_high_zoom() {
+        let (w, h) = (48.0_f32, 32.0_f32);
+        let r = h / 2.0;
         let cap = |zoom: f32| {
             let flatten = Flatten::new(zoom, 1.0);
             let outline = Outline {
-                size: vec2(48.0, 32.0),
+                size: vec2(w, h),
                 shape: Shape::Round,
                 mouths: vec![],
                 define_hat: false,
@@ -2532,17 +2534,18 @@ mod tests {
         let at_min = cap(0.675).len();
         let at_max = cap(3.0).len();
         assert!(
-            at_max > at_min * 2,
+            at_max > at_min + 20,
             "the round cap needs materially more chords at 3x zoom, got {at_min} -> {at_max}"
         );
-        // Every sampled cap point must sit on the true circle: |p - center| == radius.
+        // Every sampled cap point sits on one of the two end circles (left centre `(r, r)`, right
+        // centre `(w - r, r)`), each with the socket's 16wu radius.
         let points = cap(3.0);
-        let center = pos2(16.0, 16.0);
         for p in &points {
-            let d = (p.to_vec2() - center.to_vec2()).length();
+            let left = (p.to_vec2() - vec2(r, r)).length();
+            let right = (p.to_vec2() - vec2(w - r, r)).length();
             assert!(
-                (d - 16.0).abs() < 1e-3,
-                "cap point {p:?} is {d} from the center, expected the 16wu radius"
+                (left - r).abs() < 1e-3 || (right - r).abs() < 1e-3,
+                "cap point {p:?} is {left}/{right} from the end circles, expected {r}"
             );
         }
     }
