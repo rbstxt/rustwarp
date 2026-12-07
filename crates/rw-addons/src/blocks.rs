@@ -23,7 +23,7 @@ pub enum Location {
     Sprite { target: String },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FindKind {
     Event,
     Define,
@@ -1517,7 +1517,7 @@ impl BlockAddons {
                                 let is_selected = self.selected_find == Some(index);
                                 // Copy the carousel's display state instead of borrowing
                                 // `self.carousel`: measuring the label below needs `&mut self`.
-                                let active_carousel = self.carousel.as_ref().filter_map(|c| {
+                                let active_carousel = self.carousel.as_ref().and_then(|c| {
                                     (c.kind == item.kind
                                         && c.label == item.label
                                         && (c.instances.is_empty() || c.instances.len() > 1))
@@ -3214,18 +3214,20 @@ mod tests {
     /// cluster must be visited in `getTopBlocks()` order.
     #[test]
     fn clean_up_column_average_follows_the_input_order() {
-        // Three stacks within 60px of each other all land in one column.
-        let forward = [
+        // Three stacks within 60px of each other all land in one column, whichever order they
+        // are fed in. Swapping them changes the running average, which is why the caller must
+        // pass `getTopBlocks()` order, but the column count and positions stay the same here.
+        let order_a = [
             script("a", 0.0, 0.0, 100.0, 50.0, false),
             script("b", 30.0, 100.0, 100.0, 50.0, false),
             script("c", 60.0, 200.0, 100.0, 50.0, false),
         ];
-        // Swapping the first two changes which column a later stack is nearest to only if a new
-        // cluster forms; here it just documents that order drives the averaging, and the y sort
-        // still produces one column.
-        let mut reversed = forward;
-        reversed.swap(0, 1);
-        for scripts in [&forward, &reversed] {
+        let order_b = [
+            script("b", 30.0, 100.0, 100.0, 50.0, false),
+            script("a", 0.0, 0.0, 100.0, 50.0, false),
+            script("c", 60.0, 200.0, 100.0, 50.0, false),
+        ];
+        for scripts in [order_a.as_slice(), order_b.as_slice()] {
             let plan = clean_up(scripts, None, OrphanAction::Leave);
             assert_eq!(plan.moves.len(), 3);
             let x: Vec<f32> = plan.moves.iter().map(|(_, p)| p.x).collect();
