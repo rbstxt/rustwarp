@@ -4463,9 +4463,7 @@ impl Editor {
         palette: Palette,
     ) {
         if !from_flyout && self.layout_dirty {
-            self.rebuild_layout(ctx, state, palette, None, |b, arg| {
-                toolbox::menu_options(&self.workspace, state, b, arg)
-            });
+            self.rebuild_layout(ctx, state, palette);
         }
         let (model, layout, view) = if from_flyout {
             (

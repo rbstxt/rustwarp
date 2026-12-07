@@ -548,9 +548,7 @@ impl Editor {
                             palette,
                         );
                         if self.layout_dirty {
-                            self.rebuild_layout(ui.ctx(), state, palette, None, |b, a| {
-                                toolbox::menu_options(&self.workspace, state, b, a)
-                            });
+                            self.rebuild_layout(ui.ctx(), state, palette);
                         }
                     }
                 }

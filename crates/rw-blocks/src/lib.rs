@@ -1007,21 +1007,14 @@ impl Editor {
     /// memo keys on `search_generation`, so a rebuild that skips the bump leaves the dropdown
     /// listing blocks that no longer exist (or missing new ones). Centralising it makes that
     /// impossible to forget.
-    fn rebuild_layout(
-        &mut self,
-        ctx: &Context,
-        state: &AppState,
-        palette: Palette,
-        appearance: Option<rw_addons::theme::StackAppearance>,
-        choices: impl Fn(&model::Block, &definitions::Arg) -> Vec<(String, String)>,
-    ) {
+    fn rebuild_layout(&mut self, ctx: &Context, state: &AppState, palette: Palette) {
         self.layout = Layout::build(
             ctx,
             &self.workspace,
             &self.definitions,
             palette,
-            appearance,
-            choices,
+            None,
+            |block, arg| toolbox::menu_options(&self.workspace, state, block, arg),
         );
         self.layout_dirty = false;
         self.search_generation = self.search_generation.wrapping_add(1);
@@ -1074,9 +1067,7 @@ impl Editor {
             .flatten()
             .map(|t| (t.x.round() as i32, t.y.round() as i32));
         if self.layout_dirty {
-            self.rebuild_layout(ctx, state, palette, None, |b, arg| {
-                toolbox::menu_options(&self.workspace, state, b, arg)
-            });
+            self.rebuild_layout(ctx, state, palette);
             if let Some(drag) = &mut self.drag {
                 // The rebuilt layout omits the dragged stack. A temporary marker produced
                 // against the previous layout also needs new script indices.
