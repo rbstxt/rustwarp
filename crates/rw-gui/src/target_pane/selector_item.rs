@@ -15,18 +15,6 @@ use super::widgets::{
     self, black_transparent, draw_text, draw_text_truncated_on, looks_transparent,
 };
 
-thread_local! {
-    /// Last texture that actually reached the GPU for a thumbnail slot.
-    ///
-    /// When the device pixel ratio grows past a thumbnail's raster bucket, `source()` hands back
-    /// a new URI whose bytes are still decoding. Painting nothing for those frames blinked the
-    /// tile; painting the previous texture keeps it stable until the sharper one is ready. Keyed
-    /// by the tile's own `egui::Id`, so the map is bounded by the visible tiles.
-    static LAST_GOOD_THUMB: std::cell::RefCell<
-        std::collections::HashMap<egui::Id, egui::load::SizedTexture>,
-    > = std::cell::RefCell::new(std::collections::HashMap::new());
-}
-
 pub struct ItemOptions<'a> {
     pub name: &'a str,
     pub details: Option<&'a str>,
@@ -145,13 +133,8 @@ fn card_colors(
     }
 }
 
-pub(crate) fn clear_last_good() {
-    LAST_GOOD_THUMB.with(|last| last.borrow_mut().clear());
-}
-
 fn paint_thumbnail(
     painter: &egui::Painter,
-    slot: egui::Id,
     rect: Rect,
     source: ImageSource<'static>,
     shadow_tint: Option<Color32>,
@@ -161,27 +144,18 @@ fn paint_thumbnail(
     }
     let project_thumbnail = matches!(&source, ImageSource::Bytes { uri, .. }
         if uri.starts_with("bytes://costume-thumb/"));
-    // A costume thumbnail is re-rasterized whenever the device pixel ratio outgrows the bucket it
-    // was rendered at (browser zoom). The fresh URI starts out `Pending`, and painting nothing for
-    // those frames is what blinked the tile back to the placeholder. Remember the last texture
-    // that actually reached the GPU per slot and keep painting it until the replacement is ready.
+    // A costume thumbnail is re-rasterized whenever the device pixel ratio outgrows the size it
+    // was rendered at (browser zoom). Painting nothing while the new raster decodes blinked the
+    // tile back to its placeholder, so `thumbnails::load` keeps the texture it already had for
+    // this costume on screen (`ready_by_uri`) — keyed on the uri's stable `target/asset` prefix,
+    // not the tile's `egui::Id` (the backpack mints a fresh one every frame). Non-costume images
+    // keep egui's loader.
     let texture = if project_thumbnail {
         super::thumbnails::load(painter.ctx(), source, rect)
     } else {
         egui::Image::new(source).load_for_size(painter.ctx(), rect.size())
     };
-    let texture = match texture {
-        Ok(egui::load::TexturePoll::Ready { texture }) => {
-            LAST_GOOD_THUMB.with(|last| {
-                last.borrow_mut().insert(slot, texture.clone());
-            });
-            Some(texture)
-        }
-        Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {
-            LAST_GOOD_THUMB.with(|last| last.borrow().get(&slot).cloned())
-        }
-    };
-    let Some(texture) = texture else {
+    let Ok(egui::load::TexturePoll::Ready { texture }) = texture else {
         return;
     };
     if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
@@ -256,7 +230,11 @@ pub(crate) fn draw_with_thumbnail_limit(
     // or the height available to the thumbnail (sprite-selector-item.css:40-55,64-88).
     let pad = 4.0; // sprite-selector-item.css:65 `padding: 0.25rem`
     // `white-space: nowrap` (css:82) collapses a name made of spaces, leaving no line box.
-    let name_line_h = if options.name.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) {
+    let name_line_h = if options
+        .name
+        .chars()
+        .all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
+    {
         0.0
     } else {
         text::cached_gui_layout(
@@ -318,15 +296,9 @@ pub(crate) fn draw_with_thumbnail_limit(
             }
         }
     } else if let Some(source) = options.thumbnail.clone() {
-        paint_thumbnail(painter, id, image_rect, source, colors.thumbnail_shadow);
+        paint_thumbnail(painter, image_rect, source, colors.thumbnail_shadow);
     } else if let Some(placeholder) = options.placeholder.clone() {
-        paint_thumbnail(
-            painter,
-            id,
-            image_rect,
-            placeholder,
-            colors.thumbnail_shadow,
-        );
+        paint_thumbnail(painter, image_rect, placeholder, colors.thumbnail_shadow);
     }
 
     // 情報行（下部の角丸と 2px 外枠の間に白の AA 隙間が出ないよう 1px 重ねて塗る）

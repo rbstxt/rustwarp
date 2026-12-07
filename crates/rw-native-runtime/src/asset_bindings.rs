@@ -206,7 +206,13 @@ fn emit_thumbnail(
         return;
     };
     let is_svg = args.get(3).boolean_value(scope);
-    let requested = args.get(4).uint32_value(scope).unwrap_or(DEFAULT_SIZE);
+    // A JS `null`/`undefined` size arrives here as `None` or `Some(0)`; treat 0 as "unspecified"
+    // so it falls back to the default rather than clamping to a 1x1 thumbnail.
+    let requested = args
+        .get(4)
+        .uint32_value(scope)
+        .filter(|size| *size > 0)
+        .unwrap_or(DEFAULT_SIZE);
     // A bitmap costume is served as a bitmap upstream, so it stays at the historical 96 px.
     let size = if is_svg {
         requested.clamp(1, MAX_SIZE)

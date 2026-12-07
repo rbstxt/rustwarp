@@ -863,21 +863,31 @@ fn show_mode(
     // `bar_rect.right()` regardless is what put "Save to your computer" on top of the
     // addons/advanced icons, the divider and the outlined button at very high browser zoom.
     let mut right_inset = 0.0_f32;
-    // The trailing edge of the main menu's own content, in painting order.
-    let main_menu_end = {
-        let last = if show_feedback {
-            (feedback_x, feedback_width)
-        } else {
-            (community_x, community_width)
-        };
-        let mut end = last.0 + last.1;
-        // block-count's span is the last child of `.main-menu`
-        // (addons/block-count/blockcount.js:31-35), one `.main-menu` gap after the Feedback item,
-        // so it extends the main menu's trailing edge.
+    // The main menu's trailing edge in visual painting order. `.menu-bar` is
+    // `display:flex; gap: 0.5rem` (menu-bar.css:3-11), so the next flex item
+    // (`.account-info-group`) starts one bar `gap` past this edge; when the row overflows that
+    // edge runs past the viewport and the group follows it off screen.
+    let main_menu_edge = if rtl {
+        // RTL: the trailing edge is the leftmost content x (rects are built with `min_size`).
+        let base_left = if show_feedback { feedback_x } else { community_x };
+        let mut left = base_left;
+        // block-count's span hangs one `.main-menu` gap plus the hidden-feedback gap to the left
+        // (addons/block-count/blockcount.js:31-35).
         if let Some(label) = &block_count_label {
-            end += gap + text_width(&ctx, label);
+            left -= gap + hidden_feedback_gap + text_width(&ctx, label);
         }
-        end
+        left
+    } else {
+        let base_right = if show_feedback {
+            feedback_x + feedback_width
+        } else {
+            community_x + community_width
+        };
+        let mut right = base_right;
+        if let Some(label) = &block_count_label {
+            right += gap + hidden_feedback_gap + text_width(&ctx, label);
+        }
+        right
     };
     // block-count appends a bare `<span>` to `.menu-bar_main-menu` with `style.order = 1`, so it is
     // the last flex child of the main menu, one `.main-menu` gap after the Feedback item.
@@ -934,8 +944,17 @@ fn show_mode(
         let has_spinner = inline.icon == Some(AlertIcon::Spinner);
         // scratch-gui components/alerts/inline-message.css:11 (padding: 0 0.5rem = 8px)
         let pad = INLINE_MESSAGE_PAD_X;
+        // The whole inline message is one `.account-info-group` child; size it to clamp on either
+        // side (`.menu-bar { gap }` after the main menu, menu-bar.css:3-11).
+        let inline_w = text::measure(&ctx, &label, style).x
+            + 2.0 * pad
+            + if has_spinner { 28.0 } else { 0.0 };
         if rtl {
-            let text_left = bar_rect.left() + right_inset + pad;
+            // Normal: text starts `pad` in from the left edge. Overflow: the group follows the
+            // main menu one bar gap to its left instead of sliding back over the icon menus.
+            let normal_left = bar_rect.left() + right_inset + pad;
+            let overflow_left = main_menu_edge - gap - inline_w + pad;
+            let text_left = normal_left.min(overflow_left);
             paint_run(
                 ui.painter(),
                 Pos2::new(text_left, bar_rect.center().y),
@@ -956,13 +975,11 @@ fn show_mode(
                 );
             }
         } else {
-            // Same `justify-content: space-between` clamp as the save status: the
-            // `.account-info-group` follows the main menu rather than covering it.
-            let inline_w = text::measure(&ctx, &label, style).x
-                + 2.0 * pad
-                + if has_spinner { 28.0 } else { 0.0 };
-            let text_right =
-                (bar_rect.right() - right_inset - pad).max(main_menu_end + inline_w - pad);
+            // Normal: text ends `pad` in from the right edge. Overflow: the group follows the
+            // main menu one bar gap to its right instead of sliding back over the icon menus.
+            let normal_right = bar_rect.right() - right_inset - pad;
+            let overflow_right = main_menu_edge + gap + inline_w - pad;
+            let text_right = normal_right.max(overflow_right);
             paint_run(
                 ui.painter(),
                 Pos2::new(text_right, bar_rect.center().y),
@@ -991,22 +1008,24 @@ fn show_mode(
         };
         // scratch-gui components/menu-bar/save-status.css:5 (padding: 0 0.5rem = 8px each side)
         let save_w = text_width(&ctx, &save_label) + 2.0 * SAVE_STATUS_PAD_X;
-        // `.menu-bar { justify-content: space-between }` (menu-bar.css:3-11): the group is flush
-        // with the trailing edge while there is room, and follows the main menu off the right
-        // edge when there is not. Clamp its start so it never slides back over the icon menus.
-        let save_right = if rtl {
-            bar_rect.right() - right_inset
-        } else {
-            (bar_rect.right() - right_inset).max(main_menu_end + save_w)
-        };
+        // `.menu-bar { justify-content: space-between; gap: 0.5rem }` (menu-bar.css:3-11): the group
+        // is flush with the trailing edge while there is room, and follows the main menu one bar gap
+        // past its trailing edge when the row overflows. Clamp on either side so it never slides
+        // back over the icon menus.
         let save_rect = if rtl {
+            let normal_left = bar_rect.left() + right_inset;
+            let overflow_left = main_menu_edge - gap - save_w;
+            let left = normal_left.min(overflow_left);
             Rect::from_min_size(
-                Pos2::new(bar_rect.left() + right_inset, bar_rect.top()),
+                Pos2::new(left, bar_rect.top()),
                 Vec2::new(save_w, bar_rect.height()),
             )
         } else {
+            let normal_right = bar_rect.right() - right_inset;
+            let overflow_right = main_menu_edge + gap + save_w;
+            let right = normal_right.max(overflow_right);
             Rect::from_min_size(
-                Pos2::new(save_right - save_w, bar_rect.top()),
+                Pos2::new(right - save_w, bar_rect.top()),
                 Vec2::new(save_w, bar_rect.height()),
             )
         };

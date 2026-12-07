@@ -113,6 +113,23 @@ fn png_longest_side(png: &[u8]) -> Option<u32> {
     Some(width.max(height))
 }
 
+/// The stable identity of a costume thumbnail: `bytes://costume-thumb/{target}/{asset}` with the
+/// trailing `/{hash}.png` stripped.
+///
+/// The deferred loader's stale-texture fallback (`ready_by_uri`) must remember the texture it
+/// already had for *this costume* while a newer raster decodes. The full URI changes with every
+/// raster (the hash) and every edit, so using it as that key would never find the previous
+/// texture at a new zoom; the `target + asset` prefix is stable across re-rasterizations. Returns
+/// `None` for a URI that is not a costume thumbnail. Only the wasm deferred loader uses it.
+#[cfg(target_arch = "wasm32")]
+fn costume_thumb_identity(uri: &str) -> Option<&str> {
+    const PREFIX: &str = "bytes://costume-thumb/";
+    let rest = uri.strip_prefix(PREFIX)?;
+    // `{target}/{asset}/{hash}.png` → drop the last path segment.
+    let (identity, _file) = rest.rsplit_once('/')?;
+    Some(&uri[..PREFIX.len() + identity.len()])
+}
+
 fn uri_still_referenced(uri: &str) -> bool {
     let in_sources = SOURCES.with(|sources| sources.borrow().values().any(|c| c.uri == uri));
     if in_sources {
@@ -140,9 +157,6 @@ pub fn sync_cache(ctx: &egui::Context, state: &AppState) {
         SATISFIED.with(|satisfied| satisfied.borrow_mut().clear());
         INFLIGHT_SIZE.with(|inflight| inflight.borrow_mut().clear());
         REQUESTED_BUCKET.with(|bucket| bucket.borrow_mut().clear());
-        // The previous textures' GPU handles are being forgotten; drop the no-blink fallbacks so a
-        // later tile never paints a recycled id.
-        super::selector_item::clear_last_good();
         SOURCES.with(|sources| {
             for cached in sources.borrow_mut().drain().map(|(_, v)| v) {
                 ctx.forget_image(&cached.uri);
@@ -278,9 +292,12 @@ pub fn source(state: &AppState, target: &str, index: usize) -> Option<ImageSourc
         let asset_id = owner
             .and_then(|t| t.costumes.get(index))
             .map_or("", |costume| costume.asset_id.as_str());
-        // Whether this is a supersampled vector raster (kept at full resolution when painted) is
-        // decided by the PNG's own size at load time, not here.
-        let uri = format!("bytes://costume-thumb/{asset_id}/{hash:x}.png");
+        // Include the target so two sprites sharing an asset id (a duplicated sprite) do not share
+        // the loader's stale-texture fallback. The trailing `{hash}` makes each raster (and each
+        // edit) a distinct cache entry, while `costume_thumb_identity` strips it back to a stable
+        // `target/asset` key so a re-raster at a new size still finds the previous texture.
+        // Whether the PNG is a supersampled vector raster is decided at load time by its size.
+        let uri = format!("bytes://costume-thumb/{target}/{asset_id}/{hash:x}.png");
         let source = ImageSource::Bytes {
             uri: Cow::Owned(uri.clone()),
             bytes: Bytes::Shared(png.clone().into()),
@@ -410,14 +427,17 @@ pub fn request_at(
                 .get(&key)
                 .is_some_and(|(gen_at, size)| *gen_at == generation && *size >= wanted)
         });
+        // A request older than the retry window is treated as lost: drop its in-flight marker so
+        // the request below fires again. This also clears a `gave_up` suppression (below) that a
+        // reply for a *previous* size may have set, so a lost reply can never block re-rasterizing
+        // at this size for good.
+        let stale = REQUESTED.with(|requests| {
+            requests
+                .borrow()
+                .get(&key)
+                .is_some_and(|(_, at)| now > 0.0 && now - *at >= REQUEST_RETRY_SECS)
+        });
         if inflight {
-            // Give up on a request that never produced a reply so the 4-second retry can fire.
-            let stale = REQUESTED.with(|requests| {
-                requests
-                    .borrow()
-                    .get(&key)
-                    .is_some_and(|(_, at)| now > 0.0 && now - *at >= REQUEST_RETRY_SECS)
-            });
             if !stale {
                 return;
             }
@@ -425,16 +445,24 @@ pub fn request_at(
                 inflight.borrow_mut().remove(&key);
             });
         }
-        // A newer request at the same bucket already came back with the same, too-small payload
-        // (an older runtime that ignores `size`, or a bitmap the runtime never upscales). Stop
-        // asking; the tile keeps its current raster instead of re-requesting every 4 s forever.
-        let gave_up = REQUESTED_BUCKET.with(|last| {
-            last.borrow()
-                .get(&key)
-                .is_some_and(|(gen_at, asked)| *gen_at == generation && *asked == wanted)
-        });
+        // Suppress re-requesting only after a *reply* actually arrived (a reply bumps the
+        // generation, so `gen_at != generation`) with a payload still too small for `wanted` (an
+        // older runtime that ignores `size`, or a bitmap it never upscales) — and only while that
+        // reply is fresh. A request that produced no reply keeps the generation unchanged, and once
+        // the 4-second window lapses the marker is dropped so we try again instead of staying blurry.
+        let gave_up = !stale
+            && REQUESTED_BUCKET.with(|last| {
+                last.borrow()
+                    .get(&key)
+                    .is_some_and(|(gen_at, asked)| *gen_at != generation && *asked == wanted)
+            });
         if gave_up {
             return;
+        }
+        if stale {
+            REQUESTED_BUCKET.with(|bucket| {
+                bucket.borrow_mut().remove(&key);
+            });
         }
     }
 
@@ -753,10 +781,7 @@ mod eviction_policy_tests {
         let bytes = [1; 3];
         assert!(eviction_victims(&last_used, &bytes, 9, 1, 1).is_empty());
         // One pass later, tile 2 (stored at pass 8) is cold and can go.
-        assert_eq!(
-            eviction_victims(&last_used, &bytes, 10, 2, 100),
-            vec![2]
-        );
+        assert_eq!(eviction_victims(&last_used, &bytes, 10, 2, 100), vec![2]);
     }
 }
 
@@ -864,9 +889,11 @@ mod deferred {
         loaded: VecDeque<(Id, usize)>,
         /// Pass number in which a tile was last handed to the UI, for second-chance eviction.
         used: HashMap<Id, u64>,
-        /// The ready key currently standing in for a URI. A tile whose device-pixel key changed
-        /// (scroll or zoom) keeps painting this texture until the new size decodes, so scrolling
-        /// never flashes an empty card (see [`load`]).
+        /// The ready key currently standing in for a costume (or URI). A tile whose device-pixel
+        /// key changed (scroll or zoom) keeps painting this texture until the new size decodes, so
+        /// scrolling never flashes an empty card (see [`load`]). Keyed by
+        /// [`super::costume_thumb_identity`] for costume thumbnails (stable across re-rasterization)
+        /// and by the full URI otherwise.
         ready_by_uri: HashMap<String, Id>,
         bytes: usize,
         scheduled: bool,
@@ -940,18 +967,30 @@ mod deferred {
                 .clone()
         });
         let mut stale: Option<SizedTexture> = None;
+        // The key the stale-texture fallback is looked up and stored under: a costume's stable
+        // `target/asset` identity so a re-raster at a new size finds the previous texture, the
+        // full URI otherwise.
+        let ready_key = super::costume_thumb_identity(&uri)
+            .map(str::to_owned)
+            .unwrap_or_else(|| uri.to_string());
         {
             let mut cache = cache.lock().unwrap();
             let pass = ctx.cumulative_pass_nr();
             // The device-pixel key changed (scroll, zoom or a resize): keep painting the texture
-            // the grid already had for this URI while the new size decodes, and count it as used
-            // so eviction cannot drop the texture that is still on screen. A job for the new key is
-            // enqueued below and `store` repoints `ready_by_uri` at it. Without this the card drops
-            // to its dark placeholder for every device-pixel of scroll and every zoom step.
-            // It also stands in while the new key is queued or after its decode failed.
-            let previous = cache.ready_by_uri.get(uri.as_ref()).copied().filter(|id| *id != key);
+            // the grid already had for this costume while the new size decodes, and count it as
+            // used so eviction cannot drop the texture that is still on screen. A job for the new
+            // key is enqueued below and `store` repoints `ready_by_uri` at it. Without this the
+            // card drops to its dark placeholder for every device-pixel of scroll and every zoom
+            // step. It also stands in while the new key is queued or after its decode failed.
+            let previous = cache
+                .ready_by_uri
+                .get(&ready_key)
+                .copied()
+                .filter(|id| *id != key);
             let stale_texture = previous.and_then(|id| match cache.entries.get(&id) {
-                Some(Tile::Ready(handle, size)) => Some((id, SizedTexture::new(handle.id(), *size))),
+                Some(Tile::Ready(handle, size)) => {
+                    Some((id, SizedTexture::new(handle.id(), *size)))
+                }
                 _ => None,
             });
             if let Some((previous, texture)) = stale_texture
@@ -997,10 +1036,9 @@ mod deferred {
             } else {
                 match ctx.try_load_bytes(&uri)? {
                     egui::load::BytesPoll::Pending { size } => {
-                        return Ok(stale.map_or(
-                            TexturePoll::Pending { size },
-                            |texture| TexturePoll::Ready { texture },
-                        ));
+                        return Ok(stale.map_or(TexturePoll::Pending { size }, |texture| {
+                            TexturePoll::Ready { texture }
+                        }));
                     }
                     egui::load::BytesPoll::Ready { .. } => {}
                 }
@@ -1020,18 +1058,20 @@ mod deferred {
                 baseline,
             });
             if cache.scheduled {
-                return Ok(stale.map_or(
-                    TexturePoll::Pending { size: None },
-                    |texture| TexturePoll::Ready { texture },
-                ));
+                return Ok(
+                    stale.map_or(TexturePoll::Pending { size: None }, |texture| {
+                        TexturePoll::Ready { texture }
+                    }),
+                );
             }
             cache.scheduled = true;
         }
         schedule(ctx.clone(), cache);
-        Ok(stale.map_or(
-            TexturePoll::Pending { size: None },
-            |texture| TexturePoll::Ready { texture },
-        ))
+        Ok(
+            stale.map_or(TexturePoll::Pending { size: None }, |texture| {
+                TexturePoll::Ready { texture }
+            }),
+        )
     }
 
     fn schedule(ctx: Context, cache: SharedCache) {
@@ -1180,8 +1220,13 @@ mod deferred {
         cache.entries.insert(key, tile);
         cache.inflight.remove(&key);
         if ready {
-            // The newest size for this URI supersedes any older key standing in for it.
-            cache.ready_by_uri.insert(uri, key);
+            // The newest raster for this costume (or URI) supersedes any older key standing in.
+            // Keyed by the stable costume identity so a re-raster at a new zoom replaces the older
+            // texture it is standing in for instead of leaving a second entry.
+            let ready_key = super::costume_thumb_identity(&uri)
+                .map(str::to_owned)
+                .unwrap_or(uri);
+            cache.ready_by_uri.insert(ready_key, key);
         }
         cache.loaded.push_back((key, bytes));
         cache.bytes += bytes;
