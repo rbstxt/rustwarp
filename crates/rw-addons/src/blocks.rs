@@ -213,6 +213,10 @@ struct FindCache {
     visible: Vec<usize>,
     /// Laid-out labels keyed by `(row index, visible text width bits)`.
     layouts: std::collections::HashMap<(usize, u32), FindRowText>,
+    /// `(slice pointer, length)` of the `FindItem` list `rows` was built from. `rw-blocks`
+    /// hands out one shared `Rc<Vec<FindItem>>` until the project changes, so an unchanged
+    /// pointer means the item list is identical and `find_source_key` can be skipped.
+    source_ptr: (usize, usize),
 }
 
 /// Identifies the list a `Vec<FindItem>` represents without hashing every field.
@@ -1863,8 +1867,19 @@ impl BlockAddons {
     /// (`prevValue`), so an open, untouched dropdown does no per-frame work. The key below is the
     /// Rust equivalent of those triggers: the project contents, the query and the message table.
     fn ensure_find_cache(&mut self, items: &[FindItem]) -> bool {
+        // A repeated frame sees the same `Rc` allocation from `Editor::find_items`, so hashing
+        // every item's label again is wasted work (`find_source_key`); reuse the previous key.
+        let pointer = (items.as_ptr() as usize, items.len());
+        let source = if self.find_cache.source_ptr == pointer
+            && self.find_cache.key.is_some()
+        {
+            self.find_cache.key.as_ref().map_or(0, |key| key.source)
+        } else {
+            self.find_cache.source_ptr = pointer;
+            find_source_key(items)
+        };
         let key = FindCacheKey {
-            source: find_source_key(items),
+            source,
             query: self.find_query.to_lowercase(),
             translations: rw_i18n::revision(),
             focus: self.focus_request.clone(),

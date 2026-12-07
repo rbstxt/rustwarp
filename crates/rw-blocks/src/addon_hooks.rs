@@ -1264,7 +1264,7 @@ fn find_items_key(
     target: Option<&str>,
     tab: rw_core::EditorTab,
     translations: usize,
-    stage_variables: usize,
+    target_assets: u64,
 ) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -1272,7 +1272,7 @@ fn find_items_key(
     target.hash(&mut hasher);
     std::mem::discriminant(&tab).hash(&mut hasher);
     translations.hash(&mut hasher);
-    stage_variables.hash(&mut hasher);
+    target_assets.hash(&mut hasher);
     hasher.finish()
 }
 

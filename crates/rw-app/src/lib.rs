@@ -1402,15 +1402,6 @@ impl eframe::App for RustWarpApp {
                         rw_gui::target_pane::show_watermark(ui, state, tab_panel);
                     }
 
-                    // `find_items` walks every script (and again per custom block), so it only
-                    // runs while the dropdown is open and is memoized in `rw-blocks`
-                    // (`find-bar/userscript.js:80-115`).
-                    let find_items = if self.blocks.find_is_open() {
-                        self.blocks.find_items(state)
-                    } else {
-                        std::rc::Rc::new(Vec::new())
-                    };
-
                     // タブ（パネルの上に 1px 重なる）
                     let tabs_start = perf_start.map(|_| perf_now());
                     let (settings, tools) = self.addons.blocks();
@@ -1445,8 +1436,22 @@ impl eframe::App for RustWarpApp {
                         && let Some(area) = find_bar_rect(tabs_end, tab_list, rtl)
                     {
                         let allow_find = !state.modals.blocks_input();
+                        // `find_items` walks every script (and re-walks them per custom block), so
+                        // it only runs while the dropdown is open (`find-bar/userscript.js:80-115`)
+                        // and is memoized in `rw-blocks`.
+                        let find_items = if tools.find_is_open() {
+                            self.blocks.find_items(state)
+                        } else {
+                            std::rc::Rc::new(Vec::new())
+                        };
                         let choice = component_ui(ui, area, |ui| {
-                            tools.show_find_themed(ui, settings, &theme, find_items.as_slice(), allow_find)
+                            tools.show_find_themed(
+                                ui,
+                                settings,
+                                &theme,
+                                find_items.as_slice(),
+                                allow_find,
+                            )
                         });
                         if choice.is_some() {
                             *location = choice;
