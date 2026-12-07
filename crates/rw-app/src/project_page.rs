@@ -2012,25 +2012,33 @@ fn featured_projects(
         // `.opener-content { background-color: $ui-modal-background; padding: 4px;
         // border: 1px solid $ui-black-transparent; box-shadow: 0 0 8px 0 $shadow }`
         // （featured-projects.css:24-30）
+        //
+        // `.opener-container { opacity: 0.8 }` / `:hover { opacity: 1 }`
+        // （featured-projects.css:11-22）is a CSS *group* opacity: it composites the whole
+        // `.opener-content` subtree — fill, 1px border, shadow and text — at that alpha, so the
+        // 10% placeholder wells behind it stay faintly visible through the box. Multiplying only
+        // the fill left the border and text fully opaque, which reads as a solid black chip whose
+        // card gaps disappear (the reported bug). Blend each layer by the same factor instead.
+        let opacity = if opener_resp.hovered() { 1.0 } else { 0.8 };
+        let alpha = |color: Color32| -> Color32 {
+            let [r, g, b, a] = color.to_array();
+            Color32::from_rgba_unmultiplied(r, g, b, (f32::from(a) * opacity).round() as u8)
+        };
         ui.painter().add(
             egui::epaint::Shadow {
                 offset: [0, 0],
                 blur: 8,
                 spread: 0,
-                color: theme.shadow,
+                color: alpha(theme.shadow),
             }
             .as_shape(opener_rect, 0),
         );
-        let opacity = if opener_resp.hovered() { 1.0 } else { 0.8 };
-        ui.painter().rect_filled(
-            opener_rect,
-            0.0,
-            theme.ui_modal_background.gamma_multiply(opacity),
-        );
+        ui.painter()
+            .rect_filled(opener_rect, 0.0, alpha(theme.ui_modal_background));
         ui.painter().rect_stroke(
             opener_rect,
             0.0,
-            Stroke::new(1.0, theme.ui_black_transparent),
+            Stroke::new(1.0, alpha(theme.ui_black_transparent)),
             StrokeKind::Inside,
         );
         text::paint_aligned(
@@ -2040,7 +2048,7 @@ fn featured_projects(
             &opener_label,
             opener_style,
             // `.opener-content` は色を継承する（`$page-foreground`）。
-            document_foreground(theme),
+            alpha(document_foreground(theme)),
         );
         if opener_resp.clicked() {
             featured.opened = true;
