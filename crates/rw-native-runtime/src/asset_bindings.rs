@@ -28,7 +28,12 @@ pub(crate) fn register(
     bind_fn(scope, global, "__rw_emit_thumbnail", emit_thumbnail);
     bind_fn(scope, global, "__rw_emit_sound_data", emit_sound_data);
     bind_fn(scope, global, "__rw_emit_project_saved", emit_project_saved);
-    bind_fn(scope, global, "__rw_emit_recorded_sound", emit_recorded_sound);
+    bind_fn(
+        scope,
+        global,
+        "__rw_emit_recorded_sound",
+        emit_recorded_sound,
+    );
 }
 
 fn emit_recorded_sound(
@@ -190,20 +195,31 @@ fn emit_thumbnail(
     args: v8::FunctionCallbackArguments,
     mut rv: v8::ReturnValue,
 ) {
-    // web/assets.js thumbnailPngBytes scales the longest side to 96 px.
-    const SIZE: u32 = 96;
+    // web/assets.js thumbnailPngBytes scales the longest side to 96 px, except a vector costume
+    // that the GUI asked for at a bigger device-pixel size (`Command::GetCostumeThumbnail.size`).
+    const DEFAULT_SIZE: u32 = 96;
+    // Same cap as `rw-gui`'s `THUMBNAIL_MAX_PX`.
+    const MAX_SIZE: u32 = 1024;
     let target = args.get(0).to_rust_string_lossy(scope);
     let index = args.get(1).uint32_value(scope).unwrap_or_default() as usize;
     let Some(encoded) = bytes(args.get(2)) else {
         return;
     };
-    let img = if args.get(3).boolean_value(scope) {
+    let is_svg = args.get(3).boolean_value(scope);
+    let requested = args.get(4).uint32_value(scope).unwrap_or(DEFAULT_SIZE);
+    // A bitmap costume is served as a bitmap upstream, so it stays at the historical 96 px.
+    let size = if is_svg {
+        requested.clamp(1, MAX_SIZE)
+    } else {
+        DEFAULT_SIZE
+    };
+    let img = if is_svg {
         let rasterizer = NativeSvgRasterizer;
         let Ok(meta) = rasterizer.parse_metadata(&encoded) else {
             return;
         };
-        let scale = f64::from(SIZE) / meta.size[0].max(meta.size[1]).max(1.0);
-        let Ok(mut rendered) = rasterizer.rasterize(&encoded, scale as f32, SIZE) else {
+        let scale = f64::from(size) / meta.size[0].max(meta.size[1]).max(1.0);
+        let Ok(mut rendered) = rasterizer.rasterize(&encoded, scale as f32, size) else {
             return;
         };
         straighten_alpha(&mut rendered);
@@ -211,7 +227,7 @@ fn emit_thumbnail(
     } else {
         decode(&encoded).ok().map(|img| {
             image::DynamicImage::ImageRgba8(img)
-                .resize(SIZE, SIZE, FilterType::Triangle)
+                .resize(size, size, FilterType::Triangle)
                 .into_rgba8()
         })
     };

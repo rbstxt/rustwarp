@@ -15,6 +15,18 @@ use super::widgets::{
     self, black_transparent, draw_text, draw_text_truncated_on, looks_transparent,
 };
 
+thread_local! {
+    /// Last texture that actually reached the GPU for a thumbnail slot.
+    ///
+    /// When the device pixel ratio grows past a thumbnail's raster bucket, `source()` hands back
+    /// a new URI whose bytes are still decoding. Painting nothing for those frames blinked the
+    /// tile; painting the previous texture keeps it stable until the sharper one is ready. Keyed
+    /// by the tile's own `egui::Id`, so the map is bounded by the visible tiles.
+    static LAST_GOOD_THUMB: std::cell::RefCell<
+        std::collections::HashMap<egui::Id, egui::load::SizedTexture>,
+    > = std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
 pub struct ItemOptions<'a> {
     pub name: &'a str,
     pub details: Option<&'a str>,
@@ -133,8 +145,13 @@ fn card_colors(
     }
 }
 
+pub(crate) fn clear_last_good() {
+    LAST_GOOD_THUMB.with(|last| last.borrow_mut().clear());
+}
+
 fn paint_thumbnail(
     painter: &egui::Painter,
+    slot: egui::Id,
     rect: Rect,
     source: ImageSource<'static>,
     shadow_tint: Option<Color32>,
@@ -144,42 +161,55 @@ fn paint_thumbnail(
     }
     let project_thumbnail = matches!(&source, ImageSource::Bytes { uri, .. }
         if uri.starts_with("bytes://costume-thumb/"));
+    // A costume thumbnail is re-rasterized whenever the device pixel ratio outgrows the bucket it
+    // was rendered at (browser zoom). The fresh URI starts out `Pending`, and painting nothing for
+    // those frames is what blinked the tile back to the placeholder. Remember the last texture
+    // that actually reached the GPU per slot and keep painting it until the replacement is ready.
     let texture = if project_thumbnail {
         super::thumbnails::load(painter.ctx(), source, rect)
     } else {
         egui::Image::new(source).load_for_size(painter.ctx(), rect.size())
     };
-    match texture {
+    let texture = match texture {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
-            if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
-                return;
-            }
-            let scale = (rect.width() / texture.size.x)
-                .min(rect.height() / texture.size.y)
-                .min(1.0);
-            // `.sprite-image` is a replaced `<img>` laid out by the browser, so its box lands on
-            // whole layout pixels and the 32px thumbnail is resampled from integer edges. Keeping
-            // the fractional centre here instead produced an extra antialiased row/column and
-            // shifted the ink by half a pixel against TurboWarp.
-            // reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:57-62
-            let size = texture.size * scale;
-            let dst = Rect::from_center_size(rect.center(), size)
-                .round_to_pixels(painter.pixels_per_point());
-            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-            if let Some(tint) = shadow_tint {
-                for offset in [
-                    Vec2::new(-1.0, 0.0),
-                    Vec2::new(1.0, 0.0),
-                    Vec2::new(0.0, -1.0),
-                    Vec2::new(0.0, 1.0),
-                ] {
-                    painter.image(texture.id, dst.translate(offset), uv, tint);
-                }
-            }
-            painter.image(texture.id, dst, uv, Color32::WHITE);
+            LAST_GOOD_THUMB.with(|last| {
+                last.borrow_mut().insert(slot, texture.clone());
+            });
+            Some(texture)
         }
-        Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {}
+        Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {
+            LAST_GOOD_THUMB.with(|last| last.borrow().get(&slot).cloned())
+        }
+    };
+    let Some(texture) = texture else {
+        return;
+    };
+    if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
+        return;
     }
+    let scale = (rect.width() / texture.size.x)
+        .min(rect.height() / texture.size.y)
+        .min(1.0);
+    // `.sprite-image` is a replaced `<img>` laid out by the browser, so its box lands on
+    // whole layout pixels and the 32px thumbnail is resampled from integer edges. Keeping
+    // the fractional centre here instead produced an extra antialiased row/column and
+    // shifted the ink by half a pixel against TurboWarp.
+    // reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:57-62
+    let size = texture.size * scale;
+    let dst =
+        Rect::from_center_size(rect.center(), size).round_to_pixels(painter.pixels_per_point());
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    if let Some(tint) = shadow_tint {
+        for offset in [
+            Vec2::new(-1.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(0.0, -1.0),
+            Vec2::new(0.0, 1.0),
+        ] {
+            painter.image(texture.id, dst.translate(offset), uv, tint);
+        }
+    }
+    painter.image(texture.id, dst, uv, Color32::WHITE);
 }
 
 pub(crate) fn draw_with_thumbnail_limit(
@@ -283,9 +313,15 @@ pub(crate) fn draw_with_thumbnail_limit(
             }
         }
     } else if let Some(source) = options.thumbnail.clone() {
-        paint_thumbnail(painter, image_rect, source, colors.thumbnail_shadow);
+        paint_thumbnail(painter, id, image_rect, source, colors.thumbnail_shadow);
     } else if let Some(placeholder) = options.placeholder.clone() {
-        paint_thumbnail(painter, image_rect, placeholder, colors.thumbnail_shadow);
+        paint_thumbnail(
+            painter,
+            id,
+            image_rect,
+            placeholder,
+            colors.thumbnail_shadow,
+        );
     }
 
     // 情報行（下部の角丸と 2px 外枠の間に白の AA 隙間が出ないよう 1px 重ねて塗る）

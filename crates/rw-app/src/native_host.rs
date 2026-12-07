@@ -3070,6 +3070,7 @@ pub fn run_smoke_sb3(path: Option<&Path>, realtime_audio: bool) -> Result<SmokeR
             rt.send(Command::GetCostumeThumbnail {
                 target: sprite.id.clone(),
                 index: 0,
+                size: None,
             });
         }
         if !sprite.sounds.is_empty() {
