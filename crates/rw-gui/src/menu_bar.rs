@@ -851,10 +851,31 @@ fn show_mode(
             theme,
         );
     }
-    // `.account-info-group` is flush with the trailing edge of `.menu-bar`
-    // (scratch-gui components/menu-bar/menu-bar.css:8,139-143); each child supplies its own
-    // `padding: 0 0.5rem` (8px) (`save-status.css:5`, `alerts/inline-message.css:11`).
+    // `.account-info-group` is the second flex child of `.menu-bar`, after `.main-menu`
+    // (`components/menu-bar/menu-bar.css:3-11,1037-1041`). `.menu-bar` is
+    // `justify-content: space-between`, so the group is pushed to the trailing edge *only while
+    // there is free space*; once the main menu's min-content exceeds the viewport the row simply
+    // overflows to the right (`overflow` is visible) and the group sits right after the main
+    // menu, off screen — it never paints back over the icon menus. Pinning it to
+    // `bar_rect.right()` regardless is what put "Save to your computer" on top of the
+    // addons/advanced icons, the divider and the outlined button at very high browser zoom.
     let mut right_inset = 0.0_f32;
+    // The trailing edge of the main menu's own content, in painting order.
+    let main_menu_end = {
+        let last = if show_feedback {
+            (feedback_x, feedback_width)
+        } else {
+            (community_x, community_width)
+        };
+        let mut end = last.0 + last.1;
+        // block-count's span is the last child of `.main-menu`
+        // (addons/block-count/blockcount.js:31-35), one `.main-menu` gap after the Feedback item,
+        // so it extends the main menu's trailing edge.
+        if let Some(label) = &block_count_label {
+            end += gap + text_width(&ctx, label);
+        }
+        end
+    };
     // block-count appends a bare `<span>` to `.menu-bar_main-menu` with `style.order = 1`, so it is
     // the last flex child of the main menu, one `.main-menu` gap after the Feedback item.
     // It inherits `font-size: $menu-bar-standard-font-size` (0.75rem) /
@@ -932,7 +953,13 @@ fn show_mode(
                 );
             }
         } else {
-            let text_right = bar_rect.right() - right_inset - pad;
+            // Same `justify-content: space-between` clamp as the save status: the
+            // `.account-info-group` follows the main menu rather than covering it.
+            let inline_w = text::measure(&ctx, &label, style).x
+                + 2.0 * pad
+                + if has_spinner { 28.0 } else { 0.0 };
+            let text_right =
+                (bar_rect.right() - right_inset - pad).max(main_menu_end + inline_w - pad);
             paint_run(
                 ui.painter(),
                 Pos2::new(text_right, bar_rect.center().y),
@@ -961,6 +988,14 @@ fn show_mode(
         };
         // scratch-gui components/menu-bar/save-status.css:5 (padding: 0 0.5rem = 8px each side)
         let save_w = text_width(&ctx, &save_label) + 2.0 * SAVE_STATUS_PAD_X;
+        // `.menu-bar { justify-content: space-between }` (menu-bar.css:3-11): the group is flush
+        // with the trailing edge while there is room, and follows the main menu off the right
+        // edge when there is not. Clamp its start so it never slides back over the icon menus.
+        let save_right = if rtl {
+            bar_rect.right() - right_inset
+        } else {
+            (bar_rect.right() - right_inset).max(main_menu_end + save_w)
+        };
         let save_rect = if rtl {
             Rect::from_min_size(
                 Pos2::new(bar_rect.left() + right_inset, bar_rect.top()),
@@ -968,7 +1003,7 @@ fn show_mode(
             )
         } else {
             Rect::from_min_size(
-                Pos2::new(bar_rect.right() - right_inset - save_w, bar_rect.top()),
+                Pos2::new(save_right - save_w, bar_rect.top()),
                 Vec2::new(save_w, bar_rect.height()),
             )
         };
