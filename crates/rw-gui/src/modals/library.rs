@@ -11,7 +11,7 @@ use std::sync::Arc;
 use crate::target_pane::thumbnails;
 
 use egui::{
-    Align2, Color32, CornerRadius, CursorIcon, Rect, Sense, Stroke, Ui, emath::GuiRounding,
+    Align2, Color32, CornerRadius, CursorIcon, Pos2, Rect, Sense, Stroke, Ui, emath::GuiRounding,
     pos2, vec2,
 };
 use rw_bridge::Runtime;

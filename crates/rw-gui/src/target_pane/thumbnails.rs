@@ -733,10 +733,10 @@ mod deferred {
         let cache = ctx.data_mut(|data| {
             data.get_temp_mut_or_default::<SharedCache>(Id::new("rw-thumbnail-textures")).clone()
         });
+        let mut stale: Option<SizedTexture> = None;
         {
             let mut cache = cache.lock().unwrap();
             let pass = ctx.cumulative_pass_nr();
-            let mut stale: Option<SizedTexture> = None;
             let keyed = match cache.entries.get(&key) {
                 Some(Tile::Queued) => Some(Err(TexturePoll::Pending { size: None })),
                 Some(Tile::Failed(error)) => Some(Ok(Err(error.clone()))),
@@ -1000,7 +1000,8 @@ mod deferred {
         let loaded = &cache.loaded;
         let ready = &mut cache.ready_by_uri;
         ready.retain(|_, key| {
-            loaded.iter().any(|(id, _)| id == key) && matches!(entries.get(key), Some(Tile::Ready(..)))
+            loaded.iter().any(|(id, _)| id == &*key)
+                && matches!(entries.get(key), Some(Tile::Ready(..)))
         });
     }
 
