@@ -582,13 +582,16 @@ fn show_mode(
     // block-count appends a bare `<span>` as the last `.main-menu` flex child (`style.order = 1`),
     // i.e. after the Feedback `.menu-bar-item` and one bar `gap` further along
     // (addons/block-count/blockcount.js:31-35, components/menu-bar/menu-bar.css:5-11).
+    // tw-remove-feedback hides only the link (addons/tw-remove-feedback/remove-feedback.css), so its
+    // empty `.menu-bar-item` still takes a flex gap (components/menu-bar/menu-bar.jsx).
+    let hidden_feedback_gap = if show_feedback { 0.0 } else { gap };
     let block_count_label = Addons::block_count_for(&ctx).map(Addons::block_count_label);
     // `.main-menu` is `flex-grow: 1` with the title field `flex: 1`, so the extra child eats into
     // the growable title slot instead of moving `.community-button`/`.feedback-button`
     // (components/menu-bar/menu-bar.css:38-46,70-85).
     let block_count_width = block_count_label
         .as_ref()
-        .map_or(0.0, |label| text_width(&ctx, label) + gap);
+        .map_or(0.0, |label| text_width(&ctx, label) + gap + hidden_feedback_gap);
     if let Some(inline) = state
         .modals
         .alerts
@@ -892,9 +895,9 @@ fn show_mode(
         };
         let width = text_width(&ctx, label);
         let anchor_x = if rtl {
-            anchor_left - gap
+            anchor_left - gap - hidden_feedback_gap
         } else {
-            anchor_left + anchor_width + gap
+            anchor_left + anchor_width + gap + hidden_feedback_gap
         };
         let left = if rtl { anchor_x - width } else { anchor_x };
         let count_rect = Rect::from_min_size(

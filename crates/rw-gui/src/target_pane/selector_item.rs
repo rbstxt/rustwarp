@@ -255,13 +255,18 @@ pub(crate) fn draw_with_thumbnail_limit(
     // Measure the unclipped text: CSS ellipsis clips the paint without changing the line box
     // or the height available to the thumbnail (sprite-selector-item.css:40-55,64-88).
     let pad = 4.0; // sprite-selector-item.css:65 `padding: 0.25rem`
-    let name_line_h = text::cached_gui_layout(
-        ui.ctx(),
-        options.name,
-        TextStyle::gui(10.0), // sprite-selector-item.css:69 `font-size: 0.625rem`
-        Overflow::Visible,
-    )
-    .line_height;
+    // `white-space: nowrap` (css:82) collapses a name made of spaces, leaving no line box.
+    let name_line_h = if options.name.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) {
+        0.0
+    } else {
+        text::cached_gui_layout(
+            ui.ctx(),
+            options.name,
+            TextStyle::gui(10.0), // sprite-selector-item.css:69 `font-size: 0.625rem`
+            Overflow::Visible,
+        )
+        .line_height
+    };
     let detail_line_h = options.details.map(|details| {
         text::cached_gui_layout(
             ui.ctx(),
