@@ -2367,22 +2367,54 @@ mod tests {
                 .test_order()
                 .to_vec();
             let kinds: Vec<&str> = order.iter().map(|(k, _, _)| *k).collect();
+            // One docs button, the two extra reporters, then the extension's two blocks.
             assert_eq!(
                 kinds,
-                ["button", "block", "block", "block"],
-                "docs button first, then the two extra reporters, then the extension block"
+                ["button", "block", "block", "block", "block"],
+                "docs button first, then the two extra reporters, then the extension blocks"
             );
             assert_eq!(order[0].1.as_deref(), Some("Open Documentation"));
-            let labels: Vec<String> = flyout
+            // The extras must sit above the extension's own blocks.
+            let reporter_tops: Vec<f32> = flyout
                 .layout
                 .scripts
                 .iter()
-                .filter_map(|script| flyout.workspace.blocks.get(&script.root))
-                .filter(|block| block.opcode == "argument_reporter_boolean")
-                .filter_map(|block| block.fields.get("VALUE").map(|field| field.text.clone()))
+                .filter(|script| {
+                    flyout
+                        .workspace
+                        .blocks
+                        .get(&script.root)
+                        .is_some_and(|block| block.opcode == "argument_reporter_boolean")
+                })
+                .map(|script| script.bounds.min.y)
                 .collect();
-            assert!(labels.iter().any(|label| label == "is compiled?"));
-            assert!(labels.iter().any(|label| label == "is TurboWarp?"));
+            let first_real = flyout
+                .layout
+                .scripts
+                .iter()
+                .find(|script| {
+                    flyout
+                        .workspace
+                        .blocks
+                        .get(&script.root)
+                        .is_some_and(|block| block.opcode == "tw_getLastKeyPressed")
+                })
+                .map(|script| script.bounds.min.y)
+                .expect("extension block");
+            assert_eq!(reporter_tops.len(), 2);
+            assert!(
+                reporter_tops.iter().all(|top| *top < first_real),
+                "reporters {reporter_tops:?} must be above the extension block at {first_real}"
+            );
+            let button = flyout
+                .labels
+                .iter()
+                .find(|label| label.text == "Open Documentation")
+                .expect("docs button");
+            assert!(
+                reporter_tops.iter().all(|top| *top > button.rect.top()),
+                "reporters must be below the docs button"
+            );
         })
         .drop_without_applying_deltas();
     }
