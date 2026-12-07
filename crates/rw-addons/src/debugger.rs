@@ -2387,14 +2387,16 @@ mod tests {
         pointer: Option<egui::Pos2>,
     ) -> Option<DebuggerAction> {
         let mut action = None;
+        let mut events = events;
+        // egui 0.37 consumes `PointerMoved` before the button event of the same frame.
+        if let Some(pointer) = pointer {
+            events.insert(0, egui::Event::PointerMoved(pointer));
+        }
         let mut raw = egui::RawInput {
             screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0))),
             events,
             ..Default::default()
         };
-        if let Some(pointer) = pointer {
-            raw.events.push(egui::Event::PointerMoved(pointer));
-        }
         let mut output = ctx.run_ui(raw, |ui| {
             action = show(ui.ctx(), theme, geometry, tab, timing, input);
         });
@@ -2402,7 +2404,10 @@ mod tests {
         action
     }
 
-    /// `press` then `release` at `pos`, in two frames (egui needs both to report a click).
+    /// Click at `pos`. egui 0.37 resolves `interact` against the *previous* frame's widget rects and
+    /// pointer position (`InteractionState` snapshot, `hit_test.rs`), so the pointer has to arrive
+    /// in an earlier frame than the press. A real mouse always moves before clicking; this helper
+    /// reproduces that. Returns the action reported on the release frame.
     fn click(
         ctx: &egui::Context,
         theme: &rw_theme::Theme,
@@ -2412,6 +2417,9 @@ mod tests {
         input: &DebuggerInput<'_>,
         pos: egui::Pos2,
     ) -> Option<DebuggerAction> {
+        // Frame A: the pointer arrives, the widget becomes hovered for the next frame.
+        run_frame(ctx, theme, geometry, tab, timing, input, vec![], Some(pos));
+        // Frame B: press.
         run_frame(
             ctx,
             theme,
@@ -2427,6 +2435,7 @@ mod tests {
             }],
             Some(pos),
         );
+        // Frame C: release — this is the frame egui reports `clicked()` on.
         run_frame(
             ctx,
             theme,
@@ -2442,6 +2451,22 @@ mod tests {
             }],
             Some(pos),
         )
+    }
+
+    /// Warm up the window so its area has settled (the first `Area` frame is a sizing pass with no
+    /// hit-testable widgets yet) and the pointer is already inside it.
+    fn warm_up(
+        ctx: &egui::Context,
+        theme: &rw_theme::Theme,
+        geometry: &mut Geometry,
+        tab: &mut DebuggerTab,
+        timing: &mut TimingState,
+        input: &DebuggerInput<'_>,
+        pointer: egui::Pos2,
+    ) {
+        for _ in 0..3 {
+            run_frame(ctx, theme, geometry, tab, timing, input, vec![], Some(pointer));
+        }
     }
 
     /// Body top of the default window with no compiler warning: the 1px card border plus the
@@ -2489,10 +2514,17 @@ mod tests {
             show_ratio: false,
             profiling_available: true,
         };
-        // Warm up so the row widgets are registered.
-        run_frame(&ctx, &theme, &mut geometry, &mut tab, &mut timing, &input, vec![], None);
-        // The `.sa-debugger-log-link` is right-aligned in a 20px row; click inside its last 40px.
+        // The `.sa-debugger-log-link` is right-aligned in a 20px row; click inside its right edge.
         let right = geometry.size.x - 1.0 - 20.0;
+        warm_up(
+            &ctx,
+            &theme,
+            &mut geometry,
+            &mut tab,
+            &mut timing,
+            &input,
+            pos2(right, body_top() + LOG_ROW_HEIGHT / 2.0),
+        );
         let mut blocks = Vec::new();
         for row in 0..2 {
             let y = body_top() + LOG_ROW_HEIGHT * row as f32 + LOG_ROW_HEIGHT / 2.0;
@@ -2558,21 +2590,32 @@ mod tests {
             show_ratio: false,
             profiling_available: true,
         };
-        run_frame(&ctx, &theme, &mut geometry, &mut tab, &mut timing, &input, vec![], None);
-        // Header columns start at the list's left + 4px: 100, 95, 95, 95, 95 wide.
-        let column_center = |column: usize| {
-            let mut x = 1.0 + LOG_PAD_LEFT;
-            for width in [TIMING_LABEL_WIDTH, TIMING_CELL_WIDTH, TIMING_CELL_WIDTH][..column].iter() {
-                x += width;
-            }
-            let width = if column == 0 {
+        // Header columns start at the list's left + 4px and are 100/95/95/95/95 wide
+        // (style.css:398-408).
+        let column_width = |column: usize| {
+            if column == 0 {
                 TIMING_LABEL_WIDTH
             } else {
                 TIMING_CELL_WIDTH
-            };
-            x + width / 2.0
+            }
+        };
+        let column_center = |column: usize| {
+            let mut x = 1.0 + LOG_PAD_LEFT;
+            for index in 0..column {
+                x += column_width(index);
+            }
+            x + column_width(column) / 2.0
         };
         let header_y = body_top() + TIMING_ROW_HEIGHT / 2.0;
+        warm_up(
+            &ctx,
+            &theme,
+            &mut geometry,
+            &mut tab,
+            &mut timing,
+            &input,
+            pos2(column_center(1), header_y),
+        );
         // Click Total Time (column 1) then Percent Time (column 3).
         click(
             &ctx,
