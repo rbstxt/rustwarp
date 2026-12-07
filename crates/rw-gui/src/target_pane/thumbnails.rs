@@ -1391,9 +1391,9 @@ mod deferred {
         if width == 0 || height == 0 || bytes.len() < expected {
             return None;
         }
-        // `ImageData` -> `ImageBitmap` is a copy-free hand-off in Chromium; the subsequent
-        // `drawImage` is the same area-average filter the PNG path used, so the tile is byte
-        // identical while the encode/decode pair is gone.
+        // The tile is the same 2D-canvas paint the PNG path used (`imageSmoothingQuality: "high"`
+        // area average into the box), so its pixels are unchanged while the PNG encode/inflate
+        // pair is gone.
         let window = web_sys::window()?;
         let data = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
             wasm_bindgen::Clamped(&bytes[..expected]),
@@ -1401,11 +1401,43 @@ mod deferred {
             height,
         )
         .ok()?;
-        let bitmap = window.create_image_bitmap_with_image_data(&data).ok()?;
-        let bitmap: web_sys::ImageBitmap = JsFuture::from(bitmap).await.ok()?.dyn_into().ok()?;
-        let image = paint_bitmap(&window, &bitmap, hint, box_rect, ppp, baseline);
-        bitmap.close();
-        image
+        // `ImageData` -> `ImageBitmap` is a copy-free hand-off in Chromium. If the browser cannot
+        // do it, put the raster on a canvas and draw from that instead; both are the same
+        // `drawImage` filter.
+        let bitmap = window
+            .create_image_bitmap_with_image_data(&data)
+            .ok()
+            .and_then(|promise| JsFuture::from(promise).ok())
+            .and_then(|value| value.dyn_into::<web_sys::ImageBitmap>().ok());
+        if let Some(bitmap) = &bitmap {
+            let image = paint_bitmap(&window, bitmap, hint, box_rect, ppp, baseline);
+            bitmap.close();
+            return image;
+        }
+        let canvas: web_sys::HtmlCanvasElement = window
+            .document()?
+            .create_element("canvas")
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        canvas.set_width(width);
+        canvas.set_height(height);
+        let options = web_sys::ContextAttributes2d::new();
+        options.set_will_read_frequently(true);
+        let context: web_sys::CanvasRenderingContext2d = canvas
+            .get_context_with_context_options("2d", &options)
+            .ok()??
+            .dyn_into()
+            .ok()?;
+        context.put_image_data(&data, 0.0, 0.0).ok()?;
+        paint_drawable(
+            &window,
+            Drawable::Canvas(&canvas),
+            hint,
+            box_rect,
+            ppp,
+            baseline,
+        )
     }
 
     /// Decode an already-fetched raster at the tile's size instead of its source resolution.
@@ -1609,6 +1641,24 @@ mod deferred {
         )
     }
 
+    /// Anything the 2D context can draw: a decoded bitmap, a canvas holding `ImageData`, or an
+    /// `HTMLImageElement`.
+    pub(super) enum Drawable<'a> {
+        Bitmap(&'a web_sys::ImageBitmap),
+        Canvas(&'a web_sys::HtmlCanvasElement),
+    }
+
+    impl Drawable<'_> {
+        fn natural(&self) -> Vec2 {
+            match self {
+                Self::Bitmap(bitmap) => Vec2::new(bitmap.width() as f32, bitmap.height() as f32),
+                Self::Canvas(canvas) => {
+                    Vec2::new(canvas.width() as f32, canvas.height() as f32)
+                }
+            }
+        }
+    }
+
     fn paint_bitmap(
         window: &web_sys::Window,
         bitmap: &web_sys::ImageBitmap,
@@ -1617,7 +1667,25 @@ mod deferred {
         ppp: f32,
         baseline: Option<f32>,
     ) -> Option<Arc<egui::ColorImage>> {
-        let natural = Vec2::new(bitmap.width() as f32, bitmap.height() as f32);
+        paint_drawable(
+            window,
+            Drawable::Bitmap(bitmap),
+            hint,
+            box_rect,
+            ppp,
+            baseline,
+        )
+    }
+
+    fn paint_drawable(
+        window: &web_sys::Window,
+        source: Drawable<'_>,
+        hint: SizeHint,
+        box_rect: Rect,
+        ppp: f32,
+        baseline: Option<f32>,
+    ) -> Option<Arc<egui::ColorImage>> {
+        let natural = source.natural();
         let (canvas_size, offset, draw_size, source_size) = if let Some(baseline) = baseline {
             let (canvas, offset, size) = library_raster_geometry(box_rect, natural, ppp, baseline);
             (canvas, offset, size, box_rect.size())
@@ -1651,13 +1719,26 @@ mod deferred {
             &wasm_bindgen::JsValue::from_str("imageSmoothingQuality"),
             &wasm_bindgen::JsValue::from_str("high"),
         );
-        let _ = context.draw_image_with_image_bitmap_and_dw_and_dh(
-            bitmap,
-            f64::from(offset.x),
-            f64::from(offset.y),
-            f64::from(draw_size.x),
-            f64::from(draw_size.y),
-        );
+        match source {
+            Drawable::Bitmap(bitmap) => {
+                let _ = context.draw_image_with_image_bitmap_and_dw_and_dh(
+                    bitmap,
+                    f64::from(offset.x),
+                    f64::from(offset.y),
+                    f64::from(draw_size.x),
+                    f64::from(draw_size.y),
+                );
+            }
+            Drawable::Canvas(source) => {
+                let _ = context.draw_image_with_html_canvas_element_and_dw_and_dh(
+                    source,
+                    f64::from(offset.x),
+                    f64::from(offset.y),
+                    f64::from(draw_size.x),
+                    f64::from(draw_size.y),
+                );
+            }
+        }
         let data = context
             .get_image_data(0.0, 0.0, f64::from(width), f64::from(height))
             .ok()?
