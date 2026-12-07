@@ -414,7 +414,7 @@ impl Flyout {
                             // raises that constant to 31 (`cat-blocks/userscript.js:13`) so the
                             // ears get their own room; the gap between hats and the space below
                             // the category label both grow (bug #1208).
-                            let hat_height = if first.cat_ears.is_some() {
+                            let hat_height = if first.outline.cat_ears.is_some() {
                                 CAT_HAT_HEIGHT
                             } else {
                                 HAT_HEIGHT

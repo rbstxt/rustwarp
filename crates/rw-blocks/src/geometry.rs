@@ -1979,7 +1979,7 @@ fn arc(
 }
 
 fn cubic(path: &mut Vec<Pos2>, p1: Pos2, p2: Pos2, p3: Pos2, flatten: Flatten) {
-    let p0 = path.last().expect("cubic starts at a point");
+    let p0 = *path.last().expect("cubic starts at a point");
     let steps = flatten.cubic_segments(p0, p1, p2, p3);
     cubic_steps(path, p1, p2, p3, steps);
 }
