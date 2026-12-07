@@ -170,6 +170,83 @@ pub(crate) struct Mouth {
     pub bottom_notch: bool,
 }
 
+/// Largest chord error allowed when flattening an authored curve, in **device pixels**.
+///
+/// scratch-blocks renders the authored SVG path through the browser's own rasterizer, so a corner
+/// or input cap is a true circular arc at every zoom. RustWarp bakes the path into triangles once,
+/// so the subdivision has to follow the on-screen radius: [`Flatten::arc_segments`] keeps the
+/// sagitta of every chord below this many device pixels, which is well inside a pixel's coverage
+/// (Skia resolves a 1px band over ±0.5 px, so 0.05 px of chord error is invisible while the ~1 px
+/// sagitta of the old fixed 5-6 segments per quarter circle was the polygon bug #1208 reported).
+pub(crate) const FLATTEN_TOLERANCE_PX: f32 = 0.05;
+
+/// On-screen pixels per workspace unit, used to subdivide authored curves.
+///
+/// The workspace scales like scratch-blocks' SVG `scale(zoom)` (`core/workspace_svg.js:878-880`)
+/// and the page rasterizes at `devicePixelRatio`, so one world unit covers `zoom * ppp` device
+/// pixels. Values are quantized to a 1.25× ladder by [`Flatten::quantize`] so a continuous zoom
+/// only rebuilds the baked geometry a handful of times instead of on every wheel event.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Flatten {
+    pub px_per_wu: f32,
+}
+
+impl Flatten {
+    /// The default workspace zoom (`scratch-gui/src/lib/layout-constants.js:39`) at DPR 1.
+    pub const CANONICAL: Self = Self { px_per_wu: 0.675 };
+    /// Ratio between two subdivision buckets. Chord error grows with the square of the segment
+    /// length, so a 1.25× step keeps a rebaked path within `1.25² = 1.5625 ×`
+    /// [`FLATTEN_TOLERANCE_PX`] (0.078 device px) of the true arc.
+    const BUCKET_RATIO: f32 = 1.25;
+
+    pub fn new(zoom: f32, pixels_per_point: f32) -> Self {
+        let px_per_wu = (zoom * pixels_per_point).max(0.01);
+        Self {
+            px_per_wu: Self::quantize(px_per_wu),
+        }
+    }
+
+    /// Round `px_per_wu` up to the next bucket so cached geometry is never coarser than needed.
+    fn quantize(px_per_wu: f32) -> f32 {
+        let l = px_per_wu.max(1e-3).ln();
+        let step = Self::BUCKET_RATIO.ln();
+        (step * (l / step).ceil()).exp()
+    }
+
+    /// Number of chords covering `sweep` radians of a circle with world `radius`.
+    ///
+    /// The chord sagitta is `r·(1 − cos(θ/2n))`, so `n = θ / (2·asin(sqrt(tol/(2r))))` keeps it at
+    /// or below `tol`.
+    pub(crate) fn arc_segments(self, radius: f32, sweep: f32) -> usize {
+        let r = (radius * self.px_per_wu).abs();
+        if !r.is_finite() || r <= FLATTEN_TOLERANCE_PX {
+            return 2;
+        }
+        let step = 2.0 * (FLATTEN_TOLERANCE_PX / (2.0 * r)).sqrt().min(1.0).asin();
+        if step <= 1e-5 {
+            return 256;
+        }
+        // The cap only guards against a degenerate radius; at max zoom (3 × ppp 3) a 16wu
+        // reporter cap needs ~120 chords for the 0.05px tolerance, so 64 would facet it.
+        ((sweep.abs() / step).ceil() as usize).clamp(2, 256)
+    }
+
+    /// Number of chords for a cubic Bézier, from its second-difference control polygon.
+    ///
+    /// A cubic's maximum deviation from its chord chain over `n` uniform segments is bounded by
+    /// `(3/4)·D/n²`, where `D` is the larger second difference of the control points (Wang's
+    /// formula, `n = sqrt(0.75·D/tol)`).
+    pub(crate) fn cubic_segments(self, p0: Pos2, p1: Pos2, p2: Pos2, p3: Pos2) -> usize {
+        let dd =
+            |a: Pos2, b: Pos2, c: Pos2| (a.to_vec2() - b.to_vec2() * 2.0 + c.to_vec2()).length();
+        let d = dd(p0, p1, p2).max(dd(p1, p2, p3)) * self.px_per_wu;
+        if !d.is_finite() || d <= 1e-6 {
+            return 1;
+        }
+        ((0.75 * d / FLATTEN_TOLERANCE_PX).sqrt().ceil() as usize).clamp(1, 256)
+    }
+}
+
 /// Which cat-block hat variant an outline draws.
 ///
 /// `cat-blocks/userscript.js:98-108,118-182` builds the hat body from an up/down pair per ear and
@@ -206,6 +283,23 @@ pub(crate) struct Outline {
     pub scale: ShapeScale,
     /// `Some` for a cat-block hat (`cat-blocks` addon); `None` otherwise.
     pub cat_ears: Option<CatEars>,
+    /// On-screen scale the outline's curves are flattened for (see [`Flatten`]).
+    pub flatten: Flatten,
+}
+
+impl Default for Outline {
+    fn default() -> Self {
+        Self {
+            size: Vec2::ZERO,
+            shape: Shape::Stack,
+            mouths: Vec::new(),
+            define_hat: false,
+            rtl: false,
+            scale: ShapeScale::DEFAULT,
+            cat_ears: None,
+            flatten: Flatten::CANONICAL,
+        }
+    }
 }
 
 impl Outline {
@@ -316,13 +410,21 @@ impl Outline {
         match self.shape {
             Shape::Round => {
                 path.push(pos2(radius, 0.0));
-                arc(path, pos2(w - radius, radius), radius, -FRAC_PI_2, FRAC_PI_2);
+                arc(
+                    path,
+                    pos2(w - radius, radius),
+                    radius,
+                    -FRAC_PI_2,
+                    FRAC_PI_2,
+                    self.flatten,
+                );
                 arc(
                     path,
                     pos2(radius, radius),
                     radius,
                     FRAC_PI_2,
                     PI + FRAC_PI_2,
+                    self.flatten,
                 );
                 return;
             }
@@ -344,7 +446,7 @@ impl Outline {
         let corner = (CORNER * self.scale.corner).min(w * 0.5).min(h * 0.5);
         if self.define_hat {
             if let Some(ears) = self.cat_ears {
-                define_cat_hat_path(path, ears);
+                define_cat_hat_path(path, ears, self.flatten);
                 // scratch-blocks/core/block_render_svg_vertical.js:1632-1633
                 let end_x = path[path.len() - 1].x;
                 let radius = DEFINE_HAT_CORNER_RADIUS.min((w - end_x).max(0.0));
@@ -355,6 +457,7 @@ impl Outline {
                         radius,
                         -FRAC_PI_2,
                         0.0,
+                        self.flatten,
                     );
                 } else {
                     path.push(pos2(w, -DEFINE_HAT_CORNER_RADIUS));
@@ -366,6 +469,7 @@ impl Outline {
                     DEFINE_HAT_CORNER_RADIUS,
                     PI,
                     PI + FRAC_PI_2,
+                    self.flatten,
                 );
                 arc(
                     path,
@@ -373,12 +477,13 @@ impl Outline {
                     DEFINE_HAT_CORNER_RADIUS,
                     -FRAC_PI_2,
                     0.0,
+                    self.flatten,
                 );
             }
         } else {
             if self.shape == Shape::Hat {
                 if let Some(ears) = self.cat_ears {
-                    cat_hat_path(path, ears);
+                    cat_hat_path(path, ears, self.flatten);
                 } else {
                     path.push(Pos2::ZERO);
                     // START_HAT_PATH = 'c 25,-22 71,-22 96,0' (scratch-blocks/core/block_render_svg_vertical.js:155)
@@ -387,19 +492,40 @@ impl Outline {
                         pos2(25.0, -22.0),
                         pos2(71.0, -22.0),
                         pos2(START_HAT_WIDTH, 0.0),
-                        20,
+                        self.flatten,
                     );
                 }
             } else if corner > 0.01 {
-                arc(path, pos2(corner, corner), corner, PI, PI + FRAC_PI_2);
+                arc(
+                    path,
+                    pos2(corner, corner),
+                    corner,
+                    PI,
+                    PI + FRAC_PI_2,
+                    self.flatten,
+                );
             } else {
                 path.push(Pos2::ZERO);
             }
             if self.shape.previous() {
-                notch_scaled(path, pos2(NOTCH_START_PADDING, 0.0), 1.0, p, n);
+                notch_scaled(
+                    path,
+                    pos2(NOTCH_START_PADDING, 0.0),
+                    1.0,
+                    p,
+                    n,
+                    self.flatten,
+                );
             }
             if corner > 0.01 {
-                arc(path, pos2(w - corner, corner), corner, -FRAC_PI_2, 0.0);
+                arc(
+                    path,
+                    pos2(w - corner, corner),
+                    corner,
+                    -FRAC_PI_2,
+                    0.0,
+                    self.flatten,
+                );
             } else {
                 path.push(pos2(w, 0.0));
             }
@@ -419,29 +545,78 @@ impl Outline {
             let edge = mouth.edge;
             let mc = corner.min(mouth.height * 0.5);
             if mc > 0.01 {
-                arc(path, pos2(w - mc, y - mc), mc, 0.0, FRAC_PI_2);
+                arc(
+                    path,
+                    pos2(w - mc, y - mc),
+                    mc,
+                    0.0,
+                    FRAC_PI_2,
+                    self.flatten,
+                );
             } else {
                 path.push(pos2(w, y));
             }
-            notch_scaled(path, pos2(edge + mouth_notch_end, y), -1.0, p, n);
+            notch_scaled(
+                path,
+                pos2(edge + mouth_notch_end, y),
+                -1.0,
+                p,
+                n,
+                self.flatten,
+            );
             if mc > 0.01 {
-                arc(path, pos2(edge + mc, y + mc), mc, -FRAC_PI_2, -PI);
-                arc(path, pos2(edge + mc, end - mc), mc, PI, FRAC_PI_2);
+                arc(
+                    path,
+                    pos2(edge + mc, y + mc),
+                    mc,
+                    -FRAC_PI_2,
+                    -PI,
+                    self.flatten,
+                );
+                arc(
+                    path,
+                    pos2(edge + mc, end - mc),
+                    mc,
+                    PI,
+                    FRAC_PI_2,
+                    self.flatten,
+                );
             } else {
                 path.push(pos2(edge, y));
                 path.push(pos2(edge, end));
             }
             if mouth.bottom_notch {
-                notch_scaled(path, pos2(edge + mouth_notch_start, end), 1.0, p, n);
+                notch_scaled(
+                    path,
+                    pos2(edge + mouth_notch_start, end),
+                    1.0,
+                    p,
+                    n,
+                    self.flatten,
+                );
             }
             if mc > 0.01 {
-                arc(path, pos2(w - mc, end + mc), mc, -FRAC_PI_2, 0.0);
+                arc(
+                    path,
+                    pos2(w - mc, end + mc),
+                    mc,
+                    -FRAC_PI_2,
+                    0.0,
+                    self.flatten,
+                );
             } else {
                 path.push(pos2(w, end));
             }
         }
         if corner > 0.01 {
-            arc(path, pos2(w - corner, h - corner), corner, 0.0, FRAC_PI_2);
+            arc(
+                path,
+                pos2(w - corner, h - corner),
+                corner,
+                0.0,
+                FRAC_PI_2,
+                self.flatten,
+            );
         } else {
             path.push(pos2(w, h));
         }
@@ -452,10 +627,18 @@ impl Outline {
                 -1.0,
                 p,
                 n,
+                self.flatten,
             );
         }
         if corner > 0.01 {
-            arc(path, pos2(corner, h - corner), corner, FRAC_PI_2, PI);
+            arc(
+                path,
+                pos2(corner, h - corner),
+                corner,
+                FRAC_PI_2,
+                PI,
+                self.flatten,
+            );
         } else {
             path.push(pos2(0.0, h));
         }
@@ -578,6 +761,8 @@ pub(crate) fn triangulate_outline(
         Shape::Round | Shape::Boolean | Shape::Square => {
             outline.write_points(&mut scratch.path);
             if has_fill {
+                let shortest = outline.size.x.min(outline.size.y);
+                let inset_px = fill_inset_px(shortest, outline.flatten);
                 triangulate_convex_fan_inset(
                     &scratch.path,
                     offset,
@@ -586,11 +771,13 @@ pub(crate) fn triangulate_outline(
                     indices,
                     &mut scratch.clean,
                     &mut scratch.normals,
+                    inset_px,
                 );
                 triangulate_fill_fringe(
                     &scratch.path,
                     offset,
                     fill,
+                    inset_px,
                     vertices,
                     indices,
                     &mut scratch.clean,
@@ -621,6 +808,7 @@ pub(crate) fn triangulate_outline(
                         &scratch.path,
                         offset,
                         fill,
+                        fill_inset_px(outline.size.x.min(outline.size.y), outline.flatten),
                         vertices,
                         indices,
                         &mut scratch.clean,
@@ -682,11 +870,30 @@ pub(crate) fn triangulate_polygon_to_egui(
     }
     let base = mesh.vertices.len() as u32;
     mesh.vertices.extend(verts.into_iter().map(|v| {
-        let px = v.pos[0] + v.normal[0] * (v.extrude[0] * 0.5 + v.extrude[1] * 0.5);
-        let py = v.pos[1] + v.normal[1] * (v.extrude[0] * 0.5 + v.extrude[1] * 0.5);
-        // egui meshes have no analytic edge coverage, so the preview keeps the pre-AA look: the
-        // stroke's 1px fringe and both fill-AA roles stay transparent/substituted here.
-        let fringe = (v.extrude[0] != 0.0 && v.extrude[1].abs() > 0.5) || v.extrude[0] < -50.0;
+        // The fill roles carry their own device-pixel reach (`extrude.y`): `AA_FILL_INSET` is the
+        // hard interior's inset, `AA_FILL_FRINGE` the analytic edge band; egui has no analytic
+        // coverage, so both collapse onto the path and only the opaque interior survives.
+        let role = v.extrude[0];
+        let (px, py, fringe) = if role <= AA_FILL_FRINGE + 0.5 {
+            // Analytic fill fringe: egui cannot evaluate it, so it drops out entirely.
+            (v.pos[0], v.pos[1], true)
+        } else if role <= AA_FILL_INSET + 0.5 {
+            // Hard interior, pulled `extrude.y` device pixels inside; the half-offset copies the
+            // single device pixel the GPU path insets by, so the CPU fallback still meets the
+            // (now invisible) fringe at the same place.
+            (
+                v.pos[0] - v.normal[0] * v.extrude[1] * 0.5,
+                v.pos[1] - v.normal[1] * v.extrude[1] * 0.5,
+                false,
+            )
+        } else {
+            let reach = v.extrude[0] * 0.5 + v.extrude[1] * 0.5;
+            (
+                v.pos[0] + v.normal[0] * reach,
+                v.pos[1] + v.normal[1] * reach,
+                v.extrude[1].abs() > 0.5,
+            )
+        };
         let color = if fringe {
             Color32::TRANSPARENT
         } else {
@@ -723,6 +930,7 @@ pub(crate) fn push_rect(
 }
 
 /// Bake a rounded rectangle (fill + middle stroke) into the solid geometry batch.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn push_rounded_rect(
     vertices: &mut Vec<SolidVertex>,
     indices: &mut Vec<u32>,
@@ -731,6 +939,7 @@ pub(crate) fn push_rounded_rect(
     fill: Color32,
     stroke: Stroke,
     scratch: &mut TriangulateScratch,
+    flatten: Flatten,
 ) {
     if !rect.is_positive() {
         return;
@@ -745,10 +954,38 @@ pub(crate) fn push_rounded_rect(
             rect.left_bottom(),
         ]);
     } else {
-        arc(&mut scratch.path, pos2(rect.min.x + r, rect.min.y + r), r, PI, PI + FRAC_PI_2);
-        arc(&mut scratch.path, pos2(rect.max.x - r, rect.min.y + r), r, -FRAC_PI_2, 0.0);
-        arc(&mut scratch.path, pos2(rect.max.x - r, rect.max.y - r), r, 0.0, FRAC_PI_2);
-        arc(&mut scratch.path, pos2(rect.min.x + r, rect.max.y - r), r, FRAC_PI_2, PI);
+        arc(
+            &mut scratch.path,
+            pos2(rect.min.x + r, rect.min.y + r),
+            r,
+            PI,
+            PI + FRAC_PI_2,
+            flatten,
+        );
+        arc(
+            &mut scratch.path,
+            pos2(rect.max.x - r, rect.min.y + r),
+            r,
+            -FRAC_PI_2,
+            0.0,
+            flatten,
+        );
+        arc(
+            &mut scratch.path,
+            pos2(rect.max.x - r, rect.max.y - r),
+            r,
+            0.0,
+            FRAC_PI_2,
+            flatten,
+        );
+        arc(
+            &mut scratch.path,
+            pos2(rect.min.x + r, rect.max.y - r),
+            r,
+            FRAC_PI_2,
+            PI,
+            flatten,
+        );
     }
     if fill != Color32::TRANSPARENT {
         triangulate_convex_fan(&scratch.path, Vec2::ZERO, fill, vertices, indices);
@@ -777,6 +1014,7 @@ pub(crate) fn push_dropdown_arrow(
     rect: Rect,
     opacity: f32,
     arrow_color: Color32,
+    flatten: Flatten,
 ) {
     // `dropdown-arrow.svg` is `width="12.71" height="8.79"`, fitted with aspect-preserving
     // contain inside the field's 12x12 arrow box (scratch-blocks core/field_dropdown.js:125-134).
@@ -784,33 +1022,35 @@ pub(crate) fn push_dropdown_arrow(
     // color (white by default, #000 under High Contrast, #575E75 on light textField).
     let shadow_col = Color32::from_rgba_unmultiplied(0x23, 0x1f, 0x20, (25.5 * opacity).round() as u8);
     triangulate_chevron(
-        &dropdown_arrow_path(rect, true),
+        &dropdown_arrow_path(rect, true, flatten),
         shadow_col,
         vertices,
         indices,
+        flatten,
     );
     triangulate_chevron(
-        &dropdown_arrow_path(rect, false),
+        &dropdown_arrow_path(rect, false, flatten),
         arrow_color.gamma_multiply(opacity),
         vertices,
         indices,
+        flatten,
     );
 }
 
 /// Screen-space outline of `dropdown-arrow.svg`'s shadow or fill path.
-pub(crate) fn dropdown_arrow_path(rect: Rect, shadow: bool) -> Vec<Pos2> {
+pub(crate) fn dropdown_arrow_path(rect: Rect, shadow: bool, flatten: Flatten) -> Vec<Pos2> {
     // `dropdown-arrow.svg` is `width="12.71" height="8.79"`, fitted with aspect-preserving
     // contain inside the field's 12x12 arrow box (scratch-blocks core/field_dropdown.js:125-134).
     let view_box = vec2(12.71, 8.79);
     let scale = (rect.width() / view_box.x).min(rect.height() / view_box.y);
     let ox = rect.center().x - view_box.x * scale * 0.5;
     let oy = rect.center().y - view_box.y * scale * 0.5;
-    // Segment count per authored arc/curve, scaled with the chevron's on-screen size. The largest
-    // arc radius in the glyph is 2.48 view-box units, so six segments put the sagitta at ~0.005
-    // view-box units (under a hundredth of a pixel at the default 12 px box) and the 45-degree
-    // corners stay crisp at maximum zoom. The old ten-point polygon collapsed the shallow top
-    // curve into a single chord, which is the faceted edge of bug #31.
-    let steps = (scale * 6.0).round().clamp(4.0, 16.0) as usize;
+    // Segment count per authored arc/curve, scaled with the chevron's on-screen size: the glyph's
+    // largest arc radius is 2.48 view-box units, so the chord count follows `zoom × ppp` like
+    // every other authored curve (`Flatten::arc_segments`). The old fixed ten-point polygon
+    // collapsed the shallow top curve into a single chord (bug #31) and the 45-degree corners
+    // faceted at high zoom (bug #1208).
+    let steps = flatten.arc_segments(2.48 * scale, std::f32::consts::FRAC_PI_2);
     let mut path = Vec::with_capacity(2 * 3 * steps + 8);
     dropdown_arrow_outline(&mut path, steps, shadow);
     for point in &mut path {
@@ -831,6 +1071,7 @@ fn triangulate_chevron(
     color: Color32,
     vertices: &mut Vec<SolidVertex>,
     indices: &mut Vec<u32>,
+    flatten: Flatten,
 ) {
     let mut clean = Vec::with_capacity(poly.len());
     let mut normals = Vec::with_capacity(poly.len());
@@ -842,11 +1083,13 @@ fn triangulate_chevron(
         indices,
         &mut clean,
         &mut normals,
+        fill_inset_px(poly_shortest_side(poly), flatten),
     );
     triangulate_fill_fringe(
         poly,
         Vec2::ZERO,
         color,
+        fill_inset_px(poly_shortest_side(poly), flatten),
         vertices,
         indices,
         &mut clean,
@@ -872,8 +1115,9 @@ fn dropdown_arrow_outline(path: &mut Vec<Pos2>, steps: usize, shadow: bool) {
         path.push(pos2(0.72, 4.16));
         svg_arc(path, 2.42, 2.42, false, true, pos2(0.0, 2.44), steps);
         svg_arc(path, 2.48, 2.48, false, true, pos2(0.71, 0.71), steps);
-        cubic(path, pos2(1.0, 0.47), pos2(1.43, 0.0), pos2(6.36, 0.0), steps);
-        cubic(path, pos2(11.29, 0.0), pos2(11.75, 0.46), pos2(12.0, 0.71), steps);
+        // The `C…S…` pair is the glyph's shallow top curve; sample it at the arcs' chord count.
+        cubic_steps(path, pos2(1.0, 0.47), pos2(1.43, 0.0), pos2(6.36, 0.0), steps);
+        cubic_steps(path, pos2(11.29, 0.0), pos2(11.75, 0.46), pos2(12.0, 0.71), steps);
         svg_arc(path, 2.44, 2.44, false, true, pos2(12.71, 2.44), steps);
     } else {
         // M6.36,7.79 a1.43,1.43 0 0 1 -1,-0.42 L1.42,3.45 a1.44,1.44 0 0 1 0,-2
@@ -883,7 +1127,7 @@ fn dropdown_arrow_outline(path: &mut Vec<Pos2>, steps: usize, shadow: bool) {
         svg_arc(path, 1.43, 1.43, false, true, pos2(5.36, 7.37), steps);
         path.push(pos2(1.42, 3.45));
         svg_arc(path, 1.44, 1.44, false, true, pos2(1.42, 1.45), steps);
-        cubic(path, pos2(1.98, 0.89), pos2(10.73, 0.89), pos2(11.29, 1.45), steps);
+        cubic_steps(path, pos2(1.98, 0.89), pos2(10.73, 0.89), pos2(11.29, 1.45), steps);
         svg_arc(path, 1.44, 1.44, false, true, pos2(11.29, 3.45), steps);
         path.push(pos2(7.37, 7.37));
         svg_arc(path, 1.43, 1.43, false, true, pos2(6.36, 7.79), steps);
@@ -1017,8 +1261,14 @@ fn triangulate_convex_fan(
     }
 }
 
-/// Filled block silhouette with anti-aliased edges: the interior fan is pulled half a device pixel
-/// inside (`extrude = [-1, 0]`, see `vs_main`) and `triangulate_fill_fringe` owns the boundary.
+/// Filled silhouette with anti-aliased edges: the interior fan is pulled one device pixel inside
+/// (`extrude = [AA_FILL_INSET, 0]`, see `vs_main`) and `triangulate_fill_fringe` owns the boundary.
+///
+/// `inset_px` is the device-pixel inset. It must stay below half the shape's on-screen thickness
+/// along each edge normal, otherwise a shape thinner than two device pixels (a field pill at the
+/// minimum workspace zoom, bug #1208) has its interior pulled past itself and only the two
+/// separately-composited one-pixel fringes remain, which paints it *harder* than its true area
+/// coverage. [`fill_inset_px`] computes the bounded value.
 fn triangulate_convex_fan_inset(
     path: &[Pos2],
     offset: Vec2,
@@ -1027,6 +1277,7 @@ fn triangulate_convex_fan_inset(
     indices: &mut Vec<u32>,
     clean: &mut Vec<Pos2>,
     normals: &mut Vec<Vec2>,
+    inset_px: f32,
 ) {
     clean.clear();
     for &p in path {
@@ -1050,7 +1301,9 @@ fn triangulate_convex_fan_inset(
         vertices.push(SolidVertex {
             pos: [wp.x, wp.y],
             normal: [nv.x, nv.y],
-            extrude: [AA_FILL_INSET, 0.0],
+            // `extrude.y` is the device-pixel inset for `vs_main`, which also controls how far the
+            // inner fringe of `triangulate_fill_fringe` reaches (see `blocks.wgsl` `vs_main`).
+            extrude: [AA_FILL_INSET, inset_px],
             color: c,
         });
     }
@@ -1058,6 +1311,30 @@ fn triangulate_convex_fan_inset(
     for i in 1..(n - 1) {
         indices.extend_from_slice(&[base, base + i as u32, base + i as u32 + 1]);
     }
+}
+
+/// Device-pixel inset for a filled silhouette drawn at `flatten.px_per_wu`.
+///
+/// The interior is pulled one device pixel inside the path so the neighbouring analytic fringe
+/// can own the boundary pixel. A thin shape (a field pill under about two device pixels, which is
+/// what the minimum workspace zoom produces) would be pulled past itself, and its two
+/// separately-composited fringes would then paint *more* opaque than the true coverage — the
+/// "white inputs dominate everything" bug #1208. Cap the inset at a third of the shape's shorter
+/// on-screen side so the interior fan always exists; the fringe still resolves the edge.
+pub(crate) fn fill_inset_px(shortest_side_wu: f32, flatten: Flatten) -> f32 {
+    let on_screen = shortest_side_wu * flatten.px_per_wu;
+    (on_screen / 3.0).clamp(0.0, 1.0)
+}
+
+/// Shorter axis-aligned side of a polygon's bounding box, in the polygon's own units.
+fn poly_shortest_side(poly: &[Pos2]) -> f32 {
+    let mut min = Vec2::splat(f32::INFINITY);
+    let mut max = Vec2::splat(f32::NEG_INFINITY);
+    for p in poly {
+        min = min.min(p.to_vec2());
+        max = max.max(p.to_vec2());
+    }
+    (max - min).x.min((max - min).y)
 }
 
 /// One-device-pixel analytic anti-aliasing ring around a block outline: three vertices per path
@@ -1068,6 +1345,7 @@ fn triangulate_fill_fringe(
     path: &[Pos2],
     offset: Vec2,
     color: Color32,
+    inset_px: f32,
     vertices: &mut Vec<SolidVertex>,
     indices: &mut Vec<u32>,
     clean: &mut Vec<Pos2>,
@@ -1094,10 +1372,18 @@ fn triangulate_fill_fringe(
     for i in 0..n {
         let p = clean[i] + offset;
         let nv = normals[i];
-        // Outer fringe (+1px), the path itself, and an inner fringe reaching 2px inside so it
-        // always overlaps the one-pixel-inset hard interior even where a corner's miter normal
-        // differs from the chain normal. Coverage is clamped to 1 for d <= -0.5px, so the
-        // overlap paints the same opaque fill twice and never shows a seam.
+        // Outer fringe (+1px, coverage 0), the path itself (coverage 0.5) and the inner edge.
+        // A normal block reaches 2px inside so it always overlaps the one-pixel-inset hard
+        // interior even where a corner's miter normal differs from the chain normal (repainting
+        // the same opaque fill twice never shows a seam). A sub-pixel shape instead ends at its
+        // own small interior: two half-covered fringes composited over each other anywhere they
+        // overlap would paint `a + 0.5(1-a)` — brighter than the shape's true area coverage,
+        // which is why thin white fields dominated the minimum-zoom workspace (bug #1208).
+        let inner = if inset_px >= 1.0 {
+            -2.0
+        } else {
+            -(inset_px.max(0.0) + 0.5)
+        };
         vertices.push(SolidVertex {
             pos: [p.x, p.y],
             normal: [nv.x, nv.y],
@@ -1113,7 +1399,7 @@ fn triangulate_fill_fringe(
         vertices.push(SolidVertex {
             pos: [p.x, p.y],
             normal: [nv.x, nv.y],
-            extrude: [AA_FILL_FRINGE, -2.0],
+            extrude: [AA_FILL_FRINGE, inner],
             color: c,
         });
     }
@@ -1145,6 +1431,10 @@ fn triangulate_block_fill(
     let v_start = vertices.len();
     let i_start = indices.len();
 
+    let flatten = outline.flatten;
+    // Per-band inset: a thin block bar must still have an interior (bug #1208, see
+    // `fill_inset_px`). The shortest side bounds every band's thickness.
+    let inset_px = fill_inset_px(w.min(h), flatten);
     // Build top chain of the first bar (x: 0 -> w)
     scratch.top.clear();
     if outline.define_hat {
@@ -1154,6 +1444,7 @@ fn triangulate_block_fill(
             DEFINE_HAT_CORNER_RADIUS,
             PI,
             PI + FRAC_PI_2,
+            flatten,
         );
         arc(
             &mut scratch.top,
@@ -1161,6 +1452,7 @@ fn triangulate_block_fill(
             DEFINE_HAT_CORNER_RADIUS,
             -FRAC_PI_2,
             0.0,
+            flatten,
         );
     } else {
         if outline.shape == Shape::Hat {
@@ -1171,15 +1463,29 @@ fn triangulate_block_fill(
                 pos2(25.0, -22.0),
                 pos2(71.0, -22.0),
                 pos2(START_HAT_WIDTH, 0.0),
-                20,
+                flatten,
             );
         } else {
-            arc(&mut scratch.top, pos2(CORNER, CORNER), CORNER, PI, PI + FRAC_PI_2);
+            arc(
+                &mut scratch.top,
+                pos2(CORNER, CORNER),
+                CORNER,
+                PI,
+                PI + FRAC_PI_2,
+                flatten,
+            );
         }
         if outline.shape.previous() {
-            notch(&mut scratch.top, pos2(NOTCH_START_PADDING, 0.0), 1.0);
+            notch(&mut scratch.top, pos2(NOTCH_START_PADDING, 0.0), 1.0, flatten);
         }
-        arc(&mut scratch.top, pos2(w - CORNER, CORNER), CORNER, -FRAC_PI_2, 0.0);
+        arc(
+            &mut scratch.top,
+            pos2(w - CORNER, CORNER),
+            CORNER,
+            -FRAC_PI_2,
+            0.0,
+            flatten,
+        );
     }
     chain_normals(&scratch.top, true, &mut scratch.top_normals);
 
@@ -1198,9 +1504,22 @@ fn triangulate_block_fill(
             CORNER,
             -PI,
             -FRAC_PI_2,
+            flatten,
         );
-        notch(&mut scratch.bot, pos2(edge + mouth_notch_start, y), 1.0);
-        arc(&mut scratch.bot, pos2(w - CORNER, y - CORNER), CORNER, FRAC_PI_2, 0.0);
+        notch(
+            &mut scratch.bot,
+            pos2(edge + mouth_notch_start, y),
+            1.0,
+            flatten,
+        );
+        arc(
+            &mut scratch.bot,
+            pos2(w - CORNER, y - CORNER),
+            CORNER,
+            FRAC_PI_2,
+            0.0,
+            flatten,
+        );
         chain_normals(&scratch.bot, false, &mut scratch.bot_normals);
 
         emit_monotone_band(
@@ -1210,6 +1529,7 @@ fn triangulate_block_fill(
             &scratch.bot_normals,
             offset,
             c,
+            inset_px,
             vertices,
             indices,
         );
@@ -1230,6 +1550,7 @@ fn triangulate_block_fill(
                     pos2(edge, (spine_bot + 4.0).min(h)) + offset,
                 ),
                 fill,
+                inset_px,
             );
         }
 
@@ -1242,21 +1563,48 @@ fn triangulate_block_fill(
             CORNER,
             PI,
             FRAC_PI_2,
+            flatten,
         );
         if mouth.bottom_notch {
-            notch(&mut scratch.top, pos2(edge + mouth_notch_start, end), 1.0);
+            notch(
+                &mut scratch.top,
+                pos2(edge + mouth_notch_start, end),
+                1.0,
+                flatten,
+            );
         }
-        arc(&mut scratch.top, pos2(w - CORNER, end + CORNER), CORNER, -FRAC_PI_2, 0.0);
+        arc(
+            &mut scratch.top,
+            pos2(w - CORNER, end + CORNER),
+            CORNER,
+            -FRAC_PI_2,
+            0.0,
+            flatten,
+        );
         chain_normals(&scratch.top, true, &mut scratch.top_normals);
     }
 
     // Bottom chain of the final bar (x: 0 -> w)
     scratch.bot.clear();
-    arc(&mut scratch.bot, pos2(CORNER, h - CORNER), CORNER, PI, FRAC_PI_2);
+    arc(
+        &mut scratch.bot,
+        pos2(CORNER, h - CORNER),
+        CORNER,
+        PI,
+        FRAC_PI_2,
+        flatten,
+    );
     if outline.shape.next() {
-        notch(&mut scratch.bot, pos2(NOTCH_START_PADDING, h), 1.0);
+        notch(&mut scratch.bot, pos2(NOTCH_START_PADDING, h), 1.0, flatten);
     }
-    arc(&mut scratch.bot, pos2(w - CORNER, h - CORNER), CORNER, FRAC_PI_2, 0.0);
+    arc(
+        &mut scratch.bot,
+        pos2(w - CORNER, h - CORNER),
+        CORNER,
+        FRAC_PI_2,
+        0.0,
+        flatten,
+    );
     chain_normals(&scratch.bot, false, &mut scratch.bot_normals);
 
     emit_monotone_band(
@@ -1266,6 +1614,7 @@ fn triangulate_block_fill(
         &scratch.bot_normals,
         offset,
         c,
+        inset_px,
         vertices,
         indices,
     );
@@ -1288,6 +1637,7 @@ fn push_spine_rect(
     indices: &mut Vec<u32>,
     rect: Rect,
     color: Color32,
+    inset_px: f32,
 ) {
     if color == Color32::TRANSPARENT || !rect.is_positive() {
         return;
@@ -1296,7 +1646,7 @@ fn push_spine_rect(
     let base = vertices.len() as u32;
     let left = [-1.0, 0.0];
     let right = [1.0, 0.0];
-    let inset = [AA_FILL_INSET, 0.0];
+    let inset = [AA_FILL_INSET, inset_px];
     vertices.extend_from_slice(&[
         SolidVertex {
             pos: [rect.min.x, rect.min.y],
@@ -1335,6 +1685,7 @@ fn emit_monotone_band(
     bot_normals: &[Vec2],
     offset: Vec2,
     color: [u8; 4],
+    inset_px: f32,
     vertices: &mut Vec<SolidVertex>,
     indices: &mut Vec<u32>,
 ) {
@@ -1378,13 +1729,13 @@ fn emit_monotone_band(
     vertices.push(SolidVertex {
         pos: [x + offset.x, yt + offset.y],
         normal: [top_normals[ti].x, top_normals[ti].y],
-        extrude: [AA_FILL_INSET, 0.0],
+        extrude: [AA_FILL_INSET, inset_px],
         color,
     });
     vertices.push(SolidVertex {
         pos: [x + offset.x, yb + offset.y],
         normal: [bot_normals[bi].x, bot_normals[bi].y],
-        extrude: [AA_FILL_INSET, 0.0],
+        extrude: [AA_FILL_INSET, inset_px],
         color,
     });
     let mut prev_top = base;
@@ -1420,13 +1771,13 @@ fn emit_monotone_band(
             vertices.push(SolidVertex {
                 pos: [next_x + offset.x, yt + offset.y],
                 normal: [top_normals[ti].x, top_normals[ti].y],
-                extrude: [AA_FILL_INSET, 0.0],
+                extrude: [AA_FILL_INSET, inset_px],
                 color,
             });
             vertices.push(SolidVertex {
                 pos: [next_x + offset.x, yb + offset.y],
                 normal: [bot_normals[bi].x, bot_normals[bi].y],
-                extrude: [AA_FILL_INSET, 0.0],
+                extrude: [AA_FILL_INSET, inset_px],
                 color,
             });
             let cur_bot = cur_top + 1;
@@ -1611,10 +1962,15 @@ fn triangulate_earclip(
     }
 }
 
-fn arc(path: &mut Vec<Pos2>, center: Pos2, radius: f32, start: f32, end: f32) {
-    let segments = (((end - start).abs() * radius).sqrt() * 1.6)
-        .ceil()
-        .max(4.0) as usize;
+fn arc(
+    path: &mut Vec<Pos2>,
+    center: Pos2,
+    radius: f32,
+    start: f32,
+    end: f32,
+    flatten: Flatten,
+) {
+    let segments = flatten.arc_segments(radius, end - start);
     for segment in 0..=segments {
         let angle = start + (end - start) * segment as f32 / segments as f32;
         let (sin, cos) = (angle % TAU).sin_cos();
@@ -1622,7 +1978,14 @@ fn arc(path: &mut Vec<Pos2>, center: Pos2, radius: f32, start: f32, end: f32) {
     }
 }
 
-fn cubic(path: &mut Vec<Pos2>, p1: Pos2, p2: Pos2, p3: Pos2, steps: usize) {
+fn cubic(path: &mut Vec<Pos2>, p1: Pos2, p2: Pos2, p3: Pos2, flatten: Flatten) {
+    let p0 = *path.last().expect("cubic starts at a point");
+    let steps = flatten.cubic_segments(p0, p1, p2, p3);
+    cubic_steps(path, p1, p2, p3, steps);
+}
+
+/// Sample a cubic with an explicit chord count (used where the authored shape fixes it).
+fn cubic_steps(path: &mut Vec<Pos2>, p1: Pos2, p2: Pos2, p3: Pos2, steps: usize) {
     let p0 = path.last().expect("cubic starts at a point").to_vec2();
     for i in 1..=steps {
         let t = i as f32 / steps as f32;
@@ -1647,7 +2010,7 @@ fn cubic(path: &mut Vec<Pos2>, p1: Pos2, p2: Pos2, p3: Pos2, steps: usize) {
 // no-op on `LEFT_EAR_DOWN -> LEFT_EAR_UP`, so only `RIGHT_EAR_UP -> RIGHT_EAR_DOWN` applies, and
 // vice versa. Each variant is therefore the resting curve list with one ear's three curves
 // swapped for the *_EAR_DOWN cubics.
-fn cat_hat_path(path: &mut Vec<Pos2>, ears: CatEars) {
+fn cat_hat_path(path: &mut Vec<Pos2>, ears: CatEars, flatten: Flatten) {
     path.push(Pos2::ZERO);
     // userscript.js:99-102
     let left = if ears.left_down() {
@@ -1683,11 +2046,11 @@ fn cat_hat_path(path: &mut Vec<Pos2>, ears: CatEars) {
     curves.push([(8.4, -1.3), (17.0, -1.3), (25.4, 0.0)]);
     curves.extend(right);
     curves.push([(3.0, 1.8), (5.9, 3.9), (8.5, 6.1)]);
-    cat_hat_curves(path, &curves);
+    cat_hat_curves(path, &curves, flatten);
 }
 
 // scratch-gui/src/addons/addons/cat-blocks/userscript.js:21-24 (TOP_LEFT_CORNER_DEFINE_HAT)
-fn define_cat_hat_path(path: &mut Vec<Pos2>, ears: CatEars) {
+fn define_cat_hat_path(path: &mut Vec<Pos2>, ears: CatEars, flatten: Flatten) {
     path.push(Pos2::ZERO);
     // userscript.js:104-108. The define hat's left ear is a single cubic pair followed by a
     // horizontal run; its right ear mirrors the `h33` bridge and three cubics.
@@ -1700,6 +2063,7 @@ fn define_cat_hat_path(path: &mut Vec<Pos2>, ears: CatEars) {
                 [(-2.4, -5.6), (-2.9, -12.4), (-0.7, -13.4)],
                 [(2.1, -1.0), (9.6, 2.6), (17.0, 5.8)],
             ],
+            flatten,
         );
         let top = path[path.len() - 1];
         path.push(top + vec2(2.6 + 6.2 + 10.9, 0.0));
@@ -1712,6 +2076,7 @@ fn define_cat_hat_path(path: &mut Vec<Pos2>, ears: CatEars) {
                 [(1.7, -7.5), (5.4, -13.2), (7.6, -14.2)],
                 [(2.6, -1.3), (10.0, 6.0), (14.6, 11.1)],
             ],
+            flatten,
         );
         let top = path[path.len() - 1];
         path.push(top + vec2(33.0, 0.0));
@@ -1727,6 +2092,7 @@ fn define_cat_hat_path(path: &mut Vec<Pos2>, ears: CatEars) {
                 [(7.4, -3.2), (14.8, -6.8), (16.9, -5.8)],
                 [(1.2, 0.6), (1.6, 2.9), (1.3, 5.8)],
             ],
+            flatten,
         );
     } else {
         // DEFINE_HAT_RIGHT_EAR_UP
@@ -1737,11 +2103,12 @@ fn define_cat_hat_path(path: &mut Vec<Pos2>, ears: CatEars) {
                 [(1.9, 0.9), (4.9, 5.2), (6.8, 11.1)],
                 [(2.6, 0.0), (5.2, 0.0), (7.8, 0.0)],
             ],
+            flatten,
         );
     }
 }
 
-fn cat_hat_curves(path: &mut Vec<Pos2>, curves: &[[(f32, f32); 3]]) {
+fn cat_hat_curves(path: &mut Vec<Pos2>, curves: &[[(f32, f32); 3]], flatten: Flatten) {
     for &[(x1, y1), (x2, y2), (x, y)] in curves {
         let from = path[path.len() - 1];
         cubic(
@@ -1749,16 +2116,23 @@ fn cat_hat_curves(path: &mut Vec<Pos2>, curves: &[[(f32, f32); 3]]) {
             from + vec2(x1, y1),
             from + vec2(x2, y2),
             from + vec2(x, y),
-            12,
+            flatten,
         );
     }
 }
 
-fn notch(path: &mut Vec<Pos2>, at: Pos2, direction: f32) {
-    notch_scaled(path, at, direction, 1.0, 1.0);
+fn notch(path: &mut Vec<Pos2>, at: Pos2, direction: f32, flatten: Flatten) {
+    notch_scaled(path, at, direction, 1.0, 1.0, flatten);
 }
 
-fn notch_scaled(path: &mut Vec<Pos2>, at: Pos2, direction: f32, p: f32, n: f32) {
+fn notch_scaled(
+    path: &mut Vec<Pos2>,
+    at: Pos2,
+    direction: f32,
+    p: f32,
+    n: f32,
+    flatten: Flatten,
+) {
     path.push(at);
     if n.abs() < 1e-4 {
         path.push(at + vec2(NOTCH_PATH_SPAN * p * direction, 0.0));
@@ -1766,16 +2140,16 @@ fn notch_scaled(path: &mut Vec<Pos2>, at: Pos2, direction: f32, p: f32, n: f32) 
     }
     let point = |x: f32, y: f32| at + vec2(x * p * direction, y * n);
     // NOTCH_PATH_LEFT (scratch-blocks/core/block_render_svg_vertical.js:161-169)
-    cubic(path, point(2.0, 0.0), point(3.0, 1.0), point(4.0, 2.0), 3);
+    cubic(path, point(2.0, 0.0), point(3.0, 1.0), point(4.0, 2.0), flatten);
     path.push(point(8.0, 6.0));
-    cubic(path, point(9.0, 7.0), point(10.0, 8.0), point(12.0, 8.0), 3);
+    cubic(path, point(9.0, 7.0), point(10.0, 8.0), point(12.0, 8.0), flatten);
     path.push(point(24.0, 8.0));
     cubic(
         path,
         point(26.0, 8.0),
         point(27.0, 7.0),
         point(28.0, 6.0),
-        3,
+        flatten,
     );
     path.push(point(32.0, 2.0));
     // The upstream path advances NOTCH_PATH_SPAN (36wu) visually, while connections use NOTCH_WIDTH (32wu).
@@ -1784,7 +2158,7 @@ fn notch_scaled(path: &mut Vec<Pos2>, at: Pos2, direction: f32, p: f32, n: f32) 
         point(33.0, 1.0),
         point(34.0, 0.0),
         point(NOTCH_PATH_SPAN, 0.0),
-        3,
+        flatten,
     );
 }
 
@@ -1820,6 +2194,7 @@ mod tests {
             rtl: false,
             scale: ShapeScale::DEFAULT,
             cat_ears: None,
+            flatten: Flatten::CANONICAL,
         };
         assert_eq!(
             (GRID_UNIT, CORNER, NOTCH, NOTCH_HEIGHT, NOTCH_PATH_SPAN),
@@ -1863,10 +2238,14 @@ mod tests {
             rtl: false,
             scale: ShapeScale::DEFAULT,
             cat_ears: None,
+            flatten: Flatten::CANONICAL,
         };
         let points = hat.points();
-        assert_eq!(points[20], pos2(96.0, 0.0));
-        assert_eq!(points.iter().map(|p| p.y).reduce(f32::min), Some(-16.5));
+        // START_HAT_PATH's cubic ends at (96, 0) and peaks at 0.75 × 22 (blocks
+        // block_render_svg_vertical.js:155). The number of sampled points before the endpoint now
+        // depends on the flatten scale (bug #1208), so assert the geometry, not a vertex index.
+        assert!(points.contains(&pos2(96.0, 0.0)));
+        assert!((points.iter().map(|p| p.y).reduce(f32::min).unwrap() + 16.5).abs() < 1e-3);
         assert_eq!(points.iter().map(|p| p.y).reduce(f32::max), Some(56.0));
         assert!(points.contains(&pos2(24.0, 56.0)));
         let reporter = Outline {
@@ -1893,6 +2272,7 @@ mod tests {
             rtl: false,
             scale: ShapeScale::DEFAULT,
             cat_ears: None,
+            flatten: Flatten::CANONICAL,
         };
         let points = outline.points();
         assert!(hit(&points, pos2(10.0, 62.0)));
@@ -1913,6 +2293,7 @@ mod tests {
             rtl: false,
             scale: ShapeScale::DEFAULT,
             cat_ears: None,
+            flatten: Flatten::CANONICAL,
         };
         let mut scratch = TriangulateScratch::default();
         let mut verts = Vec::new();
@@ -1951,7 +2332,9 @@ mod tests {
         for v in verts.iter().filter(|v| (v.pos[0] - 160.0).abs() < 1e-3) {
             assert!(v.normal[0] > 0.9, "right edge normal {:?}", v.normal);
         }
-        // Fringe vertices sit on the path and span one pixel outwards and two inwards.
+        // Fringe vertices sit on the path and span one pixel outwards, meeting the inset interior
+        // 0.5px short of its own edge (bug #1208: two half-covered source-over fringes used to
+        // overlap and brighten thin fills).
         assert!(
             verts
                 .iter()
@@ -1962,8 +2345,15 @@ mod tests {
             verts
                 .iter()
                 .filter(|v| v.extrude[0] == AA_FILL_FRINGE)
-                .any(|v| v.extrude[1] == -2.0)
+                .any(|v| v.extrude[1] == -2.0),
+            "a normal block's fringe reaches 2px inside to overlap the 1px-inset interior"
         );
+        // The same inset cap keeps a thin fill's interior nonzero (bug #1208).
+        assert!(
+            fill_inset_px(1.0, Flatten::new(0.3, 1.0)) < 0.2,
+            "a 1wu shape at the minimum zoom must get a sub-pixel inset"
+        );
+        assert_eq!(fill_inset_px(48.0, Flatten::CANONICAL), 1.0);
         // The stroke ring must stay in the stroke role on both sides (`extrude.x` is +-width), so
         // the fill sentinels must stay clear of any stroke width the shader could see.
         assert!(verts.iter().any(|v| v.extrude[0] < -0.5 && v.extrude[0] > -50.0));
@@ -1980,6 +2370,7 @@ mod tests {
             rtl: false,
             scale: ShapeScale::DEFAULT,
             cat_ears: None,
+            flatten: Flatten::CANONICAL,
         };
         let mut scratch = TriangulateScratch::default();
         let mut verts = Vec::new();
@@ -2026,6 +2417,7 @@ mod tests {
             rtl: false,
             scale: ShapeScale::DEFAULT,
             cat_ears: None,
+            flatten: Flatten::CANONICAL,
         };
         let mut scratch = TriangulateScratch::default();
         let mut verts = Vec::new();
@@ -2054,18 +2446,123 @@ mod tests {
         );
     }
 
+    /// The rendered polygon must sit within [`FLATTEN_TOLERANCE_PX`] of the authored arc at every
+    /// zoom level, and the bound must be reached by the *baked* vertices, not by the formula.
+    ///
+    /// Bug #1208: the old fixed `sqrt(sweep·r)·1.6` segments flattened a 4wu corner into ~5 chords
+    /// per quarter at every zoom, which at 2-3× zoom is a visible pentagon around every round input.
+    #[test]
+    fn arc_flattening_error_shrinks_with_zoom() {
+        // Device-pixel sagitta of the *rendered* corner arc at every canonical zoom.
+        for &(zoom, ppp) in &[
+            (0.3_f32, 1.0_f32),
+            (0.675, 1.0),
+            (1.0, 1.0),
+            (2.0, 1.0),
+            (3.0, 1.0),
+            (3.0, 2.0),
+        ] {
+            let flatten = Flatten::new(zoom, ppp);
+            let outline = Outline {
+                size: vec2(96.0, 32.0),
+                shape: Shape::Stack,
+                mouths: vec![],
+                define_hat: false,
+                rtl: false,
+                scale: ShapeScale::DEFAULT,
+                cat_ears: None,
+                flatten,
+            };
+            let points = outline.points();
+            // Corner arcs are centred at (CORNER, CORNER) with radius CORNER. Only the points of the
+            // top-left quarter are checked; every corner uses the same chord count.
+            let center = pos2(CORNER, CORNER);
+            let mut corner: Vec<_> = points
+                .iter()
+                .copied()
+                .filter(|p| p.x <= CORNER + 0.01 && p.y <= CORNER + 0.01)
+                .collect();
+            corner.sort_by(|a, b| a.y.partial_cmp(&b.y).unwrap());
+            assert!(corner.len() >= 3, "zoom {zoom}: corner must be sampled");
+            // The maximum distance from the arc's chord to the circle is the sagitta of one chord,
+            // measured against the true circle at the chord's midpoint.
+            let mut worst = 0.0_f32;
+            for chord in corner.windows(2) {
+                let mid = (chord[0].to_vec2() + chord[1].to_vec2()) * 0.5;
+                let sagitta = (CORNER - (mid - center.to_vec2()).length()).abs() * zoom * ppp;
+                worst = worst.max(sagitta);
+            }
+            assert!(
+                worst <= FLATTEN_TOLERANCE_PX * Flatten::BUCKET_RATIO * Flatten::BUCKET_RATIO + 1e-3,
+                "zoom {zoom} ppp {ppp}: chord error {worst:.3} device px exceeds the tolerance"
+            );
+            // More zoom must never coarsen the arc: the chord count is monotonic in px_per_wu.
+        }
+        let counts: Vec<_> = [0.3_f32, 0.675, 1.0, 2.0, 3.0]
+            .iter()
+            .map(|&zoom| Flatten::new(zoom, 1.0).arc_segments(CORNER, FRAC_PI_2))
+            .collect();
+        assert!(
+            counts.windows(2).all(|w| w[0] <= w[1]),
+            "corner chord count must grow with zoom, got {counts:?}"
+        );
+        assert!(
+            counts[0] >= 4 && counts[4] >= 12,
+            "a quarter corner must be smooth at max zoom, got {counts:?}"
+        );
+    }
+
+    /// A round input's cap is a half circle with the socket's full height; its chord count follows
+    /// the same rule, and the round cap must never be a low-poly hexagon at high zoom.
+    #[test]
+    fn round_input_caps_stay_smooth_at_high_zoom() {
+        let (w, h) = (48.0_f32, 32.0_f32);
+        let r = h / 2.0;
+        let cap = |zoom: f32| {
+            let flatten = Flatten::new(zoom, 1.0);
+            let outline = Outline {
+                size: vec2(w, h),
+                shape: Shape::Round,
+                mouths: vec![],
+                define_hat: false,
+                rtl: false,
+                scale: ShapeScale::DEFAULT,
+                cat_ears: None,
+                flatten,
+            };
+            outline.points()
+        };
+        let at_min = cap(0.675).len();
+        let at_max = cap(3.0).len();
+        assert!(
+            at_max > at_min + 20,
+            "the round cap needs materially more chords at 3x zoom, got {at_min} -> {at_max}"
+        );
+        // Every sampled cap point sits on one of the two end circles (left centre `(r, r)`, right
+        // centre `(w - r, r)`), each with the socket's 16wu radius.
+        let points = cap(3.0);
+        for p in &points {
+            let left = (p.to_vec2() - vec2(r, r)).length();
+            let right = (p.to_vec2() - vec2(w - r, r)).length();
+            assert!(
+                (left - r).abs() < 1e-3 || (right - r).abs() < 1e-3,
+                "cap point {p:?} is {left}/{right} from the end circles, expected {r}"
+            );
+        }
+    }
+
     #[test]
     fn analytic_triangulation_covers_all_block_shapes_with_valid_triangles() {
         let shapes = [
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Stack, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None },
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Hat, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None },
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Hat, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: Some(CatEars::Up) },
-            Outline { size: vec2(120.0, 48.0), shape: Shape::Cap, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None },
-            Outline { size: vec2(140.0, 56.0), shape: Shape::Hat, mouths: vec![], define_hat: true, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None },
-            Outline { size: vec2(140.0, 56.0), shape: Shape::Hat, mouths: vec![], define_hat: true, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: Some(CatEars::Up) },
-            Outline { size: vec2(80.0, 40.0), shape: Shape::Round, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None },
-            Outline { size: vec2(80.0, 40.0), shape: Shape::Boolean, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None },
-            Outline { size: vec2(80.0, 32.0), shape: Shape::Square, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None },
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Stack, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None, flatten: Flatten::CANONICAL },
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Hat, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None, flatten: Flatten::CANONICAL },
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Hat, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: Some(CatEars::Up), flatten: Flatten::CANONICAL },
+            Outline { size: vec2(120.0, 48.0), shape: Shape::Cap, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None, flatten: Flatten::CANONICAL },
+            Outline { size: vec2(140.0, 56.0), shape: Shape::Hat, mouths: vec![], define_hat: true, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None, flatten: Flatten::CANONICAL },
+            Outline { size: vec2(140.0, 56.0), shape: Shape::Hat, mouths: vec![], define_hat: true, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: Some(CatEars::Up), flatten: Flatten::CANONICAL },
+            Outline { size: vec2(80.0, 40.0), shape: Shape::Round, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None, flatten: Flatten::CANONICAL },
+            Outline { size: vec2(80.0, 40.0), shape: Shape::Boolean, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None, flatten: Flatten::CANONICAL },
+            Outline { size: vec2(80.0, 32.0), shape: Shape::Square, mouths: vec![], define_hat: false, rtl: false, scale: ShapeScale::DEFAULT, cat_ears: None, flatten: Flatten::CANONICAL },
             Outline {
                 size: vec2(160.0, 160.0),
                 shape: Shape::Stack,
@@ -2077,6 +2574,7 @@ mod tests {
                 rtl: false,
                 scale: ShapeScale::DEFAULT,
                 cat_ears: None,
+                flatten: Flatten::CANONICAL,
             },
         ];
         let mut scratch = TriangulateScratch::default();

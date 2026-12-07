@@ -5823,14 +5823,16 @@ fn inline_field_colors(
 /// analytic AA fringe vertex encoding would be meaningless, so the polygons are filled directly
 /// with egui's own concave-capable fan and the shadow's 10% alpha is preserved.
 fn paint_dropdown_chevron(painter: &Painter, rect: Rect, color: Color32) {
-    // `<g opacity="0.1" fill="#231f20">` then the tinted inner path.
-    let shadow = geometry::dropdown_arrow_path(rect, true);
+    // `<g opacity="0.1" fill="#231f20">` then the tinted inner path. The chevron is drawn in
+    // screen pixels, so its authored arcs flatten for the current device scale.
+    let flatten = geometry::Flatten::new(1.0, painter.pixels_per_point());
+    let shadow = geometry::dropdown_arrow_path(rect, true, flatten);
     fill_polygon(
         painter,
         &shadow,
         Color32::from_rgba_unmultiplied(0x23, 0x1f, 0x20, 26),
     );
-    let arrow = geometry::dropdown_arrow_path(rect, false);
+    let arrow = geometry::dropdown_arrow_path(rect, false, flatten);
     fill_polygon(painter, &arrow, color);
 }
 

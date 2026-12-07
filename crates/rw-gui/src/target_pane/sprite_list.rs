@@ -630,6 +630,7 @@ pub fn show(
                             egui::lerp(1.0..=widgets::RAISED_HOVER_SCALE, scale_progress)
                         },
                         angle,
+                        painter.clip_rect(),
                     );
                 }
 
