@@ -1,8 +1,8 @@
-use std::{io::Cursor, sync::Arc};
+use std::sync::Arc;
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use egui::Color32;
-use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+use image::{Rgba, RgbaImage};
 use kurbo::{Affine, Point, Rect};
 use resvg::tiny_skia;
 
@@ -24,11 +24,17 @@ fn encode_png(image: &RgbaImage) -> Result<String, String> {
 }
 
 pub(crate) fn png_bytes(image: &RgbaImage) -> Result<Vec<u8>, String> {
-    let mut encoded = Cursor::new(Vec::new());
-    DynamicImage::from(image.clone())
-        .write_to(&mut encoded, ImageFormat::Png)
+    use image::ImageEncoder as _;
+    let mut out = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut out)
+        .write_image(
+            image.as_raw(),
+            image.width(),
+            image.height(),
+            image::ExtendedColorType::Rgba8,
+        )
         .map_err(|error| error.to_string())?;
-    Ok(encoded.into_inner())
+    Ok(out)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -109,17 +115,53 @@ impl Bitmap {
 
     pub fn bounds_in(&self, area: Rect) -> Option<Rect> {
         let area = pixel_rect(area, self.board());
-        let mut bounds: Option<Rect> = None;
-        for y in area.y0 as u32..area.y1 as u32 {
-            for x in area.x0 as u32..area.x1 as u32 {
-                if self.pixels.get_pixel(x, y)[3] > 0 {
-                    let point = Point::new(x.into(), y.into());
-                    let pixel = Rect::from_origin_size(point, (1.0, 1.0));
-                    bounds = Some(bounds.map_or(pixel, |bounds| bounds.union(pixel)));
-                }
+        let width = self.pixels.width();
+        let height = self.pixels.height();
+        let x0 = area.x0 as u32;
+        let y0 = area.y0 as u32;
+        let x1 = (area.x1 as u32).min(width);
+        let y1 = (area.y1 as u32).min(height);
+        if x0 >= x1 || y0 >= y1 {
+            return None;
+        }
+        let raw = self.pixels.as_raw();
+        let stride = width as usize * 4;
+        // Top-down: first row with any opaque pixel.
+        let mut min_y = y0;
+        while min_y < y1 && !row_has_opaque(raw, stride, x0, x1, min_y) {
+            min_y += 1;
+        }
+        if min_y == y1 {
+            return None;
+        }
+        // Bottom-up: last row with any opaque pixel.
+        let mut max_y = y1 - 1;
+        while max_y > min_y && !row_has_opaque(raw, stride, x0, x1, max_y) {
+            max_y -= 1;
+        }
+        // Tight columns within `min_y..=max_y`: leftmost (scanning from the left) and rightmost
+        // (scanning from the right) opaque pixel, stopping as soon as each column is pinned.
+        let mut min_x = x1;
+        let mut max_x = x0;
+        for y in min_y..=max_y {
+            let alpha = row_alpha(raw, stride, x0, x1, y);
+            if min_x > x0
+                && let Some(offset) = alpha.chunks_exact(4).position(|pixel| pixel[3] > 0)
+            {
+                min_x = min_x.min(x0 + offset as u32);
+            }
+            if max_x + 1 < x1
+                && let Some(offset) = alpha.chunks_exact(4).rposition(|pixel| pixel[3] > 0)
+            {
+                max_x = max_x.max(x0 + offset as u32);
             }
         }
-        bounds
+        Some(Rect::new(
+            f64::from(min_x),
+            f64::from(min_y),
+            f64::from(max_x + 1),
+            f64::from(max_y + 1),
+        ))
     }
 
     pub fn export(&self) -> Result<(String, Point, Rect), String> {
@@ -192,6 +234,12 @@ impl Bitmap {
         if transform.determinant().abs() < 1e-9 {
             return;
         }
+        // Pure integer translation: skip `inverse()` and the per-pixel float sampling entirely.
+        let [a, b, c, d, e, f] = transform.as_coeffs();
+        if a == 1.0 && b == 0.0 && c == 0.0 && d == 1.0 && e.fract() == 0.0 && f.fract() == 0.0 {
+            self.blit_translated(source, e as i64, f as i64);
+            return;
+        }
         let source_rect = Rect::new(0.0, 0.0, source.width().into(), source.height().into());
         let dest = pixel_rect(transform.transform_rect_bbox(source_rect), self.board());
         let inverse = transform.inverse();
@@ -207,12 +255,67 @@ impl Bitmap {
         }
     }
 
+    /// Row-by-row integer blit with exact RGBA alpha-over, used when `place` receives a pure
+    /// integer translation `(tx, ty)`. Sampling `inverse * (x + 0.5, y + 0.5)` then becomes
+    /// `(x - tx, y - ty)`, so each destination pixel reads exactly one source pixel.
+    fn blit_translated(&mut self, source: &RgbaImage, tx: i64, ty: i64) {
+        let board = self.board();
+        let (bw, bh) = (board.width() as i64, board.height() as i64);
+        let (sw, sh) = (i64::from(source.width()), i64::from(source.height()));
+        let x0 = tx.max(0);
+        let y0 = ty.max(0);
+        let x1 = tx.saturating_add(sw).min(bw);
+        let y1 = ty.saturating_add(sh).min(bh);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let src_stride = sw as usize * 4;
+        let src_raw = source.as_raw();
+        let image = Arc::make_mut(&mut self.pixels);
+        let dst_stride = image.width() as usize * 4;
+        let dst: &mut [u8] = image.as_mut();
+        let count = (x1 - x0) as usize;
+        for y in y0..y1 {
+            let src_row = (y - ty) as usize * src_stride;
+            let dst_row = y as usize * dst_stride;
+            let src_start = src_row + (x0 - tx) as usize * 4;
+            let dst_start = dst_row + x0 as usize * 4;
+            let src_row_px = &src_raw[src_start..src_start + count * 4];
+            let dst_row_px = &mut dst[dst_start..dst_start + count * 4];
+            for (src_px, dst_px) in src_row_px
+                .chunks_exact(4)
+                .zip(dst_row_px.chunks_exact_mut(4))
+            {
+                let alpha = src_px[3];
+                if alpha == 0 {
+                    continue;
+                }
+                if alpha == 255 {
+                    dst_px.copy_from_slice(src_px);
+                    continue;
+                }
+                let mut out = Rgba([dst_px[0], dst_px[1], dst_px[2], dst_px[3]]);
+                blend(&mut out, Rgba([src_px[0], src_px[1], src_px[2], alpha]));
+                dst_px.copy_from_slice(&out.0);
+            }
+        }
+    }
+
     /// Paint a brush or eraser stroke using a 1-bit coverage mask for semi-transparent colors
     /// so overlapping stamps never double-blend alpha.
     pub fn brush(&mut self, points: &[Point], width: f64, color: Option<Color32>, erase: bool) {
-        let Some(&first) = points.first() else {
-            return;
-        };
+        let _ = self.brush_dirty(points, width, color, erase);
+    }
+
+    /// Same draw as [`Bitmap::brush`], returning the painted dirty rect for a partial GPU upload.
+    pub(crate) fn brush_dirty(
+        &mut self,
+        points: &[Point],
+        width: f64,
+        color: Option<Color32>,
+        erase: bool,
+    ) -> Option<Rect> {
+        let &first = points.first()?;
         let color = rgba(color);
         let w = self.pixels.width();
         let h = self.pixels.height();
@@ -237,11 +340,11 @@ impl Bitmap {
                     }
                 }
             }
-            return;
+            return dirty;
         }
 
         let pixels = Arc::make_mut(&mut self.pixels);
-        stamp_direct(
+        let mut dirty = stamp_direct(
             pixels,
             first.x.floor() as i32,
             first.y.floor() as i32,
@@ -251,9 +354,12 @@ impl Bitmap {
         );
         for pair in points.windows(2) {
             for_each_line_point(pair[0], pair[1], |x, y| {
-                stamp_direct(pixels, x, y, size, color, erase);
+                if let Some(rect) = stamp_direct(pixels, x, y, size, color, erase) {
+                    dirty = Some(dirty.map_or(rect, |d| d.union(rect)));
+                }
             });
         }
+        dirty
     }
 
     /// Incrementally stamp one segment `[from, to]` in O(segment_length), returning the dirty rect
@@ -275,6 +381,8 @@ impl Bitmap {
         let size = width.round().max(1.0) as u32;
 
         if !erase && color[3] > 0 && color[3] < 255 {
+            // Only semi-transparent brush strokes need the coverage mask; opaque colors and the
+            // eraser take the direct path below and never touch (or resize) `mask`.
             let needed = (w as usize) * (h as usize);
             if mask.len() != needed {
                 mask.resize(needed, 0);
@@ -320,64 +428,78 @@ impl Bitmap {
         let image = Arc::make_mut(&mut self.pixels);
         let (width, height) = (image.width(), image.height());
         let old = *image.get_pixel(x as u32, y as u32);
-        if paint.gradient == Gradient::Solid && rgba(paint.colors[0]) == old {
+        let solid = (paint.gradient == Gradient::Solid).then_some(rgba(paint.colors[0]));
+        if solid == Some(old) {
             return None;
         }
-        let mut matching = Vec::new();
-        if global {
-            matching.extend(
-                image
-                    .enumerate_pixels()
-                    .filter_map(|(x, y, pixel)| (*pixel == old).then_some((x, y))),
-            );
-        } else {
-            let mut visited = vec![false; (width * height) as usize];
-            let mut pending = vec![(x as u32, y as u32)];
-            while let Some((x, y)) = pending.pop() {
-                let index = (y * width + x) as usize;
-                if visited[index] {
-                    continue;
+        let target = old.0;
+        // Collected fill region as horizontal spans `(y, x0, x1)` with `x1` exclusive: far smaller
+        // than per-pixel pairs, and gradients only need the final bounds plus the pixel coordinates.
+        let spans: Vec<(u32, u32, u32)> = {
+            let raw = image.as_raw();
+            if global {
+                let mut spans: Vec<(u32, u32, u32)> = Vec::new();
+                for sy in 0..height {
+                    let mut start = 0u32;
+                    let mut in_run = false;
+                    for sx in 0..width {
+                        let hit = pixel_is(raw, width, sx, sy, target);
+                        if hit && !in_run {
+                            start = sx;
+                        } else if !hit && in_run {
+                            spans.push((sy, start, sx));
+                        }
+                        in_run = hit;
+                    }
+                    if in_run {
+                        spans.push((sy, start, width));
+                    }
                 }
-                visited[index] = true;
-                if *image.get_pixel(x, y) != old {
-                    continue;
-                }
-                matching.push((x, y));
-                if x > 0 {
-                    pending.push((x - 1, y));
-                }
-                if x + 1 < width {
-                    pending.push((x + 1, y));
-                }
-                if y > 0 {
-                    pending.push((x, y - 1));
-                }
-                if y + 1 < height {
-                    pending.push((x, y + 1));
-                }
+                spans
+            } else {
+                // Scanline flood fill: one 1-bit-per-pixel visited map (no `Vec<bool>` of w*h bytes
+                // and no per-pixel 4-neighbour stack pushes), matching 4-connected `*pixel == old`.
+                let mut scan = SpanFill::new(raw, width, height, target, (x as u32, y as u32));
+                scan.run();
+                scan.spans
             }
-        }
-        let bounds = crate::vector::union_bounds(
-            matching
-                .iter()
-                .map(|&(x, y)| Rect::from_origin_size(Point::new(x.into(), y.into()), (1.0, 1.0))),
+        };
+        let (min_x, min_y, max_x, max_y) = span_bounds(&spans)?;
+        let bounds = Rect::new(
+            f64::from(min_x),
+            f64::from(min_y),
+            f64::from(max_x + 1),
+            f64::from(max_y + 1),
         );
-        let radial_center = Some(Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
-        if let Some(bounds) = bounds {
-            for (x, y) in matching {
-                image.put_pixel(
-                    x,
-                    y,
-                    paint_at(
-                        paint,
-                        bounds,
-                        radial_center,
-                        (f64::from(x) + 0.5, f64::from(y) + 0.5).into(),
-                    ),
-                );
+        if let Some(color) = solid {
+            // Solid fill: write the RGBA bytes straight into the buffer, no `paint_at` per pixel.
+            let bytes: &mut [u8] = image.as_mut();
+            let stride = width as usize * 4;
+            for &(sy, sx0, sx1) in &spans {
+                let start = sy as usize * stride + sx0 as usize * 4;
+                let end = sy as usize * stride + sx1 as usize * 4;
+                for pixel in bytes[start..end].chunks_exact_mut(4) {
+                    pixel.copy_from_slice(&color.0);
+                }
+            }
+        } else {
+            let radial_center = Some(Point::new(f64::from(x) + 0.5, f64::from(y) + 0.5));
+            for &(sy, sx0, sx1) in &spans {
+                for sx in sx0..sx1 {
+                    image.put_pixel(
+                        sx,
+                        sy,
+                        paint_at(
+                            paint,
+                            bounds,
+                            radial_center,
+                            (f64::from(sx) + 0.5, f64::from(sy) + 0.5).into(),
+                        ),
+                    );
+                }
             }
         }
-        bounds
+        Some(bounds)
     }
 }
 
@@ -476,6 +598,153 @@ fn contains(rect: Rect, point: Point, oval: bool) -> bool {
     }
     let p = point - rect.center();
     (p.x / rect.width()).powi(2) + (p.y / rect.height()).powi(2) <= 0.25
+}
+
+/// Alpha bytes of row `y` for the clipped column range `x0..x1` of an RGBA8 image with `stride`.
+/// Callers guarantee `x0 < x1 <= width` and `y < height`, so the slice is always in bounds.
+fn row_alpha(raw: &[u8], stride: usize, x0: u32, x1: u32, y: u32) -> &[u8] {
+    let base = y as usize * stride + x0 as usize * 4;
+    &raw[base..base + (x1 - x0) as usize * 4]
+}
+
+/// True when any pixel of row `y` in `x0..x1` has a non-zero alpha channel.
+fn row_has_opaque(raw: &[u8], stride: usize, x0: u32, x1: u32, y: u32) -> bool {
+    row_alpha(raw, stride, x0, x1, y)
+        .chunks_exact(4)
+        .any(|pixel| pixel[3] > 0)
+}
+
+/// Exact-match test used by flood fill (`*pixel == old`); compares all four RGBA bytes.
+#[inline]
+fn pixel_is(raw: &[u8], width: u32, x: u32, y: u32, color: [u8; 4]) -> bool {
+    let index = (y as usize * width as usize + x as usize) * 4;
+    raw[index] == color[0]
+        && raw[index + 1] == color[1]
+        && raw[index + 2] == color[2]
+        && raw[index + 3] == color[3]
+}
+
+#[inline]
+fn bit_get(bits: &[u64], index: usize) -> bool {
+    bits[index / 64] & (1u64 << (index % 64)) != 0
+}
+
+#[inline]
+fn bit_set(bits: &mut [u64], index: usize) {
+    bits[index / 64] |= 1u64 << (index % 64);
+}
+
+/// 4-connected scanline flood fill over exact RGBA matches. One bit of visited state per pixel and
+/// one seed run per contiguous row run, so neither the bitmap nor the stack grows per pixel.
+struct SpanFill<'a> {
+    raw: &'a [u8],
+    width: u32,
+    height: u32,
+    target: [u8; 4],
+    visited: Vec<u64>,
+    pending: Vec<(u32, u32)>,
+    spans: Vec<(u32, u32, u32)>,
+}
+
+impl<'a> SpanFill<'a> {
+    fn new(raw: &'a [u8], width: u32, height: u32, target: [u8; 4], start: (u32, u32)) -> Self {
+        let total = width as usize * height as usize;
+        let pending = if width > 0 && height > 0 {
+            vec![start]
+        } else {
+            Vec::new()
+        };
+        Self {
+            raw,
+            width,
+            height,
+            target,
+            visited: vec![0u64; total.div_ceil(64)],
+            pending,
+            spans: Vec::new(),
+        }
+    }
+
+    #[inline]
+    fn matches(&self, x: u32, y: u32) -> bool {
+        pixel_is(self.raw, self.width, x, y, self.target)
+    }
+
+    #[inline]
+    fn was_visited(&self, x: u32, y: u32) -> bool {
+        bit_get(&self.visited, y as usize * self.width as usize + x as usize)
+    }
+
+    #[inline]
+    fn mark(&mut self, x: u32, y: u32) {
+        let index = y as usize * self.width as usize + x as usize;
+        bit_set(&mut self.visited, index);
+    }
+
+    fn run(&mut self) {
+        while let Some((sx, sy)) = self.pending.pop() {
+            if self.was_visited(sx, sy) || !self.matches(sx, sy) {
+                continue;
+            }
+            let mut left = sx;
+            while left > 0 && !self.was_visited(left - 1, sy) && self.matches(left - 1, sy) {
+                left -= 1;
+            }
+            let mut right = sx;
+            while right + 1 < self.width
+                && !self.was_visited(right + 1, sy)
+                && self.matches(right + 1, sy)
+            {
+                right += 1;
+            }
+            for x in left..=right {
+                self.mark(x, sy);
+            }
+            self.spans.push((sy, left, right + 1));
+            if sy > 0 {
+                self.push_seeds(left, right, sy - 1);
+            }
+            if sy + 1 < self.height {
+                self.push_seeds(left, right, sy + 1);
+            }
+        }
+    }
+
+    /// Push one seed per unvisited run of matching pixels in row `y`, columns `left..=right`.
+    fn push_seeds(&mut self, left: u32, right: u32, y: u32) {
+        let mut x = left;
+        while x <= right {
+            if !self.was_visited(x, y) && self.matches(x, y) {
+                self.pending.push((x, y));
+                while x <= right {
+                    x += 1;
+                    if x > right || self.was_visited(x, y) || !self.matches(x, y) {
+                        break;
+                    }
+                }
+            } else {
+                x += 1;
+            }
+        }
+    }
+}
+
+/// Integer bounds `(min_x, min_y, max_x, max_y)` (inclusive) of `(y, x0, x1)` spans.
+fn span_bounds(spans: &[(u32, u32, u32)]) -> Option<(u32, u32, u32, u32)> {
+    let mut min_x = u32::MAX;
+    let mut min_y = u32::MAX;
+    let mut max_x = 0u32;
+    let mut max_y = 0u32;
+    for &(y, x0, x1) in spans {
+        if x1 <= x0 {
+            continue;
+        }
+        min_x = min_x.min(x0);
+        max_x = max_x.max(x1 - 1);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    (min_x != u32::MAX).then_some((min_x, min_y, max_x, max_y))
 }
 
 fn rgba(color: Option<Color32>) -> Rgba<u8> {
@@ -797,5 +1066,74 @@ mod tests {
         bitmap.fill((6.0, 4.0).into(), Paint::solid(Some(Color32::RED)), false);
         assert_eq!(bitmap.pixel((4.0, 4.0).into()), Some(Color32::RED));
         assert_eq!(bitmap.pixel((14.0, 4.0).into()), Some(Color32::BLUE));
+    }
+
+    #[test]
+    fn integer_translation_place_matches_pixel_identical_copy() {
+        let mut source = RgbaImage::new(3, 2);
+        for (x, y, pixel) in source.enumerate_pixels_mut() {
+            *pixel = Rgba([x as u8 * 40, y as u8 * 60, 7, 255]);
+        }
+        let mut bitmap = Bitmap::default();
+        bitmap.place(&source, Affine::translate((10.0, 20.0)));
+        assert_eq!(
+            bitmap.pixel(Point::new(10.0, 20.0)),
+            Some(Color32::from_rgb(0, 0, 7))
+        );
+        assert_eq!(
+            bitmap.pixel(Point::new(12.0, 21.0)),
+            Some(Color32::from_rgb(80, 60, 7))
+        );
+        assert_eq!(bitmap.bounds(), Some(Rect::new(10.0, 20.0, 13.0, 22.0)));
+        // Alpha-over of a half-transparent source over an opaque destination matches `blend()`.
+        let mut overlay = RgbaImage::new(1, 1);
+        overlay.put_pixel(0, 0, Rgba([255, 0, 0, 128]));
+        bitmap.place(&overlay, Affine::translate((12.0, 21.0)));
+        let mut expected = Rgba([80, 60, 7, 255]);
+        blend(&mut expected, Rgba([255, 0, 0, 128]));
+        let blended = bitmap.pixel(Point::new(12.0, 21.0)).unwrap();
+        assert_eq!(blended.to_srgba_unmultiplied(), expected.0);
+    }
+
+    #[test]
+    fn solid_fill_fills_contiguous_region_and_reports_board_bounds() {
+        let mut bitmap = Bitmap::default();
+        let dirty = bitmap.fill(
+            Point::new(400.0, 300.0),
+            Paint::solid(Some(Color32::GREEN)),
+            false,
+        );
+        assert_eq!(dirty, Some(ARTBOARD));
+        assert_eq!(bitmap.pixel(Point::new(400.0, 300.0)), Some(Color32::GREEN));
+        // Global solid fill: whole board.
+        let global = bitmap.fill(
+            Point::new(5.0, 5.0),
+            Paint::solid(Some(Color32::BLUE)),
+            true,
+        );
+        assert_eq!(global, Some(ARTBOARD));
+        // Same fill color is a no-op returning `None`.
+        assert_eq!(
+            bitmap.fill(
+                Point::new(5.0, 5.0),
+                Paint::solid(Some(Color32::BLUE)),
+                true
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn bounds_in_scans_only_the_requested_region() {
+        let mut bitmap = Bitmap::default();
+        bitmap.brush(&[Point::new(100.0, 100.0)], 4.0, Some(Color32::RED), false);
+        assert_eq!(
+            bitmap.bounds_in(Rect::new(90.0, 90.0, 200.0, 200.0)),
+            Some(Rect::new(98.0, 98.0, 102.0, 102.0))
+        );
+        assert_eq!(
+            bitmap.bounds_in(Rect::new(200.0, 200.0, 300.0, 300.0)),
+            None
+        );
     }
 }

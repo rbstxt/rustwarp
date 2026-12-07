@@ -152,6 +152,7 @@ pub struct RustWarpApp {
     browser_fullscreen: bool,
     last_embedded_fullscreen: bool,
     paint_eyedropper: bool,
+    paint_visible: bool,
     last_editor_drag_style: Option<bool>,
     last_in_editor: Option<bool>,
     last_route_state: Option<(bool, bool)>,
@@ -338,6 +339,7 @@ impl RustWarpApp {
             browser_fullscreen: false,
             last_embedded_fullscreen: url_config.fullscreen,
             paint_eyedropper: false,
+            paint_visible: false,
             last_editor_drag_style: None,
             last_in_editor: None,
             last_route_state: Some((url_config.player_only, url_config.fullscreen)),
@@ -1080,9 +1082,10 @@ impl eframe::App for RustWarpApp {
             && !state.embedded;
         #[cfg(target_arch = "wasm32")]
         web_assets::set_paint_visible(show_paint);
-        if !show_paint {
+        if self.paint_visible && !show_paint {
             self.paint.hide(rt);
         }
+        self.paint_visible = show_paint;
 
         // `StageHeader.checkInvalidStageSizeMode`: large が選べない環境では full にする。
         if state.stage_size == StageSizeMode::Large
@@ -3342,6 +3345,16 @@ fn install_project_page_probe() {
         read.as_ref(),
     );
     read.forget();
+    // The focus proxy (`web/project-page-focus.js`) asks for the current focusable page
+    // elements each animation frame while the player document is showing.
+    let focus: Closure<dyn Fn() -> JsValue> =
+        Closure::new(|| JsValue::from_str(&project_page::page_focus_items_json()));
+    let _ = js_sys::Reflect::set(
+        window.as_ref(),
+        &JsValue::from_str("__rustwarpProjectFocusItems"),
+        focus.as_ref(),
+    );
+    focus.forget();
 }
 
 /// Expose `window.rustwarpCaptureCrash(message, strings)` for the JS host.

@@ -196,6 +196,22 @@ pub(crate) fn decode_font_bytes(bytes: &[u8]) -> Option<Vec<u8>> {
     Some(bytes.to_vec())
 }
 
+/// `fontdb::Source::Binary` payload for already-owned bytes. Raw SFNT (the common case) reuses the
+/// shared buffer instead of copying the whole font, so only WOFF/WOFF2 data is decoded and
+/// reallocated.
+fn sfnt_source(bytes: Arc<Vec<u8>>) -> Option<Arc<dyn AsRef<[u8]> + Send + Sync>> {
+    if bytes.len() < 4 {
+        return None;
+    }
+    let source: Arc<dyn AsRef<[u8]> + Send + Sync> =
+        if bytes.starts_with(b"wOF2") || bytes.starts_with(b"wOFF") {
+            Arc::new(decode_font_bytes(bytes.as_slice())?)
+        } else {
+            bytes
+        };
+    Some(source)
+}
+
 fn decode_woff1(bytes: &[u8]) -> Option<Vec<u8>> {
     // WOFF 1.0 header is 44 bytes:
     //  0..4  signature ("wOFF")
@@ -302,16 +318,42 @@ struct Fonts {
     generation: u64,
 }
 
+/// A `usvg::fontdb::Database` with the project's custom fonts merged in.
+///
+/// On `wasm32` the built-in fonts arrive asynchronously, so the built-in database (and every
+/// `fontdb::ID` in it) changes when they load. Building the merged database is expensive — it
+/// clones the whole database and runs `ttf_parser` over every custom font — so the result is
+/// cached here and rebuilt only when `Fonts::generation` actually changes.
+#[cfg(target_arch = "wasm32")]
+struct MergedFonts {
+    builtin_generation: u64,
+    database: Arc<usvg::fontdb::Database>,
+    custom_ids: Arc<Vec<(String, usvg::fontdb::ID)>>,
+}
+
+/// A merged font database plus its custom `(family, id)` pairs.
+#[cfg(target_arch = "wasm32")]
+type MergedFontDb = (
+    Arc<usvg::fontdb::Database>,
+    Arc<Vec<(String, usvg::fontdb::ID)>>,
+);
+
 #[derive(Default)]
 pub(crate) struct ProjectFonts {
     pub options: Vec<(String, String)>,
     system_families: Vec<String>,
-    data: Vec<(String, usvg::fontdb::ID)>,
+    data: Arc<Vec<(String, usvg::fontdb::ID)>>,
     database: Option<Arc<usvg::fontdb::Database>>,
     #[cfg(target_arch = "wasm32")]
     custom_sfnt: Vec<(String, Option<String>, Arc<dyn AsRef<[u8]> + Send + Sync>)>,
+    /// Built-in font generation `database`/`data` were merged against, so the merged cache can be
+    /// seeded from them without a first redundant rebuild.
     #[cfg(target_arch = "wasm32")]
     builtin_generation: u64,
+    /// See [`MergedFonts`]. `std::sync::Mutex` keeps `ProjectFonts: Send + Sync` and needs no
+    /// `wasm-bindgen` borrow juggling; on `wasm32` without threads an uncontended lock is free.
+    #[cfg(target_arch = "wasm32")]
+    merged: std::sync::Mutex<Option<MergedFonts>>,
 }
 
 impl ProjectFonts {
@@ -322,6 +364,7 @@ impl ProjectFonts {
         {
             result.builtin_generation = builtin_fonts.generation;
         }
+        let mut data = Vec::new();
         for font in fonts {
             result
                 .options
@@ -340,26 +383,28 @@ impl ProjectFonts {
                         crate::text_raster::register_web_font(primary, &raw_bytes);
                     }
                 }
-                if let Some(sfnt) = decode_font_bytes(&raw_bytes) {
-                    let sfnt: Arc<dyn AsRef<[u8]> + Send + Sync> = Arc::new(sfnt);
+                let raw_bytes = Arc::new(raw_bytes);
+                if let Some(sfnt) = sfnt_source(raw_bytes) {
                     let database = result
                         .database
-                        .get_or_insert_with(|| builtin_fonts.database.clone());
+                        .get_or_insert_with(|| Arc::clone(&builtin_fonts.database));
                     if let Some(id) = Arc::make_mut(database)
                         .load_font_source(usvg::fontdb::Source::Binary(Arc::clone(&sfnt)))
                         .first()
                         .copied()
                     {
-                        result.data.push((font.name.clone(), id));
+                        data.push((font.name.clone(), id));
                         let primary = primary_family_name(&font.family);
                         let primary_opt = if !primary.is_empty()
                             && !primary.eq_ignore_ascii_case(&font.name)
                         {
-                            result.data.push((primary.to_owned(), id));
+                            data.push((primary.to_owned(), id));
                             Some(primary.to_owned())
                         } else {
                             None
                         };
+                        // Keep the *decoded* SFNT: `fontdb` only understands TTF/OTF, and the
+                        // merged cache re-parses these bytes when the built-in fonts change.
                         #[cfg(target_arch = "wasm32")]
                         result.custom_sfnt.push((font.name.clone(), primary_opt, sfnt));
                         #[cfg(not(target_arch = "wasm32"))]
@@ -371,6 +416,7 @@ impl ProjectFonts {
                 result.system_families.push(font.family.clone());
             }
         }
+        result.data = Arc::new(data);
         result
     }
 
@@ -390,6 +436,57 @@ impl ProjectFonts {
             name.eq_ignore_ascii_case(family) || name.eq_ignore_ascii_case(primary)
         })
     }
+
+    /// Returns the database and custom `(family, id)` pairs for the current built-in fonts.
+    ///
+    /// The merged database is built once per built-in generation and then reused, so an
+    /// async-loaded built-in font no longer forces a full database clone plus a `ttf_parser`
+    /// pass over every project font on each `rebuild_scene`.
+    #[cfg(target_arch = "wasm32")]
+    fn merged_fonts(&self, fonts: &Fonts) -> MergedFontDb {
+        let mut cache = self
+            .merged
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(cached) = cache.as_ref()
+            && cached.builtin_generation == fonts.generation
+        {
+            return (Arc::clone(&cached.database), Arc::clone(&cached.custom_ids));
+        }
+        let (database, custom_ids) = if self.custom_sfnt.is_empty() {
+            (Arc::clone(&fonts.database), Arc::clone(&self.data))
+        } else if self.builtin_generation == fonts.generation
+            && let Some(database) = &self.database
+        {
+            // `ProjectFonts::new` merged the custom fonts into a clone of the then-current
+            // built-in database; reuse it verbatim while that database is still the current one.
+            (Arc::clone(database), Arc::clone(&self.data))
+        } else {
+            // The built-in fonts finished loading after this project's fonts were merged, so the
+            // stored IDs point into a stale database. Merge again against the current built-ins.
+            let mut db = (*fonts.database).clone();
+            let mut ids = Vec::with_capacity(self.data.len());
+            for (name, primary, sfnt) in &self.custom_sfnt {
+                if let Some(id) = db
+                    .load_font_source(usvg::fontdb::Source::Binary(Arc::clone(sfnt)))
+                    .first()
+                    .copied()
+                {
+                    ids.push((name.clone(), id));
+                    if let Some(primary) = primary {
+                        ids.push((primary.clone(), id));
+                    }
+                }
+            }
+            (Arc::new(db), Arc::new(ids))
+        };
+        *cache = Some(MergedFonts {
+            builtin_generation: fonts.generation,
+            database: Arc::clone(&database),
+            custom_ids: Arc::clone(&custom_ids),
+        });
+        (database, custom_ids)
+    }
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -400,10 +497,9 @@ fn build_fonts_from_slots(
     use usvg::fontdb::{Database, Source};
     let mut database = Database::new();
     let ids = std::array::from_fn(|i| {
-        let bytes = slots[i].as_ref()?;
-        let sfnt = decode_font_bytes(bytes)?;
+        let sfnt = sfnt_source(Arc::clone(slots[i].as_ref()?))?;
         database
-            .load_font_source(Source::Binary(Arc::new(sfnt)))
+            .load_font_source(Source::Binary(sfnt))
             .first()
             .copied()
     });
@@ -473,41 +569,17 @@ pub(crate) fn svg_options_with_crisp(
     crisp: bool,
 ) -> usvg::Options<'static> {
     let fonts = builtin();
+    // Both targets share the cached merged database. On `wasm32` it is rebuilt only when the
+    // built-in generation changes; on native the built-ins are static so the cache is built once.
     #[cfg(target_arch = "wasm32")]
-    let (fontdb, custom_ids) = if !project.custom_sfnt.is_empty()
-        && project.builtin_generation != fonts.generation
-    {
-        let mut db = (*fonts.database).clone();
-        let mut ids = Vec::with_capacity(project.data.len());
-        for (name, primary, sfnt) in &project.custom_sfnt {
-            if let Some(id) = db
-                .load_font_source(usvg::fontdb::Source::Binary(Arc::clone(sfnt)))
-                .first()
-                .copied()
-            {
-                ids.push((name.clone(), id));
-                if let Some(p) = primary {
-                    ids.push((p.clone(), id));
-                }
-            }
-        }
-        (Arc::new(db), ids)
-    } else {
-        (
-            project
-                .database
-                .clone()
-                .unwrap_or_else(|| fonts.database.clone()),
-            project.data.clone(),
-        )
-    };
+    let (fontdb, custom_ids) = project.merged_fonts(&fonts);
     #[cfg(not(target_arch = "wasm32"))]
     let (fontdb, custom_ids) = (
         project
             .database
             .clone()
-            .unwrap_or_else(|| fonts.database.clone()),
-        project.data.clone(),
+            .unwrap_or_else(|| Arc::clone(&fonts.database)),
+        Arc::clone(&project.data),
     );
     let builtin_ids = fonts.ids;
     let mut options = usvg::Options {
@@ -545,6 +617,10 @@ pub(crate) fn svg_options_with_crisp(
             }),
             ..Default::default()
         },
+        // Costume SVGs never link to external files: a non-`data:` `xlink:href` would otherwise
+        // make `usvg`'s default string resolver `std::fs::read` an absolute or relative path
+        // (bug #15). Only `data:` images stay supported.
+        resources_dir: None,
         image_href_resolver: usvg::ImageHrefResolver {
             resolve_string: Box::new(|_, _| None),
             ..Default::default()
