@@ -52,6 +52,11 @@ function thumbnailCacheSet(cacheKey, raster) {
 // re-running a decode that will fail again.
 const thumbnailFailures = new Set();
 const THUMBNAIL_FAILURE_MAX = 512;
+/// Drop the negative cache: a new project (or a recovered VM) must not inherit the previous one's
+/// failures, and two projects can share an assetId for different content.
+export function resetThumbnailFailures() {
+    thumbnailFailures.clear();
+}
 
 // One in-flight rasterize per assetId+size: a tile that is requested again while its first
 // rasterize is still running (the throttle's retry, a second visible tile showing the same
@@ -232,25 +237,19 @@ export function emitCostumeAsset(vm, emit, {target, index}) {
  *
  * A failure is still an answer (`raster == null`): the receiver then stops re-requesting that
  * asset instead of retrying a corrupt or missing costume forever. The reply carries the asset id
- * the raster was rendered from, so a stale frame cannot paint a different costume that now lives
- * at the same index.
+ * the raster was rendered from (or `null` when the costume is already gone), so a stale frame
+ * cannot paint a different costume that now lives at the same index, and a failure reply can
+ * never overwrite a good raster for a different asset.
  */
-export function emitCostumeThumbnailFailure(vm, emitBinary, {target, index}) {
-    const owner = target == null ? vm.editingTarget : vm.runtime.getTargetById(target);
-    const costume = owner?.getCostumes?.()[index];
-    if (!owner || !costume) return;
-    emitBinary(frameCostumeThumbnail(owner.id, index, costume.assetId ?? '', null));
-}
-
 export async function emitCostumeThumbnail(vm, emitBinary, {target, index, size}) {
     const owner = target == null ? vm.editingTarget : vm.runtime.getTargetById(target);
     if (!owner) return false;
     const costume = owner.getCostumes()[index];
     if (!costume) return false;
     const asset = costume.asset;
-    const assetId = costume.assetId ?? asset?.assetId ?? '';
+    const assetId = costume.assetId ?? asset?.assetId ?? null;
     let raster = null;
-    if (asset?.data) {
+    if (asset?.data && assetId) {
         try {
             raster = await thumbnailRaster(costume, vm.renderer?.customFonts, size);
         } catch {
@@ -259,9 +258,11 @@ export async function emitCostumeThumbnail(vm, emitBinary, {target, index, size}
             raster = null;
         }
     }
+    // The asset id is captured from *this* costume; if the costume changed while rasterizing, the
+    // caller's command is stale and the answer is meaningless.
     if (vm.runtime.getTargetById(owner.id) !== owner ||
         owner.getCostumes()[index] !== costume || costume.asset !== asset) return false;
-    emitBinary(frameCostumeThumbnail(owner.id, index, assetId, raster));
+    emitBinary(frameCostumeThumbnail(owner.id, index, assetId ?? '', raster));
     return true;
 }
 

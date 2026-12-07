@@ -79,6 +79,8 @@ struct RequestState {
     asset_id: String,
     last_at: f64,
     attempts: u32,
+    /// The thumbnail generation whose reply this entry already accounted for.
+    last_answered_gen: u64,
 }
 
 impl RequestState {
@@ -89,10 +91,12 @@ impl RequestState {
         self.last_at + MISSING_RETRY_SECS * (1u32 << shift) as f64
     }
 
-    /// A reply for this asset resets the backoff.
-    fn answered(&mut self) {
+    /// A *new* reply for this asset resets the backoff; repeating it for the same generation is
+    /// a no-op so a painted failure reply cannot keep clearing its own backoff.
+    fn answered(&mut self, generation: u64) {
         self.attempts = 0;
         self.last_at = f64::NEG_INFINITY;
+        self.last_answered_gen = generation;
     }
 }
 
@@ -128,6 +132,20 @@ thread_local! {
         RefCell::new(HashMap::new());
     /// 置換・削除で不要になったテクスチャ URI。次回の `sync_cache` で `ctx.forget_image` する。
     static STALE_URIS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// The part of a costume-thumbnail URI that identifies the *costume*, not one raster of it:
+/// `bytes://costume-thumb/{asset}` (the generation and size are dropped).
+///
+/// Every reply gets a new generation in its URI, so the deferred loader's exact-URI alias can
+/// never bridge a zoom upgrade or an edited costume — the tile would blank until the new raster
+/// decoded. This stable identity lets it keep painting the previous raster of the same costume
+/// while the next one is in flight. `None` for any other image.
+fn costume_thumb_identity(uri: &str) -> Option<&str> {
+    const PREFIX: &str = "bytes://costume-thumb/";
+    let rest = uri.strip_prefix(PREFIX)?;
+    let (asset, _) = rest.split_once('/')?;
+    Some(&uri[..PREFIX.len() + asset.len()])
 }
 
 /// Split the `bytes://costume-thumb/{asset}/{generation}/{w}x{h}.rgba` URI `source` builds back
@@ -262,13 +280,15 @@ pub fn source(state: &AppState, target: &str, index: usize) -> Option<ImageSourc
         }
         return None;
     };
-    // Any reply for this asset (success or failure) ends the retry backoff, so a later costume
-    // edit or zoom-out starts from the initial 250 ms again.
+    let generation = state.costume_thumbnail_gen.get(&key).copied().unwrap_or(0);
+    // A *new* reply for this asset ends the retry backoff. Doing it on every paint would reset the
+    // backoff for a failure reply each frame, so a broken costume would be retried 4x/s forever.
     REQUESTED.with(|requests| {
         if let Some(state) = requests.borrow_mut().get_mut(&key)
             && state.asset_id == thumbnail.asset_id
+            && state.last_answered_gen != generation
         {
-            state.answered();
+            state.answered(generation);
         }
     });
     let Some(image) = thumbnail.image.as_deref() else {
@@ -278,7 +298,6 @@ pub fn source(state: &AppState, target: &str, index: usize) -> Option<ImageSourc
         }
         return None;
     };
-    let generation = state.costume_thumbnail_gen.get(&key).copied().unwrap_or(0);
     // The runtime rendered a vector costume at the requested size; remember the size that is
     // actually on screen so `request_at` only asks again once the device pixel ratio outgrows it.
     let raster = image.longest_side().min(THUMBNAIL_MAX_PX);
@@ -489,12 +508,14 @@ pub fn request_at(
                 asset_id: asset_id.to_owned(),
                 last_at: f64::NEG_INFINITY,
                 attempts: 0,
+                last_answered_gen: 0,
             });
         if entry.asset_id != asset_id {
             *entry = RequestState {
                 asset_id: asset_id.to_owned(),
                 last_at: f64::NEG_INFINITY,
                 attempts: 0,
+                last_answered_gen: 0,
             };
         }
         (entry.attempts, entry.next_at())
@@ -1065,6 +1086,8 @@ mod deferred {
         /// (scroll or zoom) keeps painting this texture until the new size decodes, so scrolling
         /// never flashes an empty card (see [`load`]).
         ready_by_uri: HashMap<String, Id>,
+        /// The most recent ready key per costume identity (see [`costume_thumb_identity`]).
+        ready_by_identity: HashMap<String, Id>,
         bytes: usize,
         scheduled: bool,
     }
@@ -1146,7 +1169,17 @@ mod deferred {
             // enqueued below and `store` repoints `ready_by_uri` at it. Without this the card drops
             // to its dark placeholder for every device-pixel of scroll and every zoom step.
             // It also stands in while the new key is queued or after its decode failed.
-            let previous = cache.ready_by_uri.get(uri.as_ref()).copied().filter(|id| *id != key);
+            let previous = cache
+                .ready_by_uri
+                .get(uri.as_ref())
+                .copied()
+                .or_else(|| {
+                    // A new generation for the same costume: fall back to the raster that tile
+                    // was already painting so a zoom upgrade or costume edit never blanks it.
+                    let identity = super::costume_thumb_identity(uri.as_ref())?;
+                    cache.ready_by_identity.get(identity).copied()
+                })
+                .filter(|id| *id != key);
             let stale_texture = previous.and_then(|id| match cache.entries.get(&id) {
                 Some(Tile::Ready(handle, size)) => Some((id, SizedTexture::new(handle.id(), *size))),
                 _ => None,
@@ -1401,7 +1434,10 @@ mod deferred {
         cache.entries.insert(key, tile);
         cache.inflight.remove(&key);
         if ready {
-            // The newest size for this URI supersedes any older key standing in for it.
+            // The newest raster for this URI supersedes any older key standing in for it.
+            if let Some(identity) = super::costume_thumb_identity(&uri) {
+                cache.ready_by_identity.insert(identity.to_owned(), key);
+            }
             cache.ready_by_uri.insert(uri, key);
         }
         cache.loaded.push_back((key, bytes));
@@ -1462,6 +1498,9 @@ mod deferred {
         cache.used.retain(|id, _| resident.contains(id));
         cache
             .ready_by_uri
+            .retain(|_, key| resident.contains(key) && ready_ids.contains(key));
+        cache
+            .ready_by_identity
             .retain(|_, key| resident.contains(key) && ready_ids.contains(key));
     }
 
@@ -1859,6 +1898,7 @@ mod request_backoff_tests {
             asset_id: "a".into(),
             last_at: 10.0,
             attempts,
+            last_answered_gen: 0,
         }
     }
 
@@ -1876,7 +1916,7 @@ mod request_backoff_tests {
     #[test]
     fn a_reply_resets_the_backoff() {
         let mut s = state(4);
-        s.answered();
+        s.answered(7);
         assert_eq!(s.attempts, 0);
         assert_eq!(s.last_at, f64::NEG_INFINITY);
         // A fresh first attempt is allowed immediately.
@@ -1889,6 +1929,7 @@ mod request_backoff_tests {
             asset_id: "a".into(),
             last_at: f64::NEG_INFINITY,
             attempts: 0,
+            last_answered_gen: 0,
         };
         assert!(first.next_at() < 0.0);
     }
@@ -1896,7 +1937,7 @@ mod request_backoff_tests {
 
 #[cfg(test)]
 mod raster_size_tests {
-    use super::{THUMBNAIL_MAX_PX, costume_thumb_size, thumbnail_raster_size};
+    use super::{THUMBNAIL_MAX_PX, costume_thumb_identity, costume_thumb_size, thumbnail_raster_size};
 
     /// `source` encodes the raster size in the URI and the loader reads it back; if these two
     /// disagree every costume tile silently drops to "decode failed".
@@ -1917,6 +1958,23 @@ mod raster_size_tests {
         );
         assert_eq!(costume_thumb_size("bytes://backpack/1.png"), None);
         assert_eq!(costume_thumb_size("bytes://costume-thumb/a/1/96x.rgba"), None);
+    }
+
+    /// Two rasters of the same costume share an identity even though their URIs (which carry the
+    /// generation and the size) differ; different costumes never do.
+    #[test]
+    fn costume_thumb_identity_is_stable_across_generations() {
+        let a = costume_thumb_identity("bytes://costume-thumb/abc123/7/96x72.rgba");
+        let b = costume_thumb_identity("bytes://costume-thumb/abc123/8/128x96.rgba");
+        assert_eq!(a, Some("bytes://costume-thumb/abc123"));
+        assert_eq!(a, b);
+        assert_ne!(
+            a,
+            costume_thumb_identity("bytes://costume-thumb/def456/1/96x96.rgba")
+        );
+        assert_eq!(costume_thumb_identity("https://cdn.example/x.svg"), None);
+        assert_eq!(costume_thumb_identity("bytes://backpack/1.png"), None);
+        assert_eq!(costume_thumb_identity("bytes://costume-thumb/noasset"), None);
     }
 
     /// The 32px tile (`sprite-selector-item.css:57-62`) needs `max(96, 32 × ppp)` device pixels:

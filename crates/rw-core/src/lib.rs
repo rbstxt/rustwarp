@@ -734,16 +734,17 @@ impl AppState {
     /// Keep the retained costume rasters under a byte budget.
     ///
     /// Every target can hold one thumbnail per costume, and a 1024px vector raster is 4 MiB, so a
-    /// project with many large costumes would otherwise keep tens of megabytes of RGBA alive with
-    /// nothing on screen. Drop the largest rasters until the total is back under budget; the
-    /// visible tile's loader cache re-requests (and the host re-serves from its own LRU) on the
-    /// next frame it is painted, so this only ever costs a decode that was about to happen anyway.
+    /// project with many large costumes would otherwise keep tens of megabytes of RGBA alive. Only
+    /// *cold* entries are dropped: the newest generations (the ones a tile is painting right now)
+    /// are exempt, and if the budget still cannot be met the cache is left over budget rather than
+    /// evicting something that is on screen — the same rule the texture loader's LRU follows.
     fn trim_thumbnail_bytes(&mut self) {
         /// Rasters retained outside the texture cache. One screenful of 32 px tiles at 4× zoom is
-        /// 16 × 128² × 4 B = 1 MiB, and the stage tile is 96² × 4 B, so this holds every costume of
-        /// a few hundred sprite project without churning.
+        /// a couple of MiB, so this holds every costume of a few-hundred-sprite project.
         const MAX_RETAINED_BYTES: usize = 48 * 1024 * 1024;
-        let mut total: usize = self
+        /// The newest generations that are never victims (one per visible tile plus slack).
+        const KEEP_NEWEST: usize = 256;
+        let total: usize = self
             .costume_thumbnails
             .values()
             .filter_map(|thumbnail| thumbnail.image.as_ref())
@@ -752,25 +753,35 @@ impl AppState {
         if total <= MAX_RETAINED_BYTES {
             return;
         }
-        let mut largest: Vec<(usize, (TargetId, usize))> = self
+        let mut cold: Vec<(u64, usize, (TargetId, usize))> = self
             .costume_thumbnails
             .iter()
             .filter_map(|(key, thumbnail)| {
                 let len = thumbnail.image.as_ref()?.rgba.len();
-                (len > 0).then_some((len, key.clone()))
+                let generation = self.costume_thumbnail_gen.get(key).copied().unwrap_or(0);
+                (len > 0).then_some((generation, len, key.clone()))
             })
             .collect();
-        // Largest first: the big supersampled rasters are what blow the budget.
-        largest.sort_by(|a, b| b.0.cmp(&a.0));
-        for (len, key) in largest {
-            if total <= MAX_RETAINED_BYTES {
+        // Oldest generation first: that is the scroll-back, not what is on screen. The newest
+        // `KEEP_NEWEST` entries are never victims, so a tile being painted is never evicted and
+        // the loop always terminates.
+        cold.sort_by_key(|(generation, _, _)| *generation);
+        let cold_len = cold.len().saturating_sub(KEEP_NEWEST);
+        let excess = total - MAX_RETAINED_BYTES;
+        let mut freed = 0usize;
+        let mut victims = Vec::new();
+        for (_, len, key) in cold.into_iter().take(cold_len) {
+            if freed >= excess {
                 break;
             }
+            freed += len;
+            victims.push(key);
+        }
+        for key in victims {
             // Removal (not `image = None`) is the "never asked yet" state, so the tile requests
             // its raster again when it is painted instead of being treated as a failed asset.
             self.costume_thumbnails.remove(&key);
             self.costume_thumbnail_gen.remove(&key);
-            total = total.saturating_sub(len);
         }
     }
 
@@ -1007,6 +1018,24 @@ impl AppState {
             }
             Event::Error { message, operation } => {
                 let op = operation.as_deref().unwrap_or("");
+                // A failed project load must not leave the UI's per-asset retry cap latched from
+                // the previous attempt: the next load starts from a clean slate.
+                if matches!(
+                    op,
+                    "Load project file"
+                        | "Drop project file"
+                        | "restorePoints.load"
+                        | "Load project document"
+                        | "loadProject"
+                        | "loadProjectUrl"
+                        | "loadProjectId"
+                        | "Load initial project"
+                        | "Load browser project"
+                        | "Load project ID"
+                        | "Load project URL"
+                ) {
+                    self.thumbnail_project_gen = self.thumbnail_project_gen.wrapping_add(1);
+                }
                 // `lib/sb-file-uploader-hoc.jsx:335-344`: a *file upload* that scratch-vm rejects
                 // dispatches `openInvalidProjectModal`, which renders the sb3fix dialog. Every other
                 // load path in TurboWarp (`lib/project-fetcher-hoc.jsx:152-155` → `onError`, and
@@ -1298,9 +1327,6 @@ impl AppState {
                 // asset it was rendered from.
                 if current_asset.is_some_and(|current| current == asset_id) {
                     let key = (target.clone(), *index);
-                    self.next_thumbnail_gen = self.next_thumbnail_gen.wrapping_add(1);
-                    self.costume_thumbnail_gen
-                        .insert(key.clone(), self.next_thumbnail_gen);
                     // A failure reply stores `None` so the tile stops asking for a broken asset.
                     // An invalid raster is a failure too: storing it would latch the tile blank
                     // and stop it from ever asking again.
@@ -1308,14 +1334,28 @@ impl AppState {
                         .as_ref()
                         .filter(|image| image.valid_len().is_some())
                         .cloned();
-                    self.costume_thumbnails.insert(
-                        key,
-                        CostumeThumbnail {
-                            asset_id: asset_id.clone(),
-                            image,
-                        },
-                    );
-                    self.trim_thumbnail_bytes();
+                    // A failure for an asset that already has a good raster must not erase it: a
+                    // later, smaller-bucket request can fail after the sharp one succeeded.
+                    let erased = image.is_none()
+                        && self
+                            .costume_thumbnails
+                            .get(&key)
+                            .is_some_and(|existing| {
+                                existing.asset_id == *asset_id && existing.image.is_some()
+                            });
+                    if !erased {
+                        self.next_thumbnail_gen = self.next_thumbnail_gen.wrapping_add(1);
+                        self.costume_thumbnail_gen
+                            .insert(key.clone(), self.next_thumbnail_gen);
+                        self.costume_thumbnails.insert(
+                            key,
+                            CostumeThumbnail {
+                                asset_id: asset_id.clone(),
+                                image,
+                            },
+                        );
+                        self.trim_thumbnail_bytes();
+                    }
                 }
             }
             _ => {}

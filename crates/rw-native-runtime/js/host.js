@@ -817,10 +817,12 @@
             break;
         }
         case 'getCostumeThumbnail': {
-            const [owner, costume] = requireAsset(cmd.target, cmd.index, 'costume');
-            // Always answer, even for a corrupt asset: an empty raster tells the GUI to stop
-            // asking instead of retrying forever. The 3rd argument is the asset id so a stale
-            // frame cannot paint a different costume now at the same index.
+            // Always answer, and never throw: the GUI retries a thumbnail until it gets a reply,
+            // and a throw here would raise one editor alert per retry. A missing costume or asset
+            // becomes an empty raster, which tells the GUI to stop asking.
+            const owner = getTarget(cmd.target);
+            const costume = owner?.getCostumes()[cmd.index];
+            if (!owner || !costume) break;
             g.__rw_emit_thumbnail(
                 owner.id,
                 cmd.index,
