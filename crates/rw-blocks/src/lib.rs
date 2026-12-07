@@ -2404,17 +2404,21 @@ mod tests {
         assert_eq!(layouts, 0);
         assert_eq!(visibility, 1, "panning only invalidates workspace culling");
 
-        editor.zoom *= 1.2;
+        // 0.8 is a `Flatten` bucket edge (1.25⁻¹), so 0.675 → 0.81 crosses it and 0.85 does not.
+        editor.zoom = 0.81;
         frame(&mut editor, &[]);
         let (layouts, _, visibility, _) = take_counts();
         // A zoom change that crosses a `Flatten` bucket re-triangulates the outlines so arcs keep
         // their authored shape at the new on-screen radius (bug #1208). A sub-bucket change only
         // invalidates culling.
-        if layouts > 0 {
-            assert!(visibility > 0, "a zoom rebuild also invalidates culling");
-        } else {
-            assert!(visibility > 0, "zooming invalidates culling without rebuilding layout");
-        }
+        assert!(layouts > 0, "crossing a flatten bucket re-triangulates the outlines");
+        assert!(visibility > 0, "a zoom rebuild also invalidates culling");
+
+        editor.zoom = 0.85;
+        frame(&mut editor, &[]);
+        let (layouts, _, visibility, _) = take_counts();
+        assert_eq!(layouts, 0, "a zoom inside the bucket reuses the layout");
+        assert!(visibility > 0, "zooming invalidates culling");
     }
 
     /// Loading a project must not reset the block palette's scroll position: upstream's

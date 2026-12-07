@@ -1548,10 +1548,12 @@ impl Measure {
             });
             x += proto_w;
             // `renderDefineBlock_` places a trailing label (locales whose message is `%1 …`) at
-            // `rightSide + 3 * SEP_SPACE_X` and then adds `fieldWidth + 2 * SEP_SPACE_X`
-            // (core/block_render_svg_vertical.js:1620-1628), not the usual one-unit padding.
+            // `rightSide + 3 * SEP_SPACE_X`, where `rightSide` is the prototype's edge plus
+            // `DEFINE_BLOCK_PADDING_RIGHT` (8) minus `DEFINE_HAT_CORNER_RADIUS` (20), so 12wu after
+            // the prototype. The painted edge ends `fieldWidth + 24wu` after the prototype
+            // (core/block_render_svg_vertical.js:1606-1621).
             if !trailing.is_empty() {
-                x += 3.0 * m.padding;
+                x += 1.5 * m.padding;
                 decorations.push(Visual::Text {
                     text: trailing.to_owned(),
                     // scratch-blocks/core/field_label.js:90, block_render_svg_vertical.js:378
@@ -1561,7 +1563,7 @@ impl Measure {
                     direction: label_direction,
                 });
                 x += cached_width(ctx, trailing, text_style.direction(label_direction), width_cache)
-                    + 2.0 * m.padding;
+                    + 0.5 * m.padding;
             }
             // The **painted** right edge is `statementEdge + protoWidth + DEFINE_BLOCK_PADDING_RIGHT`
             // (core/block_render_svg_vertical.js:1603-1618); `MIN_BLOCK_X_WITH_STATEMENT` only floors

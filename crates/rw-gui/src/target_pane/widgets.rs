@@ -1281,13 +1281,15 @@ pub(super) fn target_paint_start(painter: &Painter) -> egui::layers::ShapeIdx {
         .graphics_mut(|graphics| graphics.entry(painter.layer_id()).next_idx())
 }
 
-/// Transform the card and its contents together around the center of the CSS border box.
+/// Transform the card and its contents together around the center of the CSS border box, cut to
+/// `clip` (the nearest CSS ancestor with `overflow`).
 pub(super) fn transform_target_paint(
     painter: &Painter,
     start: egui::layers::ShapeIdx,
     center: Pos2,
     scale: f32,
     angle: f32,
+    clip: Rect,
 ) {
     painter.ctx().graphics_mut(|graphics| {
         let list = graphics.entry(painter.layer_id());
@@ -1312,7 +1314,7 @@ pub(super) fn transform_target_paint(
                     }
                 }
                 entry.transform(transform);
-                entry.clip_rect = entry.clip_rect.intersect(painter.clip_rect());
+                entry.clip_rect = entry.clip_rect.intersect(clip);
             });
         }
     });
