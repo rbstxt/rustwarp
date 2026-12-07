@@ -18,6 +18,8 @@ use std::io::Cursor;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use image::{ColorType, ImageEncoder, ImageReader, RgbaImage, codecs::png::PngEncoder};
+use rw_host_core::project_guard::guard_svg_upload;
+use rw_host_core::ProjectLimits;
 
 /// Scratch's stage resolution, used by the bitmap upload scaling rules.
 // scratch-gui lib/file-uploader.js passes `vm.runtime.stageWidth/stageHeight` (480x360) to the
@@ -83,8 +85,7 @@ pub fn looks_like_zip(bytes: &[u8]) -> bool {
 }
 
 /// `web/asset-actions.js` `hasSpriteMagic`: ZIP, `ScratchV` (`.sprite`) or a JSON object.
-pub fn has_sprite_magic(bytes: &[u8]) -> bool {
-    if looks_like_zip(bytes) {
+pub fn has_sprite_magic(bytes: &[u8]) -> bool {    if looks_like_zip(bytes) {
         return true;
     }
     if bytes.len() >= 8 && &bytes[..8] == b"ScratchV" {
@@ -131,6 +132,36 @@ pub fn classify(name: &str, mime: &str, bytes: &[u8]) -> DroppedKind {
         return DroppedKind::Sound;
     }
     DroppedKind::Unknown
+}
+
+/// Validate a `.sprite3`/`.sprite2` archive before the VM's `addSprite` inflates it.
+///
+/// `vm.addSprite` runs scratch-parser's `unzip.js` and then `sb3.deserialize` with no
+/// malicious-project guard, so a sprite could carry a 200,000-item list, a cyclic script, a
+/// duplicate `sprite.json` entry or a 20 MB SVG into a project that refuses the same content as
+/// `.sb3` (bugs #50, #51). This parses the archive with the same pure-Rust reader as a project and
+/// applies the identical ceilings before the bytes reach V8. Mirrors `guardSpriteArchive` in
+/// `web/fast-sb3.js`.
+///
+/// `validate_blocks` is `true` in editor mode, where a workspace will later be built.
+pub fn guard_sprite_archive(bytes: &[u8], validate_blocks: bool) -> Result<(), String> {
+    if !looks_like_zip(bytes) {
+        // A bare `sprite.json` object is validated by the VM's scratch-parser; a non-ZIP here is
+        // an old `.sprite` (ScratchV) that has no sprite.json guard to apply.
+        return Ok(());
+    }
+    match rw_host_core::sb3::Sb3Project::sprite_from_zip_bytes_limited(
+        bytes,
+        ProjectLimits::default(),
+        validate_blocks,
+    ) {
+        Ok(_) => Ok(()),
+        // No `sprite.json`: this is not a sprite archive (e.g. an `.sb3` dropped in the sprite
+        // zone). Leave it to `vm.addSprite`, which rejects it itself; the guard only refuses
+        // archives that *are* sprites but break a ceiling.
+        Err(rw_host_core::Sb3Error::MissingProjectJson) => Ok(()),
+        Err(err) => Err(err.to_string()),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -724,12 +755,20 @@ pub fn prepare_image_costumes(
     }
     let is_svg = format == "svg";
     if is_svg {
+        // The same byte/element/nesting ceilings `.sb3` loading applies to costume entries
+        // (bug #51), checked before the sanitiser allocates a passive tree.
+        guard_svg_upload("The SVG", bytes, ProjectLimits::default()).map_err(|err| err.to_string())?;
         let text = String::from_utf8_lossy(bytes);
         let sanitized = sanitize_svg(&text)?;
+        let sanitized = sanitized.into_bytes();
+        // The passive rebuild can only shrink the markup, but re-check so the VM sees the
+        // guarded bytes.
+        guard_svg_upload("The SVG", &sanitized, ProjectLimits::default())
+            .map_err(|err| err.to_string())?;
         return Ok(vec![PreparedCostume {
             name: name.to_owned(),
             data_format: "svg",
-            bytes: sanitized.into_bytes(),
+            bytes: sanitized,
             bitmap_resolution: None,
             rotation_center: None,
         }]);
@@ -1061,6 +1100,18 @@ mod tests {
         assert_eq!(costumes.len(), 1);
         assert_eq!(costumes[0].name, "anim");
         assert_eq!(costumes[0].bitmap_resolution, Some(2));
+    }
+
+    #[test]
+    fn svg_upload_enforces_the_same_limits_as_sb3_loading() {
+        // Bug #51: uploading an SVG costume/backdrop must apply the `.sb3` SVG ceilings.
+        let limits = ProjectLimits::default();
+        let big = vec![b'<'; limits.max_svg_bytes + 16];
+        assert!(prepare_image_costumes("big", &big, "svg", None).is_err());
+
+        let deep = format!("<svg>{}<rect/>{}</svg>", "<g>".repeat(200), "</g>".repeat(200));
+        let err = prepare_image_costumes("deep", deep.as_bytes(), "svg", None).unwrap_err();
+        assert!(err.contains("nesting"), "got {err}");
     }
 
     #[test]

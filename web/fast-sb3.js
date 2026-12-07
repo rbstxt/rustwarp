@@ -5,7 +5,15 @@
 // Falls back to vm.loadProject(data) for SB1/SB2/JSON/Zip64/non-standard inputs.
 
 import validate from 'scratch-parser/lib/validate';
-import {PROJECT_LIMITS, ProjectRejected} from './project-guard.js';
+import {
+    PROJECT_LIMITS,
+    ProjectRejected,
+    guardProjectInput,
+    guardSpriteJson,
+    guardSvgUpload,
+    isSpriteJsonName,
+    isSvgName,
+} from './project-guard.js';
 
 const EOCD_SIG = 0x06054b50;
 const CD_SIG = 0x02014b50;
@@ -55,6 +63,10 @@ function parseZipEntries(bytes) {
         if (method !== 0 && method !== 8) return null;
         const nameStart = pos + 46;
         const name = textDecoder.decode(bytes.subarray(nameStart, nameStart + nameLen));
+        // Two entries with the same path are exactly the shadowing bug #37 relies on: `Map.set`
+        // would keep the last one while scratch-vm's JSZip picks another. Refuse the archive rather
+        // than silently pick a winner.
+        if (entries.has(name)) return null;
         entries.set(name, {name, method, compSize, uncompSize, localOffset});
         pos = nameStart + nameLen + extraLen + commentLen;
     }
@@ -233,6 +245,72 @@ function createFastZip(bytes, entries, limits = PROJECT_LIMITS) {
             return entry ? wrap(entry) : null;
         },
     };
+}
+
+/**
+ * Validate a `.sprite3`/`.sprite2` upload before `vm.addSprite` ever sees it.
+ *
+ * `vm.addSprite` runs scratch-parser's `unzip.js` and then `sb3.deserialize` with no malicious
+ * project guard, so a sprite could carry a 200,000-item list, a cyclic script, a duplicate
+ * `sprite.json` entry or a 20 MB SVG into a project that refuses the same content as `.sb3`
+ * (bugs #50, #51). This parses the archive with the same central-directory reader as the fast
+ * `.sb3` path, applies the byte/entry ceilings and duplicate check, validates `sprite.json`
+ * against the per-target limits, and scans every SVG entry's complexity.
+ *
+ * @param {ArrayBuffer|Uint8Array} data Raw `.sprite3` bytes.
+ * @param {{validateBlocks?: boolean}} [options] Block-graph walk (editor) or not (player).
+ * @throws {ProjectRejected}
+ */
+export async function guardSpriteArchive(data, options = {}) {
+    const validateBlocks = options.validateBlocks ?? true;
+    let bytes;
+    if (data instanceof ArrayBuffer) {
+        bytes = new Uint8Array(data);
+    } else if (ArrayBuffer.isView(data)) {
+        bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+    } else {
+        return;
+    }
+    // The archive-wide ceilings (compressed, entry count, SVG bytes, project.json bytes) -- and the
+    // duplicate-entry check -- are the same as a project's.
+    guardProjectInput(bytes);
+    if (typeof DecompressionStream !== 'function') return;
+    if (bytes.byteLength < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) return;
+    const entries = parseZipEntries(bytes);
+    if (!entries) return;
+
+    let spriteEntry = entries.get('sprite.json');
+    if (!spriteEntry) {
+        for (const entry of entries.values()) {
+            if (isSpriteJsonName(entry.name) || /^([^/]*\/)?sprite\.json$/.test(entry.name)) {
+                spriteEntry = entry;
+                break;
+            }
+        }
+    }
+    if (!spriteEntry) return;
+    if (spriteEntry.uncompSize > PROJECT_LIMITS.maxProjectJsonBytes) {
+        throw new ProjectRejected(
+            `sprite.json is larger than the ${PROJECT_LIMITS.maxProjectJsonBytes / (1024 * 1024)} MB limit.`);
+    }
+
+    const fastZip = createFastZip(bytes, entries);
+    let spriteJson;
+    try {
+        const text = await fastZip.file(spriteEntry.name).async('string');
+        spriteJson = JSON.parse(stripBackspaceControlChars(text));
+    } catch (error) {
+        if (error instanceof ProjectRejected) throw error;
+        return;
+    }
+    guardSpriteJson(spriteJson, undefined, {validateBlocks});
+
+    // Every SVG costume in the archive goes through the same element/nesting scan as an upload.
+    for (const entry of entries.values()) {
+        if (!isSvgName(entry.name)) continue;
+        const svg = await fastZip.file(entry.name).async('uint8array');
+        guardSvgUpload(svg, undefined, entry.name);
+    }
 }
 
 /**
