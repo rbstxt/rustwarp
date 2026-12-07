@@ -2857,7 +2857,13 @@ pub fn hex_color_input(
             theme.text_primary,
         )
         .id(id)
-        .hint_text(rw_i18n::addon_msg_or("color-picker/hex", "Hex color")),
+        // The userscript builds a DOM `<input placeholder="hex color">`
+        // (addons/color-picker/code-editor.js:54) and `addons-l10n/en.json:110` is exactly
+        // `"hex color"`. A DOM placeholder stays visible while the field is focused, so the hint
+        // must not be suppressed once focus lands on the input — that is what made the label
+        // disappear as soon as the last hex digit was deleted.
+        .hint_text(rw_i18n::addon_msg_or("color-picker/hex", "hex color"))
+        .hint_when_focused(),
     );
 
     // color-picker/code-editor.js:60-64 applies text on change. TextEdit

@@ -664,19 +664,32 @@ impl Editor {
                     StrokeKind::Middle,
                 );
                 if checked {
+                    // `.blocklyFlyoutCheckboxPath` is
+                    // `M6.25 12.5 L10.42 16.67 L18.75 8.33` in a 25x25 box
+                    // (scratch-blocks core/flyout_vertical.js:104-110) stroked with
+                    // `stroke-width: 3; stroke-linecap: round; stroke-linejoin: round`
+                    // (scratch-blocks core/css.js:1287-1293). egui's `Shape::line` uses butt caps
+                    // and miter joins, so the rounded ends and the elbow are added as filled
+                    // discs of the same half-width — otherwise the tick ends square, which is
+                    // bug #32.
                     let pts = [
                         (1.0 / 4.0, 1.0 / 2.0),
                         (5.0 / 12.0, 2.0 / 3.0),
                         (3.0 / 4.0, 1.0 / 3.0),
                     ];
+                    let half = 1.5 * fview.zoom; // `stroke-width: 3` half-width
+                    let color = palette.get("checkboxCheck");
+                    let points: Vec<Pos2> = pts
+                        .iter()
+                        .map(|(x, y)| rect.min + vec2(rect.width() * x, rect.height() * y))
+                        .collect();
                     fp.add(egui::Shape::line(
-                        pts.iter()
-                            .map(|(x, y)| rect.min + vec2(rect.width() * x, rect.height() * y))
-                            .collect(),
-                        // `.checked > .blocklyFlyoutCheckboxPath { stroke-width: 3 }`
-                        // (scratch-blocks core/css.js:1287-1297).
-                        Stroke::new(3.0 * fview.zoom, palette.get("checkboxCheck")),
+                        points.clone(),
+                        Stroke::new(2.0 * half, color),
                     ));
+                    for point in points {
+                        fp.add(egui::Shape::circle_filled(point, half, color));
+                    }
                 }
             }
         }
@@ -3196,15 +3209,25 @@ impl Editor {
         let bounds = ui.max_rect().intersect(ui.ctx().content_rect());
         let now = ui.input(|input| input.time);
         let opened_at = *edit.opened_at.get_or_insert(now);
-        let animation = ((now - opened_at) / 0.25).clamp(0.0, 1.0) as f32;
-        let progress = 1.0 - (1.0 - animation).powi(3);
+        // `transition: transform 0.25s, opacity 0.25s` with the CSS default `ease` timing function
+        // (scratch-blocks core/dropdowndiv.js:126-129,247-256). Only the Y translation animates:
+        // `initialX = renderX` (`:329`) and the initial Y is the un-padded origin (`:331-338`).
+        let animation = ((now - opened_at) / dropdown_ui::ANIMATION_TIME).clamp(0.0, 1.0) as f32;
+        let progress = css_ease(animation);
         if dropdown && animation < 1.0 {
             ui.ctx().request_repaint();
         }
         let mut size = edit
             .popup_size
             .unwrap_or(vec2(170.0, if touch { 320.0 } else { 200.0 }));
-        if color {
+        if touch && !menu && arg.kind == "field_number" {
+            // The keypad's content box is fixed (`DROPDOWN_WIDTH = 168px`, 3x4/3x5 grid of 48px
+            // buttons with 4px margins: scratch-blocks core/field_number.js:82, core/css.js:298-310),
+            // so resolve it before the first frame instead of adopting the measured size on the
+            // second one. Otherwise X changes on frame 2 and the whole pad slides sideways, which
+            // TurboWarp never does (`initialX == finalX`, core/dropdowndiv.js:329-339).
+            size = special_fields::keypad_size(arg) + Vec2::splat(dropdown_ui::FRAME_INSETS);
+        } else if color {
             size.x = COLOUR_PICKER_WIDTH + dropdown_ui::FRAME_INSETS;
         }
         let padding_y = dropdown_ui::PADDING_Y;
@@ -5569,22 +5592,43 @@ fn inline_field_colors(
     (bg, fg, shadow)
 }
 
-/// Paint the `dropdown-arrow.svg` chevron directly with `egui::Painter`
-/// (`scratch-blocks/media/dropdown-arrow.svg`, `dropdown-arrow-dark.svg`,
-/// `high-contrast-media/blocks-media/dropdown-arrow.svg`).
+/// Paint the `dropdown-arrow.svg` chevron with `egui::Painter`, for the places that draw in
+/// screen space outside the block solid batch (`scratch-blocks/media/dropdown-arrow.svg`,
+/// `dropdown-arrow-dark.svg`, `high-contrast-media/blocks-media/dropdown-arrow.svg`).
+///
+/// The block solid batch bakes the same two outlines in `geometry::push_dropdown_arrow`; here the
+/// analytic AA fringe vertex encoding would be meaningless, so the polygons are filled directly
+/// with egui's own concave-capable fan and the shadow's 10% alpha is preserved.
 fn paint_dropdown_chevron(painter: &Painter, rect: Rect, color: Color32) {
-    let mut verts = Vec::with_capacity(20);
-    let mut idxs = Vec::with_capacity(48);
-    geometry::push_dropdown_arrow(&mut verts, &mut idxs, rect, 1.0, color);
+    // `<g opacity="0.1" fill="#231f20">` then the tinted inner path.
+    let shadow = geometry::dropdown_arrow_path(rect, true);
+    fill_polygon(
+        painter,
+        &shadow,
+        Color32::from_rgba_unmultiplied(0x23, 0x1f, 0x20, 26),
+    );
+    let arrow = geometry::dropdown_arrow_path(rect, false);
+    fill_polygon(painter, &arrow, color);
+}
+
+/// Triangle-fan fill of a star-shaped polygon around its centroid.
+fn fill_polygon(painter: &Painter, polygon: &[Pos2], color: Color32) {
+    if polygon.len() < 3 {
+        return;
+    }
+    let center = polygon
+        .iter()
+        .fold(Vec2::ZERO, |sum, p| sum + p.to_vec2())
+        / polygon.len() as f32;
     let mut mesh = egui::Mesh::default();
-    mesh.vertices.extend(verts.into_iter().map(|v| {
-        egui::epaint::Vertex {
-            pos: pos2(v.pos[0], v.pos[1]),
-            uv: egui::epaint::WHITE_UV,
-            color: Color32::from_rgba_premultiplied(v.color[0], v.color[1], v.color[2], v.color[3]),
-        }
-    }));
-    mesh.indices.extend(idxs);
+    mesh.colored_vertex(center.to_pos2(), color);
+    for point in polygon {
+        mesh.colored_vertex(*point, color);
+    }
+    for index in 0..polygon.len() as u32 {
+        let next = (index + 1) % polygon.len() as u32;
+        mesh.add_triangle(0, 1 + index, 1 + next);
+    }
     painter.add(egui::Shape::mesh(mesh));
 }
 
@@ -5976,6 +6020,8 @@ mod dropdown_ui {
     // The drop-down border and padding are on each side (scratch-blocks core/css.js:245–248).
     pub(super) const FRAME_INSETS: f32 = 2.0 * (1.0 + 4.0);
     pub(super) const PADDING_Y: f32 = 20.0; // scratch-blocks core/dropdowndiv.js:89
+    /// `Blockly.DropDownDiv.ANIMATION_TIME = 0.25` (`transition: transform .25s, opacity .25s`).
+    pub(super) const ANIMATION_TIME: f64 = 0.25; // scratch-blocks core/dropdowndiv.js:96,126-129
     /// `.blocklyDropDownDiv .goog-menuitem`: `min-height: 24px` + `padding: 4px 0` (content-box).
     pub(super) const ROW_H: f32 = 32.0;
     /// `.blocklyDropDownContent`: `max-height: 300px`.
