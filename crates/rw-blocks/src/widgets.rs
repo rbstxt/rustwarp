@@ -232,7 +232,128 @@ struct MenuEntry {
     separator_before: bool,
 }
 
+/// Radius of the `.injectionDiv` corner arc (scratch-gui/src/components/blocks/blocks.css:21-36:
+/// `border-top-right-radius: $space`, and `css/units.css` `$space: 0.5rem` = 8px).
+const INJECTION_RADIUS: u8 = 8;
+/// Inner radius of the same arc: the 1px border (`blocks.css:25`) sits on the outside, so content
+/// clipped by the border box follows `8 - 1 = 7`, like `asset-panel`'s `editor_panel_content_radius`.
+const INJECTION_INNER_RADIUS: u8 = INJECTION_RADIUS - 1;
+
+/// Repaint the four corner squares outside the `border-radius` arc in `color`.
+///
+/// The workspace fill, grid and blocks are painted square (egui cannot arc-clip a mesh), so this
+/// masks the outside of each rounded corner with the colour the browser shows there, i.e. what is
+/// behind the `.injectionDiv`: the page background. Without it the square `.blocklySvg` fill peeks
+/// out past the border arc as a slightly-different-coloured corner.
+///
+/// `inset` is the border width: the border box has the outer radius, and the content inside its
+/// 1px border is clipped by the concentric arc `radius - inset`.
+fn paint_corner_masks(
+    painter: &egui::Painter,
+    rect: Rect,
+    corners: egui::CornerRadius,
+    inset: f32,
+    color: Color32,
+) {
+    let mesh = corner_mask_mesh(rect, corners, inset, color);
+    if !mesh.is_empty() {
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+/// The corner-square-minus-arc mesh used by [`paint_corner_masks`].
+fn corner_mask_mesh(
+    rect: Rect,
+    corners: egui::CornerRadius,
+    inset: f32,
+    color: Color32,
+) -> egui::Mesh {
+    const SEGMENTS: usize = 8;
+    let mut mesh = egui::Mesh::default();
+    // (outer radius, arc centre, corner point, direction from the arc centre towards the corner)
+    let entries = [
+        (
+            corners.nw,
+            pos2(rect.left() + f32::from(corners.nw), rect.top() + f32::from(corners.nw)),
+            rect.left_top(),
+            vec2(-1.0, -1.0),
+        ),
+        (
+            corners.ne,
+            pos2(rect.right() - f32::from(corners.ne), rect.top() + f32::from(corners.ne)),
+            rect.right_top(),
+            vec2(1.0, -1.0),
+        ),
+        (
+            corners.sw,
+            pos2(rect.left() + f32::from(corners.sw), rect.bottom() - f32::from(corners.sw)),
+            rect.left_bottom(),
+            vec2(-1.0, 1.0),
+        ),
+        (
+            corners.se,
+            pos2(rect.right() - f32::from(corners.se), rect.bottom() - f32::from(corners.se)),
+            rect.right_bottom(),
+            vec2(1.0, 1.0),
+        ),
+    ];
+    for (outer_radius, center, corner, dir) in entries {
+        let radius = f32::from(outer_radius) - inset;
+        if radius <= 0.0 {
+            continue;
+        }
+        // The corner square minus the quarter disc: fan from the square's outer corner to the arc.
+        let base = dir.y.atan2(dir.x);
+        let start = base - std::f32::consts::FRAC_PI_4;
+        let step = std::f32::consts::FRAC_PI_2 / SEGMENTS as f32;
+        let arc = |t: usize| {
+            let angle = start + step * t as f32;
+            center + vec2(angle.cos(), angle.sin()) * radius
+        };
+        let mut prev = arc(0);
+        for t in 1..=SEGMENTS {
+            let next = arc(t);
+            let index = mesh.vertices.len() as u32;
+            mesh.colored_vertex(corner, color);
+            mesh.colored_vertex(prev, color);
+            mesh.colored_vertex(next, color);
+            mesh.add_triangle(index, index + 1, index + 2);
+            prev = next;
+        }
+    }
+    mesh
+}
+
 impl Editor {
+    /// The rounded `.injectionDiv` corners for a fill at `radius`.
+    ///
+    /// scratch-gui/src/components/blocks/blocks.css:21-36 rounds the stage-facing side by 8px
+    /// (`$space` = 0.5rem, `css/units.css`); `editor-stage-left` flips the side, RTL mirrors it, and
+    /// `hide-stage/style.css:6-10` squares every corner while the stage is hidden.
+    ///
+    /// The border stroke uses the outer 8px radius; the workspace fill and grid sit inside the 1px
+    /// border, so they are clipped to the inner `border-radius` (`8 - 1 = 7`), exactly like the
+    /// browser clips a descendant's content box.
+    fn panel_corners(&self, ctx: &egui::Context, rtl: bool, radius: u8) -> egui::CornerRadius {
+        let hidden = rw_addons::Addons::stage_hidden_for(ctx);
+        match self.addon_settings.as_deref() {
+            Some(settings) => {
+                let [nw, ne, sw, se] = settings.editor_panel_radius_when(rtl, radius, hidden);
+                egui::CornerRadius { nw, ne, sw, se }
+            }
+            None if rtl => egui::CornerRadius {
+                nw: radius,
+                sw: radius,
+                ..Default::default()
+            },
+            None => egui::CornerRadius {
+                ne: radius,
+                se: radius,
+                ..Default::default()
+            },
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn draw(
         &mut self,
@@ -248,8 +369,18 @@ impl Editor {
     ) {
         let rtl = rw_i18n::is_rtl();
         let painter = ui.painter().clone();
+        // `.injectionDiv` has an 8px `border-radius` on the stage-facing side
+        // (scratch-gui/src/components/blocks/blocks.css:21-36) and `core/css.js:152-157` clips
+        // its whole subtree (`overflow: hidden`). The 1px border occupies the outermost pixel, so
+        // the workspace fill and grid are clipped to the inner 7px arc; otherwise the square
+        // `.blocklySvg` background shows as a slightly-different-coloured corner outside the
+        // border. `scratch-gui/src/addons/addons/hide-stage/style.css:6-10` squares the corners
+        // while the stage is hidden (see [`Self::panel_corners`]).
+        // The workspace `blocklySvg` sits one pixel inside the `.injectionDiv` border (in `show`,
+        // `rect = outer.translate(Vec2::splat(1.0))`), so its own corner arc is the inner radius.
+        let corners = self.panel_corners(ui.ctx(), rtl, INJECTION_INNER_RADIUS);
         // .blocklySvg owns the workspace color (scratch-blocks/core/css.js:131-132).
-        painter.rect_filled(workspace, 0.0, palette.get("workspace"));
+        painter.rect_filled(workspace, corners, palette.get("workspace"));
         let flyout_painter = if self.hide_flyout_active {
             painter.with_clip_rect(toolbox::flyout_slide_clip(self.hide_flyout_open_rect, rtl))
         } else {
@@ -741,25 +872,14 @@ impl Editor {
         // The extension button sits above the injection div border and toolbox
         // divider (scratch-gui/src/components/gui/gui.css:236-247).
         let border = Stroke::new(1.0, theme.ui_black_transparent);
-        // `hide-stage/style.css:6-10` squares `.injectionDiv` while the stage is hidden.
-        let hidden = rw_addons::Addons::stage_hidden_for(ui.ctx());
-        let corners = match self.addon_settings.as_deref() {
-            Some(settings) => {
-                let [nw, ne, sw, se] = settings.editor_panel_radius_when(rtl, 8, hidden);
-                egui::CornerRadius { nw, ne, sw, se }
-            }
-            None if rtl => egui::CornerRadius {
-                nw: 8,
-                sw: 8,
-                ..Default::default()
-            },
-            None => egui::CornerRadius {
-                ne: 8,
-                se: 8,
-                ..Default::default()
-            },
-        };
-        painter.rect_stroke(outer, corners, border, StrokeKind::Inside);
+        // The workspace fill, grid and blocks were painted square. Clip them to the content box's
+        // inner arc: repaint whatever sits outside the 7px arc on `workspace` (outer shrunk by the
+        // 1px border) with the page background, then stroke the 8px border arc on `outer` on top,
+        // exactly like the browser's `overflow: hidden` clip plus border
+        // (scratch-gui/src/components/blocks/blocks.css:21-36, scratch-blocks/core/css.js:152-157).
+        paint_corner_masks(&painter, workspace, corners, 0.0, page_background);
+        let outer_corners = self.panel_corners(ui.ctx(), rtl, INJECTION_RADIUS);
+        painter.rect_stroke(outer, outer_corners, border, StrokeKind::Inside);
         let bars = self.scrollbars(workspace, flyout);
         let hovered_bar = ui.ctx().pointer_hover_pos().and_then(|pointer| {
             bars.iter().rposition(|bar| self.scrollbar_track(bar).contains(pointer))
@@ -6518,6 +6638,49 @@ mod dropdown_ui {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn corner_masks_cover_only_the_square_outside_each_arc() {
+            // The workspace fill is a square rect; `corner_mask_mesh` repaints the corner square
+            // minus the inner arc, so every vertex stays inside the 8px corner boxes and no mask
+            // is produced for a square corner.
+            let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 80.0));
+            let corners = egui::CornerRadius { nw: 0, ne: 7, sw: 0, se: 7 };
+            let mesh = corner_mask_mesh(rect, corners, 0.0, Color32::RED);
+            assert!(!mesh.is_empty(), "rounded corners need a mask");
+            for vertex in &mesh.vertices {
+                let p = vertex.pos;
+                let in_ne = p.x >= rect.right() - 7.0 && p.y <= rect.top() + 7.0;
+                let in_se = p.x >= rect.right() - 7.0 && p.y >= rect.bottom() - 7.0;
+                assert!(
+                    in_ne || in_se,
+                    "mask vertex {p:?} escaped the rounded corner boxes"
+                );
+                // Every triangle is right of / left of the arc, never inside the rounded fill.
+                let centre = if in_ne {
+                    pos2(rect.right() - 7.0, rect.top() + 7.0)
+                } else {
+                    pos2(rect.right() - 7.0, rect.bottom() - 7.0)
+                };
+                assert!(
+                    p.distance(centre) >= 7.0 - 1e-3,
+                    "mask vertex {p:?} lies inside the fill arc"
+                );
+            }
+            // An inset (the 1px border) shrinks the masked arc's radius by the same amount.
+            let inset_mesh = corner_mask_mesh(rect, corners, 1.0, Color32::RED);
+            assert!(!inset_mesh.is_empty());
+            for vertex in &inset_mesh.vertices {
+                let p = vertex.pos;
+                let centre = if p.y <= rect.center().y {
+                    pos2(rect.right() - 7.0, rect.top() + 7.0)
+                } else {
+                    pos2(rect.right() - 7.0, rect.bottom() - 7.0)
+                };
+                assert!(p.distance(centre) >= 6.0 - 1e-3);
+            }
+            assert!(corner_mask_mesh(rect, egui::CornerRadius::ZERO, 0.0, Color32::RED).is_empty());
+        }
 
         #[test]
         fn sound_dropdown_uses_css_width_and_the_workspace_bounds() {
