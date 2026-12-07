@@ -355,9 +355,16 @@ impl Backpack {
                 .interact(header, Id::unique("rw-backpack-header"), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
             // scratch-gui components/backpack/backpack.css:22-28 (border-top-right/left-radius: $space);
-            // editor-stage-left/stageleft.css:30-35 flips the rounded top corner with the stage.
+            // editor-stage-left/stageleft.css:30-35 flips the rounded top corner with the stage,
+            // and hide-stage/style.css:6-10 squares it while the stage is hidden.
             let [nw, ne, _, _] = rw_addons::Addons::settings_for(ui.ctx())
-                .map(|settings| settings.backpack_header_radius(rtl, HEADER_RADIUS))
+                .map(|settings| {
+                    settings.backpack_header_radius_when(
+                        rtl,
+                        HEADER_RADIUS,
+                        rw_addons::Addons::stage_hidden_for(ui.ctx()),
+                    )
+                })
                 .unwrap_or(if rtl {
                     [HEADER_RADIUS, 0, 0, 0]
                 } else {

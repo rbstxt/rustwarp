@@ -1127,6 +1127,12 @@ fn send_stage_size(settings: &SettingsState, rt: &mut dyn Runtime) {
 }
 
 /// `components/forms/input.css` の丸い数値入力。Enter / フォーカス喪失で確定する。
+///
+/// 入力は `rect` に固定して描き、親 `Ui` のレイアウトカーソルを動かさない。
+/// `TextInput::unframed` は内部で `scope_builder` を使ってカーソルを進めるため、親に
+/// 直接足すと次の設定ボックスが入力の下端 + 4px から始まり、開いているヘルプ
+/// （`.detail` ブロック）の上に重なってしまう。カーソルを進めるのは
+/// [`setting_box`] の `allocate_exact_size` だけにする。
 fn stage_size_input(ui: &mut Ui, rect: Rect, text: &mut String, pal: &Palette, id: &str) -> bool {
     ui.painter().rect(
         rect,
@@ -1135,7 +1141,14 @@ fn stage_size_input(ui: &mut Ui, rect: Rect, text: &mut String, pal: &Palette, i
         Stroke::new(1.0, pal.ui_black_transparent),
         StrokeKind::Inside,
     );
-    let resp = ui.add(
+    // `new_child` は親のカーソルを進めない（egui-0.37.0 `Ui::new_child` の doc コメント）。
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .id_salt(id)
+            .max_rect(rect)
+            .layout(egui::Layout::top_down(egui::Align::Min)),
+    );
+    let resp = child.add(
         TextInput::unframed(
             text,
             rect.shrink2(vec2(INPUT_PAD_X, 0.0)),
@@ -1215,6 +1228,57 @@ fn store_project_options(ui: &mut Ui, width: f32, pal: &Palette, rt: &mut dyn Ru
         pal.modal_foreground,
         background,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The custom-stage-size inputs must not move the parent `Ui`'s layout cursor.
+    ///
+    /// `.custom-stage-size` is a single flex row inside the `.setting` box
+    /// (scratch-gui components/tw-settings-modal/settings-modal.jsx:311-372), so the following
+    /// `.setting` starts after the whole row, including the `.detail` help block that the
+    /// `?` icon reveals. A `TextInput` added straight to the row's `Ui` advances the cursor to
+    /// the input's bottom, which put the next `.setting` 4px (`margin: 0.25rem 0`) below the
+    /// input and painted it over the description.
+    #[test]
+    fn stage_size_inputs_do_not_advance_the_row_cursor() {
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let pal = frame::palette(&theme);
+        let mut width_text = String::from("480");
+        let mut height_text = String::from("360");
+        let mut cursors: Option<(Rect, Rect)> = None;
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0))),
+                ..Default::default()
+            },
+            |ui| {
+                let before = ui.cursor();
+                let width =
+                    Rect::from_min_size(egui::Pos2::ZERO, vec2(STAGE_INPUT_WIDTH, INPUT_HEIGHT));
+                stage_size_input(ui, width, &mut width_text, &pal, "stage-width-input");
+                stage_size_input(
+                    ui,
+                    width.translate(vec2(STAGE_INPUT_WIDTH + STAGE_CONTROL_GAP, 0.0)),
+                    &mut height_text,
+                    &pal,
+                    "stage-height-input",
+                );
+                cursors = Some((before, ui.cursor()));
+            },
+        )
+        .drop_without_applying_deltas();
+
+        let (before, after) = cursors.expect("one frame");
+        assert_eq!(
+            before, after,
+            "the inputs must leave the parent's layout cursor untouched"
+        );
+    }
 }
 
 /// 「カスタム FPS」リンクから呼ぶ。プロンプトを開く。

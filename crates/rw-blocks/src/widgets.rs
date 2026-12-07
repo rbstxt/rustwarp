@@ -741,24 +741,25 @@ impl Editor {
         // The extension button sits above the injection div border and toolbox
         // divider (scratch-gui/src/components/gui/gui.css:236-247).
         let border = Stroke::new(1.0, theme.ui_black_transparent);
-        painter.rect_stroke(
-            outer,
-            if rtl {
-                egui::CornerRadius {
-                    nw: 8,
-                    sw: 8,
-                    ..Default::default()
-                }
-            } else {
-                egui::CornerRadius {
-                    ne: 8,
-                    se: 8,
-                    ..Default::default()
-                }
+        // `hide-stage/style.css:6-10` squares `.injectionDiv` while the stage is hidden.
+        let hidden = rw_addons::Addons::stage_hidden_for(ui.ctx());
+        let corners = match self.addon_settings.as_deref() {
+            Some(settings) => {
+                let [nw, ne, sw, se] = settings.editor_panel_radius_when(rtl, 8, hidden);
+                egui::CornerRadius { nw, ne, sw, se }
+            }
+            None if rtl => egui::CornerRadius {
+                nw: 8,
+                sw: 8,
+                ..Default::default()
             },
-            border,
-            StrokeKind::Inside,
-        );
+            None => egui::CornerRadius {
+                ne: 8,
+                se: 8,
+                ..Default::default()
+            },
+        };
+        painter.rect_stroke(outer, corners, border, StrokeKind::Inside);
         let bars = self.scrollbars(workspace, flyout);
         let hovered_bar = ui.ctx().pointer_hover_pos().and_then(|pointer| {
             bars.iter().rposition(|bar| self.scrollbar_track(bar).contains(pointer))
