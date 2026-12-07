@@ -340,6 +340,11 @@ pub struct Editor {
     definitions: Definitions,
     extension_definitions: BTreeMap<Id, Definitions>,
     last_blocks_json: String,
+    /// Bumped every time `layout` is rebuilt (so whenever the workspace or definitions change),
+    /// letting `find_items` memoize its scan over every script and block.
+    search_generation: u64,
+    /// Memoized Find Bar items: `(key, items)`.
+    find_cache: Option<(u64, std::rc::Rc<Vec<rw_addons::blocks::FindItem>>)>,
     extension_xml: String,
     toolbox_target: Option<Id>,
     flyout: Flyout,
@@ -356,6 +361,12 @@ pub struct Editor {
     monitors: BTreeSet<Id>,
     pan: Vec2,
     zoom: f32,
+    /// `zoom × pixels_per_point` the cached `layout` and `flyout.layout` were baked at
+    /// (`geometry::Flatten`). Curves are re-triangulated only when this leaves its bucket, so
+    /// zooming re-rasterizes arcs at the new on-screen radius instead of keeping one polygon.
+    flatten: geometry::Flatten,
+    /// `BLOCKS_DEFAULT_SCALE × pixels_per_point` the cached `flyout.layout` was baked at.
+    flyout_flatten: geometry::Flatten,
     positions: BTreeMap<Id, (Vec2, f32)>,
     flyout_scroll: f32,
     flyout_scroll_target: Option<f32>,
@@ -505,6 +516,8 @@ impl Editor {
             definitions: Definitions::default(),
             extension_definitions: BTreeMap::new(),
             last_blocks_json: String::new(),
+            search_generation: 0,
+            find_cache: None,
             extension_xml: String::new(),
             toolbox_target: None,
             flyout: Flyout::default(),
@@ -520,6 +533,8 @@ impl Editor {
             monitors: BTreeSet::new(),
             pan: Vec2::ZERO,
             zoom: START_SCALE,
+            flatten: geometry::Flatten::CANONICAL,
+            flyout_flatten: geometry::Flatten::CANONICAL,
             positions: BTreeMap::new(),
             flyout_scroll: 0.0,
             flyout_scroll_target: None,
@@ -707,9 +722,17 @@ impl Editor {
                 self.flyout_fields.clear();
                 self.layout_dirty = true;
                 self.flyout_dirty = true;
+                self.search_generation = self.search_generation.wrapping_add(1);
                 self.zoom = self.default_zoom();
                 self.pan = Vec2::ZERO;
-                self.flyout_scroll = 0.0;
+                // The flyout keeps its scroll position across project loads: upstream's
+                // `onWorkspaceUpdate` rebuilds the toolbox through `updateToolbox` →
+                // `Flyout.show`, which re-lays-out the same blocks and leaves the scrollbar's
+                // handle where it was (`containers/blocks.jsx:465-510`,
+                // `core/flyout_base.js:469-604`, `core/flyout_vertical.js:496-540`); only a
+                // category click scrolls it (`Toolbox.setSelectedItem(item, false)`). Resetting
+                // to 0 here jumped the palette to the top whenever a project finished loading
+                // (bug #1208). `clamp_scroll` still bounds it to the new content.
                 self.flyout_scroll_target = None;
                 self.last_added_category = None;
                 self.field = None;
@@ -889,6 +912,7 @@ impl Editor {
                 self.layout = cached.layout;
                 self.binary_hash = cached.binary_hash;
                 self.layout_dirty = false;
+                self.search_generation = self.search_generation.wrapping_add(1);
             } else {
                 self.workspace = Workspace::default();
                 self.layout = Layout::default();
@@ -995,6 +1019,35 @@ impl Editor {
         self.block_glows.clear();
     }
 
+    /// Rebuild the workspace layout from the current model and invalidate dependents.
+    ///
+    /// Every place that assigns a fresh `Layout::build` must go through here: the Find Bar item
+    /// memo keys on `search_generation`, so a rebuild that skips the bump leaves the dropdown
+    /// listing blocks that no longer exist (or missing new ones). Centralising it makes that
+    /// impossible to forget.
+    fn rebuild_layout(&mut self, ctx: &Context, state: &AppState, palette: Palette) {
+        self.layout = Layout::build_with_flatten(
+            ctx,
+            &self.workspace,
+            &self.definitions,
+            palette,
+            None,
+            |block, arg| toolbox::menu_options(&self.workspace, state, block, arg),
+            None,
+            self.flatten,
+        );
+        self.layout_dirty = false;
+        self.search_generation = self.search_generation.wrapping_add(1);
+    }
+
+    /// Adopt a layout that was built separately (drag/snap paths translate an existing one for
+    /// the GPU fast path), still invalidating the Find Bar memo.
+    fn adopt_layout(&mut self, layout: Layout) {
+        self.layout = layout;
+        self.layout_dirty = false;
+        self.search_generation = self.search_generation.wrapping_add(1);
+    }
+
     fn rebuild(&mut self, ctx: &Context, state: &AppState, theme: &Theme, palette: Palette) {
         let locale = rw_i18n::locale();
         // The locale code alone cannot tell when a lazily fetched wasm locale
@@ -1023,6 +1076,21 @@ impl Editor {
             self.layout_dirty = true;
             self.flyout_dirty = true;
         }
+        // Re-bake the outlines when the on-screen scale leaves its quantization bucket, so a
+        // corner or input cap keeps the authored arc's shape at every zoom (bug #1208). The
+        // flyout always renders at `BLOCKS_DEFAULT_SCALE` and is rebuilt only when its content
+        // changes, so it keeps its own flatten scale.
+        let flatten = geometry::Flatten::new(self.zoom, ctx.pixels_per_point());
+        if flatten != self.flatten {
+            self.flatten = flatten;
+            self.layout_dirty = true;
+        }
+        let flyout_flatten = geometry::Flatten::new(START_SCALE, ctx.pixels_per_point());
+        if flyout_flatten != self.flyout_flatten {
+            self.flyout_flatten = flyout_flatten;
+            self.flyout_dirty = true;
+        }
+        layout::set_context_flatten(ctx, self.zoom, ctx.pixels_per_point());
         let defaults = toolbox::Defaults::new(state);
         if self.defaults.as_ref() != Some(&defaults) {
             self.defaults = Some(defaults);
@@ -1049,12 +1117,7 @@ impl Editor {
             .flatten()
             .map(|t| (t.x.round() as i32, t.y.round() as i32));
         if self.layout_dirty {
-            let choices = |b: &model::Block, arg: &definitions::Arg| {
-                toolbox::menu_options(&self.workspace, state, b, arg)
-            };
-            self.layout =
-                Layout::build(ctx, &self.workspace, &self.definitions, palette, None, choices);
-            self.layout_dirty = false;
+            self.rebuild_layout(ctx, state, palette);
             if let Some(drag) = &mut self.drag {
                 // The rebuilt layout omits the dragged stack. A temporary marker produced
                 // against the previous layout also needs new script indices.
@@ -2384,11 +2447,70 @@ mod tests {
         assert_eq!(layouts, 0);
         assert_eq!(visibility, 1, "panning only invalidates workspace culling");
 
-        editor.zoom *= 1.2;
+        // 0.8 is a `Flatten` bucket edge (1.25⁻¹), so 0.675 → 0.81 crosses it and 0.85 does not.
+        editor.zoom = 0.81;
         frame(&mut editor, &[]);
         let (layouts, _, visibility, _) = take_counts();
-        assert_eq!(layouts, 0);
-        assert!(visibility > 0, "zooming invalidates culling without rebuilding layout");
+        // A zoom change that crosses a `Flatten` bucket re-triangulates the outlines so arcs keep
+        // their authored shape at the new on-screen radius (bug #1208). A sub-bucket change only
+        // invalidates culling.
+        assert!(layouts > 0, "crossing a flatten bucket re-triangulates the outlines");
+        assert!(visibility > 0, "a zoom rebuild also invalidates culling");
+
+        editor.zoom = 0.85;
+        frame(&mut editor, &[]);
+        let (layouts, _, visibility, _) = take_counts();
+        assert_eq!(layouts, 0, "a zoom inside the bucket reuses the layout");
+        assert!(visibility > 0, "zooming invalidates culling");
+    }
+
+    /// Loading a project must not reset the block palette's scroll position: upstream's
+    /// `onWorkspaceUpdate` re-lays-out the same flyout and leaves the scrollbar handle alone
+    /// (`containers/blocks.jsx:465-510`, `core/flyout_base.js:469-604`).
+    #[test]
+    fn project_load_keeps_the_flyout_scroll_position() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let mut run = |editor: &mut Editor, state: &mut AppState| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.show(ui, state, &mut runtime, &theme);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        run(&mut editor, &mut state);
+        // Scroll the palette away from the top, then load a project.
+        editor.flyout_scroll = 180.0;
+        editor.flyout_dirty = true;
+        run(&mut editor, &mut state);
+        let before = editor.flyout_scroll;
+        assert!(before > 0.0, "palette must start scrolled for this test");
+        editor.on_event(&Event::ProjectLoaded);
+        run(&mut editor, &mut state);
+        assert!(
+            editor.flyout_scroll > 0.0,
+            "ProjectLoaded reset the palette scroll to {}",
+            editor.flyout_scroll
+        );
     }
 
     #[test]

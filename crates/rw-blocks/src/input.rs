@@ -548,18 +548,7 @@ impl Editor {
                             palette,
                         );
                         if self.layout_dirty {
-                            let choices = |b: &model::Block, a: &definitions::Arg| {
-                                toolbox::menu_options(&self.workspace, state, b, a)
-                            };
-                            self.layout = Layout::build(
-                                ui.ctx(),
-                                &self.workspace,
-                                &self.definitions,
-                                palette,
-                                None,
-                                choices,
-                            );
-                            self.layout_dirty = false;
+                            self.rebuild_layout(ui.ctx(), state, palette);
                         }
                     }
                 }
@@ -1051,6 +1040,7 @@ impl Editor {
                     settings.play_editor_sound("click");
                 }
                 self.layout_dirty = false;
+                self.search_generation = self.search_generation.wrapping_add(1);
                 self.press = None;
                 return;
             }
@@ -1081,8 +1071,7 @@ impl Editor {
             if did_snap && let Some(settings) = self.addon_settings.as_deref() {
                 settings.play_editor_sound("click");
             }
-            self.layout = layout;
-            self.layout_dirty = false;
+            self.adopt_layout(layout);
             self.press = None;
             return;
         } else {

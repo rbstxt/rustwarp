@@ -10,7 +10,7 @@ use crate::{
     definitions::{
         Arg, Definitions, Palette, block_msg_or, darken, definition, message, parse_color,
     },
-    geometry::HAT_HEIGHT,
+    geometry::{CAT_HAT_HEIGHT, HAT_HEIGHT},
     layout::{Layout, is_menu, text_width},
     model::{Field, Id, ProcPart, Variable, Workspace, escape, is_valid_xml_char, parse_proccode},
 };
@@ -359,13 +359,17 @@ impl Flyout {
         }
         let choices =
             |block: &crate::model::Block, arg: &Arg| menu_options(project, state, block, arg);
-        let mut layout = Layout::build(
+        // The flyout always renders at `BLOCKS_DEFAULT_SCALE` (`scratch-gui/src/lib/layout-constants.js:39`,
+        // `Editor::flyout_view`), so its arcs bake for that scale and DPR instead of the workspace's.
+        let mut layout = Layout::build_with_flatten(
             ctx,
             &result.workspace,
             definitions,
             palette,
             Some(rw_addons::theme::StackAppearance::Flyout),
             choices,
+            None,
+            crate::geometry::Flatten::new(START_SCALE, ctx.pixels_per_point()),
         );
         let rtl = rw_i18n::is_rtl();
         // Flyout content width in workspace units (scratch-blocks/core/flyout_vertical.js:497:
@@ -405,11 +409,24 @@ impl Flyout {
                         let (y_pos, at) = {
                             let script = &layout.scripts[script_idx];
                             let first = &script.blocks[0].measure;
-                            let y_pos = y + if first.outline.shape == crate::definitions::Shape::Hat {
-                                HAT_HEIGHT
+                            // `flyout_vertical.js:532-539` offsets and advances by
+                            // `START_HAT_HEIGHT` for every `startHat_` block. The cat-blocks addon
+                            // raises that constant to 31 (`cat-blocks/userscript.js:13`) so the
+                            // ears get their own room; the gap between hats and the space below
+                            // the category label both grow (bug #1208).
+                            let hat_height = if first.outline.cat_ears.is_some() {
+                                CAT_HAT_HEIGHT
                             } else {
-                                0.0
+                                HAT_HEIGHT
                             };
+                            let y_pos = y
+                                + if first.outline.shape == crate::definitions::Shape::Hat
+                                    || first.outline.define_hat
+                                {
+                                    hat_height
+                                } else {
+                                    0.0
+                                };
                             let monitor = monitor_id(&result.workspace, &id, definitions);
                             if let Some(monitor) = &monitor
                                 && let Some(block) = result.workspace.blocks.get(&id)
@@ -539,8 +556,10 @@ impl Flyout {
         data_tweaks: DataTweaks,
     ) {
         let id = node.attribute("id").unwrap_or_default().to_owned();
-        let name =
-            branded_category_name(&id, message(node.attribute("name").unwrap_or(&id)).into_owned());
+        let name = addon_category_name(
+            &id,
+            branded_category_name(&id, message(node.attribute("name").unwrap_or(&id)).into_owned()),
+        );
         let icon_uri = node
             .attribute("iconURI")
             .or_else(|| node.attribute("iconuri"))
@@ -1945,6 +1964,30 @@ fn branded_category_name(id: &str, name: String) -> String {
     }
 }
 
+/// The visible name of the toolbox category holding addon blocks.
+///
+/// scratch-vm creates that category the first time an addon calls `vm.addAddonBlock`
+/// (`scratch-vm/src/engine/runtime.js:2819-2828`) with id `a-b` and a message descriptor
+/// `{id: 'tw.blocks.addons', default: 'Addons'}`. `maybeFormatMessage`
+/// (`scratch-vm/src/util/maybe-format-message.js:14-19`) then resolves it through the VM locale,
+/// so the palette says アドオン in Japanese (`scratch-gui/src/lib/tw-translations/generated-translations.json`
+/// `ja` → `tw.blocks.addons`). The name inside the extension XML is the *English* default,
+/// because the VM formats the category name once when the category is created — before
+/// `tw.setLocale` installs the real locale — so the raw XML attribute must not be trusted.
+/// Resolve the message id here on every toolbox rebuild instead; `Flyout::build` already runs
+/// again when the locale/table revision changes (`lib.rs` `palette_signature`), which is what
+/// follows a runtime language switch.
+fn addon_category_name(id: &str, name: String) -> String {
+    if matches!(id, "a-b" | "addons") {
+        // The fallback is the literal English default from scratch-vm, not the XML attribute:
+        // if the XML was built while Japanese was active the attribute says アドオン, and a
+        // later switch to a locale without a `tw.blocks.addons` translation must show "Addons"
+        // rather than keep the stale Japanese name.
+        return rw_i18n::t("tw.blocks.addons", "Addons");
+    }
+    name
+}
+
 /// Compute per-row heights for all categories in `.scratchCategoryMenu`.
 pub(crate) fn category_row_heights(ctx: &Context, categories: &[Category]) -> Vec<f32> {
     categories
@@ -2473,6 +2516,30 @@ mod tests {
             branded_category_name("tw", "Blöcke von RustWarp".to_owned()),
             "Blöcke von RustWarp"
         );
+    }
+
+    #[test]
+    fn addon_category_name_follows_the_locale_even_when_the_xml_says_addons() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        // scratch-vm/src/engine/runtime.js:2822-2828 formats `tw.blocks.addons` once, when the
+        // category is created, so the extension XML RustWarp receives carries that default.
+        assert_eq!(addon_category_name("a-b", "Addons".to_owned()), "Addons");
+        assert_eq!(addon_category_name("addons", "Addons".to_owned()), "Addons");
+        // Every other category keeps the name from its own extension metadata.
+        assert_eq!(addon_category_name("pen", "Pen".to_owned()), "Pen");
+        assert_eq!(addon_category_name("tw", "TurboWarp".to_owned()), "TurboWarp");
+
+        assert!(rw_i18n::set_locale_code("ja"));
+        // `scratch-gui/src/lib/tw-translations/generated-translations.json` ja: アドオン.
+        assert_eq!(addon_category_name("a-b", "Addons".to_owned()), "アドオン");
+        assert_eq!(addon_category_name("pen", "Pen".to_owned()), "Pen");
+        // The XML attribute may already say アドオン (built while Japanese was active), but a
+        // locale without a `tw.blocks.addons` translation must fall back to the English default,
+        // not keep the stale Japanese name.
+        assert!(rw_i18n::set_locale_code("en"));
+        assert_eq!(addon_category_name("a-b", "アドオン".to_owned()), "Addons");
+        // Switching back at runtime restores the English default.
+        assert_eq!(addon_category_name("a-b", "Addons".to_owned()), "Addons");
     }
 
     #[test]

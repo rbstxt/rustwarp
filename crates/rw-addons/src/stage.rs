@@ -1073,8 +1073,8 @@ impl Addons {
                 .show(ui, |ui| {
                     if state.controllers.is_empty() {
                         ui.label(rw_i18n::addon_msg_or(
-                            "gamepad/connect",
-                            "Connect a gamepad and press a button.",
+                            "gamepad/no-controllers",
+                            "No controllers detected. Try plugging one in and pressing a button on it.",
                         ));
                         return;
                     }

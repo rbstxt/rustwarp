@@ -384,6 +384,9 @@ pub fn show(
             rect.center(),
             egui::lerp(1.0..=widgets::RAISED_HOVER_SCALE, scale_progress),
             0.0,
+            // No ancestor of the stage selector sets `overflow`, so the scaled card shows its
+            // rounded top over the stage (stage-selector.css:107-109).
+            ui.ctx().content_rect(),
         );
     }
 
