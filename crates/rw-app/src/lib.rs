@@ -3345,6 +3345,16 @@ fn install_project_page_probe() {
         read.as_ref(),
     );
     read.forget();
+    // The focus proxy (`web/project-page-focus.js`) asks for the current focusable page
+    // elements each animation frame while the player document is showing.
+    let focus: Closure<dyn Fn() -> JsValue> =
+        Closure::new(|| JsValue::from_str(&project_page::page_focus_items_json()));
+    let _ = js_sys::Reflect::set(
+        window.as_ref(),
+        &JsValue::from_str("__rustwarpProjectFocusItems"),
+        focus.as_ref(),
+    );
+    focus.forget();
 }
 
 /// Expose `window.rustwarpCaptureCrash(message, strings)` for the JS host.

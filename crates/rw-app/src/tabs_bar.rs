@@ -29,6 +29,18 @@ use rw_theme::{
 
 use crate::TAB_RADIUS;
 
+/// Costumes tab label: "Backdrops" when the stage is selected, "Costumes" otherwise
+/// (`components/gui/gui.jsx:359-371`).
+fn costumes_label(state: &AppState) -> String {
+    let stage_id = state.targets.iter().find(|t| t.is_stage).map(|t| &t.id);
+    let target_is_stage = stage_id.is_some() && state.editing_target.as_ref() == stage_id;
+    if target_is_stage {
+        rw_i18n::t("gui.gui.backdropsTab", "Backdrops")
+    } else {
+        rw_i18n::t("gui.gui.costumesTab", "Costumes")
+    }
+}
+
 /// Code / Costumes / Sounds (/ Variables) のタブを描き、タブ列の右端 x を返す。
 ///
 /// `list` は `.tab-list`（`Layout::tab_list`、基準ビューポートで `0,48 250x44`）。
@@ -41,15 +53,11 @@ pub(super) fn show(
     find_bar_enabled: bool,
     compact: rw_addons::theme::CompactMetrics,
 ) -> f32 {
-    let target_is_stage = state
-        .editing()
-        .map(|target| target.is_stage)
-        .unwrap_or(false);
-    let costumes_label = if target_is_stage {
-        rw_i18n::t("gui.gui.backdropsTab", "Backdrops")
-    } else {
-        rw_i18n::t("gui.gui.costumesTab", "Costumes")
-    };
+    // `containers/gui.jsx:179-182`: `targetIsStage = targets.stage && targets.stage.id ===
+    // targets.editingTarget`. Compare against the stage's own id rather than trusting the
+    // looked-up target's `is_stage` flag, so a stale/duplicated editing id can never flip the
+    // tab between "Costumes" and "Backdrops" the way the report saw in Arabic.
+    let costumes_label = costumes_label(state);
     let mut items: Vec<(EditorTab, String, Option<Icon>)> = vec![
         (
             EditorTab::Code,
@@ -371,4 +379,64 @@ fn tab_outline(rect: Rect, radius: f32, color: Color32, pixels_per_point: f32) -
     }
     points.extend([rect.right_bottom(), rect.left_bottom()]);
     egui::Shape::convex_polygon(points, color, Stroke::NONE)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rw_core::Target;
+
+    fn app_state(editing: Option<&str>, targets: Vec<Target>) -> AppState {
+        AppState {
+            targets,
+            editing_target: editing.map(str::to_owned),
+            ..AppState::default()
+        }
+    }
+
+    fn stage_and_sprite() -> Vec<Target> {
+        vec![
+            Target {
+                id: "stage".into(),
+                name: "Stage".into(),
+                is_stage: true,
+                ..Target::default()
+            },
+            Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Target::default()
+            },
+        ]
+    }
+
+    /// The costumes tab follows scratch-gui's `targetIsStage` (`containers/gui.jsx:179-182`), so
+    /// a selected sprite always shows "Costumes" and only the selected stage shows "Backdrops".
+    #[test]
+    fn costumes_tab_label_follows_the_selected_target() {
+        let _locale = rw_i18n::test_util::locale_guard("ar");
+        let sprite = app_state(Some("sprite"), stage_and_sprite());
+        assert_eq!(
+            costumes_label(&sprite),
+            rw_i18n::t("gui.gui.costumesTab", "Costumes")
+        );
+        assert_eq!(
+            costumes_label(&sprite),
+            "المظاهر",
+            "a selected sprite must say 'Costumes' (المظاهر) in Arabic, not 'Backdrops'"
+        );
+
+        let stage = app_state(Some("stage"), stage_and_sprite());
+        assert_eq!(
+            costumes_label(&stage),
+            rw_i18n::t("gui.gui.backdropsTab", "Backdrops")
+        );
+
+        // No selection falls back to "Costumes" like upstream (`targets.stage && ...`).
+        let none = app_state(None, stage_and_sprite());
+        assert_eq!(
+            costumes_label(&none),
+            rw_i18n::t("gui.gui.costumesTab", "Costumes")
+        );
+    }
 }

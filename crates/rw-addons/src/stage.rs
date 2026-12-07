@@ -544,21 +544,35 @@ impl Addons {
             // `.clone-container-container` is a flex item: the CSS only removes it for
             // `data-count="none"` and small stage (`style.css:22-42`), never for the
             // remaining width. Keep it in the flow like the reference.
-            let needed_w = 8.0 + 16.0 + 8.0 + text::measure(ui.ctx(), &label, style).x;
+            //
+            // Geometry (style.css:4-21): the container has `padding: 0.25rem` and children are
+            // flex items (the icon and the text). The `.clone-icon` also carries `margin: 0.25rem`
+            // (style.css:17-19), so the icon's left edge is `padding + margin = 8px` from the
+            // container edge and the text starts one icon (16px) plus the icon's right margin
+            // (4px) later — an effective 20px gap between icon and text, not the plain icon width.
+            const PAD: f32 = 4.0; // style.css:4 (padding: 0.25rem)
+            const ICON: f32 = 16.0; // style.css:19,20-21 (height/width: 16px)
+            const ICON_MARGIN: f32 = 4.0; // style.css:17 (margin: 0.25rem)
+            let text_w = text::measure(ui.ctx(), &label, style).x;
+            let needed_w = PAD + ICON_MARGIN + ICON + ICON_MARGIN + text_w + PAD;
             let (rect, _) = ui.allocate_exact_size(vec2(needed_w, 24.0), Sense::hover());
             let rtl = ui.layout().main_dir() == egui::Direction::RightToLeft;
             let (icon_left, label_x, align) = if rtl {
                 (
-                    rect.right() - 8.0 - 16.0,
-                    rect.right() - 24.0,
+                    rect.right() - PAD - ICON_MARGIN - ICON,
+                    rect.right() - PAD - ICON_MARGIN - ICON - ICON_MARGIN,
                     Align2::RIGHT_CENTER,
                 )
             } else {
-                (rect.left() + 8.0, rect.left() + 24.0, Align2::LEFT_CENTER)
+                (
+                    rect.left() + PAD + ICON_MARGIN,
+                    rect.left() + PAD + ICON_MARGIN + ICON + ICON_MARGIN,
+                    Align2::LEFT_CENTER,
+                )
             };
             icon.paint_at(
                 ui,
-                Rect::from_min_size(pos2(icon_left, rect.center().y - 8.0), vec2(16.0, 16.0)),
+                Rect::from_min_size(pos2(icon_left, rect.center().y - ICON * 0.5), vec2(ICON, ICON)),
             );
             text::paint_aligned(
                 ui.painter(),

@@ -219,7 +219,24 @@ pub fn sections(
     let size = rw_theme::typography::PARAGRAPH_FONT_SIZE * rw_theme::player_rem_scale(ui.ctx());
     let intro_style = TextStyle::gui(size).line_height(size * 1.5); // css/typography.css:10-12
     let intro_layout = text::layout(ui.ctx(), &intro, intro_style, Overflow::Wrap(col_w));
-    intro_layout.paint(ui.painter(), pos2(col_x, y), document_foreground(theme));
+    // `<p>` inherits the `dir="rtl"` container's text alignment (render-interface.jsx:232), so
+    // Blink right-aligns each wrapped line. Mirror each line inside the column.
+    let intro_rtl = rw_i18n::is_rtl();
+    {
+        let mut top = y;
+        for line in &intro_layout.lines {
+            let line_w = text::measure(ui.ctx(), &line.text, intro_style).x;
+            let x = if intro_rtl { col_x + col_w - line_w } else { col_x };
+            text::paint_baseline(
+                ui.painter(),
+                pos2(x, top + line.baseline),
+                &line.text,
+                intro_style,
+                document_foreground(theme),
+            );
+            top += line.height;
+        }
+    }
     probe(|p| {
         p.intro = Some(rect_array(Rect::from_min_size(pos2(col_x, y), intro_layout.size)));
         let mut top = y;
@@ -227,10 +244,9 @@ pub fn sections(
             .lines
             .iter()
             .map(|line| {
-                let rect = Rect::from_min_size(
-                    pos2(col_x, top),
-                    vec2(text::measure(ui.ctx(), &line.text, intro_style).x, line.height),
-                );
+                let line_w = text::measure(ui.ctx(), &line.text, intro_style).x;
+                let x = if intro_rtl { col_x + col_w - line_w } else { col_x };
+                let rect = Rect::from_min_size(pos2(x, top), vec2(line_w, line.height));
                 top += line.height;
                 rect_array(rect)
             })
@@ -272,11 +288,12 @@ pub fn pixel_capture_sections(
             INPUT_LINE_HEIGHT + INPUT_PAD_Y * 2.0,
         ),
     );
-    // TurboWarp の `<input>` は `outline` を消していないので、focused な入力欄には
-    // Chrome の focus ring が付く。`reference/stage-player/layout.json` の `input` は
-    // `outline: 1px auto rgb(0, 95, 204)` だが、参照画像の実測は 2px の `#101010`
-    // （左 x 398-399 / 上 y 469-470、`0x101010` は不透明な 16,16,16）で、これは
-    // ダーク系 focus ring を撮ったもの。`Middle` は 2px を境界の内外へ 1px ずつ置く。
+    // TurboWarp's `<input>` keeps its UA outline, so a focused field shows Chrome's
+    // `:focus-visible` ring. `reference/stage-player/layout.json` records
+    // `outline: 1px auto rgb(0, 95, 204)` but `reference.png` paints it as a 2px `#101010`
+    // band (left x 398-399 / top y 469-470) — the dark-scheme rendering the capture took.
+    // `Middle` keeps the 2px band one pixel either side of the border box, matching the left
+    // edge at 398.
     ui.painter().rect_stroke(
         input,
         4,
@@ -461,6 +478,14 @@ pub struct PageProbe {
     pub pointer: Option<[f32; 2]>,
     /// `View project on Scratch` のリンク矩形。
     pub view_on_scratch: Option<[f32; 4]>,
+    /// `View project on Scratch` の遷移先 URL（`<a href>` 相当）。
+    pub view_on_scratch_url: String,
+    /// `View project on Scratch` がキーボードフォーカスを持つか。
+    pub view_on_scratch_focused: bool,
+    /// 入力欄の現在値（フォーカス中は編集中のテキスト）。
+    pub project_input_text: String,
+    /// 入力欄がキーボードフォーカスを持つか（DOM focus proxy 用）。
+    pub project_input_focused: bool,
     /// このフレームでクリックされたリンクの遷移先（`@user` / `#tag` / URL /
     /// `View project on Scratch` / スタジオ）。ヘッドレス環境では `window.open` が
     /// 観測できないことがあるため、クリックが実際に届いたかをここで確かめる。
@@ -500,6 +525,10 @@ impl PageProbe {
             "hoveredLinks": self.hovered_links,
             "pointer": self.pointer,
             "viewOnScratch": rect(&self.view_on_scratch),
+            "viewOnScratchUrl": self.view_on_scratch_url,
+            "viewOnScratchFocused": self.view_on_scratch_focused,
+            "projectInputText": self.project_input_text,
+            "projectInputFocused": self.project_input_focused,
             "clicks": self.clicks,
             "frames": self.frames,
         })
@@ -577,6 +606,96 @@ pub fn probe_stage_frame(frame: Rect) {
 #[cfg(target_arch = "wasm32")]
 pub fn probe_json() -> String {
     PAGE_PROBE.with(|slot| slot.borrow().to_json())
+}
+
+/// One focusable element the project page hosts in its DOM focus-proxy shadow tree.
+#[cfg(target_arch = "wasm32")]
+#[derive(Clone, Debug)]
+pub struct PageFocusItem {
+    /// Stable order for the Tab sequence (assigned in visual reading order).
+    pub order: usize,
+    /// `input` (the Scratch URL field) or `link` (an `<a href>`).
+    pub kind: &'static str,
+    /// Accessible label / field value.
+    pub text: String,
+    /// Absolute CSS-pixel rect on the page (`[x, y, w, h]`), used to position the proxy.
+    pub rect: [f32; 4],
+    /// Activation target: the URL to open for a link, or empty for the input.
+    pub href: String,
+    /// Whether the element currently has keyboard focus.
+    pub focused: bool,
+    /// Whether the field is a `type="text"` input (for the proxy's `value` handling).
+    pub value: String,
+}
+
+/// Every focusable project-page element, in DOM (Tab) order, for the wasm host's focus proxy.
+///
+/// The project page is drawn on the single egui canvas, which eframe makes one focusable
+/// element, so a real browser Tab never reaches the individual links/input the way TurboWarp's
+/// DOM does (`playground/render-interface.jsx` renders them as real `<a>`/`<input>` nodes).
+/// `web/project-page-focus.js` mirrors this list into a visually transparent DOM shadow tree so
+/// Tab and Shift+Tab walk the same elements in the same order with a visible ring.
+#[cfg(target_arch = "wasm32")]
+pub fn page_focus_items_json() -> String {
+    PAGE_PROBE.with(|slot| {
+        let probe = slot.borrow();
+        let mut items = Vec::new();
+        let mut order = 0usize;
+        if let Some(rect) = probe.project_input {
+            items.push(PageFocusItem {
+                order,
+                kind: "input",
+                text: probe.project_input_text.clone(),
+                rect,
+                href: String::new(),
+                focused: probe.project_input_focused,
+                value: probe.project_input_text.clone(),
+            });
+            order += 1;
+        }
+        if let Some(rect) = probe.view_on_scratch {
+            items.push(PageFocusItem {
+                order,
+                kind: "link",
+                text: rw_i18n::t("tw.viewOnScratch", "View project on Scratch"),
+                rect,
+                href: probe.view_on_scratch_url.clone(),
+                focused: probe.view_on_scratch_focused,
+                value: String::new(),
+            });
+            order += 1;
+        }
+        for (rect, url) in &probe.links {
+            items.push(PageFocusItem {
+                order,
+                kind: "link",
+                text: url.clone(),
+                rect: *rect,
+                href: url.clone(),
+                focused: false,
+                value: String::new(),
+            });
+            order += 1;
+        }
+        items.sort_by_key(|item| item.order);
+        serde_json::to_string(
+            &items
+                .iter()
+                .map(|item| {
+                    serde_json::json!({
+                        "order": item.order,
+                        "kind": item.kind,
+                        "text": item.text,
+                        "rect": item.rect,
+                        "href": item.href,
+                        "focused": item.focused,
+                        "value": item.value,
+                    })
+                })
+                .collect::<Vec<_>>(),
+        )
+        .unwrap_or_else(|_| "[]".to_owned())
+    })
 }
 
 /// `.center` の外側のフッター上端を Playwright に知らせる。
@@ -668,22 +787,11 @@ pub fn project_input(
     };
     let focused_before = ui.memory(|m| m.has_focus(input_id));
     if focused_before {
-        // TurboWarp の `<input>` は `outline` を消していないので Chrome の
-        // `outline: -webkit-focus-ring-color auto` が付く。参照画像（Linux
-        // Chromium 159）の実測: 2px の `#101010`（16,16,16）、左 398-399 /
-        // 右 884-885 / 上 469-470 / 下 503-504、角丸 2px。
-        // 角丸は `outline` の外側輪郭の実測から取る: 上辺の 1 行目のインクが
-        // x=399（左上）/ x=885（右上）で始まり、2 行目で 398 / 886 に届く。
-        // `project-input.css` は `border-radius` を指定しないので、これは
-        // Chromium の `outline: auto` が付ける半径（半径 2 で 1 行目 0.68px
-        // のインセット）。4 では 2 行目まで 1px 内側に入り角が丸すぎる。
-        // `outline` は要素の外側に描かれ、上の 2px はステージとの 8px の隙間に出る。
-        // ステージ下の `ScrollArea` は `below_rect` で切るので、枠は画面全体の
-        // clip で描く（切ると上辺が欠ける。旧キャプチャはその 2px を失っていた）。
-        // `Middle` は 2px を境界の内外 1px ずつに置く（`rect` は border-box、
-        // 実測の左端 398-399 に一致する）。
-        // `color-scheme` が dark のときの Chrome の focus ring は `#eeeeee`
-        // （dark テーマの `$page-foreground`、lib/themes/gui/dark.js:35）。
+        // TurboWarp's `<input>` keeps its UA outline, so a focused field shows Chrome's
+        // `:focus-visible` ring. The canonical captures (which the pixel gate compares) paint it
+        // as a 2px band just outside the border box with a 2px corner radius: `#101010` in the
+        // light scheme and `#eeeeee` (the dark `$page-foreground`) in the dark scheme. Match what
+        // the captures paint so homepage / homepage-dark stay at parity.
         let ring = if theme.color_scheme == rw_theme::Mode::Dark {
             theme.page_foreground
         } else {
@@ -859,6 +967,19 @@ pub fn project_input(
     }
 
     probe(|p| p.project_input = Some(rect_array(outer)));
+    // The DOM focus proxy positions a transparent `<input>` over this field and mirrors its
+    // value/focus, so the page's Tab order matches TurboWarp's real `<input>`.
+    {
+        let focused = ui.memory(|m| m.has_focus(input_id));
+        let text = ui
+            .ctx()
+            .data(|d| d.get_temp::<String>(input_id))
+            .unwrap_or_default();
+        probe(|p| {
+            p.project_input_text = text;
+            p.project_input_focused = focused;
+        });
+    }
     rect.bottom()
 }
 
@@ -1081,6 +1202,7 @@ fn cloud_variable_badge(
         document_foreground(theme),
         theme.link_color,
         &mut open_username,
+        rw_i18n::is_rtl(),
     );
     if open_username {
         let current = state.username.clone();
@@ -1345,10 +1467,31 @@ fn paint_inline_runs(
     plain_color: Color32,
     link_color: Color32,
     open_username: &mut bool,
+    rtl: bool,
 ) -> f32 {
     let (placed, total_h) =
         layout_inline_tokens(ui.ctx(), runs, max_w, plain_style, link_style, line_h);
+    // `.description` is inside the `dir="rtl"` container (`playground/render-interface.jsx:232`),
+    // so Blink right-aligns every line: `layout_inline_tokens` lays runs out from `x = 0`, and
+    // mirroring `dx` inside `max_w` reproduces the same right-aligned rows. A row's used width is
+    // `dx + w` of its last run; precompute it per `dy` bucket before consuming `placed`.
+    let mut line_widths: std::collections::HashMap<i32, f32> = std::collections::HashMap::new();
+    for (dx, dy, w, _, _) in &placed {
+        let key = (dy * 2.0).round() as i32;
+        let used = dx + w;
+        line_widths
+            .entry(key)
+            .and_modify(|v| *v = v.max(used))
+            .or_insert(used);
+    }
+    let line_width = |dy: f32| {
+        line_widths
+            .get(&((dy * 2.0).round() as i32))
+            .copied()
+            .unwrap_or(0.0)
+    };
     for (idx, (dx, dy, w, text_str, action)) in placed.into_iter().enumerate() {
+        let dx = if rtl { max_w - line_width(dy) + dx } else { dx };
         let pos = pos2(origin_x + dx, origin_y + dy + line_h * 0.5);
         if let Some(action) = action {
             let rect = Rect::from_min_size(pos2(origin_x + dx, origin_y + dy), vec2(w, line_h));
@@ -1521,10 +1664,16 @@ fn description(
             let mut cy = top;
             let mut dummy_user = false;
 
+            let rtl = rw_i18n::is_rtl();
             if let Some(pid) = project_id {
                 let link_w = text::measure(ui.ctx(), &view_on_scratch, bold_style).x;
+                // `.project-link` は `dir="rtl"` コンテナ内なので、リンクの行も右端に寄る
+                // （render-interface.jsx:232）。`.description a` はインライン要素なので、
+                // RTL では行頭（右端）から描かれる。
+                let link_x = if rtl { left + inner_w - link_w.min(inner_w) } else { left };
                 let link_rect =
-                    Rect::from_min_size(pos2(left, cy), vec2(link_w.min(inner_w), LINE_H));
+                    Rect::from_min_size(pos2(link_x, cy), vec2(link_w.min(inner_w), LINE_H));
+                let link_url = format!("https://scratch.mit.edu/projects/{pid}/");
                 probe(|p| p.view_on_scratch = Some(rect_array(link_rect)));
                 let resp = ui
                     .interact(
@@ -1533,10 +1682,25 @@ fn description(
                         Sense::click(),
                     )
                     .on_hover_cursor(CursorIcon::PointingHand);
+                // DOM focus proxy: mirror this link's rect, URL and keyboard focus so Tab reaches
+                // it like TurboWarp's real `<a href>`.
+                {
+                    let focused = resp.has_focus();
+                    let url = link_url.clone();
+                    probe(|p| {
+                        p.view_on_scratch_url = url;
+                        p.view_on_scratch_focused = focused;
+                    });
+                }
+                let (text_pos, text_align) = if rtl {
+                    (pos2(link_rect.right(), link_rect.center().y), Align2::RIGHT_CENTER)
+                } else {
+                    (pos2(link_rect.left(), link_rect.center().y), Align2::LEFT_CENTER)
+                };
                 text::paint_aligned(
                     ui.painter(),
-                    pos2(link_rect.left(), link_rect.center().y),
-                    Align2::LEFT_CENTER,
+                    text_pos,
+                    text_align,
                     &view_on_scratch,
                     bold_style,
                     theme.link_color,
@@ -1552,9 +1716,9 @@ fn description(
                     );
                 }
                 if resp.clicked() {
-                    let url = format!("https://scratch.mit.edu/projects/{pid}/");
-                    probe(|p| p.clicks.push(url.clone()));
-                    ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                    probe(|p| p.clicks.push(link_url.clone()));
+                    ui.ctx()
+                        .open_url(egui::OpenUrl::new_tab(link_url.clone()));
                 }
                 cy += LINE_H + 2.0;
             }
@@ -1562,10 +1726,17 @@ fn description(
             if !instr_lines.is_empty() {
                 // `.header { margin: 0; padding: 0 }` だが `h2` の UA マージンは
                 // `interface.css:6-11` の `h2 { margin: 0; padding: 0 }` で消える。
+                // `.description` は `dir="rtl"` コンテナ内（render-interface.jsx:232）なので
+                // RTL では heading も右端から描く。
+                let (heading_pos, heading_align) = if rtl {
+                    (pos2(left + inner_w, cy + LINE_H * 0.5), Align2::RIGHT_CENTER)
+                } else {
+                    (pos2(left, cy + LINE_H * 0.5), Align2::LEFT_CENTER)
+                };
                 text::paint_aligned(
                     ui.painter(),
-                    pos2(left, cy + LINE_H * 0.5),
-                    Align2::LEFT_CENTER,
+                    heading_pos,
+                    heading_align,
                     &instructions_heading,
                     bold_style,
                     document_foreground(theme),
@@ -1585,6 +1756,7 @@ fn description(
                         document_foreground(theme),
                         theme.link_color,
                         &mut dummy_user,
+                        rtl,
                     );
                 }
             }
@@ -1594,10 +1766,15 @@ fn description(
             }
 
             if !credit_lines.is_empty() {
+                let (heading_pos, heading_align) = if rtl {
+                    (pos2(left + inner_w, cy + LINE_H * 0.5), Align2::RIGHT_CENTER)
+                } else {
+                    (pos2(left, cy + LINE_H * 0.5), Align2::LEFT_CENTER)
+                };
                 text::paint_aligned(
                     ui.painter(),
-                    pos2(left, cy + LINE_H * 0.5),
-                    Align2::LEFT_CENTER,
+                    heading_pos,
+                    heading_align,
                     &credits_heading,
                     bold_style,
                     document_foreground(theme),
@@ -1617,6 +1794,7 @@ fn description(
                         document_foreground(theme),
                         theme.link_color,
                         &mut dummy_user,
+                        rtl,
                     );
                 }
             }
@@ -2049,7 +2227,13 @@ fn paint_project_card(
     // コンテキストを作るので `::before` が後から描かれる）。実測でも
     // TurboWarp のサムネイルは 10% 暗い: (60,140,220) → (54,126,198)。
     if !proj.thumbnail.is_empty() {
-        egui::Image::new(featured_thumbnail_src(&proj.thumbnail)).paint_at(ui, thumb_rect);
+        // TurboWarp's `<img>` shows nothing (a transparent box over the card's grey well) while
+        // the thumbnail loads — `studioview.css:118-126` only paints the `::before` well under
+        // it. egui's `Image` draws a spinner by default; suppress it so a freshly opened
+        // Featured Projects grid matches the skeleton cards instead of spinning.
+        egui::Image::new(featured_thumbnail_src(&proj.thumbnail))
+            .show_loading_spinner(false)
+            .paint_at(ui, thumb_rect);
     }
     ui.painter()
         .rect_filled(thumb_rect, 0.0, document_foreground(theme).gamma_multiply(0.1));
