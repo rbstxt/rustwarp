@@ -4919,20 +4919,15 @@ impl Editor {
                     });
                 });
             });
-        // "Clean up Blocks +" answers one queued question per page and applies the whole run
-        // with a single `finish` so it is one undo entry. Answering OK records this page's yes;
-        // Cancel (or dismissing the modal) stops the remaining questions but still applies the
-        // pages the user already accepted, matching how a sequence of `confirm()` calls behaves.
-        if matches!(dialog, Dialog::CleanUp(_)) {
-            let Dialog::CleanUp(mut run) = dialog else {
-                unreachable!("matched a CleanUp dialog above")
-            };
-            if accepted {
-                run.answers.push(true);
+        // "Clean up Blocks +" answers one queued question per page, like upstream's independent
+        // `confirm()` calls (`DevTools.js:203-283`), then applies the run as one undo entry.
+        if let Dialog::CleanUp(mut run) = dialog {
+            let cancelled = cancel || result.should_close();
+            if accepted || cancelled {
+                run.answers.push(accepted && !cancelled);
+                run.page += 1;
             }
-            let stop = cancel || result.should_close() || !accepted;
-            run.page += 1;
-            if !stop && run.page < run.pages.len() {
+            if run.page < run.pages.len() {
                 self.dialog = Some(Dialog::CleanUp(run));
             } else {
                 self.finish_clean_up(&run, rt);
