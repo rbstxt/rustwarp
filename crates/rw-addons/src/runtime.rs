@@ -72,6 +72,13 @@ pub struct DebuggerThread {
 pub struct DebuggerStackFrame {
     pub block: String,
     pub label: String,
+    /// `createBlockPreview`'s `data-shape` (`round` for reporters, `stacked` otherwise) —
+    /// `userscript.js:550-553`.
+    pub shape: String,
+    /// The preview's fill colour (`createBlockPreview`'s category class) as `#rrggbb`.
+    pub color: Option<String>,
+    pub border: Option<String>,
+    pub text_color: Option<String>,
 }
 
 #[derive(Default, Deserialize)]

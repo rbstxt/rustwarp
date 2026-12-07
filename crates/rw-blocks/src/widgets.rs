@@ -2165,6 +2165,14 @@ impl Editor {
                     block.opcode.as_str(),
                     "procedures_definition" | "procedures_call"
                 )
+                // scratch-gui addons/api.js:521-523 sets `customContextMenu = null` on addon
+                // blocks, so they get no Edit entry (and no procedure editor).
+                && !(block.opcode == "procedures_call"
+                    && block
+                        .mutation
+                        .as_ref()
+                        .and_then(|m| m.attr("proccode"))
+                        .is_some_and(rw_addons::debugger::is_addon_block))
             {
                 push_entry(
                     true,

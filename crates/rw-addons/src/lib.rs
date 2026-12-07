@@ -2,6 +2,7 @@
 
 pub mod blocks;
 pub mod catalog;
+pub mod debugger;
 pub mod folders;
 mod locales;
 pub mod paint;

@@ -1006,11 +1006,18 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
         block.opcode.as_str(),
         "procedures_call" | "procedures_prototype" | "procedures_declaration"
     ) {
-        let code = block
+        let proccode = block
             .mutation
             .as_ref()
             .and_then(|m| m.attr("proccode"))
             .unwrap_or("block");
+        // `api.js:527-538`: the call block renders the addon block's localized display name
+        // instead of its procedure code.
+        let code = if block.opcode == "procedures_call" {
+            rw_addons::debugger::addon_block_display(proccode).unwrap_or(proccode)
+        } else {
+            proccode
+        };
         let ids = block.argument_ids();
         let mut args = ids.iter();
         for part in parse_proccode(code) {
@@ -1334,8 +1341,24 @@ impl Measure {
             .is_some()
             && (define_hat || shape == Shape::Hat))
         .then_some(crate::geometry::CatEars::Up);
-        let mut colors = palette.block(def);
+        // scratch-gui addons/api.js:503-525 (`BlockSvg.prototype.updateColour`): a
+        // `procedures_call` whose procedure code belongs to an addon block takes the addon
+        // category's colours (`theme.getBlockColors().addons`) instead of `more`.
+        let addon_block = block.opcode == "procedures_call"
+            && block
+                .mutation
+                .as_ref()
+                .and_then(|m| m.attr("proccode"))
+                .is_some_and(rw_addons::debugger::is_addon_block);
+        let mut colors = if addon_block {
+            palette.category("addons")
+        } else {
+            palette.block(def)
+        };
         let block_colors = settings.and_then(|settings| {
+            if addon_block {
+                return settings.block_colors("addons", None);
+            }
             let ext_override = if def.extension
                 && def.category != "addons"
                 && def.category != "a-b"

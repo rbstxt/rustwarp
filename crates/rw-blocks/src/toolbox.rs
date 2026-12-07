@@ -609,6 +609,7 @@ impl Flyout {
                                 if !extension {
                                     localize_toolbox_text_fields(&mut self.workspace, &id);
                                 }
+                                self.workspace.restore_call_shadows();
                                 let gap = child.attribute("gap").and_then(|s| s.parse().ok());
                                 entries.push(Entry::Block(id, gap));
                             }

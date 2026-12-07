@@ -47,76 +47,7 @@ pub enum FileDrop {
     Text,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum DebuggerTab {
-    #[default]
-    Logs,
-    Threads,
-    Performance,
-    Timing,
-}
-
-/// Sort key of the Timing table (`addons/debugger/timing/createTimingTab.js:274-339` bits;
-/// `ui-components/tableHeader.js:26-32` maps header → key:
-/// `timing-label: idx, timing-total-time: totalTime, timing-average-time: avgTime,
-///  timing-percent-time: totalTime, timing-call-count: callCount`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum TimingSort {
-    Idx,
-    TotalTime,
-    AvgTime,
-    CallCount,
-}
-
-impl TimingSort {
-    fn label(self) -> &'static str {
-        match self {
-            Self::Idx => "timing-label",
-            Self::TotalTime => "timing-total-time",
-            Self::AvgTime => "timing-average-time",
-            Self::CallCount => "timing-call-count",
-        }
-    }
-}
-
-/// Persistent Timing-tab UI state. The reference mixes addon settings (which survive a reload)
-/// with block-scope config (`config` in `createTimingTab.js:268-278`); the Rust port keeps the
-/// transient controls here.
-#[derive(Debug)]
-struct TimingState {
-    sort: TimingSort,
-    descending: bool,
-    is_profiling: bool,
-    show_heatmap: bool,
-    /// `config.heatmapMax`, the value the heatmap slider drives
-    /// (`createTimingTab.js:160-195`, default 1.0).
-    heatmap_max: f32,
-    /// The `(min, max)` percentage scale published each frame for the workspace heatmap
-    /// (`HeatmapManager.js:60-73`).
-    heatmap_range: Option<(f64, f64)>,
-}
-
-impl Default for TimingState {
-    fn default() -> Self {
-        Self {
-            // `{ sortHeader: null, sortDirection: "descending", currentHeatmapMax: 1.0 }`
-            // (createTimingTab.js:272-274).
-            sort: TimingSort::Idx,
-            descending: true,
-            is_profiling: false,
-            show_heatmap: false,
-            heatmap_max: 1.0,
-            heatmap_range: None,
-        }
-    }
-}
-
-/// `<span class="timing-label">` header widths from
-/// `addons/debugger/style.css:398-426`: `.sa-timing-timer > :first-child { width: 100px }`,
-/// every other `> span { width: 95px }`, and `.sa-timing-content .sa-timing-plain-label`
-/// `{ width: 115px }`.
-const TIMING_LABEL_WIDTH: f32 = 100.0;
-const TIMING_CELL_WIDTH: f32 = 95.0;
+pub(crate) use crate::debugger::{DebuggerTab, TimingSort, TimingState};
 
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -186,6 +117,8 @@ impl Default for MediaRecorderModal {
 pub(crate) struct StageAddons {
     pub(crate) debugger: bool,
     debugger_tab: DebuggerTab,
+    /// `left`/`top` and the resized box (`userscript.js:171-206`, `style.css:39`).
+    debugger_geometry: crate::debugger::Geometry,
     pub(crate) gamepad: bool,
     pub(crate) hide: bool,
     breakpoint_count: usize,
@@ -893,585 +826,79 @@ impl Addons {
             && self.desired.enabled("debugger")
             && self.stage.debugger
         {
-            let mut open = true;
-            // scratch-gui addons/debugger/style.css:37-47 (width: 540px, height: 25rem = 400px;
-            // header background #29beb8, matching `.sa-debugger-interface [class*=card_header-buttons_]`).
-            // The header keeps that colour whether or not the window has focus, so opening the
-            // Gamepad window (which takes the top layer) never repaints the Debugger header.
-            const DEBUGGER_HEADER: Color32 = Color32::from_rgb(0x29, 0xBE, 0xB8);
-            let title_frame = egui::Frame::window(&ctx.global_style())
-                .fill(DEBUGGER_HEADER)
-                .inner_margin(egui::Margin::symmetric(8, 4));
-            let previous_open_fill = ctx.global_style().visuals.widgets.open.weak_bg_fill;
-            ctx.global_style_mut(|style| style.visuals.widgets.open.weak_bg_fill = DEBUGGER_HEADER);
-            let resp = egui::Window::new(rw_i18n::addon_msg_or("debugger/@name", "Debugger"))
-                .default_pos(pos2(100.0, 96.0))
-                .default_size(vec2(540.0, 400.0))
-                // Keep the CSS box size so the window never grows into the Gamepad window below it.
-                // The window body ratchets up to its largest measured content (egui Resize only
-                // grows), so the tab lists use fixed heights.
-                .max_size(vec2(540.0, 400.0))
-                .min_size(vec2(300.0, 200.0))
-                .title_frame(title_frame)
-                .resizable(true)
-                .open(&mut open)
-                .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        // Not a text selection: keep the editor's own selected-item colours
-                        // (`selection` now carries the browser's `::selection` wash).
-                        ui.visuals_mut().selection.bg_fill = theme.looks_transparent;
-                        ui.visuals_mut().selection.stroke =
-                            Stroke::new(1.0, theme.text_primary);
-                        // addons/debugger/logs.js:8, threads.js:15, performance.js:37,
-                        // timing/createTimingTab.js:423 (tab `text: msg("tab-…")`).
-                        for (tab, title) in [
-                            (
-                                DebuggerTab::Logs,
-                                rw_i18n::addon_msg_or("debugger/tab-logs", "Logs"),
-                            ),
-                            (
-                                DebuggerTab::Threads,
-                                rw_i18n::addon_msg_or("debugger/tab-threads", "Threads"),
-                            ),
-                            (
-                                DebuggerTab::Performance,
-                                rw_i18n::addon_msg_or("debugger/tab-performance", "Performance"),
-                            ),
-                            (
-                                DebuggerTab::Timing,
-                                rw_i18n::addon_msg_or("debugger/tab-timing", "Timing"),
-                            ),
-                        ] {
-                            ui.selectable_value(&mut self.stage.debugger_tab, tab, title);
-                        }
-                    });
-                    ui.separator();
-
-                    if self.runtime.debugger_state.compiler_enabled
-                        && self.stage.debugger_tab != DebuggerTab::Timing
-                    {
-                        let banner_resp = ui
-                            .horizontal(|ui| {
-                                let label = egui::RichText::new(
-                                    "Warning: Compiler is enabled. Disable compiler in Advanced Settings for full debugging.",
-                                )
-                                .color(Color32::from_rgb(0xd9, 0x77, 0x06));
-                                ui.add(egui::Label::new(label).sense(Sense::click()))
-                            })
-                            .inner
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if banner_resp.clicked() {
-                            state.modals.open(rw_core::ModalKind::Settings);
-                        }
-                        ui.separator();
+            // Port of `addons/debugger/userscript.js:119-212` — the card window, its header
+            // (tab pills + close button), compiler warning, tab body and footer.
+            let show_ratio = self.active.bool_setting("debugger", "show_ratio_time");
+            let fancy_graphs = self.active.bool_setting("debugger", "fancy_graphs");
+            let max_clones = self
+                .runtime
+                .max_clones
+                .map(|m| m as f32)
+                .unwrap_or(300.0)
+                .max(10.0);
+            let input = crate::debugger::DebuggerInput {
+                paused: self.runtime.paused,
+                compiler_enabled: self.runtime.debugger_state.compiler_enabled,
+                logs: &self.runtime.debugger,
+                threads: &self.runtime.debugger_state.threads,
+                perf_fps: &self.runtime.debugger_state.perf_fps,
+                perf_clones: &self.runtime.debugger_state.perf_clones,
+                max_fps: self.runtime.debugger_state.max_fps.max(30.0),
+                max_clones,
+                timers: &self.runtime.debugger_state.timers,
+                fancy_graphs,
+                show_ratio,
+                profiling_available: self.timing_profiling_available(),
+            };
+            let result = crate::debugger::show(
+                ctx,
+                theme,
+                &mut self.stage.debugger_geometry,
+                &mut self.stage.debugger_tab,
+                &mut self.stage.timing,
+                &input,
+            );
+            if let Some(action) = result {
+                if action.open_settings {
+                    state.modals.open(rw_core::ModalKind::Settings);
+                }
+                if action.close {
+                    self.stage.debugger = false;
+                }
+                if let Some(location) = action.location {
+                    location = Some(location);
+                }
+                match action.invoke {
+                    Some("togglePause") => {
+                        self.invoke("togglePause", &json!({}));
                     }
-
-                    match self.stage.debugger_tab {
-                        DebuggerTab::Logs => {
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .button(if self.runtime.paused {
-                                        rw_i18n::addon_msg_or("debugger/unpause", "Resume")
-                                    } else {
-                                        rw_i18n::addon_msg_or("pause/pause", "Pause")
-                                    })
-                                    .clicked()
-                                {
-                                    self.invoke("togglePause", &json!({}));
-                                }
-                                if ui
-                                    .add_enabled(
-                                        self.runtime.paused,
-                                        egui::Button::image(
-                                            icon!("step")
-                                                .tint(theme.text_primary)
-                                                .fit_to_exact_size(vec2(16.0, 16.0)),
-                                        ),
-                                    )
-                                    // addons/debugger/userscript.js:221 (`button.title = description`),
-                                    // addons-l10n/en.json `debugger/step-desc`.
-                                    .on_hover_text(rw_i18n::addon_msg_or(
-                                        "debugger/step-desc",
-                                        "Executes one block.",
-                                    ))
-                                    .clicked()
-                                {
-                                    self.invoke("singleStep", &json!({}));
-                                }
-                                // addons/debugger/logs.js:88 (`text: msg("export")`).
-                                if ui
-                                    .button(rw_i18n::addon_msg_or("debugger/export", "Export"))
-                                    .clicked()
-                                {
-                                    self.invoke("exportDebuggerLogs", &json!({}));
-                                }
-                                // addons/debugger/logs.js:120 (`text: msg("clear")`).
-                                if ui
-                                    .button(rw_i18n::addon_msg_or("debugger/clear", "Clear"))
-                                    .clicked()
-                                {
-                                    self.invoke("clearDebugger", &json!({}));
-                                }
-                            });
-                            ui.separator();
-                            egui::ScrollArea::vertical()
-                                .id_salt("debugger_logs_scroll")
-                                .max_height(160.0)
-                                .show(ui, |ui| {
-                                    if self.runtime.debugger.is_empty() {
-                                        ui.weak("No logs yet.");
-                                        return;
-                                    }
-                                    for entry in &self.runtime.debugger {
-                                        let row_bg = match entry.kind.as_str() {
-                                            "warn" => Some(Color32::from_rgba_unmultiplied(
-                                                255, 204, 0, 42,
-                                            )),
-                                            "error" => Some(Color32::from_rgba_unmultiplied(
-                                                255, 76, 76, 48,
-                                            )),
-                                            _ => None,
-                                        };
-                                        let frame = if let Some(fill) = row_bg {
-                                            egui::Frame::NONE
-                                                .fill(fill)
-                                                .inner_margin(egui::Margin::symmetric(4, 2))
-                                        } else {
-                                            egui::Frame::NONE
-                                                .inner_margin(egui::Margin::symmetric(4, 2))
-                                        };
-                                        frame.show(ui, |ui| {
-                                            ui.horizontal(|ui| {
-                                                if entry.count > 1 {
-                                                    ui.label(
-                                                        egui::RichText::new(format!(
-                                                            "×{}",
-                                                            entry.count
-                                                        ))
-                                                        .strong()
-                                                        .color(theme.looks_secondary),
-                                                    );
-                                                }
-                                                let text = if entry.message.is_empty() {
-                                                    entry.kind.as_str()
-                                                } else {
-                                                    entry.message.as_str()
-                                                };
-                                                let mut rt = egui::RichText::new(text);
-                                                if entry.internal {
-                                                    rt = rt.italics();
-                                                }
-                                                ui.label(rt);
-                                                if !entry.target_name.is_empty()
-                                                    && !entry.target.is_empty()
-                                                    && ui
-                                                        .small_button(&entry.target_name)
-                                                        .on_hover_cursor(
-                                                            egui::CursorIcon::PointingHand,
-                                                        )
-                                                        .clicked()
-                                                {
-                                                    location = Some(Location::Block {
-                                                        target: entry.target.clone(),
-                                                        block: entry.block.clone(),
-                                                    });
-                                                }
-                                            });
-                                        });
-                                    }
-                                });
-                        }
-                        DebuggerTab::Threads => {
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .button(if self.runtime.paused {
-                                        rw_i18n::addon_msg_or("debugger/unpause", "Resume")
-                                    } else {
-                                        rw_i18n::addon_msg_or("pause/pause", "Pause")
-                                    })
-                                    .clicked()
-                                {
-                                    self.invoke("togglePause", &json!({}));
-                                }
-                                if ui
-                                    .add_enabled(
-                                        self.runtime.paused,
-                                        egui::Button::image(
-                                            icon!("step")
-                                                .tint(theme.text_primary)
-                                                .fit_to_exact_size(vec2(16.0, 16.0)),
-                                        ),
-                                    )
-                                    // addons/debugger/userscript.js:221 (`button.title = description`),
-                                    // addons-l10n/en.json `debugger/step-desc`.
-                                    .on_hover_text(rw_i18n::addon_msg_or(
-                                        "debugger/step-desc",
-                                        "Executes one block.",
-                                    ))
-                                    .clicked()
-                                {
-                                    self.invoke("singleStep", &json!({}));
-                                }
-                            });
-                            ui.separator();
-                            egui::ScrollArea::vertical()
-                                .id_salt("debugger_threads_scroll")
-                                .max_height(160.0)
-                                .show(ui, |ui| {
-                                    if self.runtime.debugger_state.threads.is_empty() {
-                                        ui.weak("No running threads.");
-                                        return;
-                                    }
-                                    for thread in &self.runtime.debugger_state.threads {
-                                        let header =
-                                            format!("{} #{}", thread.target_name, thread.id);
-                                        let header_rt = if thread.running {
-                                            egui::RichText::new(header)
-                                                .strong()
-                                                .color(Color32::from_rgb(0x29, 0xbe, 0xb8))
-                                        } else {
-                                            egui::RichText::new(header).strong()
-                                        };
-                                        ui.label(header_rt);
-                                        if thread.is_compiled {
-                                            ui.weak(
-                                                "Compiled threads can't be stepped and have no stack information.",
-                                            );
-                                        } else {
-                                            for frame in &thread.stack {
-                                                if ui
-                                                    .selectable_label(false, &frame.label)
-                                                    .clicked()
-                                                {
-                                                    location = Some(Location::Block {
-                                                        target: thread.target.clone(),
-                                                        block: frame.block.clone(),
-                                                    });
-                                                }
-                                            }
-                                        }
-                                        ui.add_space(4.0);
-                                    }
-                                });
-                        }
-                        DebuggerTab::Performance => {
-                            let fancy = self.active.bool_setting("debugger", "fancy_graphs");
-                            let max_fps = self.runtime.debugger_state.max_fps.max(30.0);
-                            // addons/debugger/performance.js:69 (`title: msg("performance-framerate-title")`).
-                            draw_perf_chart(
-                                ui,
-                                rw_i18n::addon_msg_or(
-                                    "debugger/performance-framerate-title",
-                                    "FPS",
-                                ),
-                                &self.runtime.debugger_state.perf_fps,
-                                max_fps,
-                                fancy,
-                                theme,
-                            );
-                            ui.add_space(8.0);
-                            let max_clones = self
-                                .runtime
-                                .max_clones
-                                .map(|m| m as f32)
-                                .unwrap_or(300.0)
-                                .max(10.0);
-                            // addons/debugger/performance.js:112 (`title: msg("performance-clonecount-title")`).
-                            draw_perf_chart(
-                                ui,
-                                rw_i18n::addon_msg_or(
-                                    "debugger/performance-clonecount-title",
-                                    "Clones",
-                                ),
-                                &self.runtime.debugger_state.perf_clones,
-                                max_clones,
-                                fancy,
-                                theme,
-                            );
-                        }
-                        DebuggerTab::Timing => {
-                            let show_ratio = self.active.bool_setting("debugger", "show_ratio_time");
-                            // Toolbar order follows `createTimingTab.js:437-443`
-                            // (`buttons: [exportButton, clearButton, lineByLineButton, heatmapButton]`).
-                            ui.horizontal(|ui| {
-                                // `createExportButton` (createTimingTab.js:224-266).
-                                let has_rows = !self.runtime.debugger_state.timers.is_empty();
-                                if ui
-                                    .add_enabled(
-                                        has_rows,
-                                        egui::Button::new(rw_i18n::addon_msg_or(
-                                            "debugger/export",
-                                            "Export",
-                                        )),
-                                    )
-                                    .on_hover_text(rw_i18n::addon_msg_or(
-                                        "debugger/timing-export-desc",
-                                        "Export the timing table as CSV.",
-                                    ))
-                                    .clicked()
-                                {
-                                    self.timing_export(show_ratio);
-                                }
-                                // `createClearButton` (createTimingTab.js:266-274): clears timers
-                                // and restarts the heatmap at the current max.
-                                if ui
-                                    .button(rw_i18n::addon_msg_or("debugger/clear", "Clear"))
-                                    .clicked()
-                                {
-                                    self.invoke("clearDebuggerTimers", &json!({}));
-                                    self.stage.timing.sort = TimingSort::Idx;
-                                }
-                                // `createLineByLineButton` (createTimingTab.js:42-76): checkbox plus
-                                // label inside one clickable button, disabled while single-stepping
-                                // an interpreted thread.
-                                let profiling_available = self.timing_profiling_available();
-                                let profiling = self.stage.timing.is_profiling;
-                                let resp = ui.add_enabled(
-                                    profiling_available,
-                                    egui::Button::new(rw_i18n::addon_msg_or(
-                                        "debugger/timing-profiling",
-                                        "Line-by-line profiler",
-                                    ))
-                                    .selected(profiling),
-                                );
-                                if resp.clicked() {
-                                    self.stage.timing.is_profiling = !profiling;
-                                    self.invoke(
-                                        "setTimingProfiling",
-                                        &json!({ "enabled": self.stage.timing.is_profiling }),
-                                    );
-                                }
-                                if !profiling_available && self.stage.timing.is_profiling {
-                                    self.stage.timing.is_profiling = false;
-                                    self.invoke("setTimingProfiling", &json!({ "enabled": false }));
-                                }
-                                // `createHeatmapButton` (createTimingTab.js:77-197): checkbox with an
-                                // attached 0..1 slider stored in `config.currentHeatmapMax`.
-                                let heatmap = self.stage.timing.show_heatmap;
-                                let resp = ui.add(
-                                    egui::Button::new(rw_i18n::addon_msg_or(
-                                        "debugger/timing-heatmap",
-                                        "Heatmap",
-                                    ))
-                                    .selected(heatmap),
-                                );
-                                if resp.clicked() {
-                                    self.stage.timing.show_heatmap = !heatmap;
-                                }
-                                if self.stage.timing.show_heatmap {
-                                    let mut value = self.stage.timing.heatmap_max;
-                                    if ui
-                                        .add(
-                                            egui::DragValue::new(&mut value)
-                                                .range(0.0..=1.0)
-                                                .speed(0.01)
-                                                .fixed_decimals(2),
-                                        )
-                                        .changed()
-                                    {
-                                        self.stage.timing.heatmap_max = value.clamp(0.0, 1.0);
-                                    }
-                                }
-                            });
-                            ui.separator();
-                            // `createTimingTab.js:265-268` keeps the percent header live.
-                            let percent_title = if show_ratio {
-                                rw_i18n::addon_msg_or("debugger/timing-ratio-time", "Ratio Time")
-                            } else {
-                                rw_i18n::addon_msg_or(
-                                    "debugger/timing-percent-time",
-                                    "Percent Time",
-                                )
-                            };
-                            egui::ScrollArea::vertical()
-                                .id_salt("debugger_timing_scroll")
-                                .max_height(160.0)
-                                .show(ui, |ui| {
-                                    if self.runtime.debugger_state.timers.is_empty() {
-                                        ui.weak(rw_i18n::addon_msg_or(
-                                            "debugger/timing-no-timers",
-                                            "No timers recorded.",
-                                        ));
-                                        return;
-                                    }
-                                    let rows = self.timing_rows(show_ratio);
-                                    // `createTableHeader` (tableHeader.js:2-54): clicking a header
-                                    // sorts by it and toggles direction on a second click.
-                                    ui.horizontal(|ui| {
-                                        for (sort, title) in [
-                                            (
-                                                TimingSort::Idx,
-                                                rw_i18n::addon_msg_or(
-                                                    "debugger/timing-label",
-                                                    "Label",
-                                                ),
-                                            ),
-                                            (
-                                                TimingSort::TotalTime,
-                                                rw_i18n::addon_msg_or(
-                                                    "debugger/timing-total-time",
-                                                    "Total Time",
-                                                ),
-                                            ),
-                                            (
-                                                TimingSort::AvgTime,
-                                                rw_i18n::addon_msg_or(
-                                                    "debugger/timing-average-time",
-                                                    "Average Time",
-                                                ),
-                                            ),
-                                            (
-                                                TimingSort::TotalTime,
-                                                percent_title,
-                                            ),
-                                            (
-                                                TimingSort::CallCount,
-                                                rw_i18n::addon_msg_or(
-                                                    "debugger/timing-call-count",
-                                                    "Call Count",
-                                                ),
-                                            ),
-                                        ] {
-                                            let active = self.stage.timing.sort == sort;
-                                            let width = if sort == TimingSort::Idx {
-                                                TIMING_LABEL_WIDTH
-                                            } else {
-                                                TIMING_CELL_WIDTH
-                                            };
-                                            let (rect, response) = ui.allocate_exact_size(
-                                                vec2(width, 20.0),
-                                                Sense::click(),
-                                            );
-                                            let color = if active {
-                                                theme.looks_secondary
-                                            } else {
-                                                theme.text_primary
-                                            };
-                                            let layout = rw_theme::text::layout(
-                                                ui.ctx(),
-                                                title,
-                                                rw_theme::text::TextStyle::gui(13.6).bold(),
-                                                rw_theme::text::Overflow::Ellipsis(width - 8.0),
-                                            );
-                                            layout.paint(
-                                                ui.painter(),
-                                                pos2(rect.left() + 4.0, rect.center().y - layout.size.y / 2.0),
-                                                color,
-                                            );
-                                            if response.clicked() {
-                                                if self.stage.timing.sort == sort {
-                                                    self.stage.timing.descending =
-                                                        !self.stage.timing.descending;
-                                                } else {
-                                                    self.stage.timing.sort = sort;
-                                                    self.stage.timing.descending = true;
-                                                }
-                                            }
-                                            response.on_hover_text(format!(
-                                                "Sort by {}",
-                                                sort.label()
-                                            ));
-                                        }
-                                        // The reference has no target column; keep the sprite link
-                                        // available under a compact trailing label.
-                                        ui.strong("");
-                                    });
-                                    for row in rows {
-                                        ui.horizontal(|ui| {
-                                            let (label_rect, _) = ui.allocate_exact_size(
-                                                vec2(TIMING_LABEL_WIDTH, 18.0),
-                                                Sense::hover(),
-                                            );
-                                            let display = if row.label.is_empty() {
-                                                "\u{00A0}"
-                                            } else {
-                                                row.label.as_str()
-                                            };
-                                            let layout = rw_theme::text::layout(
-                                                ui.ctx(),
-                                                display,
-                                                rw_theme::text::TextStyle::gui(13.6),
-                                                rw_theme::text::Overflow::Ellipsis(
-                                                    TIMING_LABEL_WIDTH - 8.0,
-                                                ),
-                                            );
-                                            layout.paint(
-                                                ui.painter(),
-                                                pos2(
-                                                    label_rect.left() + 4.0,
-                                                    label_rect.center().y - layout.size.y / 2.0,
-                                                ),
-                                                if row.target.is_empty() {
-                                                    theme.text_primary
-                                                } else {
-                                                    theme.looks_secondary
-                                                },
-                                            );
-                                            if !row.target.is_empty()
-                                                && ui
-                                                    .interact(
-                                                        label_rect,
-                                                        ui.id().with(("timing-link", &row.block)),
-                                                        Sense::click(),
-                                                    )
-                                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                                    .clicked()
-                                            {
-                                                location = Some(Location::Block {
-                                                    target: row.target.clone(),
-                                                    block: row.block.clone(),
-                                                });
-                                            }
-                                            for cell in [
-                                                format!("{:.1} ms", row.total_time),
-                                                if row.call_count == 0 {
-                                                    String::new()
-                                                } else {
-                                                    format!("{:.2} ms", row.avg_time)
-                                                },
-                                                if show_ratio {
-                                                    format!("{:.1} ", row.percent)
-                                                } else {
-                                                    format!("{:.2} %", row.percent)
-                                                },
-                                                if row.call_count == 0 {
-                                                    String::new()
-                                                } else {
-                                                    row.call_count.to_string()
-                                                },
-                                            ] {
-                                                let (rect, _) = ui.allocate_exact_size(
-                                                    vec2(TIMING_CELL_WIDTH, 18.0),
-                                                    Sense::hover(),
-                                                );
-                                                let layout = rw_theme::text::layout(
-                                                    ui.ctx(),
-                                                    &cell,
-                                                    rw_theme::text::TextStyle::gui(13.6),
-                                                    rw_theme::text::Overflow::Visible,
-                                                );
-                                                layout.paint(
-                                                    ui.painter(),
-                                                    pos2(
-                                                        rect.center().x - layout.size.x / 2.0,
-                                                        rect.center().y - layout.size.y / 2.0,
-                                                    ),
-                                                    theme.text_primary,
-                                                );
-                                            }
-                                        });
-                                    }
-                                });
-                        }
+                    Some("singleStep") => {
+                        self.invoke("singleStep", &json!({}));
                     }
-                });
-            ctx.global_style_mut(|style| {
-                style.visuals.widgets.open.weak_bg_fill = previous_open_fill;
-            });
-            if let Some(resp) = resp {
-                rw_theme::register_foreground_popup(ctx, resp.response.rect);
+                    Some("exportDebuggerLogs") => {
+                        self.invoke("exportDebuggerLogs", &json!({}));
+                    }
+                    Some("clearDebugger") => {
+                        self.invoke("clearDebugger", &json!({}));
+                    }
+                    Some("exportDebuggerTiming") => {
+                        self.timing_export(show_ratio);
+                    }
+                    Some("clearDebuggerTimers") => {
+                        self.invoke("clearDebuggerTimers", &json!({}));
+                        self.stage.timing.sort = TimingSort::Idx;
+                    }
+                    Some("toggleTimingProfiling") => {
+                        let next = !self.stage.timing.is_profiling;
+                        self.stage.timing.is_profiling = next;
+                        self.invoke("setTimingProfiling", &json!({ "enabled": next }));
+                    }
+                    Some("toggleDebuggerHeatmap") => {
+                        self.stage.timing.show_heatmap = !self.stage.timing.show_heatmap;
+                    }
+                    _ => {}
+                }
             }
-            self.stage.debugger = open;
         }
         if self.active.enabled("gamepad") && self.desired.enabled("gamepad") && self.stage.gamepad {
             let mut open = true;
@@ -1994,72 +1421,6 @@ impl Addons {
                 .iter()
                 .any(|thread| thread.running && !thread.is_compiled);
         !stepping
-    }
-}
-
-fn draw_perf_chart(
-    ui: &mut Ui,
-    title: &str,
-    samples: &[f32],
-    max_y: f32,
-    fancy: bool,
-    theme: &Theme,
-) {
-    let latest = samples.last().copied().unwrap_or(0.0);
-    ui.label(format!("{title}: {latest:.0}"));
-    let (rect, _) =
-        ui.allocate_exact_size(vec2(ui.available_width().max(240.0), 96.0), Sense::hover());
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 4.0, theme.ui_secondary);
-    painter.rect_stroke(
-        rect,
-        4.0,
-        Stroke::new(1.0, theme.ui_black_transparent),
-        egui::StrokeKind::Inside,
-    );
-    if samples.is_empty() {
-        return;
-    }
-    let scale_max = samples.iter().copied().fold(max_y.max(1.0), f32::max);
-    let inner = rect.shrink(6.0);
-    let count = samples.len();
-    let step_x = if count > 1 {
-        inner.width() / (count - 1) as f32
-    } else {
-        0.0
-    };
-    let points: Vec<egui::Pos2> = samples
-        .iter()
-        .enumerate()
-        .map(|(i, &val)| {
-            let x = inner.left() + step_x * i as f32;
-            let frac = (val / scale_max).clamp(0.0, 1.0);
-            let y = inner.bottom() - frac * inner.height();
-            pos2(x, y)
-        })
-        .collect();
-    let line_color = Color32::from_rgb(0x29, 0xbe, 0xb8);
-    if fancy && points.len() >= 2 {
-        let fill_color = Color32::from_rgba_unmultiplied(0x29, 0xbe, 0xb8, 0x44);
-        let mut mesh = egui::epaint::Mesh::default();
-        for pair in points.windows(2) {
-            let base = mesh.vertices.len() as u32;
-            let a = pair[0];
-            let b = pair[1];
-            let c = pos2(a.x, inner.bottom());
-            let d = pos2(b.x, inner.bottom());
-            for p in [a, b, c, d] {
-                mesh.colored_vertex(p, fill_color);
-            }
-            mesh.add_triangle(base, base + 1, base + 2);
-            mesh.add_triangle(base + 2, base + 1, base + 3);
-        }
-        painter.add(egui::Shape::mesh(mesh));
-    }
-    if points.len() >= 2 {
-        painter.add(egui::Shape::line(points, Stroke::new(2.0, line_color)));
-    } else if let Some(&pt) = points.first() {
-        painter.circle_filled(pt, 3.0, line_color);
     }
 }
 
@@ -2609,9 +1970,14 @@ mod tests {
         }
         assert_eq!(popups.len(), 1, "expected the Debugger window, got {popups:?}");
         let dbg_rect = popups[0];
+        // `style.css:37-41`: the CSS box is 540x400 with 300x200 minimums.
         assert!(
-            dbg_rect.height() <= 400.5,
-            "Debugger must clip its log list to the 400px CSS height, got {dbg_rect:?}"
+            (dbg_rect.width() - 540.0).abs() <= 1.0,
+            "Debugger must keep the 540px CSS width, got {dbg_rect:?}"
+        );
+        assert!(
+            (dbg_rect.height() - 400.0).abs() <= 1.0,
+            "Debugger must keep the 400px CSS height, got {dbg_rect:?}"
         );
     }
 }

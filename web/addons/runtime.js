@@ -3,6 +3,7 @@ import * as pause from "./upstream/addons/debugger/module.js";
 import * as volume from "./upstream/addons/vol-slider/module.js";
 import clickSoundUrl from "./media/click.mp3";
 import deleteSoundUrl from "./media/delete.mp3";
+import { addonText } from "../i18n.js";
 
 const FOLDER_DIVIDER = "//";
 const RESERVED_SPRITE_NAMES = ["_mouse_", "_stage_", "_edge_", "_myself_", "_random_"];
@@ -886,6 +887,66 @@ export function installEditorRuntime(vm, host) {
 
     let lastPollSig = null;
 
+    // `debug.createBlockPreview` (`addons/debugger/userscript.js:452-578`): a short coloured pill
+    // with the block's translated text. The categories map to scratch-gui's block palettes
+    // (`userscript.js:556-575`, `editor-theme3/compatibility.css`).
+    const BLOCK_PREVIEW_COLORS = {
+        motion: ["#4c97ff", "#3373cc"],
+        looks: ["#9966ff", "#774dcb"],
+        sounds: ["#cf63cf", "#bd42bd"],
+        event: ["#ffbf00", "#cc9900"],
+        control: ["#ffab19", "#cf8b17"],
+        sensing: ["#5cb1d6", "#2e8eb8"],
+        operators: ["#59c059", "#389438"],
+        data: ["#ff8c1a", "#db6e00"],
+        data_lists: ["#ff661a", "#e64d00"],
+        more: ["#ff6680", "#ff3355"],
+        pen: ["#0fbd8c", "#0b8e69"],
+        addons: ["#29beb8", "#3aa8a4"],
+    };
+    const BLOCK_PREVIEW_TEXT = "#ffffff";
+
+    function blockPreview(blk, target) {
+        if (!blk || blk.opcode === "text") return null;
+        let text = null;
+        let category = null;
+        let shape = "stacked";
+        if (blk.opcode === "procedures_call") {
+            const code = blk.mutation?.proccode ?? "";
+            const addonBlock = vm.runtime.getAddonBlock?.(code);
+            text = addonBlock?.displayName ?? code;
+            text = text.replace(/%[nbs]/g, "()");
+            category = addonBlock ? "addons" : "more";
+        } else if (blk.opcode === "procedures_definition") {
+            text = "define";
+            category = "more";
+        } else if (
+            blk.opcode === "data_variable" ||
+            blk.opcode === "data_listcontents" ||
+            blk.opcode === "argument_reporter_string_number" ||
+            blk.opcode === "argument_reporter_boolean"
+        ) {
+            text = Object.values(blk.fields ?? {})[0]?.value ?? "";
+            category = blk.opcode === "data_listcontents" ? "data_lists" : "data";
+            shape = "round";
+        } else if (blk.opcode === "control_stop") {
+            text = "stop";
+            category = "control";
+        } else {
+            // Fall back to the VM's block definition message for a rough label.
+            const info = vm.runtime._blockInfo
+                .flatMap(category => category.blocks)
+                .find(entry => entry.info?.id === blk.opcode);
+            text = info?.info?.text || blk.opcode.replace(/_/g, " ");
+            const prefix = blk.opcode.split("_")[0];
+            category = BLOCK_PREVIEW_COLORS[prefix] ? prefix : "more";
+            if (blk.opcode.startsWith("procedures_")) category = "more";
+        }
+        if (!text) return null;
+        const [color, border] = BLOCK_PREVIEW_COLORS[category] || BLOCK_PREVIEW_COLORS.more;
+        return { text, shape, color, border, textColor: BLOCK_PREVIEW_TEXT };
+    }
+
     function buildDebuggerThreads() {
         if (!debuggerAddon || debuggerAddon.self.disabled) return [];
         const runningThread = pauseReady ? pause.getRunningThread() : null;
@@ -906,9 +967,16 @@ export function installEditorRuntime(vm, host) {
                     const blockId = thread.stack[j];
                     if (!blockId) continue;
                     const blk = blocks?.[blockId];
+                    // `debug.createBlockPreview` (`threads.js:58-63`, `userscript.js:452-578`)
+                    // builds a coloured pill from the block's translated text and category; the
+                    // payload carries both so the Rust window can paint the same thing.
+                    const preview = blockPreview(blk, target);
                     stack.push({
                         block: blockId,
-                        label: blk?.opcode || blockId,
+                        label: preview?.text || blk?.opcode || blockId,
+                        shape: preview?.shape || "stacked",
+                        color: preview?.color ?? null,
+                        textColor: preview?.textColor ?? null,
                     });
                 }
             }
@@ -1142,12 +1210,15 @@ export function installEditorRuntime(vm, host) {
                 host?.notify?.();
             };
 
-            const register = (procedureCode, kind) => {
+            const register = (procedureCode, kind, displayName) => {
                 const args = kind === "breakpoint" ? [] : ["content"];
                 vm.addAddonBlock({
                     procedureCode,
                     arguments: args,
                     argumentDefaults: args.map(() => ""),
+                    // `api.js:479-501`: the display name is ignored by the VM but used by
+                    // scratch-blocks' `createAllInputs_` to label the call block.
+                    displayName,
                     callback(values, util) {
                         if (addon.self.disabled) return;
                         pushLog(kind, kind === "breakpoint" ? "" : values.content, util.thread, false);
@@ -1165,18 +1236,29 @@ export function installEditorRuntime(vm, host) {
                     }
                 },
             });
-            register("\u200B\u200Bbreakpoint\u200B\u200B", "breakpoint");
-            register("\u200B\u200Blog\u200B\u200B %s", "log");
-            register("\u200B\u200Bwarn\u200B\u200B %s", "warn");
-            register("\u200B\u200Berror\u200B\u200B %s", "error");
+            const blockName = (id, fallback) => addonText(id, fallback);
+            register("\u200B\u200Bbreakpoint\u200B\u200B", "breakpoint",
+                blockName("debugger/block-breakpoint", "breakpoint"));
+            register("\u200B\u200Blog\u200B\u200B %s", "log",
+                blockName("debugger/block-log", "log %s"));
+            register("\u200B\u200Bwarn\u200B\u200B %s", "warn",
+                blockName("debugger/block-warn", "warn %s"));
+            register("\u200B\u200Berror\u200B\u200B %s", "error",
+                blockName("debugger/block-error", "error %s"));
+            const defaultTimerLabel = blockName("debugger/default-timer-label", "timer1");
             vm.addAddonBlock({
                 procedureCode: "\u200B\u200Bstart timer\u200B\u200B %s",
                 arguments: ["timer"],
-                argumentDefaults: ["timer"],
+                argumentDefaults: [defaultTimerLabel],
+                displayName: blockName("debugger/block-start-timer", "start timer %s"),
                 callback(values, util) {
                     if (addon.self.disabled) return;
+                    // `userscript.js:79-82`: an empty label becomes `msg("default-timer-label")`.
+                    const label = values.timer === "" || values.timer === undefined
+                        ? defaultTimerLabel
+                        : values.timer;
                     const { targetId, targetName, block } = resolveThreadMeta(util.thread);
-                    startTimer(values.timer, targetId, targetName, block);
+                    startTimer(label, targetId, targetName, block);
                     lastPollSig = null;
                     host?.notify?.();
                 },
@@ -1184,10 +1266,15 @@ export function installEditorRuntime(vm, host) {
             vm.addAddonBlock({
                 procedureCode: "\u200B\u200Bstop timer\u200B\u200B %s",
                 arguments: ["timer"],
-                argumentDefaults: ["timer"],
+                argumentDefaults: [defaultTimerLabel],
+                displayName: blockName("debugger/block-stop-timer", "stop timer %s"),
                 callback(values) {
                     if (addon.self.disabled) return;
-                    stopTimer(values.timer);
+                    // `userscript.js:88-90`: same empty-label normalisation as start timer.
+                    const label = values.timer === "" || values.timer === undefined
+                        ? defaultTimerLabel
+                        : values.timer;
+                    stopTimer(label);
                     lastPollSig = null;
                     host?.notify?.();
                 },

@@ -654,7 +654,103 @@ impl Workspace {
                 .as_ref()
                 .is_none_or(|id| reachable.contains(id))
         });
+        // scratch-blocks' `populateArgumentOnCaller_` (`blocks_vertical/procedures.js:462-486`)
+        // shadows every non-boolean argument of a `procedures_call` whose mutation says
+        // `generateshadows`; projects that omit the shadow still render the addon blocks' string
+        // slots. Mirrors the palette repair in `toolbox::restore_procedure_call_shadows`.
+        self.restore_call_shadows();
         report.blocks = self.blocks.len();
+    }
+
+    /// Fill in the shadow `text` inputs that a `generateshadows` `procedures_call` is supposed to
+    /// carry (`blocks_vertical/procedures.js:462-486`, `api.js:493-501`).
+    pub(crate) fn restore_call_shadows(&mut self) {
+        let targets: Vec<Id> = self
+            .blocks
+            .iter()
+            .filter(|(_, block)| block.opcode == "procedures_call")
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut sequence = 0usize;
+        for id in targets {
+            let Some(block) = self.blocks.get(&id) else {
+                continue;
+            };
+            let Some(mutation) = block.mutation.as_ref() else {
+                continue;
+            };
+            if mutation.attr("generateshadows") != Some("true") {
+                continue;
+            }
+            let code = mutation.attr("proccode").unwrap_or_default().to_owned();
+            // Only the debugger's addon blocks are repaired here: ordinary custom blocks always
+            // ship their shadows, and inventing them would mutate projects that were saved
+            // without the addon (scratch-blocks only attaches the shadows while building the
+            // palette, `api.js:493-501`).
+            if !rw_addons::debugger::is_addon_block(&code) {
+                continue;
+            }
+            let slots = mutation.argument_list("argumentids");
+            let defaults: Vec<String> = mutation
+                .attr("argumentdefaults")
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            let kinds: Vec<char> = parse_proccode(&code)
+                .into_iter()
+                .filter_map(|part| match part {
+                    ProcPart::Arg(kind) => Some(kind),
+                    ProcPart::Label(_) => None,
+                })
+                .collect();
+            for (index, (slot, kind)) in slots.iter().zip(kinds.iter()).enumerate() {
+                if *kind == 'b' || slot.is_empty() {
+                    continue;
+                }
+                let occupied = self
+                    .blocks
+                    .get(&id)
+                    .and_then(|block| block.inputs.get(slot))
+                    .is_some_and(|input| input.shadow.is_some() || input.active.is_some());
+                if occupied {
+                    continue;
+                }
+                if self.blocks.len() >= MAX_INGEST_BLOCKS {
+                    break;
+                }
+                let child_id = loop {
+                    sequence += 1;
+                    let candidate = format!("{id}-addon-shadow-{sequence}");
+                    if !self.blocks.contains_key(&candidate) {
+                        break candidate;
+                    }
+                };
+                let value = defaults.get(index).cloned().unwrap_or_default();
+                self.blocks.insert(
+                    child_id.clone(),
+                    Block {
+                        opcode: "text".into(),
+                        shadow: true,
+                        fields: BTreeMap::from([(
+                            "TEXT".into(),
+                            Field {
+                                text: value,
+                                ..Field::default()
+                            },
+                        )]),
+                        ..Block::default()
+                    },
+                );
+                if let Some(block) = self.blocks.get_mut(&id) {
+                    block.inputs.insert(
+                        slot.clone(),
+                        Input {
+                            shadow: Some(child_id),
+                            ..Input::default()
+                        },
+                    );
+                }
+            }
+        }
     }
 
     /// Decode the compact "RWB1" binary workspace payload produced by `web/workspace-binary.js`.
