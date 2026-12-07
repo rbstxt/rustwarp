@@ -53,6 +53,10 @@ const PLAY_BUTTON_INSET: f32 = 8.0;
 // The icon keeps its own aspect ratio (`icon--play.svg:2` is 49x52 -> 20 x 21.224px,
 // `icon--stop.svg:2` is 52x52 -> 20 x 20px).
 const PLAY_ICON_WIDTH: f32 = PLAY_BUTTON_SIZE * 0.5;
+// scratch-gui components/library-item/library-item.css:232-234 (`top: .5rem; left: .5rem`)
+const FAVORITE_INSET: f32 = 8.0;
+// scratch-gui components/library-item/library-item.css:235-238 (`.favorite-icon` 32x32)
+const FAVORITE_SIZE: f32 = 32.0;
 
 thread_local! {
     static LOADED_LIBRARY_URIS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -1623,8 +1627,11 @@ fn play_icon_size(playing: bool) -> egui::Vec2 {
 fn favorite_star_rect(card: Rect) -> Rect {
     let padding_box = card.shrink(ITEM_BORDER_WIDTH);
     Rect::from_min_size(
-        pos2(padding_box.left() + 8.0, padding_box.top() + 8.0),
-        vec2(32.0, 32.0),
+        pos2(
+            padding_box.left() + FAVORITE_INSET,
+            padding_box.top() + FAVORITE_INSET,
+        ),
+        vec2(FAVORITE_SIZE, FAVORITE_SIZE),
     )
 }
 
