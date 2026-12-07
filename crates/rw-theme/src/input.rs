@@ -196,6 +196,13 @@ pub struct TextInput<'a> {
     centered: bool,
     right_aligned: bool,
     interactive: bool,
+    /// Whether an unfocused single-line value truncates with a CSS ellipsis.
+    ///
+    /// `.input-form` sets `text-overflow: ellipsis` (scratch-gui components/forms/input.css:26-34).
+    /// `.blocklyHtmlInput`, the block field editor, sets none and therefore keeps the CSS initial
+    /// `clip` (scratch-blocks core/css.js:721-735), so a block field opts out via
+    /// [`Self::clip_overflow`].
+    ellipsis: bool,
 }
 
 impl<'a> TextInput<'a> {
@@ -211,6 +218,17 @@ impl<'a> TextInput<'a> {
                 theme.text_primary,
             )
         }
+    }
+
+    /// Opt into CSS `text-overflow: clip` for an unframed input whose reference element sets no
+    /// `text-overflow` (`.blocklyHtmlInput`, scratch-blocks core/css.js:721-735).
+    ///
+    /// Without this a narrow clip rect can elide a block field's value to `…`, or to nothing at
+    /// all when even the ellipsis does not fit — which is what made a single digit vanish while a
+    /// keypad was editing the field (Discord #4).
+    pub fn clip_overflow(mut self) -> Self {
+        self.ellipsis = false;
+        self
     }
 
     /// Use this inside a compound control that paints its own frame.
@@ -243,6 +261,10 @@ impl<'a> TextInput<'a> {
             centered: false,
             right_aligned: false,
             interactive: true,
+            // Preserves the historical behaviour of every unframed caller; a block field opts out
+            // with `clip_overflow` because `.blocklyHtmlInput` sets no `text-overflow`
+            // (scratch-blocks core/css.js:721-735).
+            ellipsis: true,
         }
     }
 
@@ -996,12 +1018,22 @@ impl Widget for TextInput<'_> {
                 layout.paint(&hint_ink, position, color);
             }
         } else if overlay && !self.multiline && !focused {
-            let layout = text::layout(
-                ui.ctx(),
-                output.galley.text(),
-                style,
-                Overflow::Ellipsis(clip_rect.width()),
-            );
+            // CSS `text-overflow` for the unfocused single-line value.
+            //
+            // `.input-form` truncates with `text-overflow: ellipsis; white-space: nowrap`
+            // (scratch-gui components/forms/input.css:26-34), and `.input-small` overrides that
+            // with `text-overflow: clip` (`:45-50`). `.blocklyHtmlInput`, the block field editor,
+            // sets no `text-overflow` at all, so it keeps the CSS initial `clip`
+            // (scratch-blocks core/css.js:721-735): a block field's glyphs are never replaced by
+            // an ellipsis. Conflating the two made a single digit vanish mid-entry (Discord #4).
+            let overflow = if self.ellipsis {
+                Overflow::Ellipsis(clip_rect.width())
+            } else {
+                // The painter is already `painter_at(clip_rect)`, so overflow is clipped exactly
+                // like the reference's `overflow: hidden` wrapper.
+                Overflow::Visible
+            };
+            let layout = text::layout(ui.ctx(), output.galley.text(), style, overflow);
             // `.input-small` centres its text (`forms/input.css:45-50` `text-align: center`).
             let position = if self.centered {
                 pos2(

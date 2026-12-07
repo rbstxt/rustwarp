@@ -3489,6 +3489,7 @@ impl Editor {
                 inline_border_color,
                 palette,
                 settings.as_deref(),
+                false,
             );
             let (escape, enter, clicked_out, wheel_out) = ui.input(|input| {
                 let pos = input.pointer.interact_pos();
@@ -3544,6 +3545,10 @@ impl Editor {
             }
             return;
         }
+        // #4: a numpad button press mutates `edit.value` and keeps the caret in the
+        // field (`scratch-blocks/core/field_number.js:239-277` edits one live
+        // `<input>` for both), so the inline editor must not surrender focus for it.
+        let mut keypad_interacted = false;
         let area = egui::Area::new(WidgetId::unique((&self.instance_key, "field")))
             .order(egui::Order::Foreground)
             .fixed_pos(anchor)
@@ -3652,13 +3657,32 @@ impl Editor {
                                 })
                                 .fold(0.0_f32, f32::max);
                             let max_allowed_w = (bounds.width() - 16.0).clamp(150.0, 360.0);
-                            edit.anchor.width()
-                                .max(
-                                    max_label_w
-                                        + dropdown_ui::ITEM_PAD_LEFT
-                                        + dropdown_ui::MENU_RIGHT_PAD,
-                                )
-                                .clamp(150.0, max_allowed_w)
+                            if search_enabled {
+                                // With the addon active the drop-down's content box is the
+                                // search field's border box: `.u-dropdown-searchbar` is
+                                // `width: 100%; box-sizing: border-box`
+                                // (`editor-searchable-dropdowns/userscript.css:2-3`), and the
+                                // addon locks `getComputedStyle(contentDiv).width` right after
+                                // the drop-down opens (`userscript.js:78-86`), so the menu never
+                                // widens for a long row — it clips it instead
+                                // (`.blocklyDropDownDiv .goog-menu { overflow-x: hidden }`,
+                                // `userscript.css:27-29`). `min_menu_w` is the drop-down's
+                                // content width here (`theme_frame` adds the `padding: 4px` +
+                                // `border: 1px` around it, `core/css.js:245-248`).
+                                dropdown_ui::search_menu_content_w(ui.ctx())
+                                    .clamp(150.0, max_allowed_w)
+                            } else {
+                                // Non-searchable menus keep the label-driven width, so the
+                                // canonical pixeldiff scenario is unchanged.
+                                edit.anchor
+                                    .width()
+                                    .max(
+                                        max_label_w
+                                            + dropdown_ui::ITEM_PAD_LEFT
+                                            + dropdown_ui::MENU_RIGHT_PAD,
+                                    )
+                                    .clamp(150.0, max_allowed_w)
+                            }
                         });
                         ui.set_width(min_menu_w);
                         ui.spacing_mut().item_spacing = Vec2::ZERO;
@@ -3694,25 +3718,56 @@ impl Editor {
                                 .ctx()
                                 .data(|d| d.get_temp::<bool>(prev_hover_key))
                                 .unwrap_or(false);
-                            let (search_bg, search_fg, search_border) =
-                                dropdown_ui::search_colors(
-                                    dd_fill,
-                                    dd_text,
-                                    search_focused,
-                                    prev_hovered,
-                                );
-                            // userscript.css:1–13 uses border-box width and 0.5rem padding
-                            // on all sides. The menu itself has zero padding (core/css.js:844–846).
+                            let (search_bg, search_fg, search_border) = dropdown_ui::search_colors(
+                                dd_fill,
+                                dd_text,
+                                search_focused,
+                                prev_hovered,
+                            );
+                            // userscript.css:2-3,5,7 uses `box-sizing: border-box`, `padding: 0.5rem`
+                            // and `border: 1px`; the frame's inner margin models the padding and its
+                            // stroke the border, so the frame rect is the field's border box. The
+                            // menu itself has zero padding (`core/css.js:844-846`).
                             let search_frame = Frame::new()
                                 .fill(search_bg)
                                 .stroke(Stroke::new(1.0, search_border))
                                 .corner_radius(4)
-                                .inner_margin(Margin::same(8));
-                            let search_inner_w =
-                                min_menu_w - search_frame.total_margin().sum().x;
+                                .inner_margin(Margin::same(dropdown_ui::SEARCH_PAD_H as i8));
+                            let search_margin = search_frame.total_margin().sum();
+                            let search_inner_w = (min_menu_w - search_margin.x).max(1.0);
+                            let search_inner_h =
+                                (dropdown_ui::SEARCH_RESERVE_H - search_margin.y).max(1.0);
                             let search_box = search_frame.show(ui, |ui| {
                                 ui.set_width(search_inner_w);
                                 ui.scope(|ui| {
+                                    // CSS `line-height: normal` on a 13px input resolves to the
+                                    // font's own line box (userscript.css:10); pin egui's row to
+                                    // that height so the field's content box is exactly
+                                    // `SEARCH_LINE_H` and the run sits on the box's centre line
+                                    // the way a UA `<input>` centres a single-line value.
+                                    let mut layouter =
+                                        move |ui: &egui::Ui,
+                                              text: &dyn egui::TextBuffer,
+                                              _width: f32| {
+                                            let mut job = egui::text::LayoutJob::simple_singleline(
+                                                text.as_str().to_owned(),
+                                                item_style.egui_id(),
+                                                search_fg,
+                                            );
+                                            job.wrap.max_width = f32::INFINITY;
+                                            for section in &mut job.sections {
+                                                section.format.line_height =
+                                                    Some(dropdown_ui::SEARCH_LINE_H);
+                                                section.format.valign = egui::Align::Center;
+                                            }
+                                            ui.fonts_mut(|fonts| fonts.layout_job(job))
+                                        };
+                                    // egui's default `TextEditStyle::atom_layout.min_size` floors a
+                                    // text edit at `spacing.interact_size.y` (18px). The reference
+                                    // field's content box is the 16px line box of a 13px
+                                    // `line-height: normal` run (`userscript.css:10`), so drop that
+                                    // floor or the field ends up 36px tall instead of 34px.
+                                    ui.spacing_mut().interact_size.y = 0.0;
                                     let visuals = ui.visuals_mut();
                                     visuals.override_text_color = None;
                                     visuals.text_edit_bg_color = Some(Color32::TRANSPARENT);
@@ -3727,13 +3782,14 @@ impl Editor {
                                             .frame(Frame::NONE)
                                             .return_key(None)
                                             .desired_width(search_inner_w)
-                                            // userscript.css:7–12: reserve the 13px font's
-                                            // line box independently of egui's default atom height.
-                                            .min_size(vec2(
-                                                search_inner_w,
-                                                dropdown_ui::SEARCH_RESERVE_H
-                                                    - search_frame.total_margin().sum().y,
-                                            ))
+                                            .clip_text(false)
+                                            // userscript.css:7-12: reserve the reference field's
+                                            // content line box independently of egui's own atom
+                                            // height, and centre the run in it the way the UA's
+                                            // `<input>` does.
+                                            .min_size(vec2(search_inner_w, search_inner_h))
+                                            .align(egui::Align2::LEFT_CENTER)
+                                            .layouter(&mut layouter)
                                             .font(item_style.egui_id())
                                             .text_color(search_fg),
                                     )
@@ -4120,6 +4176,13 @@ impl Editor {
                             crate::special_fields::edit_angle(ui, &mut edit.value, keypad_colors);
                         }
                         if touch {
+                            // #4: the keypad writes the same selection the inline field uses
+                            // (`scratch-blocks/core/field_number.js:239-277`), so any change to the
+                            // value or the selection is a keypad press. Also catch the press frame
+                            // itself, where egui has already surrendered the field's focus but the
+                            // value has not changed yet (`clicked()` needs the release).
+                            let keypad_top = ui.cursor().min.y;
+                            let before = (edit.value.clone(), edit.selection);
                             crate::special_fields::edit_keypad(
                                 ui,
                                 &mut edit.value,
@@ -4129,6 +4192,12 @@ impl Editor {
                                 keypad_colors,
                                 palette.get("numPadText"),
                             );
+                            keypad_interacted = before != (edit.value.clone(), edit.selection)
+                                || (ui.input(|input| input.pointer.primary_pressed())
+                                    && ui
+                                        .ctx()
+                                        .pointer_interact_pos()
+                                        .is_some_and(|p| p.y >= keypad_top - 1.0));
                         }
                     }
                 });
@@ -4175,6 +4244,7 @@ impl Editor {
                 inline_border_color,
                 palette,
                 settings.as_deref(),
+                keypad_interacted,
             ))
         } else {
             None
@@ -5722,8 +5792,11 @@ fn show_inline_field_editor(
     border_color: Color32,
     palette: Palette,
     settings: Option<&rw_addons::SettingsStore>,
+    keypad_interacted: bool,
 ) -> Rect {
-    let had_focus = ui.memory(|m| m.has_focus(edit_id));
+    // #4: a keypad press is a press on the field, never a click-outside, so the editor must keep
+    // its caret and stay in the focused paint path for that frame.
+    let had_focus = ui.memory(|m| m.has_focus(edit_id)) || keypad_interacted;
     if (had_focus || fresh)
         && let Some(settings) = settings
         && settings.step_number(ui, value)
@@ -5854,6 +5927,9 @@ fn show_inline_field_editor(
                 rw_theme::TextInput::unframed(value, pill_rect, screen_text_style, field_fg)
                     .id(edit_id)
                     .margin(inner_margin)
+                    // #4: `.blocklyHtmlInput` sets no `text-overflow`, so the field never elides
+                    // its value to `…` (scratch-blocks core/css.js:721-735).
+                    .clip_overflow()
                     .centered(true),
             );
             if has_arrow {
@@ -5896,6 +5972,14 @@ fn show_inline_field_editor(
             egui::TextEdit::store_state(ui.ctx(), response.id, edit_state);
         }
         *selection = Some((0, len));
+    } else if keypad_interacted {
+        // #4: `edit_keypad` runs before this editor in `show`, so the press it handled looks like a
+        // "click outside the pill rect" to `TextEdit` and egui surrenders focus mid-frame. Scratch
+        // Blocks keeps one live `<input>` for both the keypad and the caret
+        // (`core/field_number.js:239-277`), so reclaim focus after the widget has run and re-apply
+        // the caret position the keypad stored.
+        reclaim_inline_field_focus(ui.ctx(), edit_id, value, selection);
+        ui.ctx().request_repaint();
     } else if response.has_focus()
         && let Some(edit_state) = egui::TextEdit::load_state(ui.ctx(), response.id)
         && let Some(range) = edit_state.cursor.char_range()
@@ -5906,6 +5990,36 @@ fn show_inline_field_editor(
     }
 
     pill_rect
+}
+
+/// Re-focus the inline block field after a numpad press and re-apply the caret it stored.
+///
+/// `edit_keypad` runs before `show_inline_field_editor` in `Editor::show`, so the pointer press it
+/// consumed arrives at egui as "a primary press outside the focused text edit" and egui surrenders
+/// the field's focus on that frame (egui-0.37 `surrender_focus_on: Presses`, `context.rs:1845-1853`).
+/// Scratch Blocks instead keeps a single live `<input>` shared by the keypad and the caret
+/// (`scratch-blocks/core/field_number.js:239-277`), so the field must stay focused and the caret
+/// must land after the digit the keypad wrote. Discord #4 showed the consequence of not doing
+/// this: the pill lost its caret and fell through to the unfocused overflow branch.
+fn reclaim_inline_field_focus(
+    ctx: &egui::Context,
+    edit_id: WidgetId,
+    value: &str,
+    selection: &mut Option<(usize, usize)>,
+) {
+    ctx.memory_mut(|memory| memory.request_focus(edit_id));
+    // Prefer the caret `edit_keypad` stored; fall back to the tracked selection the caller keeps
+    // when the editor has no state yet, so a one-digit entry always leaves a valid, in-range caret.
+    let stored = egui::TextEdit::load_state(ctx, edit_id)
+        .and_then(|state| state.cursor.char_range())
+        .map_or(*selection, |range| {
+            let a: usize = range.primary.index.min(range.secondary.index).into();
+            let b: usize = range.primary.index.max(range.secondary.index).into();
+            Some((a, b))
+        });
+    let len = value.chars().count();
+    let (a, b) = stored.unwrap_or((len, len));
+    *selection = Some((a.min(len), b.min(len)));
 }
 
 fn theme_frame(palette: Palette) -> Frame {
@@ -6026,8 +6140,26 @@ mod dropdown_ui {
     pub(super) const ROW_H: f32 = 32.0;
     /// `.blocklyDropDownContent`: `max-height: 300px`.
     pub(super) const CONTENT_MAX_H: f32 = 300.0;
-    /// Search input line box plus 8px padding and 1px border per side (userscript.css:7–12).
-    pub(super) const SEARCH_RESERVE_H: f32 = 34.0;
+    /// `.u-dropdown-searchbar` content line box.
+    ///
+    /// The reference search field's border box is 34 CSS px tall: 32px of white interior (content
+    /// plus `padding: 0.5rem`) between the two 1px borders, captured at DPR 2 in
+    /// `20_1578418530532069407_1.png`. That is `8px + 8px` padding (`userscript.css:7`) + `1px +
+    /// 1px` border (`userscript.css:5`) around a 16px line box, which is what a 13px
+    /// `line-height: normal` input resolves to (`userscript.css:10`).
+    pub(super) const SEARCH_LINE_H: f32 = 16.0;
+    /// `.u-dropdown-searchbar { padding: 0.5rem }` = 8px on every side (userscript.css:7).
+    pub(super) const SEARCH_PAD_H: f32 = 8.0;
+    /// `.u-dropdown-searchbar { border: 1px solid }` (userscript.css:5).
+    pub(super) const SEARCH_BORDER_W: f32 = 1.0;
+    /// The search field's border box: line box plus padding and border on each side
+    /// (userscript.css:5-10) — the 34px the reference lays out.
+    pub(super) const SEARCH_RESERVE_H: f32 =
+        SEARCH_LINE_H + 2.0 * SEARCH_PAD_H + 2.0 * SEARCH_BORDER_W;
+    /// The addon creates the search field as `<input type="text">` with no `size` attribute
+    /// override, so the UA's default `size="20"` applies
+    /// (`editor-searchable-dropdowns/userscript.js:55-65`).
+    const SEARCH_SIZE_CHARS: f32 = 20.0;
     /// `.blocklyDropDownDiv .goog-menuitem` left padding (`28px` for checkmark column).
     pub(super) const ITEM_PAD_LEFT: f32 = 28.0;
     /// `.blocklyDropDownDiv .goog-menu-noaccel .goog-menuitem` minimum right padding (`20px`).
@@ -6046,6 +6178,33 @@ mod dropdown_ui {
 
     pub(super) fn item_style() -> TextStyle {
         TextStyle::gui(ITEM_FONT_SIZE).bold()
+    }
+
+    /// Intrinsic border-box width of the addon's search `<input>`.
+    ///
+    /// The addon inserts a bare `<input type="text">` with only the `.u-dropdown-searchbar`
+    /// class (`editor-searchable-dropdowns/userscript.js:55-65`), so the UA default `size="20"`
+    /// applies. The HTML Standard defines that width as the advance of N "0" characters in the
+    /// element's font, plus its padding and border (HTML Standard §4.10.5.3.4, "the input
+    /// element's size concept"). The font is inherited from `.blocklyDropDownDiv`
+    /// (`font-family: "Helvetica Neue", Helvetica, sans-serif`, `core/css.js:231-232`) at the
+    /// addon's `font-size: 13px; font-weight: bold` (`userscript.css:10-11`).
+    pub(super) fn search_field_intrinsic_w(ctx: &egui::Context) -> f32 {
+        let style = item_style();
+        let column = rw_theme::text::measure_width(ctx, "0", style);
+        column * SEARCH_SIZE_CHARS + 2.0 * SEARCH_PAD_H + 2.0 * SEARCH_BORDER_W
+    }
+
+    /// Content-box width of a searchable drop-down.
+    ///
+    /// The addon's field is `width: 100%; box-sizing: border-box` inside
+    /// `.blocklyDropdownMenu { padding: 0 }` (`editor-searchable-dropdowns/userscript.css:2-3`,
+    /// `scratch-blocks/core/css.js:844-846`), so the field's border box is exactly the drop-down's
+    /// content box — the value `min_menu_w` holds. `theme_frame` then adds the drop-down's own
+    /// `padding: 4px` + `border: 1px` per side, matching the reference's
+    /// field-plus-`FRAME_INSETS` body width.
+    pub(super) fn search_menu_content_w(ctx: &egui::Context) -> f32 {
+        search_field_intrinsic_w(ctx)
     }
 
     pub(super) fn sound_content_width(widest_label: f32) -> f32 {
@@ -6203,31 +6362,46 @@ mod dropdown_ui {
 
     /// Compute the outer border polyline (from left foot around the 4px rounded tip to right foot)
     /// and the seamless interior-overlapping fill polygon for `.blocklyDropDownArrow`.
+    ///
+    /// Exact CSS box model (`scratch-blocks/core/css.js:239-267,332-344`,
+    /// `core/dropdowndiv.js:303-328`):
+    /// - `.blocklyDropDownDiv` has `border: 1px solid` (`BORDER_SIZE = 1`), so its padding box
+    ///   (containing block for `position: absolute; left: 0; top: 0`) starts at
+    ///   `(box_rect.left() + 1, box_rect.top() + 1)`.
+    /// - `.blocklyDropDownArrow` is `width: 16px; height: 16px` (`box-sizing: content-box`) plus
+    ///   1px borders on two adjacent sides (`.arrowTop` / `.arrowBottom`), giving a 17×17
+    ///   border-box whose `transform-origin: 50% 50%` sits at `(8.5, 8.5)`.
+    /// - `dropdowndiv.js:303-322` places `arrowX = clamp(target_x - box_rect.left() - 8, 12,
+    ///   width - 28)` in the padding box, so the rotated arrow's center lands at
+    ///   `box_rect.left() + 1 + arrowX + 8.5` (`target_x + 1.5` when unclamped; Discord #17).
     pub(super) fn arrow_geometry(
         box_rect: Rect,
         target_x: f32,
         above: bool,
     ) -> (Vec<Pos2>, Vec<Pos2>) {
-        let half = ARROW_SIZE * 0.5;
-        let half_diag = half * std::f32::consts::SQRT_2;
-        let min_pad = ARROW_HORIZONTAL_PADDING + half;
-        let cx = if box_rect.width() <= min_pad * 2.0 {
-            box_rect.center().x
-        } else {
-            target_x.clamp(box_rect.left() + min_pad, box_rect.right() - min_pad)
-        };
+        // 16px content + 1px border -> 17x17 border-box (`half = 8.5`); 1px stroke centerline at ±8.0.
+        let half = (ARROW_SIZE + 1.0) * 0.5;
+        let stroke_half = half - 0.5;
+        let stroke_tip_radius = ARROW_TIP_RADIUS - 0.5;
+        let half_diag = stroke_half * std::f32::consts::SQRT_2;
+        let max_arrow_x = (box_rect.width() - ARROW_HORIZONTAL_PADDING - ARROW_SIZE)
+            .max(ARROW_HORIZONTAL_PADDING);
+        let arrow_x = (target_x - box_rect.left() - ARROW_SIZE * 0.5)
+            .clamp(ARROW_HORIZONTAL_PADDING, max_arrow_x);
+        let cx = box_rect.left() + 1.0 + arrow_x + half;
         let edge_y = if above {
             box_rect.bottom()
         } else {
             box_rect.top()
         };
         let dir = if above { 1.0_f32 } else { -1.0_f32 };
-        // Align arrow base to the center of the box's 1px inside border so the stroke joins cleanly.
+        // `arrowY = -9` (top) or `height - 10` (bottom) inside the padding box (`+1`), plus
+        // `half = 8.5` -> `edge_y - dir * 0.5` (`dropdowndiv.js:326-327`).
         let base_y = edge_y - dir * 0.5;
         let inside_y = edge_y - dir * 2.0;
 
-        // Rotate points of the 16x16 square `[-8, 8] x [-8, 8]` with a 4px rounded corner at `(-8, -8)`
-        // by +45 degrees so `(-8, 8) -> (-half_diag, 0)`, `(-8, -8) -> (0, -half_diag)`, `(8, -8) -> (+half_diag, 0)`.
+        // Rotate points of the stroke centerline `[-8, 8] x [-8, 8]` with a 3.5px centerline corner
+        // radius (4px outer border-radius on a 1px border) by +45 degrees.
         let rotate = |lx: f32, ly: f32| -> Pos2 {
             let rx = (lx - ly) * std::f32::consts::FRAC_1_SQRT_2;
             let protrude = -(lx + ly) * std::f32::consts::FRAC_1_SQRT_2;
@@ -6236,13 +6410,13 @@ mod dropdown_ui {
 
         let mut border_pts = Vec::with_capacity(9);
         border_pts.push(pos2(cx - half_diag, base_y));
-        let arc_center = -half + ARROW_TIP_RADIUS;
+        let arc_center = -stroke_half + stroke_tip_radius;
         const SEGMENTS: usize = 6;
         for step in 0..=SEGMENTS {
             let angle =
                 std::f32::consts::PI + (std::f32::consts::FRAC_PI_2 * step as f32 / SEGMENTS as f32);
-            let lx = arc_center + ARROW_TIP_RADIUS * angle.cos();
-            let ly = arc_center + ARROW_TIP_RADIUS * angle.sin();
+            let lx = arc_center + stroke_tip_radius * angle.cos();
+            let ly = arc_center + stroke_tip_radius * angle.sin();
             border_pts.push(rotate(lx, ly));
         }
         border_pts.push(pos2(cx + half_diag, base_y));
@@ -6413,6 +6587,71 @@ mod dropdown_ui {
                 .fold(f32::NEG_INFINITY, f32::max);
             assert!(max_y > box_rect.bottom() + 8.5 && max_y < box_rect.bottom() + 11.5);
             assert!(fill_bot.first().unwrap().y < box_rect.bottom() - 1.0);
+        }
+
+        /// Discord #20: the addon's bare `<input type="text">` (UA `size="20"`) is what sizes a
+        /// searchable drop-down.
+        ///
+        /// With `.u-dropdown-searchbar { width: 100%; box-sizing: border-box; padding: 0.5rem;
+        /// border: 1px }` (`editor-searchable-dropdowns/userscript.css:2-7`) the field's border box
+        /// is the drop-down's content box, and 20 columns of the 13px bold stack plus that padding
+        /// and border give the ~161.5px the reference capture shows at DPR 2
+        /// (`20_1578418530532069407_2.png`: white interior 323 device px), or ~173.5px for the
+        /// drop-down body once its own `padding: 4px` + `border: 1px` are added.
+        #[test]
+        fn search_field_width_follows_the_ua_input_size_not_the_anchor() {
+            let ctx = egui::Context::default();
+            rw_theme::Theme::default().install(&ctx);
+            ctx.run_ui(Default::default(), |ui| {
+                let ctx = ui.ctx();
+                let column = rw_theme::text::measure_width(ctx, "0", item_style());
+                assert!(column > 0.0, "the 13px bold stack must measure a digit");
+
+                let field = search_menu_content_w(ctx);
+                // 20 columns + 2 * 8px padding + 2 * 1px border (userscript.css:5-7).
+                let expected = column * 20.0 + 2.0 * SEARCH_PAD_H + 2.0 * SEARCH_BORDER_W;
+                assert!(
+                    (field - expected).abs() < 1e-4,
+                    "field={field} expected={expected}"
+                );
+                // The old `anchor.width() + MENU_RIGHT_PAD` guess gave a 148px field and a 158px
+                // body (13.5px narrower than the reference's ~171.5px body); the UA-sized field
+                // must be substantially wider than that. The exact width follows the host's
+                // Helvetica metrics, so assert the shape of the fix, not a platform-specific value.
+                let old_field = 148.0;
+                assert!(
+                    field > old_field + 10.0,
+                    "search field width {field} did not grow past the old {old_field}px"
+                );
+                // The reference field is 20 glyph columns plus 18px of chrome; a 20-column run of a
+                // ~7px font is > 130px, so the field cannot be the old guessed width.
+                assert!(field > 150.0 && field < 200.0, "implausible field width {field}");
+
+                // The reference drop-down body is the field plus the drop-down's own
+                // `padding: 4px` + `border: 1px` per side (scratch-blocks core/css.js:245-248).
+                let body = field + FRAME_INSETS;
+                assert!((body - (field + 10.0)).abs() < 1e-4);
+                assert!(
+                    body > 168.0,
+                    "searchable drop-downs must be wider than the old 158px body"
+                );
+            })
+            .drop_without_applying_deltas();
+        }
+
+        /// Discord #20: the search field is 34px tall, not egui's 36px default.
+        #[test]
+        fn search_input_height_is_the_css_border_box() {
+            // `padding: 0.5rem` (8px) + `border: 1px` on both sides around a 16px line box
+            // (userscript.css:5-10); the reference capture's white interior is 32px at DPR 2.
+            assert_eq!(SEARCH_RESERVE_H, 34.0);
+            assert_eq!(
+                SEARCH_LINE_H + 2.0 * SEARCH_PAD_H + 2.0 * SEARCH_BORDER_W,
+                SEARCH_RESERVE_H
+            );
+            // The input's content box is what the frame hands to `TextEdit::min_size`.
+            let margin = 2.0 * (SEARCH_PAD_H + SEARCH_BORDER_W);
+            assert_eq!(SEARCH_RESERVE_H - margin, SEARCH_LINE_H);
         }
     }
 }
@@ -6597,6 +6836,58 @@ mod tests {
     }
 
     #[test]
+    fn dropdown_arrow_matches_css_padding_box_and_border_box_center() {
+        // Discord #17: `.blocklyDropDownDiv` has `border: 1px solid` and `.blocklyDropDownArrow`
+        // is a `content-box` 16x16 square with 1px borders on two adjacent sides (17x17 border-box,
+        // `transform-origin: 50% 50%` at 8.5px), positioned inside the padding box (`+1px`) via
+        // `arrowX = clamp(target_x - left - 8, 12, width - 28)` (`dropdowndiv.js:303-328`,
+        // `css.js:239-267,332-344`).
+        //
+        // For a 60px-wide `.valueReportBox` centered at `target_x = 96.75` (193.5 dev px at DPR 2),
+        // the caret apex lands at `96.75 + 1.5 = 98.25` (196.5 dev px), matching TurboWarp.
+        let box_rect = Rect::from_min_size(pos2(67.0, 61.5), vec2(60.0, 25.0));
+        let target_x = box_rect.center().x; // 97.0
+        let (_, border_top) = dropdown_ui::arrow_geometry(box_rect, target_x, false);
+        let apex = border_top
+            .iter()
+            .copied()
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("apex point");
+        assert!(
+            (apex.x - (target_x + 1.5)).abs() < 1e-4,
+            "caret apex x={} expected {}",
+            apex.x,
+            target_x + 1.5
+        );
+        // Outer edge of the 1px stroke sits 0.5px above the centerline:
+        // `box_rect.top() + 0.5 - (4.5 * sqrt(2) + 3.5) - 0.5 = box_rect.top() - 9.864`.
+        let expected_apex_y = box_rect.top() + 0.5 - (4.5 * std::f32::consts::SQRT_2 + 3.5);
+        assert!(
+            (apex.y - expected_apex_y).abs() < 1e-3,
+            "caret apex y={} expected {}",
+            apex.y,
+            expected_apex_y
+        );
+
+        // Edge clamping matches `dropdowndiv.js:319-322` (`[12, width - 28]` inside the padding box).
+        let (_, border_left) = dropdown_ui::arrow_geometry(box_rect, 0.0, false);
+        let apex_left = border_left
+            .iter()
+            .copied()
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("left-clamped apex");
+        assert!((apex_left.x - (box_rect.left() + 1.0 + 12.0 + 8.5)).abs() < 1e-4);
+
+        let (_, border_right) = dropdown_ui::arrow_geometry(box_rect, 500.0, false);
+        let apex_right = border_right
+            .iter()
+            .copied()
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .expect("right-clamped apex");
+        assert!((apex_right.x - (box_rect.left() + 1.0 + 32.0 + 8.5)).abs() < 1e-4);
+    }
+
+    #[test]
     fn inline_pill_rect_matches_base_and_expands_dynamically() {
         let bounds = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
         let base = Rect::from_min_size(pos2(200.0, 150.0), vec2(40.0, 32.0));
@@ -6645,6 +6936,152 @@ mod tests {
             );
             assert!((long_z.height() - 32.0 * zoom).abs() < 1e-3);
         }
+    }
+
+    /// Discord #4 (4A): clicking a numpad digit must keep the inline field focused.
+    ///
+    /// `edit_keypad` runs before `show_inline_field_editor`, so the press it handled looks like a
+    /// click outside the pill to `TextEdit` and egui surrenders focus on that same frame. Without
+    /// the reclaim the caret dies and the pill paints through the unfocused overflow branch, which
+    /// is what made a one-digit entry invisible.
+    #[test]
+    fn keypad_interaction_reclaims_the_inline_field_focus_and_caret() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        rw_theme::Theme::default().install(&ctx);
+
+        let edit_id = WidgetId::unique(("test", "inline_keypad_focus"));
+        let value = String::from("4");
+        let mut buf = value.clone();
+        let mut selection = Some((1, 1));
+        let rect = Rect::from_min_size(pos2(10.0, 10.0), vec2(40.0, 32.0));
+
+        // Frame 1: draw the field so its id is a live widget (egui drops the focus of a widget that
+        // never appears in the frame, `Memory::end_pass`, egui-0.37 `memory/mod.rs:642-650`), then
+        // focus it and place the caret at 1 the way `edit_keypad` leaves it after typing "4".
+        for _ in 0..2 {
+            ctx.run_ui(Default::default(), |ui| {
+                ui.memory_mut(|m| m.request_focus(edit_id));
+                ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut buf)
+                            .id(edit_id)
+                            .frame(Frame::NONE)
+                            .min_size(rect.size()),
+                    );
+                });
+            })
+            .drop_without_applying_deltas();
+        }
+        assert!(ctx.memory(|m| m.has_focus(edit_id)));
+
+        let mut state = egui::TextEdit::load_state(&ctx, edit_id).unwrap_or_default();
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(1),
+            )));
+        egui::TextEdit::store_state(&ctx, edit_id, state);
+
+        // Frame 2: the numpad press arrives outside the pill, so egui surrenders the field's focus
+        // on that frame (egui `surrender_focus_on: Presses`, `context.rs:1845-1853`).
+        ctx.run_ui(Default::default(), |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut buf)
+                        .id(edit_id)
+                        .frame(Frame::NONE)
+                        .min_size(rect.size()),
+                );
+            });
+            ui.memory_mut(|m| m.surrender_focus(edit_id));
+        })
+        .drop_without_applying_deltas();
+        assert!(!ctx.memory(|m| m.has_focus(edit_id)), "precondition");
+
+        // Frame 3: `show_inline_field_editor` runs `reclaim_inline_field_focus` after the widget, so
+        // the field is focused again and the tracked selection follows the keypad's caret.
+        ctx.run_ui(Default::default(), |ui| {
+            ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut buf)
+                        .id(edit_id)
+                        .frame(Frame::NONE)
+                        .min_size(rect.size()),
+                );
+            });
+            reclaim_inline_field_focus(ui.ctx(), edit_id, &value, &mut selection);
+        })
+        .drop_without_applying_deltas();
+
+        assert!(
+            ctx.memory(|m| m.has_focus(edit_id)),
+            "the keypad press must not surrender the inline field's focus"
+        );
+        assert_eq!(selection, Some((1, 1)));
+        let range = egui::TextEdit::load_state(&ctx, edit_id)
+            .and_then(|s| s.cursor.char_range())
+            .expect("caret state");
+        assert_eq!((range.primary.index.0, range.secondary.index.0), (1, 1));
+
+        // A stale caret from the two-digit value ("12") is clamped back inside the one digit, so
+        // the caret never points past the glyph the keypad just inserted.
+        let mut stale_state = egui::TextEdit::load_state(&ctx, edit_id).unwrap_or_default();
+        stale_state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(
+                egui::text::CCursor::new(2),
+            )));
+        egui::TextEdit::store_state(&ctx, edit_id, stale_state);
+        let mut stale = Some((2, 2));
+        reclaim_inline_field_focus(&ctx, edit_id, &value, &mut stale);
+        assert_eq!(stale, Some((1, 1)));
+    }
+
+    /// Discord #4 (4B): a single-digit value must produce centred, visible geometry at every zoom.
+    ///
+    /// The bug also hid the glyph when a two-digit value shrank to one: the unfocused branch elided
+    /// the value to `…` (and to an empty line when even `…` did not fit). With
+    /// `TextInput::clip_overflow` the block field keeps its glyph under the painter's clip.
+    #[test]
+    fn single_digit_inline_pill_stays_centred_and_visible_at_every_zoom() {
+        let bounds = Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0));
+        let ctx = Context::default();
+        rw_theme::Theme::default().install(&ctx);
+        ctx.run_ui(Default::default(), |ui| {
+            for zoom in [0.675_f32, 1.0, 2.0] {
+                // Shadow `math_number` pill: base rect is the shadow bounds scaled by zoom.
+                let base = Rect::from_min_size(pos2(200.0, 150.0), vec2(40.0 * zoom, 32.0 * zoom));
+                let style = TextStyle::gui(geometry::FIELD_TEXT_FONT_SIZE * zoom);
+                for value in ["4", "0", "-", "."] {
+                    let text_w = rw_theme::text::measure_width(ui.ctx(), value, style);
+                    let pill = inline_pill_rect(base, text_w, zoom, bounds, false, true, false);
+                    // A one-digit value never shrinks below the shadow minimum, and the pill still
+                    // covers the static field text underneath.
+                    assert!(pill.width() >= base.width() - 1e-3, "zoom {zoom} {value}");
+                    assert!((pill.height() - base.height()).abs() < 1e-3);
+                    assert_eq!(pill.left(), base.left());
+                    // The text is centred inside the pill's content box (both side margins equal),
+                    // so the glyph lands inside `pill`, never outside it.
+                    let max_pad = ((pill.width() * 0.25).floor() as i32).clamp(1, 64);
+                    let side_pad = ((geometry::EDITABLE_FIELD_PADDING * zoom).round() as i32)
+                        .clamp(2, max_pad) as f32;
+                    let text_left = pill.center().x - text_w / 2.0;
+                    assert!(text_left >= pill.left() + side_pad - 0.5);
+                    assert!(
+                        text_left + text_w <= pill.right() - side_pad + 0.5,
+                        "zoom {zoom} {value}: text overflows the pill content box"
+                    );
+                    // The glyph stays inside the clipped draw rect the overlay uses.
+                    let clip = pill;
+                    assert!(
+                        text_left >= clip.left() && text_left + text_w <= clip.right(),
+                        "zoom {zoom} {value}: glyph escapes the clip rect"
+                    );
+                }
+            }
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]
