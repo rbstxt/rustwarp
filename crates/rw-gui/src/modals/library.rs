@@ -49,11 +49,10 @@ const ITEM_BORDER_WIDTH: f32 = 2.0;
 const PLAY_BUTTON_SIZE: f32 = 40.0;
 // scratch-gui components/play-button/play-button.css:24,36-37 (top / right: .5rem = 8px)
 const PLAY_BUTTON_INSET: f32 = 8.0;
-// scratch-gui components/play-button/play-button.css:32-34 (`.play-icon { width: 50% }` = 20px)
-// with the icon's own 49×52 viewBox (components/play-button/icon--play.svg:2), so the
-// flex-centred image box is 20 × 21.224px.
+// scratch-gui components/play-button/play-button.css:32-34 (`.play-icon { width: 50% }` = 20px).
+// The icon keeps its own aspect ratio (`icon--play.svg:2` is 49x52 -> 20 x 21.224px,
+// `icon--stop.svg:2` is 52x52 -> 20 x 20px).
 const PLAY_ICON_WIDTH: f32 = PLAY_BUTTON_SIZE * 0.5;
-const PLAY_ICON_HEIGHT: f32 = PLAY_ICON_WIDTH * 52.0 / 49.0;
 
 thread_local! {
     static LOADED_LIBRARY_URIS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
@@ -305,7 +304,6 @@ pub fn show(
                     args_json: serde_json::json!([sound.md5ext]).to_string(),
                 });
                 state.modals.library.playing = Some(index);
-                state.modals.library.playing_started_at = Some(ctx.input(|i| i.time));
             }
         }
         Some(Action::Stop) => {
@@ -314,7 +312,6 @@ pub fn show(
                 args_json: "[]".into(),
             });
             state.modals.library.playing = None;
-            state.modals.library.playing_started_at = None;
         }
         Some(Action::OpenUrl(url)) => {
             open_url(rt, &url);
@@ -1400,40 +1397,23 @@ fn ordinary_item(
             .on_hover_cursor(CursorIcon::PointingHand);
         ui.painter()
             .circle_filled(button.center(), PLAY_BUTTON_SIZE / 2.0, SOUND_PRIMARY);
-        if playing
-            && let Some(started_at) = lib.playing_started_at
-            && let Some(sound) = item.sound.as_ref()
-            && sound.rate > 0
-            && sound.sample_count > 0
-        {
-            let duration = sound.sample_count as f64 / sound.rate as f64;
-            if duration > 0.0 {
-                let progress = ((time - started_at) / duration).clamp(0.0, 1.0) as f32;
-                paint_progress_ring(
-                    ui.painter(),
-                    button.center(),
-                    PLAY_BUTTON_SIZE,
-                    2.0,
-                    progress,
-                );
-                if progress < 1.0 {
-                    ui.ctx().request_repaint();
-                }
-            }
-        }
-        let icon = if playing {
-            rw_theme::gui_asset!("components/play-button/icon--stop.svg")
+        // `components/play-button/play-button.jsx:53-57` swaps only the `<img src>`; nothing is
+        // drawn on or around the circle while a preview plays (no progress ring: `ProgressRing`,
+        // `components/progress-ring/progress-ring.jsx`, is used only by
+        // `components/connection-modal/update-peripheral-step.jsx`, and neither `play-button.*` nor
+        // `library-item.*` matches it).
+        let (icon, icon_size) = if playing {
+            (
+                rw_theme::gui_asset!("components/play-button/icon--stop.svg"),
+                play_icon_size(true),
+            )
         } else {
-            rw_theme::gui_asset!("components/play-button/icon--play.svg")
+            (
+                rw_theme::gui_asset!("components/play-button/icon--play.svg"),
+                play_icon_size(false),
+            )
         };
-        frame::image_fit(
-            ui,
-            Rect::from_center_size(
-                button.center(),
-                vec2(PLAY_ICON_WIDTH, PLAY_ICON_HEIGHT),
-            ),
-            icon,
-        );
+        frame::image_fit(ui, Rect::from_center_size(button.center(), icon_size), icon);
         // Both halves of the card start the preview on hover, like upstream: the art through
         // `.library-item-image-container`'s `onMouseEnter` (library-item.jsx:225-230) and the circle
         // through `PlayButton.handleMouseEnter` (containers/play-button.jsx:71-77), which calls the
@@ -1460,17 +1440,12 @@ fn ordinary_item(
 
     let favorite = is_favorite(lib, item);
     if favorite || hovered {
-        let star = if rtl {
-            Rect::from_min_size(
-                pos2(inner.right() - 8.0 - 32.0, inner.top() + 8.0),
-                vec2(32.0, 32.0),
-            )
-        } else {
-            Rect::from_min_size(
-                pos2(inner.left() + 8.0, inner.top() + 8.0),
-                vec2(32.0, 32.0),
-            )
-        };
+        // `components/library-item/library-item.css:225-238`: `.favorite-container` is
+        // `position: absolute; top: 0.5rem; left: 0.5rem` with no `[dir="rtl"]` override, and
+        // `.favorite-icon { width: 32px; height: 32px }`. Absolute offsets are measured from the
+        // padding box of the containing block, so the 2px `.library-item` border
+        // (`library-item.css:18-20`) sits outside the 8px inset.
+        let star = favorite_star_rect(inner);
         let star_tooltip = if favorite {
             rw_i18n::t("tw.unfavorite", "Unfavorite")
         } else {
@@ -1482,6 +1457,8 @@ fn ordinary_item(
                 ui.scope_id().with(("favorite", favorite_copy, data_index)),
                 Sense::click(),
             )
+            // `.library-item { cursor: pointer }` (library-item.css:22) is inherited by the
+            // `<button>` (the UA sheet does not change the cursor for buttons).
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(star_tooltip);
         let icon = if favorite {
@@ -1621,6 +1598,34 @@ fn sound_play_button_rect(card: Rect, rtl: bool) -> Rect {
         )
     };
     Rect::from_min_size(min, vec2(PLAY_BUTTON_SIZE, PLAY_BUTTON_SIZE))
+}
+
+/// The `.play-icon` box inside the play circle.
+///
+/// `components/play-button/play-button.css:32-34` sets only `width: 50%` (= 20px); the height is
+/// the icon's own aspect ratio. `icon--play.svg:2` is a 49x52 viewBox and `icon--stop.svg:2` a
+/// 52x52 one, so the stop glyph is square while the play glyph is 20 x 21.224px. The circle is a
+/// flex row (`play-button.css:6-8`), so the image is centred in both axes.
+fn play_icon_size(playing: bool) -> egui::Vec2 {
+    if playing {
+        vec2(PLAY_ICON_WIDTH, PLAY_ICON_WIDTH * 52.0 / 52.0)
+    } else {
+        vec2(PLAY_ICON_WIDTH, PLAY_ICON_WIDTH * 52.0 / 49.0)
+    }
+}
+
+/// The `.favorite-container` box inside a library card.
+///
+/// `components/library-item/library-item.css:225-238` pins it at `top: 0.5rem; left: 0.5rem` with
+/// `.favorite-icon { width: 32px; height: 32px }`. The rule has no `[dir="rtl"]` counterpart, so
+/// the star stays on the physical left in both directions, and the inset is measured from the
+/// padding box (the 2px `border` of `library-item.css:18-20` is outside it).
+fn favorite_star_rect(card: Rect) -> Rect {
+    let padding_box = card.shrink(ITEM_BORDER_WIDTH);
+    Rect::from_min_size(
+        pos2(padding_box.left() + 8.0, padding_box.top() + 8.0),
+        vec2(32.0, 32.0),
+    )
 }
 
 fn paint_sized_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture, baseline: f32) {
@@ -2198,43 +2203,6 @@ fn paint_featured_link(
     }
 }
 
-/// Circular `ProgressRing` (`components/progress-ring/progress-ring.jsx:27-39`) sweeping clockwise
-/// from 12 o'clock over `progress` in `0.0..=1.0`.
-fn paint_progress_ring(
-    painter: &egui::Painter,
-    center: egui::Pos2,
-    size_px: f32,
-    stroke_width_px: f32,
-    progress: f32,
-) {
-    let radius = (size_px - stroke_width_px) * 0.5;
-    if radius <= 0.0 {
-        return;
-    }
-    painter.circle_stroke(
-        center,
-        radius,
-        Stroke::new(stroke_width_px, Color32::from_white_alpha(64)),
-    );
-    let clamped = progress.clamp(0.0, 1.0);
-    if clamped <= 0.001 {
-        return;
-    }
-    let steps = ((clamped * 48.0).ceil() as usize).max(4);
-    let sweep = std::f32::consts::TAU * clamped;
-    let start = -std::f32::consts::FRAC_PI_2;
-    let points: Vec<egui::Pos2> = (0..=steps)
-        .map(|i| {
-            let angle = start + sweep * (i as f32 / steps as f32);
-            center + vec2(angle.cos(), angle.sin()) * radius
-        })
-        .collect();
-    painter.add(egui::Shape::line(
-        points,
-        Stroke::new(stroke_width_px, Color32::WHITE),
-    ));
-}
-
 // ---------------------------------------------------------------------------
 // 選択
 // ---------------------------------------------------------------------------
@@ -2620,6 +2588,33 @@ mod tests {
         let rtl = sound_play_button_rect(card, true);
         assert_eq!(rtl.left(), 26.0);
         assert_eq!(rtl.top(), 148.0);
+    }
+
+    #[test]
+    fn sound_play_icon_boxes_match_each_svg_aspect_ratio() {
+        // `.play-icon { width: 50% }` (play-button.css:32-34) only sets the width; the flex row
+        // gives the `<img>` its natural aspect ratio. `icon--play.svg:2` is 49x52 and
+        // `icon--stop.svg:2` is 52x52, so the stop glyph is square while the play glyph is
+        // slightly taller. Drawing both in one 20 x 21.224 box squashes the stop square.
+        let play = play_icon_size(false);
+        assert_eq!(play.x, PLAY_ICON_WIDTH);
+        assert!((play.y - PLAY_ICON_WIDTH * 52.0 / 49.0).abs() < 1e-4);
+        let stop = play_icon_size(true);
+        assert_eq!(stop, vec2(PLAY_ICON_WIDTH, PLAY_ICON_WIDTH));
+    }
+
+    #[test]
+    fn favorite_star_sits_in_the_padding_box_corner_in_both_directions() {
+        // `.favorite-container { position: absolute; top: .5rem; left: .5rem }` with no rtl
+        // override (library-item.css:225-234) and `.favorite-icon { width/height: 32px }`
+        // (:235-238). Absolute offsets resolve against the padding box, so the 2px
+        // `.library-item` border (library-item.css:18-20) is outside the 8px inset and the star
+        // stays on the physical left in RTL (matching the reference, which has no `[dir="rtl"]`
+        // rule for it).
+        let card = Rect::from_min_size(pos2(16.0, 138.0), vec2(ITEM_SIZE, ITEM_SIZE));
+        let star = favorite_star_rect(card);
+        assert_eq!(star.min, pos2(26.0, 148.0));
+        assert_eq!(star.size(), vec2(32.0, 32.0));
     }
 
     #[test]
