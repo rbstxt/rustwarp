@@ -6640,49 +6640,6 @@ mod dropdown_ui {
         use super::*;
 
         #[test]
-        fn corner_masks_cover_only_the_square_outside_each_arc() {
-            // The workspace fill is a square rect; `corner_mask_mesh` repaints the corner square
-            // minus the inner arc, so every vertex stays inside the 8px corner boxes and no mask
-            // is produced for a square corner.
-            let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 80.0));
-            let corners = egui::CornerRadius { nw: 0, ne: 7, sw: 0, se: 7 };
-            let mesh = corner_mask_mesh(rect, corners, 0.0, Color32::RED);
-            assert!(!mesh.is_empty(), "rounded corners need a mask");
-            for vertex in &mesh.vertices {
-                let p = vertex.pos;
-                let in_ne = p.x >= rect.right() - 7.0 && p.y <= rect.top() + 7.0;
-                let in_se = p.x >= rect.right() - 7.0 && p.y >= rect.bottom() - 7.0;
-                assert!(
-                    in_ne || in_se,
-                    "mask vertex {p:?} escaped the rounded corner boxes"
-                );
-                // Every triangle is right of / left of the arc, never inside the rounded fill.
-                let centre = if in_ne {
-                    pos2(rect.right() - 7.0, rect.top() + 7.0)
-                } else {
-                    pos2(rect.right() - 7.0, rect.bottom() - 7.0)
-                };
-                assert!(
-                    p.distance(centre) >= 7.0 - 1e-3,
-                    "mask vertex {p:?} lies inside the fill arc"
-                );
-            }
-            // An inset (the 1px border) shrinks the masked arc's radius by the same amount.
-            let inset_mesh = corner_mask_mesh(rect, corners, 1.0, Color32::RED);
-            assert!(!inset_mesh.is_empty());
-            for vertex in &inset_mesh.vertices {
-                let p = vertex.pos;
-                let centre = if p.y <= rect.center().y {
-                    pos2(rect.right() - 7.0, rect.top() + 7.0)
-                } else {
-                    pos2(rect.right() - 7.0, rect.bottom() - 7.0)
-                };
-                assert!(p.distance(centre) >= 6.0 - 1e-3);
-            }
-            assert!(corner_mask_mesh(rect, egui::CornerRadius::ZERO, 0.0, Color32::RED).is_empty());
-        }
-
-        #[test]
         fn sound_dropdown_uses_css_width_and_the_workspace_bounds() {
             // A 52px label, 28px checkmark gutter, 7em trailing padding at 13px, and the frame.
             let size = vec2(sound_content_width(52.0) + FRAME_INSETS, 108.0);
@@ -6851,6 +6808,48 @@ mod dropdown_ui {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn corner_masks_cover_only_the_square_outside_each_arc() {
+        // The workspace fill is a square rect; `corner_mask_mesh` repaints the corner square minus
+        // the inner arc, so every vertex stays inside the corner boxes, at or outside the arc, and
+        // a square corner produces no mask at all.
+        let rect = Rect::from_min_max(pos2(0.0, 0.0), pos2(100.0, 80.0));
+        let corners = egui::CornerRadius { nw: 0, ne: 7, sw: 0, se: 7 };
+        let mesh = corner_mask_mesh(rect, corners, 0.0, Color32::RED);
+        assert!(!mesh.is_empty(), "rounded corners need a mask");
+        for vertex in &mesh.vertices {
+            let p = vertex.pos;
+            let in_ne = p.x >= rect.right() - 7.0 && p.y <= rect.top() + 7.0;
+            let in_se = p.x >= rect.right() - 7.0 && p.y >= rect.bottom() - 7.0;
+            assert!(
+                in_ne || in_se,
+                "mask vertex {p:?} escaped the rounded corner boxes"
+            );
+            let centre = if in_ne {
+                pos2(rect.right() - 7.0, rect.top() + 7.0)
+            } else {
+                pos2(rect.right() - 7.0, rect.bottom() - 7.0)
+            };
+            assert!(
+                p.distance(centre) >= 7.0 - 1e-3,
+                "mask vertex {p:?} lies inside the fill arc"
+            );
+        }
+        // An inset (the 1px border) shrinks the masked arc's radius by the same amount.
+        let inset_mesh = corner_mask_mesh(rect, corners, 1.0, Color32::RED);
+        assert!(!inset_mesh.is_empty());
+        for vertex in &inset_mesh.vertices {
+            let p = vertex.pos;
+            let centre = if p.y <= rect.center().y {
+                pos2(rect.right() - 7.0, rect.top() + 7.0)
+            } else {
+                pos2(rect.right() - 7.0, rect.bottom() - 7.0)
+            };
+            assert!(p.distance(centre) >= 6.0 - 1e-3);
+        }
+        assert!(corner_mask_mesh(rect, egui::CornerRadius::ZERO, 0.0, Color32::RED).is_empty());
+    }
 
     #[test]
     fn duplicate_variable_or_list_rename_closes_the_prompt() {
