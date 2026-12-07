@@ -3843,12 +3843,11 @@ mod tests {
         let mut editor = Editor::new(None);
         // `custom-zoom` defaults: minZoom 30, maxZoom 300, startZoom 68
         // (scratch-gui/src/addons/addons/custom-zoom/_manifest_entry.js:19-31).
-        editor.set_render_options(RenderOptions {
-            min_zoom: 0.3,
-            max_zoom: 3.0,
-            start_zoom: 0.68,
-            ..RenderOptions::default()
-        });
+        // `refresh_addon_options` writes those onto `self.options` only; `base_options` keeps the
+        // app default (`Blocks.defaultOptions`, i.e. BLOCKS_DEFAULT_SCALE).
+        editor.options.min_zoom = 0.3;
+        editor.options.max_zoom = 3.0;
+        editor.options.start_zoom = 0.68;
         assert!((editor.default_zoom() - 0.675).abs() < 1e-6);
         assert!((editor.zoom - 0.675).abs() < 1e-6);
 
