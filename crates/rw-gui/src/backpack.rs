@@ -591,6 +591,8 @@ impl Backpack {
                                 show_delete: false,
                                 thumbnail: Some(thumb_source.clone()),
                                 placeholder: None,
+                                // A backpack entry always carries its thumbnail bytes.
+                                has_preview: true,
                                 background_tint: None,
                                 collage: None,
                                 // expanded-backpack/_manifest_entry.js customCssVariables:

@@ -529,6 +529,10 @@ impl Editor {
             rtl: rw_i18n::is_rtl(),
             scale: rw_addons::theme::ShapeScale::DEFAULT,
             cat_ears: None,
+            // The preview is drawn in screen pixels (`view.zoom = scale`), so curves need the
+            // dialog's own on-screen radius rather than the workspace zoom (bug #1208 was the
+            // workspace renderer, but the preview must not regress either).
+            flatten: crate::geometry::Flatten::new(1.0, ui.pixels_per_point()),
         };
         let path: Vec<_> = outline
             .points()
@@ -774,6 +778,7 @@ fn paint_reporter(painter: &egui::Painter, rect: Rect, shape: Shape, fill: Color
         rtl: false,
         scale: rw_addons::theme::ShapeScale::DEFAULT,
         cat_ears: None,
+        flatten: crate::geometry::Flatten::new(1.0, painter.pixels_per_point()),
     };
     let path = outline
         .points()

@@ -815,13 +815,17 @@ impl Editor {
                     return;
                 };
                 apply_insert_args(&mut preview, &id, args);
-                let layout = Layout::build(
+                // The popup paints its previews at `zoom` (its own scale), not the workspace zoom,
+                // so bake the outlines for that on-screen size.
+                let layout = Layout::build_with_flatten(
                     ctx,
                     &preview,
                     &self.definitions,
                     palette,
                     Some(rw_addons::theme::StackAppearance::Flyout),
                     |_, arg| arg.choices(),
+                    None,
+                    crate::geometry::Flatten::new(zoom, painter.pixels_per_point()),
                 );
                 let Some(script) = layout.scripts.first() else {
                     return;
