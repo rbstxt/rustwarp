@@ -1137,7 +1137,7 @@ impl Editor {
             .as_deref()
             .is_some_and(|s| s.enabled("columns"));
         let ext_h = if columns {
-            input::columns_ext_height(&self.flyout.categories, compact)
+            input::columns_footer_height(&self.flyout.categories)
         } else if compact.active {
             compact.toolbox_ext_btn_height
         } else {
@@ -1170,14 +1170,12 @@ impl Editor {
                 .iter()
                 .position(|c| c.id == category_id)
             {
-                let (row, _) = input::columns_category_row_col(&self.flyout.categories, idx);
-                self.category_scroll = toolbox::ensure_category_visible(
-                    row,
-                    fallback_row_h,
-                    rail_h,
-                    self.category_scroll,
-                    input::columns_total_rows(&self.flyout.categories),
-                );
+                let (rows, _) = self.category_rects(categories);
+                let row = rows[idx];
+                let visible_top = categories.top();
+                let visible_bottom = visible_top + rail_h;
+                self.category_scroll += (row.bottom() - visible_bottom).max(0.0)
+                    + (row.top() - visible_top).min(0.0);
             }
         } else {
             self.category_scroll = category_scroll;
@@ -1356,11 +1354,8 @@ impl Editor {
             // scratch-gui/src/addons/addons/columns/style.css:2 (width: 310px),
             // userscript.js:68 (flyout width += 60px category rail)
             let col_w = (CATEGORY_WIDTH + FLYOUT_WIDTH).min(rect.width());
-            let rows = input::columns_total_rows(&self.flyout.categories).max(5) as f32;
-            let row_h = input::columns_row_height(compact);
-            let ext_h = input::columns_ext_height(&self.flyout.categories, compact);
-            let cat_h = (rows * row_h + 2.0 * input::COLUMNS_MENU_PADDING + ext_h)
-                .min(rect.height() * 0.45);
+            let cat_h = input::columns_menu_height(&self.flyout.categories, compact)
+                + input::columns_footer_height(&self.flyout.categories);
             if rtl {
                 let categories = Rect::from_min_max(
                     pos2((rect.right() - col_w).max(rect.left()), rect.top()),
@@ -1497,6 +1492,14 @@ impl Editor {
         );
         self.synchronize(state, rt);
         self.rebuild(ui.ctx(), state, theme, palette);
+        if columns_enabled {
+            let height = input::columns_menu_height(&self.flyout.categories, compact)
+                + input::columns_footer_height(&self.flyout.categories);
+            if (rect.top() + height).min(outer.bottom()) != categories.bottom() {
+                // Match the addon's toolbox ResizeObserver after rebuilding the category list.
+                ui.ctx().request_repaint();
+            }
+        }
         self.apply_pending_select_category(state, flyout, categories);
         self.apply_capture_state(workspace, flyout, rt);
         state.block_drop_feedback = None;
@@ -4643,20 +4646,24 @@ mod tests {
             }],
             ..Default::default()
         };
-        // Position the blocks panel at y=91 (matching 48px menu bar + 43px tab bar on 1280x720)
+        // 1280×720 with a 48px menu bar and 43px tab bar.
         let panel = Rect::from_min_size(pos2(0.0, 91.0), vec2(796.0, 629.0));
-        ctx.run_ui(
-            egui::RawInput {
-                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
-                ..Default::default()
-            },
-            |ui| {
-                ui.scope_builder(egui::UiBuilder::new().max_rect(panel), |ui| {
-                    editor.show(ui, &mut state, &mut rt, &theme);
-                });
-            },
-        )
-        .drop_without_applying_deltas();
+        let mut frame = |editor: &mut Editor| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 720.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(panel), |ui| {
+                        editor.show(ui, &mut state, &mut rt, &theme);
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        frame(&mut editor);
+        frame(&mut editor);
 
         // Workspace starts at x = 1 + 310 = 311 in columns mode
         assert!(
@@ -4664,46 +4671,45 @@ mod tests {
             "expected columns toolbox width 310px, workspace left={}",
             editor.workspace_rect.left()
         );
-        let cat_rect = Rect::from_min_size(
-            pos2(1.0, 92.0),
-            vec2(CATEGORY_WIDTH + FLYOUT_WIDTH, 180.0),
-        );
-        let (rects, _) = editor.category_rects(cat_rect);
-        let index_of = |id: &str| {
-            editor
-                .flyout
-                .categories
-                .iter()
-                .position(|c| c.id == id)
-                .unwrap_or_else(|| panic!("missing category {id}"))
-        };
-        let motion = rects[index_of("motion")];
-        let sensing = rects[index_of("sensing")];
-        let operators = rects[index_of("operators")];
-        let my_blocks = rects[index_of("myBlocks")];
+        let flyout = editor.hide_flyout_open_rect;
+        // Pinned TurboWarp at 1280×720: 181px from toolbox top to flyout top.
+        let menu = Rect::from_min_max(pos2(flyout.left(), panel.top() + 1.0), flyout.right_top());
+        assert_eq!(menu.height(), 181.0);
+        let button = input::columns_button_rect(menu, false);
+        assert_eq!(button, Rect::from_min_size(menu.min + vec2(7.0, 147.0), vec2(294.0, 28.0)));
+        assert_eq!(input::columns_button_rect(menu, true).left(), menu.left() + 9.0);
+        let (rects, _) = editor.category_rects(menu);
+        for (id, offset) in [
+            ("motion", vec2(4.0, 4.0)),
+            ("sensing", vec2(159.0, 4.0)),
+            ("operators", vec2(159.0, 32.0)),
+            ("myBlocks", vec2(159.0, 88.0)),
+        ] {
+            let index = editor.flyout.categories.iter().position(|category| category.id == id).unwrap();
+            assert_eq!(rects[index], Rect::from_min_size(menu.min + offset, vec2(147.0, 28.0)));
+        }
 
-        // Column-major (`columns: 2`): Motion..Control in left col, Sensing..My Blocks in right col
-        assert!(motion.left() < 20.0, "motion should be in left column: {motion:?}");
-        assert!(
-            sensing.left() >= 155.0 && operators.left() >= 155.0 && my_blocks.left() >= 155.0,
-            "sensing/operators/myBlocks must be in right column: sensing={sensing:?}, operators={operators:?}, my_blocks={my_blocks:?}"
-        );
-        // Verify bubble centers for Operators & My Blocks land in verify_b11_extras scan box x=150..210, y=95..285
-        let bubble_center_x = operators.left() + input::COLUMNS_ITEM_PADDING + 10.0;
-        assert!(
-            (150.0..=210.0).contains(&bubble_center_x),
-            "right-column bubble center x={bubble_center_x} outside 150..=210"
-        );
-        assert!(
-            (95.0..=265.0).contains(&operators.center().y),
-            "operators center y={} outside 95..=265",
-            operators.center().y
-        );
-        assert!(
-            (95.0..=285.0).contains(&my_blocks.center().y),
-            "myBlocks center y={} outside 95..=285",
-            my_blocks.center().y
-        );
+        editor.on_event(&Event::ToolboxUpdate {
+            target: Some("sprite1".into()),
+            xml: r##"<category name="Pen" id="pen" colour="#0FBD8C" secondaryColour="#0DA57A"><block type="pen_clear"></block></category>"##.into(),
+            blocks_json: String::new(),
+        });
+        frame(&mut editor);
+        frame(&mut editor);
+        let flyout = editor.hide_flyout_open_rect;
+        let extended_menu = Rect::from_min_max(menu.min, flyout.right_top());
+        assert_eq!(extended_menu.height(), 217.0);
+        let (rects, _) = editor.category_rects(extended_menu);
+        let pen = editor.flyout.categories.iter().position(|category| category.id == "pen").unwrap();
+        assert_eq!(rects[pen].min, menu.min + vec2(4.0, 152.0));
+
+        install_test_addons(&ctx, r#"{"columns":{"enabled":true},"editor-compact":{"enabled":true}}"#);
+        frame(&mut editor);
+        let flyout = editor.hide_flyout_open_rect;
+        let compact_menu = Rect::from_min_max(menu.min, flyout.right_top());
+        assert_eq!(compact_menu.height(), 193.0);
+        let (rects, _) = editor.category_rects(compact_menu);
+        assert_eq!(rects[pen].min, menu.min + vec2(4.0, 132.0));
     }
 
     #[test]
