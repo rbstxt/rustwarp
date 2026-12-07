@@ -851,9 +851,18 @@ fn addon_popup(
 /// The `0,0 7,7 14,0` polygon from paint-snap/ui.js:46-54 and onion-skinning/userscript.js:753-761,
 /// centered below the box, filled with `$ui-modal-background` and stroked with
 /// `$ui-black-transparent` (userstyle.css:83-92, style.css:90-99).
+///
+/// The reference paints the whole polygon (fill and stroke) as one SVG below the popup box, with
+/// the box's own bottom border still drawn, so the capture keeps the box's 1px border unbroken
+/// across the tip's base and only the two slanted edges are stroked. Giving the triangle an
+/// all-round stroke drew a second, half-transparent border along the base *inside* the box — the
+/// thin line the reporter saw between the box and the arrow. Mirror react-popover: fill the
+/// triangle, stroke only the two slanted sides, then repaint the box's bottom border across the
+/// base so it reads as one continuous shape.
 fn paint_popup_tip(painter: &egui::Painter, popup: Rect, theme: &Theme) {
     let top = popup.bottom() - POPUP_BORDER;
     let left = popup.center().x - POPUP_TIP_W / 2.0;
+    let stroke = Stroke::new(POPUP_BORDER, theme.ui_black_transparent);
     painter.add(egui::Shape::convex_polygon(
         vec![
             pos2(left, top),
@@ -861,8 +870,27 @@ fn paint_popup_tip(painter: &egui::Painter, popup: Rect, theme: &Theme) {
             pos2(left + POPUP_TIP_W, top),
         ],
         theme.ui_modal_background,
-        Stroke::new(POPUP_BORDER, theme.ui_black_transparent),
+        Stroke::NONE,
     ));
+    // Only the two slanted sides; the base is covered by the box's own bottom border below.
+    painter.line_segment(
+        [
+            pos2(left, top),
+            pos2(left + POPUP_TIP_W / 2.0, top + POPUP_TIP_H),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            pos2(left + POPUP_TIP_W / 2.0, top + POPUP_TIP_H),
+            pos2(left + POPUP_TIP_W, top),
+        ],
+        stroke,
+    );
+    // The box's bottom border continues across the tip's base (react-popover paints the tip
+    // behind the body, so the body's border is unbroken under it). `top` sits on the border row;
+    // the half-pixel offset asks egui to paint exactly that device row.
+    painter.hline(left..=left + POPUP_TIP_W, top + 0.5, stroke);
 }
 
 /// The first inline-flex button supplies the group's baseline. The inherited font's x-height

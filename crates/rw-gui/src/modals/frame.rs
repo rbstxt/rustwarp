@@ -124,6 +124,11 @@ pub struct ModalSpec {
     pub body_fill: Option<Color32>,
     /// 上端の余白。既定は `.modal-content` の `margin-top: 100px`。
     pub top: f32,
+    /// `top` をそのまま使う（`@media (max-height: 600px)` の 50px クランプを掛けない）。
+    /// 録画ポップアップの `margin-top: 12vh` は `.modal-content` ではなく
+    /// `.mediaRecorderPopup` が持つので、tw-settings-modal のクランプは適用されない。
+    // scratch-gui addons/addons/mediarecorder/style.css:6
+    pub fixed_top: bool,
     /// Whether pressing Escape closes this modal.
     pub close_on_escape: bool,
     // Prompt's CSS uses a content-box width and fixed top margin (prompt.css:4-6, modal.css:20-25).
@@ -139,6 +144,7 @@ impl ModalSpec {
             help: false,
             body_fill: None,
             top: TOP_MARGIN,
+            fixed_top: false,
             close_on_escape: true,
             prompt_width: None,
         }
@@ -161,6 +167,12 @@ impl ModalSpec {
 
     pub fn top(mut self, top: f32) -> Self {
         self.top = top;
+        self
+    }
+
+    /// `top` をそのまま使う（小窓でも 50px にクランプしない）。
+    pub fn fixed_top(mut self) -> Self {
+        self.fixed_top = true;
         self
     }
 
@@ -201,6 +213,8 @@ pub fn modal<R>(
     };
     let top = if fullscreen {
         0.0
+    } else if spec.fixed_top {
+        spec.top
     } else if spec.prompt_width.is_none() && screen.height() <= 600.0 {
         spec.top.min(COMPACT_TOP_MARGIN) // scratch-gui components/tw-settings-modal/settings-modal.css:18-21
     } else {

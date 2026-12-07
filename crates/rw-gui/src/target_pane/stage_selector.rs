@@ -198,7 +198,7 @@ pub fn show(
         .map(|[w, h]| (w / h) as f32)
         .or_else(|| {
             let key = thumb_key.clone()?;
-            png_aspect_ratio(state.costume_thumbnails.get(&key)?)
+            thumbnail_aspect_ratio(state.costume_thumbnails.get(&key)?.image.as_deref()?)
         });
     let source = stage.and_then(|s| thumbnails::source(state, &s.id, s.current_costume));
     if source.is_none() {
@@ -217,8 +217,9 @@ pub fn show(
     }
     if let Some(source) = source {
         // Fit the costume inside the 62x46 content box, as Chromium does for the `<img>`.
-        let image = egui::Image::new(source).corner_radius(CornerRadius::same(3));
-        match image.load_for_size(ui.ctx(), thumb_inner.size()) {
+        // `thumbnails::load` is the only path that understands the raw-RGBA costume thumbnails
+        // (`bytes://costume-thumb/…`); egui's own loaders would try to decode them as an image.
+        match thumbnails::load(ui.ctx(), source, thumb_inner) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
                 let fitted = fitted_thumbnail_rect(thumb_inner, texture.size, aspect);
                 painter.image(
@@ -781,20 +782,15 @@ fn blend_fractional_margins(painter: &egui::Painter, fitted: Rect, background: C
 
 /// Width / height ratio from a PNG's `IHDR` chunk, if it is a well-formed PNG.
 ///
-/// scratch-vm rasterizes costume thumbnails with `scale = 96 / max(width, height)`
-/// (`web/assets.js:92-96`), so the PNG keeps the costume's aspect ratio even when
-/// `costume.size` is unavailable.
-fn png_aspect_ratio(png: &[u8]) -> Option<f32> {
-    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    if png.len() < 24 || png[..8] != SIGNATURE || &png[12..16] != b"IHDR" {
+/// The host rasterizes costume thumbnails with `scale = size / max(width, height)`
+/// (`web/assets.js` `thumbnailRaster`), so the raster keeps the costume's aspect ratio even when
+/// `costume.size` is unavailable. The RGBA image carries its own pixel size, so the ratio is just
+/// `width / height`.
+fn thumbnail_aspect_ratio(image: &rw_core::ThumbnailImage) -> Option<f32> {
+    if image.width == 0 || image.height == 0 {
         return None;
     }
-    let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
-    let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
-    if width == 0 || height == 0 {
-        return None;
-    }
-    Some(width as f32 / height as f32)
+    Some(image.width as f32 / image.height as f32)
 }
 
 /// Fit a backdrop thumbnail inside `box_rect` preserving its aspect ratio.
@@ -892,33 +888,22 @@ mod tests {
     }
 
     #[test]
-    fn png_aspect_ratio_reads_the_ihdr_chunk() {
-        // scratch-vm rasterizes thumbnails at `96 / max(w, h)`, so a 480x360 backdrop becomes a
-        // 96x72 PNG and the ratio survives (`web/assets.js:92-96`).
-        let header = |width: u32, height: u32| {
-            let mut png = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-            png.extend_from_slice(&13u32.to_be_bytes());
-            png.extend_from_slice(b"IHDR");
-            png.extend_from_slice(&width.to_be_bytes());
-            png.extend_from_slice(&height.to_be_bytes());
-            png
+    fn thumbnail_aspect_ratio_reads_the_raster_size() {
+        // The host rasterizes thumbnails at `size / max(w, h)`, so a 480x360 backdrop becomes a
+        // 96x72 raster and the ratio survives.
+        let raster = |width: u32, height: u32| rw_core::ThumbnailImage {
+            width,
+            height,
+            rgba: std::sync::Arc::from(Vec::<u8>::new()),
         };
 
-        assert_eq!(png_aspect_ratio(&header(96, 72)), Some(4.0 / 3.0));
-        assert_eq!(png_aspect_ratio(&header(96, 96)), Some(1.0));
-        assert_eq!(png_aspect_ratio(&header(48, 96)), Some(0.5));
+        assert_eq!(thumbnail_aspect_ratio(&raster(96, 72)), Some(4.0 / 3.0));
+        assert_eq!(thumbnail_aspect_ratio(&raster(96, 96)), Some(1.0));
+        assert_eq!(thumbnail_aspect_ratio(&raster(48, 96)), Some(0.5));
 
-        // Malformed inputs must not panic and must not claim a ratio.
-        assert_eq!(png_aspect_ratio(&[]), None);
-        assert_eq!(png_aspect_ratio(&[0x89, b'P', b'N']), None);
-        assert_eq!(png_aspect_ratio(&header(0, 72)), None);
-        assert_eq!(png_aspect_ratio(&header(96, 0)), None);
-        let mut wrong_signature = header(96, 72);
-        wrong_signature[0] = 0x00;
-        assert_eq!(png_aspect_ratio(&wrong_signature), None);
-        let mut wrong_chunk = header(96, 72);
-        wrong_chunk[12..16].copy_from_slice(b"IDAT");
-        assert_eq!(png_aspect_ratio(&wrong_chunk), None);
+        // A zero-sized raster must not claim a ratio (and must not divide by zero).
+        assert_eq!(thumbnail_aspect_ratio(&raster(0, 72)), None);
+        assert_eq!(thumbnail_aspect_ratio(&raster(96, 0)), None);
     }
 
     #[test]

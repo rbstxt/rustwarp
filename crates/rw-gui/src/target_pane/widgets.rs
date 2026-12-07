@@ -208,8 +208,9 @@ pub fn paint_image_contained_with_shadow(
     source: ImageSource<'static>,
     shadow: bool,
 ) {
-    let image = egui::Image::new(source);
-    match image.load_for_size(painter.ctx(), rect.size()) {
+    // Costume thumbnails arrive as raw RGBA, so they go through `thumbnails::load`, which
+    // understands `bytes://costume-thumb/…`; every other source is handled there too.
+    match super::thumbnails::load(painter.ctx(), source, rect) {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
             if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
                 return;
