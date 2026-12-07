@@ -152,14 +152,17 @@ export function installProjectPageFocus() {
 
     const updateRing = () => {
         const active = document.activeElement;
-        const focusedItem = model.items.find(item => item.focused && item.kind === 'input');
-        if (focusedItem) {
+        const activeKind = active && root.contains(active) ? active.dataset.kind : null;
+        const input = model.items.find(item => item.kind === 'input');
+        // DOM focus on a link wins: the egui input keeps its own focus while the canvas is blurred.
+        if (input && activeKind !== 'link' && (input.focused || activeKind === 'input')) {
             // The browser draws the URL input's ring itself, at the input's border box.
-            nativeRing.style.display = 'block';
+            // A canvas-drawn modal or menu over the input hides it, as it would in the DOM.
+            nativeRing.style.display = model.covered ? 'none' : 'block';
             nativeRing.style.colorScheme = model.dark ? 'dark' : 'light';
-            place(nativeRing, focusedItem.rect);
+            place(nativeRing, input.rect);
             ring.style.display = 'none';
-        } else if (active && root.contains(active) && active.dataset.kind === 'link') {
+        } else if (activeKind === 'link') {
             const r = active.getBoundingClientRect();
             ring.style.display = 'block';
             ring.style.left = `${r.left - 2}px`;
@@ -199,7 +202,7 @@ export function installProjectPageFocus() {
             updateRing();
             return;
         }
-        model = {dark: Boolean(payload?.dark), items};
+        model = {dark: Boolean(payload?.dark), covered: Boolean(payload?.covered), items};
         show(true);
         // Keep tab order by DOM order == `order`. Re-append only when the count changes so a
         // node keeps focus across frames.

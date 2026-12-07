@@ -1545,8 +1545,8 @@ impl Checkerboard {
             return;
         }
         if oversized {
-            let cell = cell_int.min((MAX_CHECKER_SIDE / 2) as f64) as u32;
-            self.show_tiled(ui, painter, map, cell);
+            // Same cell cap as the tiled path above, so zooming never bakes a huge tile.
+            self.show_tiled(ui, painter, map, 256);
             return;
         }
         let handle = self.background_texture(ui, map);

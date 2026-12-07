@@ -178,6 +178,22 @@ pub fn sync_featured_scrollbar(ctx: &egui::Context, theme: &Theme, modal_open: b
     );
 }
 
+/// Hides the DOM focus ring of the URL input while a canvas-drawn modal or menu covers it: the
+/// ring's element is layered above the whole egui canvas.
+#[cfg(target_arch = "wasm32")]
+pub fn sync_input_ring(ctx: &egui::Context, modal_open: bool) {
+    let popups = rw_theme::foreground_popups(ctx);
+    probe(|p| {
+        p.project_input_covered = modal_open
+            || p.project_input_box.is_some_and(|[x, y, w, h]| {
+                let input = Rect::from_min_size(pos2(x, y), vec2(w, h));
+                popups.iter().any(|&[x, y, w, h]| {
+                    Rect::from_min_size(pos2(x, y), vec2(w, h)).intersects(input)
+                })
+            });
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn sections(
     ui: &mut Ui,
@@ -508,6 +524,8 @@ pub struct PageProbe {
     /// to `:root`). The `<input>`'s UA outline is only drawn by the browser, so letting the DOM
     /// paint it is the only way to stay correct across platforms.
     pub project_input_dark: bool,
+    /// Whether a modal or menu covers the input, so its DOM focus ring must not show.
+    pub project_input_covered: bool,
     /// このフレームでクリックされたリンクの遷移先（`@user` / `#tag` / URL /
     /// `View project on Scratch` / スタジオ）。ヘッドレス環境では `window.open` が
     /// 観測できないことがあるため、クリックが実際に届いたかをここで確かめる。
@@ -660,7 +678,7 @@ pub struct PageFocusItem {
 /// `web/project-page-focus.js` mirrors this list into a visually transparent DOM shadow tree so
 /// Tab and Shift+Tab walk the same elements in the same order with a visible ring.
 ///
-/// Returns `{ "dark": bool, "items": [...] }`: `dark` drives the proxy's `color-scheme` so the
+/// Returns `{ "dark": bool, "covered": bool, "items": [...] }`: `dark` drives the proxy's `color-scheme` so the
 /// browser paints the native `<input>` focus ring for the same theme TurboWarp uses.
 #[cfg(target_arch = "wasm32")]
 pub fn page_focus_items_json() -> String {
@@ -721,6 +739,7 @@ pub fn page_focus_items_json() -> String {
             .collect::<Vec<_>>();
         serde_json::json!({
             "dark": probe.project_input_dark,
+            "covered": probe.project_input_covered,
             "items": items,
         })
         .to_string()
