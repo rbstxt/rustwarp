@@ -146,6 +146,8 @@ pub struct RustWarpApp {
     addons: rw_addons::Addons,
     backpack: Backpack,
     asset_selection: [Option<(String, usize)>; 2],
+    /// Editing target and its costume names at the last `TargetsUpdate`.
+    costume_names: Option<(String, Vec<String>)>,
     sound_counts: Option<(String, usize)>,
     pending_block: Option<(String, String)>,
     fullscreen_exit: u32,
@@ -333,6 +335,7 @@ impl RustWarpApp {
             addons: Default::default(),
             backpack: Backpack::default(),
             asset_selection: [None, None],
+            costume_names: None,
             sound_counts: None,
             pending_block: None,
             fullscreen_exit: 0,
@@ -401,6 +404,11 @@ impl RustWarpApp {
     fn pump_events(&mut self) {
         self.dismiss_popups = false;
         self.featured.sync_mount(&self.state);
+        // Leaving the costume tab unmounts it, so it opens on the current costume again
+        // (scratch-gui components/gui/gui.jsx:422, containers/costume-tab.jsx:98).
+        if self.state.tab != EditorTab::Costumes {
+            self.asset_selection[AssetKind::Costumes as usize] = None;
+        }
         for ev in self.rt.poll() {
             if matches!(ev, rw_core::Event::DismissPopups) {
                 self.dismiss_popups = true;
@@ -408,6 +416,7 @@ impl RustWarpApp {
             if matches!(ev, rw_core::Event::ProjectLoaded) {
                 self.pending_block = None;
                 self.asset_selection = [None, None];
+                self.costume_names = None;
                 self.sound_counts = None;
                 #[cfg(all(target_arch = "wasm32", feature = "pixeltest"))]
                 if let Some(driver) = &mut self.pixel_test {
@@ -445,14 +454,13 @@ impl RustWarpApp {
                 _ => {}
             }
             if matches!(ev, rw_core::Event::TargetsUpdate { .. }) {
-                self.asset_selection[AssetKind::Costumes as usize] =
-                    self.state.editing_target.as_ref().and_then(|id| {
-                        self.state
-                            .targets
-                            .iter()
-                            .find(|t| &t.id == id)
-                            .map(|t| (id.clone(), t.current_costume))
-                    });
+                let costumes_tab = self.state.tab == EditorTab::Costumes;
+                let selection = &mut self.asset_selection[AssetKind::Costumes as usize];
+                if let Some(target) = self.state.editing() {
+                    sync_costume_selection(selection, &mut self.costume_names, target, costumes_tab);
+                } else {
+                    *selection = None;
+                }
                 if self.state.select_last_sound_on_next_update
                     && let Some(target) = self.state.editing()
                     && !target.sounds.is_empty()
@@ -3509,4 +3517,76 @@ pub async fn restart_ui(canvas_id: String) -> Result<(), wasm_bindgen::JsValue> 
         }
     });
     start(canvas_id).await
+}
+
+/// The costume selected in the costume tab after the runtime reports new target state.
+///
+/// A running script that changes the sprite's costume must not move the selection: the tab keeps
+/// its own `selectedCostumeIndex` and adopts the target's current costume only when it mounts, the
+/// editing target changes or the number of costumes changes
+/// (scratch-gui containers/costume-tab.jsx:88-131). A reorder keeps the selected costume selected
+/// (costume-tab.jsx:217-223).
+fn sync_costume_selection(
+    selection: &mut Option<(String, usize)>,
+    known: &mut Option<(String, Vec<String>)>,
+    target: &rw_core::Target,
+    costumes_tab: bool,
+) {
+    let previous = known.as_ref().filter(|(id, _)| *id == target.id).map(|(_, names)| names);
+    let unchanged = previous
+        .is_some_and(|names| names.iter().eq(target.costumes.iter().map(|costume| &costume.name)));
+    let selected = selection.as_ref().filter(|(id, _)| *id == target.id).map(|(_, index)| *index);
+    let index = match (selected, previous) {
+        (Some(selected), Some(names)) if costumes_tab && names.len() == target.costumes.len() => {
+            if unchanged {
+                selected
+            } else {
+                names
+                    .get(selected)
+                    .and_then(|name| target.costumes.iter().position(|c| c.name == *name))
+                    .unwrap_or(selected)
+            }
+        }
+        _ => target.current_costume,
+    };
+    *selection = Some((target.id.clone(), index));
+    if !unchanged {
+        let names = target.costumes.iter().map(|costume| costume.name.clone()).collect();
+        *known = Some((target.id.clone(), names));
+    }
+}
+
+#[cfg(test)]
+mod costume_selection_tests {
+    use super::sync_costume_selection;
+
+    fn target(current: usize, names: &[&str]) -> rw_core::Target {
+        rw_core::Target {
+            id: "a".to_owned(),
+            current_costume: current,
+            costumes: names
+                .iter()
+                .map(|name| rw_core::Costume { name: (*name).to_owned(), ..Default::default() })
+                .collect(),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn running_scripts_do_not_move_the_selection() {
+        let (mut selection, mut known) = (None, None);
+        let mut sync = |selection: &mut Option<(String, usize)>, target: rw_core::Target, tab| {
+            sync_costume_selection(selection, &mut known, &target, tab);
+            selection.as_ref().unwrap().1
+        };
+        assert_eq!(sync(&mut selection, target(1, &["x", "y", "z"]), true), 1);
+        // The script switches costumes.
+        assert_eq!(sync(&mut selection, target(2, &["x", "y", "z"]), true), 1);
+        // Reordering follows the selected costume.
+        assert_eq!(sync(&mut selection, target(2, &["y", "x", "z"]), true), 0);
+        // Adding one adopts the current costume.
+        assert_eq!(sync(&mut selection, target(3, &["y", "x", "z", "w"]), true), 3);
+        // So does mounting the tab again.
+        assert_eq!(sync(&mut selection, target(1, &["y", "x", "z", "w"]), false), 1);
+    }
 }
