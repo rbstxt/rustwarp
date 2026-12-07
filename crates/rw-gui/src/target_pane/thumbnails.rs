@@ -766,11 +766,14 @@ mod deferred {
             // so eviction cannot drop the texture that is still on screen. A job for the new key is
             // enqueued below and `store` repoints `ready_by_uri` at it. Without this the card drops
             // to its dark placeholder for every device-pixel of scroll and every zoom step.
-            if let Some(&previous) = cache.ready_by_uri.get(uri.as_ref())
-                && let Some(Tile::Ready(handle, size)) = cache.entries.get(&previous)
-            {
+            let previous = cache.ready_by_uri.get(uri.as_ref()).copied();
+            let stale_texture = previous.and_then(|id| match cache.entries.get(&id) {
+                Some(Tile::Ready(handle, size)) => Some((id, SizedTexture::new(handle.id(), *size))),
+                _ => None,
+            });
+            if let Some((previous, texture)) = stale_texture {
                 cache.used.insert(previous, pass);
-                stale = Some(SizedTexture::new(handle.id(), *size));
+                stale = Some(texture);
             }
             // Remote loaders repaint when the fetch finishes. Check for bytes before enqueuing
             // so a stalled request never drives a retry/repaint loop.
@@ -994,15 +997,16 @@ mod deferred {
         // they cannot grow with every device-pixel phase a scrolled tile passed through.
         let resident: std::collections::HashSet<Id> =
             cache.loaded.iter().map(|(id, _)| *id).collect();
+        let ready_ids: std::collections::HashSet<Id> = cache
+            .entries
+            .iter()
+            .filter(|(_, tile)| matches!(tile, Tile::Ready(..)))
+            .map(|(id, _)| *id)
+            .collect();
         cache.used.retain(|id, _| resident.contains(id));
-        // Forget an alias that no longer points at a resident ready texture.
-        let entries = &cache.entries;
-        let loaded = &cache.loaded;
-        let ready = &mut cache.ready_by_uri;
-        ready.retain(|_, key| {
-            loaded.iter().any(|(id, _)| id == &*key)
-                && matches!(entries.get(key), Some(Tile::Ready(..)))
-        });
+        cache
+            .ready_by_uri
+            .retain(|_, key| resident.contains(key) && ready_ids.contains(key));
     }
 
     /// Decode an already-fetched raster at the tile's size instead of its source resolution.
