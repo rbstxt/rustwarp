@@ -354,6 +354,12 @@ pub struct Editor {
     monitors: BTreeSet<Id>,
     pan: Vec2,
     zoom: f32,
+    /// `zoom × pixels_per_point` the cached `layout` and `flyout.layout` were baked at
+    /// (`geometry::Flatten`). Curves are re-triangulated only when this leaves its bucket, so
+    /// zooming re-rasterizes arcs at the new on-screen radius instead of keeping one polygon.
+    flatten: geometry::Flatten,
+    /// `BLOCKS_DEFAULT_SCALE × pixels_per_point` the cached `flyout.layout` was baked at.
+    flyout_flatten: geometry::Flatten,
     positions: BTreeMap<Id, (Vec2, f32)>,
     flyout_scroll: f32,
     flyout_scroll_target: Option<f32>,
@@ -517,6 +523,8 @@ impl Editor {
             monitors: BTreeSet::new(),
             pan: Vec2::ZERO,
             zoom: START_SCALE,
+            flatten: geometry::Flatten::CANONICAL,
+            flyout_flatten: geometry::Flatten::CANONICAL,
             positions: BTreeMap::new(),
             flyout_scroll: 0.0,
             flyout_scroll_target: None,
@@ -706,7 +714,14 @@ impl Editor {
                 self.flyout_dirty = true;
                 self.zoom = self.default_zoom();
                 self.pan = Vec2::ZERO;
-                self.flyout_scroll = 0.0;
+                // The flyout keeps its scroll position across project loads: upstream's
+                // `onWorkspaceUpdate` rebuilds the toolbox through `updateToolbox` →
+                // `Flyout.show`, which re-lays-out the same blocks and leaves the scrollbar's
+                // handle where it was (`containers/blocks.jsx:465-510`,
+                // `core/flyout_base.js:469-604`, `core/flyout_vertical.js:496-540`); only a
+                // category click scrolls it (`Toolbox.setSelectedItem(item, false)`). Resetting
+                // to 0 here jumped the palette to the top whenever a project finished loading
+                // (bug #1208). `clamp_scroll` still bounds it to the new content.
                 self.flyout_scroll_target = None;
                 self.last_added_category = None;
                 self.field = None;
@@ -1020,6 +1035,21 @@ impl Editor {
             self.layout_dirty = true;
             self.flyout_dirty = true;
         }
+        // Re-bake the outlines when the on-screen scale leaves its quantization bucket, so a
+        // corner or input cap keeps the authored arc's shape at every zoom (bug #1208). The
+        // flyout always renders at `BLOCKS_DEFAULT_SCALE` and is rebuilt only when its content
+        // changes, so it keeps its own flatten scale.
+        let flatten = geometry::Flatten::new(self.zoom, ctx.pixels_per_point());
+        if flatten != self.flatten {
+            self.flatten = flatten;
+            self.layout_dirty = true;
+        }
+        let flyout_flatten = geometry::Flatten::new(START_SCALE, ctx.pixels_per_point());
+        if flyout_flatten != self.flyout_flatten {
+            self.flyout_flatten = flyout_flatten;
+            self.flyout_dirty = true;
+        }
+        layout::set_context_flatten(ctx, self.zoom, ctx.pixels_per_point());
         let defaults = toolbox::Defaults::new(state);
         if self.defaults.as_ref() != Some(&defaults) {
             self.defaults = Some(defaults);
@@ -1034,8 +1064,16 @@ impl Editor {
             let choices = |b: &model::Block, arg: &definitions::Arg| {
                 toolbox::menu_options(&self.workspace, state, b, arg)
             };
-            self.layout =
-                Layout::build(ctx, &self.workspace, &self.definitions, palette, None, choices);
+            self.layout = Layout::build_with_flatten(
+                ctx,
+                &self.workspace,
+                &self.definitions,
+                palette,
+                None,
+                choices,
+                None,
+                self.flatten,
+            );
             self.layout_dirty = false;
             if let Some(drag) = &mut self.drag {
                 // The rebuilt layout omits the dragged stack. A temporary marker produced
@@ -2369,8 +2407,63 @@ mod tests {
         editor.zoom *= 1.2;
         frame(&mut editor, &[]);
         let (layouts, _, visibility, _) = take_counts();
-        assert_eq!(layouts, 0);
-        assert!(visibility > 0, "zooming invalidates culling without rebuilding layout");
+        // A zoom change that crosses a `Flatten` bucket re-triangulates the outlines so arcs keep
+        // their authored shape at the new on-screen radius (bug #1208). A sub-bucket change only
+        // invalidates culling.
+        if layouts > 0 {
+            assert!(visibility > 0, "a zoom rebuild also invalidates culling");
+        } else {
+            assert!(visibility > 0, "zooming invalidates culling without rebuilding layout");
+        }
+    }
+
+    /// Loading a project must not reset the block palette's scroll position: upstream's
+    /// `onWorkspaceUpdate` re-lays-out the same flyout and leaves the scrollbar handle alone
+    /// (`containers/blocks.jsx:465-510`, `core/flyout_base.js:469-604`).
+    #[test]
+    fn project_load_keeps_the_flyout_scroll_position() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::new(None);
+        let mut runtime = RecordingRuntime::default();
+        let mut state = AppState {
+            editing_target: Some("sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite".into(),
+                name: "Sprite1".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
+        let run = |editor: &mut Editor, state: &mut AppState| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                },
+                |ui| {
+                    editor.show(ui, state, &mut runtime, &theme);
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        run(&mut editor, &mut state);
+        // Scroll the palette away from the top, then load a project.
+        editor.flyout_scroll = 180.0;
+        editor.flyout_dirty = true;
+        run(&mut editor, &mut state);
+        let before = editor.flyout_scroll;
+        assert!(before > 0.0, "palette must start scrolled for this test");
+        editor.on_event(&Event::ProjectLoaded);
+        run(&mut editor, &mut state);
+        assert!(
+            editor.flyout_scroll > 0.0,
+            "ProjectLoaded reset the palette scroll to {}",
+            editor.flyout_scroll
+        );
     }
 
     #[test]

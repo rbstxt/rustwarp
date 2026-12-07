@@ -221,7 +221,12 @@ pub fn show(
         match image.load_for_size(ui.ctx(), thumb_inner.size()) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
                 let fitted = fitted_thumbnail_rect(thumb_inner, texture.size, aspect);
-                painter.image(
+                // `.costume-canvas { border-radius: .25rem }` (stage-selector.css:85-95) clips the
+                // replaced image to its own box, so the paint must never reach the card's rounded
+                // top corners or spill past the 62x46 content box (bug #1208: the dropped-on card
+                // showed the raw thumbnail above the pink panel).
+                let image_painter = painter.with_clip_rect(thumb_inner);
+                image_painter.image(
                     texture.id,
                     fitted,
                     Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
@@ -233,7 +238,7 @@ pub fn show(
                 // columns/rows to reproduce the browser's edge coverage: at the canonical 4:3
                 // backdrop that is the 0.33px margin the reference paints at 1205/1206 and
                 // 1265/1266.
-                blend_fractional_margins(&painter, fitted, card_bg);
+                blend_fractional_margins(&image_painter, fitted, card_bg);
             }
             Ok(egui::load::TexturePoll::Pending { .. }) => {
                 ui.ctx().request_repaint();

@@ -10,7 +10,7 @@ use crate::{
     definitions::{
         Arg, Definitions, Palette, block_msg_or, darken, definition, message, parse_color,
     },
-    geometry::HAT_HEIGHT,
+    geometry::{CAT_HAT_HEIGHT, HAT_HEIGHT},
     layout::{Layout, is_menu, text_width},
     model::{Field, Id, ProcPart, Variable, Workspace, escape, is_valid_xml_char, parse_proccode},
 };
@@ -359,13 +359,17 @@ impl Flyout {
         }
         let choices =
             |block: &crate::model::Block, arg: &Arg| menu_options(project, state, block, arg);
-        let mut layout = Layout::build(
+        // The flyout always renders at `BLOCKS_DEFAULT_SCALE` (`scratch-gui/src/lib/layout-constants.js:39`,
+        // `Editor::flyout_view`), so its arcs bake for that scale and DPR instead of the workspace's.
+        let mut layout = Layout::build_with_flatten(
             ctx,
             &result.workspace,
             definitions,
             palette,
             Some(rw_addons::theme::StackAppearance::Flyout),
             choices,
+            None,
+            crate::geometry::Flatten::new(START_SCALE, ctx.pixels_per_point()),
         );
         let rtl = rw_i18n::is_rtl();
         // Flyout content width in workspace units (scratch-blocks/core/flyout_vertical.js:497:
@@ -405,11 +409,24 @@ impl Flyout {
                         let (y_pos, at) = {
                             let script = &layout.scripts[script_idx];
                             let first = &script.blocks[0].measure;
-                            let y_pos = y + if first.outline.shape == crate::definitions::Shape::Hat {
-                                HAT_HEIGHT
+                            // `flyout_vertical.js:532-539` offsets and advances by
+                            // `START_HAT_HEIGHT` for every `startHat_` block. The cat-blocks addon
+                            // raises that constant to 31 (`cat-blocks/userscript.js:13`) so the
+                            // ears get their own room; the gap between hats and the space below
+                            // the category label both grow (bug #1208).
+                            let hat_height = if first.cat_ears.is_some() {
+                                CAT_HAT_HEIGHT
                             } else {
-                                0.0
+                                HAT_HEIGHT
                             };
+                            let y_pos = y
+                                + if first.outline.shape == crate::definitions::Shape::Hat
+                                    || first.outline.define_hat
+                                {
+                                    hat_height
+                                } else {
+                                    0.0
+                                };
                             let monitor = monitor_id(&result.workspace, &id, definitions);
                             if let Some(monitor) = &monitor
                                 && let Some(block) = result.workspace.blocks.get(&id)

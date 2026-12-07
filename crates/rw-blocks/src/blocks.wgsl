@@ -79,10 +79,12 @@ struct VertexOutput {
             world_pos = position + normal * (extrude.y / px_per_wu);
             aa = vec4<f32>(extrude.y, 0.0, 0.0, 2.0);
         } else {
-            // Filled block boundary (geometry.rs `AA_FILL_INSET`): pull the hard interior edge one
-            // device pixel inside so it meets the analytic fill fringe without overlapping it,
-            // instead of leaving the rasterizer's pixel-centre snap on the boundary.
-            world_pos = position - normal * (1.0 / px_per_wu);
+            // Filled block boundary (geometry.rs `AA_FILL_INSET`): pull the hard interior edge
+            // `extrude.y` device pixels inside so it meets the analytic fill fringe without
+            // overlapping it, instead of leaving the rasterizer's pixel-centre snap on the
+            // boundary. `extrude.y` is capped below half the shape's on-screen thickness
+            // (`geometry.rs fill_inset_px`) so a sub-pixel fill still has an interior.
+            world_pos = position - normal * (max(extrude.y, 0.0) / px_per_wu);
         }
     }
     let xy = (world_pos * view.zoom + view.pan) / view.size;

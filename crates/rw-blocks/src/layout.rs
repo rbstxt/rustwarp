@@ -404,6 +404,27 @@ pub(crate) fn tint_vertices(vertices: &mut [SolidVertex], fill: Color32) {
     }
 }
 
+/// egui context key the editor publishes the current `zoom × pixels_per_point` under
+/// (`Editor::show`, see [`geometry::Flatten`]).
+pub(crate) const FLATTEN_KEY: &str = "rw_blocks_flatten_px_per_point";
+
+/// Set the on-screen scale workspace outlines are flattened for this frame.
+pub(crate) fn set_context_flatten(ctx: &Context, zoom: f32, pixels_per_point: f32) {
+    ctx.data_mut(|d| {
+        d.insert_temp(
+            egui::Id::new(FLATTEN_KEY),
+            Flatten::new(zoom, pixels_per_point),
+        )
+    });
+}
+
+/// The flattening scale to bake curves for: the value published by the editor, or the canonical
+/// default zoom at DPR 1 for offscreen callers (tests, native previews).
+pub(crate) fn context_flatten(ctx: &Context) -> Flatten {
+    ctx.data(|d| d.get_temp::<Flatten>(egui::Id::new(FLATTEN_KEY)))
+        .unwrap_or(Flatten::CANONICAL)
+}
+
 impl Layout {
     pub fn build(
         ctx: &Context,
@@ -424,6 +445,34 @@ impl Layout {
         appearance: Option<StackAppearance>,
         choices: impl Fn(&Block, &Arg) -> Vec<(String, String)>,
         marker: Option<(&str, f32)>,
+    ) -> Self {
+        Self::build_with_flatten(
+            ctx,
+            workspace,
+            definitions,
+            palette,
+            appearance,
+            choices,
+            marker,
+            context_flatten(ctx),
+        )
+    }
+
+    /// Bake the outline curves for an explicit on-screen scale.
+    ///
+    /// The workspace stores `zoom × ppp` in context data (`Editor::show`); callers that layout for
+    /// a fixed scale — the flyout always renders at `BLOCKS_DEFAULT_SCALE`
+    /// (`scratch-gui/src/lib/layout-constants.js:39`) — pass their own [`Flatten`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn build_with_flatten(
+        ctx: &Context,
+        workspace: &Workspace,
+        definitions: &Definitions,
+        palette: Palette,
+        appearance: Option<StackAppearance>,
+        choices: impl Fn(&Block, &Arg) -> Vec<(String, String)>,
+        marker: Option<(&str, f32)>,
+        flatten: Flatten,
     ) -> Self {
         #[cfg(test)]
         crate::LAYOUT_BUILDS.with(|count| count.set(count.get() + 1));
@@ -500,6 +549,7 @@ impl Layout {
                         &mut width_cache,
                         &choices,
                         rtl,
+                        flatten,
                     );
                     if let Some((marker_id, width)) = marker
                         && id == marker_id
@@ -735,6 +785,7 @@ impl Layout {
                                 *fill,
                                 Stroke::new(1.0, *border),
                                 &mut scratch,
+                                flatten,
                             );
                         }
                         Visual::Matrix {
@@ -764,6 +815,7 @@ impl Layout {
                                     world_rect,
                                     1.0,
                                     visual.arrow_color,
+                                    flatten,
                                 );
                             } else {
                                 result.fallback_images.push(ImageInstance {
@@ -1295,6 +1347,7 @@ impl Measure {
         width_cache: &mut FxHashMap<String, f32>,
         choices: &impl Fn(&Block, &Arg) -> Vec<(String, String)>,
         rtl: bool,
+        flatten: Flatten,
     ) -> Self {
         let square_setting = match block.opcode.as_str() {
             "text" | "argument_editor_string_number" => Some("text"),
@@ -1494,8 +1547,11 @@ impl Measure {
                 check: Value::Null,
             });
             x += proto_w;
+            // `renderDefineBlock_` places a trailing label (locales whose message is `%1 …`) at
+            // `rightSide + 3 * SEP_SPACE_X` and then adds `fieldWidth + 2 * SEP_SPACE_X`
+            // (core/block_render_svg_vertical.js:1620-1628), not the usual one-unit padding.
             if !trailing.is_empty() {
-                x += m.padding;
+                x += 3.0 * m.padding;
                 decorations.push(Visual::Text {
                     text: trailing.to_owned(),
                     // scratch-blocks/core/field_label.js:90, block_render_svg_vertical.js:378
@@ -1504,9 +1560,23 @@ impl Measure {
                     color: text_color,
                     direction: label_direction,
                 });
-                x += cached_width(ctx, trailing, text_style.direction(label_direction), width_cache);
+                x += cached_width(ctx, trailing, text_style.direction(label_direction), width_cache)
+                    + 2.0 * m.padding;
             }
-            width = width.max(x + m.padding);
+            // The **painted** right edge is `statementEdge + protoWidth + DEFINE_BLOCK_PADDING_RIGHT`
+            // (core/block_render_svg_vertical.js:1603-1618); `MIN_BLOCK_X_WITH_STATEMENT` only floors
+            // the *unconnected* case and the block's bbox (`this.width`, `computeRightEdge_`). Using
+            // the 160wu floor as the outline width left a large empty area right of a short
+            // prototype, which is bug #1208.
+            let define_edge = if child.is_some() {
+                x + m.padding
+            } else {
+                width.max(x + m.padding)
+            };
+            // `stack_width` still reports `max(MIN_BLOCK_X_WITH_STATEMENT, statementEdge + proto)`
+            // so the flyout hit box, insertion markers and cleanup match `getHeightWidth()`.
+            inherited_width = inherited_width.max(m.mouth_width);
+            width = define_edge;
             y = body_h;
         } else {
         for (index, row) in rows.iter().enumerate() {
@@ -1685,6 +1755,7 @@ impl Measure {
                                     rtl,
                                     scale: shape_scale,
                                     cat_ears: None,
+                                    flatten,
                                 },
                                 offset,
                             ));
@@ -2052,6 +2123,7 @@ impl Measure {
             rtl,
             scale: shape_scale,
             cat_ears,
+            flatten,
         };
         let cat_flick_outlines = outline.cat_ears.map(|_| {
             let mut left = outline.clone();
@@ -2676,6 +2748,80 @@ mod tests {
                 "prototype bottom notch ({}) must not collide with definition bottom ({})",
                 proto.bounds.max.y,
                 def.at.y + def.measure.outline.size.y
+            );
+        }
+    }
+
+    /// A `procedures_definition` hat must hug its prototype: the painted right edge is
+    /// `statementEdge + protoWidth + DEFINE_BLOCK_PADDING_RIGHT` (minus the corner radius that the
+    /// arc adds back), never the `MIN_BLOCK_X_WITH_STATEMENT` (160wu) statement floor.
+    ///
+    /// Bug #1208 (`定義 Render`) left a large empty area right of a short prototype because the
+    /// 160wu floor was used as the outline width.
+    #[test]
+    fn define_hat_hugs_its_prototype_for_short_and_long_names() {
+        struct Hat {
+            width: f32,
+            stack_width: f32,
+            proto_width: f32,
+            /// Prototype's painted right edge relative to the definition's own left edge.
+            proto_right: f32,
+        }
+        let build = |name: &str| {
+            let xml = format!(
+                r#"<xml>
+                    <block id="def" type="procedures_definition" x="40" y="40">
+                        <statement name="custom_block">
+                            <shadow id="proto" type="procedures_prototype">
+                                <mutation proccode="{name}" argumentids='[]' argumentnames='[]' argumentdefaults='[]' warp="false"/>
+                            </shadow>
+                        </statement>
+                    </block>
+                </xml>"#
+            );
+            let layout = build_layout(&xml, Mode::Light, BlockTheme::Three);
+            let def = layout.block("def").unwrap();
+            let proto = layout.block("proto").unwrap();
+            Hat {
+                width: def.measure.outline.size.x,
+                stack_width: def.measure.stack_width,
+                proto_width: proto.measure.outline.size.x,
+                proto_right: (proto.at.x - def.at.x) + proto.measure.outline.size.x,
+            }
+        };
+        for locale in ["en", "ja"] {
+            let _locale = rw_i18n::test_util::locale_guard(locale);
+            let sep = 2.0 * GRID_UNIT; // SEP_SPACE_X = DEFINE_BLOCK_PADDING_RIGHT (block_render_svg_vertical.js:45,499)
+            let short = build("Render");
+            let long = build("A much longer procedure name here");
+            for (label, hat) in [("short", &short), ("long", &long)] {
+                // The right padding from the prototype's painted right edge to the hat's right
+                // edge is exactly `DEFINE_BLOCK_PADDING_RIGHT` (2 grid units = 8wu).
+                let padding = hat.width - hat.proto_right;
+                assert!(
+                    (padding - sep).abs() < 0.51,
+                    "{locale}/{label}: define hat right padding must be {sep}wu, got {padding} \
+                     (hat {} / proto right {})",
+                    hat.width,
+                    hat.proto_right
+                );
+                // The hat is wider than its prototype, and the bbox keeps the statement floor for
+                // hit-testing and cleanup.
+                assert!(hat.width > hat.proto_width);
+                assert!(hat.stack_width >= hat.width - 0.01);
+            }
+            // A longer name paints a wider hat (monotone in the prototype width).
+            assert!(
+                long.width > short.width + 40.0,
+                "{locale}: longer name must widen the hat, got {} -> {}",
+                short.width,
+                long.width
+            );
+            // A short prototype must not keep the 160wu statement floor's empty area.
+            assert!(
+                short.width < 160.0,
+                "{locale}: short define hat kept the 160wu floor, got {}",
+                short.width
             );
         }
     }
