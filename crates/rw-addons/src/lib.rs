@@ -212,13 +212,19 @@ impl Addons {
         if let Some(query) = ui.data(|data| data.get_temp::<String>(settings_route())) {
             self.platform.set_search(query);
         }
+        // Changes queued since the last frame were not committed yet, so the page must see the
+        // composed state: upstream marks the page dirty from `setting-changed`
+        // (`addons/settings/settings.jsx:960-985`), in the same React update that applies the new
+        // value, not one render later.
+        self.commit_settings();
+        let reload_required = self.reload_required();
         let closable = !self.is_settings_page();
         let outcome = self.page.show(
             ui,
             settings_ui::PageState {
                 store: &mut self.desired,
                 dirty: &self.dirty,
-                reload_required: self.reload_required,
+                reload_required,
                 closable,
                 platform: &self.platform,
             },

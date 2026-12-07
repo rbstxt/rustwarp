@@ -47,6 +47,22 @@ Defaults (subject to browser support)
   gets `settings.change`, `self.disabled`, and `self.reenabled` as applicable.
   The settings page sends revisioned snapshots on `addons-change` and reloads
   editor tabs on `addons-reload`.
+- The reload prompt (`addons/settings/settings.jsx:1117-1124`, "Reload tabs to
+  apply settings." + "Reload now") appears once any committed change has
+  `reloadRequired`. Upstream raises it for a disable when the manifest lacks
+  `dynamicDisable` and for any setting without `dynamic`; the changed card is
+  also tinted `$ui-tertiary` (`.addon-dirty`, `settings.css:203-212`).
+  RustWarp derives the same flag in `SettingsStore::set_enabled` /
+  `set_setting`, so the set of changes that prompt is identical. The addons
+  whose *disable* needs the reload are the 11 without `dynamicDisable`:
+  `2d-color-picker`, `cat-blocks`, `custom-zoom`, `debugger`,
+  `editor-devtools`, `folders`, `mediarecorder`, `middle-click-popup`,
+  `tw-disable-cloud-variables`, `tw-disable-compiler`, `tw-disable-vibration`.
+  `tw-disable-compiler` is a one-shot `setCompilerOptions` call and
+  `initialise-sprite-position` / `load-extensions` (both `dynamicDisable`)
+  only act from their wrapped VM entry points, matching upstream; every other
+  `dynamicDisable` addon checks `self.disabled` / `enabled()` per call in
+  RustWarp, so it really does stop live.
 - Conditions combine addon IDs with OR and setting keys with AND. Each setting
   can accept one or several values. Styles re-evaluate when settings change.
   Highest precedence among the explicit list is Hide Stage, then Customizable
