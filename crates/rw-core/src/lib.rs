@@ -205,6 +205,16 @@ pub enum Command {
     GetCostumeThumbnail {
         target: TargetId,
         index: usize,
+        /// Longest-side raster size in device pixels, for vector costumes only.
+        ///
+        /// Upstream paints the sprite selector with an `<img src="{costume data URL}">`
+        /// (`containers/sprite-selector-item.jsx:50`, `lib/get-costume-url.js`), so a vector
+        /// costume stays sharp at any browser zoom; a fixed 96px PNG turns into a blurry,
+        /// jagged 32px tile once `devicePixelRatio × zoom` grows. The runtime renders the SVG
+        /// at this size and leaves it alone for bitmaps (which upstream also serves as a
+        /// bitmap). Older runtimes ignore the field (`#[serde(default)]`).
+        #[serde(default)]
+        size: Option<u32>,
     },
     GetSoundSamples {
         target: TargetId,

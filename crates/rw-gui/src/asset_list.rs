@@ -457,7 +457,7 @@ pub fn show_kind(
         for item in &display_items[prefetch_start..prefetch_end] {
             match item {
                 DisplayItem::Item { real_index, .. } => {
-                    thumbnails::request(state, rt, target, *real_index);
+                    thumbnails::request(ui.ctx(), state, rt, target, *real_index);
                 }
                 DisplayItem::Folder {
                     open: false,
@@ -465,7 +465,7 @@ pub fn show_kind(
                     ..
                 } => {
                     for &m in members.iter().take(4) {
-                        thumbnails::request(state, rt, target, m);
+                        thumbnails::request(ui.ctx(), state, rt, target, m);
                     }
                 }
                 DisplayItem::Folder { open: true, .. } => {}
@@ -1422,8 +1422,14 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    assert_eq!(selector_width_for(ui.ctx(), AssetKind::Costumes, 660.0), expected);
-                    assert_eq!(selector_width_for(ui.ctx(), AssetKind::Sounds, 660.0), 150.0);
+                    assert_eq!(
+                        selector_width_for(ui.ctx(), AssetKind::Costumes, 660.0),
+                        expected
+                    );
+                    assert_eq!(
+                        selector_width_for(ui.ctx(), AssetKind::Sounds, 660.0),
+                        150.0
+                    );
                 },
             )
             .drop_without_applying_deltas();

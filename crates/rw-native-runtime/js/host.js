@@ -818,7 +818,7 @@
         }
         case 'getCostumeThumbnail': {
             const [owner, costume] = requireAsset(cmd.target, cmd.index, 'costume');
-            if (!g.__rw_emit_thumbnail(owner.id, cmd.index, costume.asset?.data, costume.dataFormat === 'svg')) {
+            if (!g.__rw_emit_thumbnail(owner.id, cmd.index, costume.asset?.data, costume.dataFormat === 'svg', cmd.size)) {
                 throw new Error('Could not render costume thumbnail');
             }
             break;

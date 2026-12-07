@@ -435,6 +435,7 @@ mod desktop {
                 rt.send(Command::GetCostumeThumbnail {
                     target: target.id.clone(),
                     index,
+                    size: None,
                 });
             }
             let mut produced: std::collections::HashSet<usize> = std::collections::HashSet::new();

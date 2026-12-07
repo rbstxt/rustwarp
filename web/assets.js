@@ -38,12 +38,32 @@ function canvasFor(width, height) {
     return canvas;
 }
 
-async function thumbnailPngBytes(costume, customFonts) {
+/**
+ * Raster size bounds shared with `rw-gui` (`target_pane/thumbnails.rs`).
+ *
+ * The sprite tile paints `.sprite-image` at `max-width/max-height: 32px`
+ * (`reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:57-62`) as an
+ * `<img>` of the costume's own data URL (`lib/get-costume-url.js`), so upstream is a fresh vector
+ * rasterization at 32 CSS px × `devicePixelRatio` × browser zoom. Rendering the PNG at that same
+ * device-pixel size is what keeps a zoomed-in browser sharp.
+ */
+const THUMBNAIL_DEFAULT_SIZE = 96;
+const THUMBNAIL_MAX_SIZE = 1024;
+
+async function thumbnailPngBytes(costume, customFonts, requestedSize) {
     const asset = costume.asset;
     if (!asset?.data) throw new Error('Missing costume thumbnail asset');
     const fmt = (costume.dataFormat || asset.dataFormat || '').toLowerCase();
+    const size = Math.min(
+        THUMBNAIL_MAX_SIZE,
+        Math.max(1, Math.round(Number(requestedSize) || THUMBNAIL_DEFAULT_SIZE))
+    );
+    // Bitmaps upstream serves as bitmaps, so their raster stays at the historical 96px and the
+    // cache key keeps the requested size only for vectors (which the size actually changes).
+    const requestedForRaster = fmt === 'svg' ? size : THUMBNAIL_DEFAULT_SIZE;
     const fontKey = fmt === 'svg' && customFonts ? Object.keys(customFonts).sort().join(',') : '';
-    const cacheKey = costume.assetId ? `${costume.assetId}:${costume.dataFormat ?? ''}:${fontKey}` : null;
+    const cacheKey = costume.assetId ?
+        `${costume.assetId}:${costume.dataFormat ?? ''}:${fontKey}:${requestedForRaster}` : null;
     if (cacheKey && thumbnailCache.has(cacheKey)) {
         const hit = thumbnailCache.get(cacheKey);
         thumbnailCache.delete(cacheKey);
@@ -96,7 +116,7 @@ async function thumbnailPngBytes(costume, customFonts) {
     try {
         const [width, height] = costume.size?.every(value => value > 0) ?
             costume.size : [naturalWidth, naturalHeight];
-        const scale = 96 / Math.max(width, height, 1);
+        const scale = requestedForRaster / Math.max(width, height, 1);
         const w = Math.max(1, Math.round(width * scale));
         const h = Math.max(1, Math.round(height * scale));
         const canvas = canvasFor(w, h);
@@ -128,14 +148,14 @@ export function emitCostumeAsset(vm, emit, {target, index}) {
     emit('costumeAsset', {target, index, asset_id: costume.assetId, data_url: dataUrl});
 }
 
-export async function emitCostumeThumbnail(vm, emitBinary, {target, index}) {
+export async function emitCostumeThumbnail(vm, emitBinary, {target, index, size}) {
     const owner = target == null ? vm.editingTarget : vm.runtime.getTargetById(target);
     if (!owner) return;
     const costume = owner.getCostumes()[index];
     if (!costume) return;
     const asset = costume.asset;
     if (!asset?.data) return;
-    const bytes = await thumbnailPngBytes(costume, vm.renderer?.customFonts);
+    const bytes = await thumbnailPngBytes(costume, vm.renderer?.customFonts, size);
     if (!bytes) return;
     if (vm.runtime.getTargetById(owner.id) !== owner ||
         owner.getCostumes()[index] !== costume || costume.asset !== asset) return;
