@@ -206,6 +206,15 @@ pub fn is_addon_block(proccode: &str) -> bool {
     ADDON_BLOCKS.iter().any(|(code, _, _)| *code == proccode)
 }
 
+/// Whether the debugger addon's block appearance patches are active this frame
+/// (`api.js:509-534` only recolours/renames after the addon calls `addBlock`).
+pub fn addon_blocks_active(ctx: &egui::Context) -> bool {
+    ctx.data(|data| {
+        data.get_temp::<bool>(egui::Id::unique("rw-addon-debugger-blocks"))
+            .unwrap_or(false)
+    })
+}
+
 /// The `sa-pause` hidden block (`userscript.js:43-47`); never shown in the palette but still a
 /// valid procedure code.
 pub const HIDDEN_PAUSE_BLOCK: &str = "sa-pause";
@@ -287,6 +296,10 @@ impl TimingSort {
 pub struct TimingState {
     pub sort: TimingSort,
     pub descending: bool,
+    /// Which header element carries `.active-header` — the reference highlights only the clicked
+    /// `span` (`tableHeader.js:39-45`), and Total/Percent share the `totalTime` key but are two
+    /// separate elements.
+    pub active_header: Option<usize>,
     pub is_profiling: bool,
     pub show_heatmap: bool,
     /// `config.currentHeatmapMax`, driven by the heatmap slider (`createTimingTab.js:133-152`).
@@ -303,6 +316,7 @@ impl Default for TimingState {
             // (createTimingTab.js:272-274).
             sort: TimingSort::Idx,
             descending: true,
+            active_header: None,
             is_profiling: false,
             show_heatmap: false,
             heatmap_max: 1.0,
@@ -627,7 +641,13 @@ pub fn show(
             } else {
                 0.0
             };
-            let footer = footer_height(*tab, input.paused);
+            let footer = footer_height(
+                &content,
+                *tab,
+                input,
+                timing,
+                inner.width() - 1.0,
+            );
             let body_top = header.bottom() + warning_height;
             let body_bottom = (inner.bottom() - footer).max(body_top);
             if warning_height > 0.0 {
@@ -679,6 +699,7 @@ pub fn show(
                     footer_rect,
                     *tab,
                     input,
+                    timing,
                     &mut action,
                 );
             }
@@ -716,20 +737,13 @@ pub fn show(
 }
 
 /// `.header-buttons { width: 100%; display: flex; justify-content: space-between; align-items:
-/// center }` — cards/card.css:100-108, as tall as the tab pills plus their 8px padding.
+/// center }` — cards/card.css:100-108; `.sa-debugger-tabs { flex-wrap: wrap; gap: 10px; padding:
+/// 8px 15px }` (style.css:56-66) makes the pills wrap at the 300px minimum width.
 fn header(ui: &mut Ui, palette: &Colors, tab: &mut DebuggerTab, action: &mut DebuggerAction) -> Rect {
     let width = ui.available_width();
     let pill_height = TAB_ICON + TAB_PAD_Y_EM * TAB_FONT_SIZE * 2.0;
-    let height = TABS_PAD_Y * 2.0 + pill_height;
-    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
-    ui.painter().rect_filled(rect, 0.0, HEADER_BACKGROUND);
-    // `border-bottom: 1px solid $extensions-tertiary` (`#3aa8a4` via style.css:44-47).
-    ui.painter().line_segment(
-        [rect.left_bottom(), rect.right_bottom()],
-        Stroke::new(HEADER_BORDER_WIDTH, HEADER_BORDER),
-    );
-
     let label_style = gui(TAB_FONT_SIZE).bold();
+    let pad_x = TAB_PAD_X_EM * TAB_FONT_SIZE;
     let tabs: [(DebuggerTab, &str, &str, &[u8]); 4] = [
         (
             DebuggerTab::Logs,
@@ -760,13 +774,42 @@ fn header(ui: &mut Ui, palette: &Colors, tab: &mut DebuggerTab, action: &mut Deb
             TAB_TIMING_SVG,
         ),
     ];
-    let mut x = rect.left() + TABS_PAD_X;
+    // Lay the pills out first so the header grows to its wrapped height; the close button keeps
+    // its 13px inset (`style.css:101-103`) on every row.
+    let margin_left = TABS_PAD_X;
+    let margin_right = CLOSE_PAD_RIGHT + CLOSE_SIZE + TABS_PAD_X;
+    let mut placed: Vec<(DebuggerTab, &str, &str, &[u8], f32, usize)> = Vec::new();
+    let mut x = 0.0;
+    let mut row = 0usize;
     for (kind, title, name, svg) in tabs {
-        let pad_x = TAB_PAD_X_EM * TAB_FONT_SIZE;
         let text_w = text::measure_width(ui.ctx(), title, label_style);
+        let pill_w = pad_x * 2.0 + TAB_ICON + TAB_ICON_GAP + text_w;
+        if x > 0.0 && margin_left + x + pill_w > width - margin_right {
+            row += 1;
+            x = 0.0;
+        }
+        placed.push((kind, title, name, svg, x, row));
+        x += pill_w + TABS_GAP;
+    }
+    let height = TABS_PAD_Y * 2.0 + (row + 1) as f32 * pill_height + row as f32 * TABS_GAP;
+    let (rect, _) = ui.allocate_exact_size(vec2(width, height), Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, HEADER_BACKGROUND);
+    // `border-bottom: 1px solid $extensions-tertiary` (`#3aa8a4` via style.css:44-47).
+    ui.painter().line_segment(
+        [rect.left_bottom(), rect.right_bottom()],
+        Stroke::new(HEADER_BORDER_WIDTH, HEADER_BORDER),
+    );
+
+    for (kind, title, name, svg, offset, line) in placed {
         let pill = Rect::from_min_size(
-            pos2(x, rect.center().y - pill_height / 2.0),
-            vec2(pad_x * 2.0 + TAB_ICON + TAB_ICON_GAP + text_w, pill_height),
+            pos2(
+                rect.left() + margin_left + offset,
+                rect.top() + TABS_PAD_Y + line as f32 * (pill_height + TABS_GAP),
+            ),
+            vec2(
+                pad_x * 2.0 + TAB_ICON + TAB_ICON_GAP + text::measure_width(ui.ctx(), title, label_style),
+                pill_height,
+            ),
         );
         let selected = *tab == kind;
         let resp = ui
@@ -817,14 +860,13 @@ fn header(ui: &mut Ui, palette: &Colors, tab: &mut DebuggerTab, action: &mut Deb
         if resp.clicked() {
             *tab = kind;
         }
-        x = pill.right() + TABS_GAP;
     }
 
     // `.sa-debugger-header-buttons [class*="modal_header-item-close"] { padding: 0 13px 0 0 }` —
     // style.css:101-103; the 28px `.close-button.large` — close-button.css:26-30.
     let close_center = pos2(
         rect.right() - CLOSE_PAD_RIGHT - CLOSE_SIZE / 2.0,
-        rect.center().y,
+        rect.top() + TABS_PAD_Y + pill_height / 2.0,
     );
     let close_rect = Rect::from_center_size(close_center, Vec2::splat(CLOSE_SIZE));
     let close_resp = ui
@@ -905,24 +947,144 @@ fn compiler_warning(ui: &mut Ui, palette: &Colors, rect: Rect) -> bool {
 }
 
 /// `.sa-debugger-footer-buttons [class*="card_shrink-expand-button"]` line box: a 16px icon or a
-/// 12px run plus `padding: 0.3rem 0.6rem` (style.css:153-166).
+/// 12px run plus `padding: 0.3rem 0.6rem` (style.css:153-166). The Profiling/Heatmap buttons hold a
+/// 12px checkbox (`style.css:518-534`), and the Heatmap button adds a slider row
+/// (`style.css:557-600`), so the footer can be taller.
 const FOOTER_BUTTON_HEIGHT: f32 = 16.0 + FOOTER_BUTTON_PAD_Y * 2.0;
+/// `.sa-timing-checkbox { width: 12px; height: 12px; border-radius: 2px }` — style.css:518-534.
+const CHECKBOX_SIZE: f32 = 12.0;
+const CHECKBOX_RADIUS: u8 = 2;
+/// `.sa-timing-heatmap-slider-container { margin-top: 4px; padding: 0 8px 4px 8px }` and the 2px
+/// track with a 10px thumb — style.css:573-600.
+const SLIDER_ROW_HEIGHT: f32 = 4.0 + 2.0 + 4.0;
 
-/// The footer is `display: none` when every button is hidden (`userscript.js:606-616`).
-fn footer_height(tab: DebuggerTab, paused: bool) -> f32 {
-    if footer_buttons(tab, paused).is_empty() {
-        0.0
-    } else {
-        1.0 + FOOTER_PAD_Y * 2.0 + FOOTER_BUTTON_HEIGHT
-    }
+/// The chips in the footer for `tab`, in reference order (`userscript.js:606-648`).
+struct FooterItem {
+    button: FooterButton,
+    label: String,
+    width: f32,
+    /// Profiling/Heatmap carry a leading checkbox (`createLineByLineButton`/`createHeatmapButton`).
+    checkbox: bool,
+    checked: bool,
+    enabled: bool,
+    /// Heatmap adds its slider underneath the button (`createHeatmapButton`).
+    slider: bool,
 }
 
+fn footer_items(
+    ui: &Ui,
+    tab: DebuggerTab,
+    input: &DebuggerInput<'_>,
+    timing: &TimingState,
+) -> Vec<FooterItem> {
+    let style = gui(FOOTER_BUTTON_FONT_SIZE).bold();
+    footer_buttons(tab, input.paused)
+        .into_iter()
+        .map(|button| {
+            let (id, default) = button.message();
+            let label = rw_i18n::addon_msg_or(id, default).to_owned();
+            let enabled = match button {
+                // `updateTimingAvailability` (`createTimingTab.js:358-367`) greys the button out.
+                FooterButton::Profiling => input.profiling_available,
+                // `createExportButton` returns early on an empty table (`createTimingTab.js:215-216`).
+                FooterButton::ExportTiming => !input.timers.is_empty(),
+                _ => true,
+            };
+            let text_w = text::measure_width(ui.ctx(), &label, style);
+            let icon_w = if button.icon().is_some() {
+                FOOTER_BUTTON_ICON + FOOTER_BUTTON_GAP
+            } else {
+                0.0
+            };
+            let checkbox = matches!(button, FooterButton::Profiling | FooterButton::Heatmap);
+            let checked = match button {
+                // `config.isProfiling` / `config.showHeatmap` (`createTimingTab.js:281-288`).
+                FooterButton::Profiling => timing.is_profiling,
+                FooterButton::Heatmap => timing.show_heatmap,
+                _ => false,
+            };
+            let checkbox_w = if checkbox {
+                CHECKBOX_SIZE + 4.0
+            } else {
+                0.0
+            };
+            FooterItem {
+                button,
+                width: FOOTER_BUTTON_PAD_X * 2.0 + checkbox_w + icon_w + text_w,
+                label,
+                checkbox,
+                checked,
+                enabled,
+                slider: button == FooterButton::Heatmap,
+            }
+        })
+        .collect()
+}
+
+/// Greedy wrap of the footer chips into `width` (`style.css:144-151` `flex-wrap: wrap`).
+fn footer_rows(items: &[FooterItem], width: f32) -> Vec<Vec<usize>> {
+    let mut rows: Vec<Vec<usize>> = Vec::new();
+    let mut row: Vec<usize> = Vec::new();
+    let mut used = 0.0;
+    for (index, item) in items.iter().enumerate() {
+        if !row.is_empty() && used + FOOTER_GAP + item.width > width {
+            rows.push(std::mem::take(&mut row));
+            used = 0.0;
+        }
+        used += if row.is_empty() {
+            item.width
+        } else {
+            FOOTER_GAP + item.width
+        };
+        row.push(index);
+    }
+    if !row.is_empty() {
+        rows.push(row);
+    }
+    rows
+}
+
+/// Footer height: `padding: 8px 15px` around the wrapped chip rows plus any slider rows
+/// (`style.css:134-142,153-166,573-600`). `display: none` when every button is hidden
+/// (`userscript.js:606-616`).
+fn footer_height(
+    ui: &Ui,
+    tab: DebuggerTab,
+    input: &DebuggerInput<'_>,
+    timing: &TimingState,
+    width: f32,
+) -> f32 {
+    let items = footer_items(ui, tab, input, timing);
+    if items.is_empty() {
+        return 0.0;
+    }
+    let rows = footer_rows(&items, width);
+    let mut height = 1.0 + FOOTER_PAD_Y * 2.0;
+    for (index, row) in rows.iter().enumerate() {
+        let slider = row
+            .iter()
+            .any(|&i| items[i].slider && items[i].checked);
+        let row_h = if slider {
+            FOOTER_BUTTON_HEIGHT + SLIDER_ROW_HEIGHT
+        } else {
+            FOOTER_BUTTON_HEIGHT
+        };
+        height += row_h;
+        if index + 1 < rows.len() {
+            height += FOOTER_GAP;
+        }
+    }
+    height
+}
+
+#[allow(clippy::too_many_arguments)]
 fn footer_bar(
     ui: &mut Ui,
     palette: &Colors,
     rect: Rect,
     tab: DebuggerTab,
     input: &DebuggerInput<'_>,
+    timing: &mut TimingState,
     action: &mut DebuggerAction,
 ) {
     ui.painter().rect_filled(rect, 0.0, palette.background);
@@ -932,114 +1094,168 @@ fn footer_bar(
         [rect.left_top(), rect.right_top()],
         Stroke::new(1.0, palette.black_transparent),
     );
-    let buttons = footer_buttons(tab, input.paused);
+    let items = footer_items(ui, tab, input, timing);
+    let rows = footer_rows(&items, rect.width() - FOOTER_PAD_X * 2.0);
     let style = gui(FOOTER_BUTTON_FONT_SIZE).bold();
-    let items: Vec<(FooterButton, String, f32)> = buttons
-        .iter()
-        .map(|button| {
-            let (id, default) = button.message();
-            let label = rw_i18n::addon_msg_or(id, default);
-            let text_w = text::measure_width(ui.ctx(), label, style);
-            let icon_w = if button.icon().is_some() {
-                FOOTER_BUTTON_ICON + FOOTER_BUTTON_GAP
-            } else {
-                0.0
-            };
-            (
-                *button,
-                label.to_owned(),
-                FOOTER_BUTTON_PAD_X * 2.0 + icon_w + text_w,
-            )
-        })
-        .collect();
-    let total: f32 = items.iter().map(|(_, _, w)| *w).sum::<f32>()
-        + FOOTER_GAP * items.len().saturating_sub(1) as f32;
-    let mut x = rect.center().x - total / 2.0;
-    let y = rect.top() + (rect.height() - FOOTER_BUTTON_HEIGHT) / 2.0;
-    for (index, (button, label, width)) in items.into_iter().enumerate() {
-        let enabled = match button {
-            // `updateTimingAvailability` (`createTimingTab.js:358-367`) greys the button out.
-            FooterButton::Profiling => input.profiling_available,
-            // `createExportButton` returns early on an empty table (`createTimingTab.js:215-216`);
-            // upstream never disables the element, so this only guards the click.
-            FooterButton::ExportTiming => !input.timers.is_empty(),
-            _ => true,
-        };
-        let pill = Rect::from_min_size(pos2(x, y), vec2(width, FOOTER_BUTTON_HEIGHT));
-        let mut resp = ui
-            .interact(
-                pill,
-                ui.scope_id().with(("debugger-footer", index)),
-                Sense::click(),
-            )
-            .on_hover_cursor(if enabled {
-                CursorIcon::PointingHand
-            } else {
-                CursorIcon::NotAllowed
-            });
-        if let Some(hover) = button.hover_text() {
-            resp = resp.on_hover_text(hover);
+    let mut y = rect.top() + FOOTER_PAD_Y;
+    for (row_index, row) in rows.iter().enumerate() {
+        let row_items: Vec<&FooterItem> = row.iter().map(|&i| &items[i]).collect();
+        let total = row_items.iter().map(|i| i.width).sum::<f32>()
+            + FOOTER_GAP * row_items.len().saturating_sub(1) as f32;
+        let slider = row_items.iter().any(|i| i.slider && i.checked);
+        let row_len = row_items.len();
+        // `.sa-debugger-footer { display: flex; justify-content: center }` — style.css:134-142.
+        let mut x = rect.center().x - total / 2.0;
+        for (item_index, item) in row_items.into_iter().enumerate() {
+            footer_item(ui, palette, x, y, item, style, timing, action);
+            // `.sa-debugger-unpause-container:not(:last-child) { border-right: 1px solid
+            // var(--editorDarkMode-border, rgba(0, 0, 0, 0.15)); padding-right: 10px }` —
+            // style.css:182-185. Only the pause chip itself, and only when another chip follows.
+            let is_last = row_index + 1 == rows.len() && item_index + 1 == row_len;
+            if item.button == FooterButton::Unpause && !is_last {
+                let divider = x + item.width + FOOTER_GAP / 2.0;
+                ui.painter().line_segment(
+                    [pos2(divider, y), pos2(divider, y + FOOTER_BUTTON_HEIGHT)],
+                    Stroke::new(1.0, palette.black_transparent),
+                );
+            }
+            x += item.width + FOOTER_GAP;
         }
-        let fill = if resp.hovered() && enabled {
-            FOOTER_BUTTON_HOVER
+        y += FOOTER_BUTTON_HEIGHT;
+        if slider {
+            y += SLIDER_ROW_HEIGHT;
+        }
+        if row_index + 1 < rows.len() {
+            y += FOOTER_GAP;
+        }
+    }
+}
+
+fn footer_item(
+    ui: &mut Ui,
+    palette: &Colors,
+    x: f32,
+    y: f32,
+    item: &FooterItem,
+    style: TextStyle,
+    timing: &mut TimingState,
+    action: &mut DebuggerAction,
+) {
+    let pill = Rect::from_min_size(pos2(x, y), vec2(item.width, FOOTER_BUTTON_HEIGHT));
+    let mut resp = ui
+        .interact(
+            pill,
+            ui.scope_id().with(("debugger-footer", x.to_bits(), y.to_bits())),
+            Sense::click(),
+        )
+        .on_hover_cursor(if item.enabled {
+            CursorIcon::PointingHand
         } else {
-            HEADER_BACKGROUND
-        };
-        ui.painter()
-            .rect_filled(pill, FOOTER_BUTTON_RADIUS, fill);
-        // `.sa-debugger-unpause-container:not(:last-child) { border-right: 1px solid
-        // var(--editorDarkMode-border, rgba(0, 0, 0, 0.15)); padding-right: 10px }` —
-        // style.css:182-185.
-        if button == FooterButton::Unpause && index + 1 < footer_buttons(tab, input.paused).len() {
-            let divider = x + width + FOOTER_GAP / 2.0;
+            CursorIcon::NotAllowed
+        });
+    if let Some(hover) = item.hover() {
+        resp = resp.on_hover_text(hover);
+    }
+    // `.sa-debugger-footer-buttons [class*="card_shrink-expand-button"] { background-color:
+    // #29beb8 }` and `:hover { background-color: #3aa8a4 }` — style.css:153-170.
+    let fill = if resp.hovered() && item.enabled {
+        FOOTER_BUTTON_HOVER
+    } else {
+        HEADER_BACKGROUND
+    };
+    ui.painter().rect_filled(pill, FOOTER_BUTTON_RADIUS, fill);
+    let fg = if item.enabled {
+        Color32::WHITE
+    } else {
+        Color32::from_white_alpha(180)
+    };
+    let mut inner_x = pill.left() + FOOTER_BUTTON_PAD_X;
+    if item.checkbox {
+        // `.sa-timing-checkbox { background-color: white; border-radius: 2px }` with a #29beb8
+        // checkmark when checked (`style.css:518-556`).
+        let checkbox = Rect::from_min_size(
+            pos2(inner_x, pill.center().y - CHECKBOX_SIZE / 2.0),
+            Vec2::splat(CHECKBOX_SIZE),
+        );
+        ui.painter().rect_filled(checkbox, CHECKBOX_RADIUS, Color32::WHITE);
+        if item.checked {
+            let color = Color32::from_rgb(0x29, 0xBE, 0xB8);
+            let left = checkbox.left() + 3.75;
+            let top = checkbox.top() + 1.0;
             ui.painter().line_segment(
-                [
-                    pos2(divider, pill.top()),
-                    pos2(divider, pill.bottom()),
-                ],
-                Stroke::new(1.0, palette.black_transparent),
+                [pos2(left, top + 3.0), pos2(left + 1.5, top + 5.0)],
+                Stroke::new(2.0, color),
+            );
+            ui.painter().line_segment(
+                [pos2(left + 1.5, top + 5.0), pos2(left + 6.0, top + 0.5)],
+                Stroke::new(2.0, color),
             );
         }
-        let mut icon_x = pill.left() + FOOTER_BUTTON_PAD_X;
-        if let Some(image) = button.icon() {
-            image
-                .tint(if enabled {
-                    Color32::WHITE
-                } else {
-                    Color32::from_white_alpha(180)
-                })
-                .paint_at(
-                    ui,
-                    Rect::from_min_size(
-                        pos2(icon_x, pill.center().y - FOOTER_BUTTON_ICON / 2.0),
-                        Vec2::splat(FOOTER_BUTTON_ICON),
-                    ),
-                );
-            icon_x += FOOTER_BUTTON_ICON + FOOTER_BUTTON_GAP;
-        }
-        let layout = text::layout(ui.ctx(), &label, style, Overflow::Visible);
-        layout.paint(
-            ui.painter(),
-            pos2(icon_x, pill.center().y - layout.size.y / 2.0),
-            if enabled {
-                Color32::WHITE
-            } else {
-                Color32::from_white_alpha(180)
-            },
+        inner_x += CHECKBOX_SIZE + 4.0;
+    }
+    if let Some(image) = item.button.icon() {
+        image.tint(fg).paint_at(
+            ui,
+            Rect::from_min_size(
+                pos2(inner_x, pill.center().y - FOOTER_BUTTON_ICON / 2.0),
+                Vec2::splat(FOOTER_BUTTON_ICON),
+            ),
         );
-        if resp.clicked() && enabled {
-            action.invoke = Some(match button {
-                FooterButton::Unpause => "togglePause",
-                FooterButton::Step => "singleStep",
-                FooterButton::ExportLogs => "exportDebuggerLogs",
-                FooterButton::ClearLogs => "clearDebugger",
-                FooterButton::ExportTiming => "exportDebuggerTiming",
-                FooterButton::ClearTiming => "clearDebuggerTimers",
-                FooterButton::Profiling => "toggleTimingProfiling",
-                FooterButton::Heatmap => "toggleDebuggerHeatmap",
-            });
-        }
-        x += width + FOOTER_GAP;
+        inner_x += FOOTER_BUTTON_ICON + FOOTER_BUTTON_GAP;
+    }
+    let layout = text::layout(ui.ctx(), &item.label, style, Overflow::Visible);
+    layout.paint(
+        ui.painter(),
+        pos2(inner_x, pill.center().y - layout.size.y / 2.0),
+        fg,
+    );
+    if resp.clicked() && item.enabled {
+        action.invoke = Some(match item.button {
+            FooterButton::Unpause => "togglePause",
+            FooterButton::Step => "singleStep",
+            FooterButton::ExportLogs => "exportDebuggerLogs",
+            FooterButton::ClearLogs => "clearDebugger",
+            FooterButton::ExportTiming => "exportDebuggerTiming",
+            FooterButton::ClearTiming => "clearDebuggerTimers",
+            FooterButton::Profiling => "toggleTimingProfiling",
+            FooterButton::Heatmap => "toggleDebuggerHeatmap",
+        });
+    }
+    if item.slider && item.checked {
+        heatmap_slider(ui, palette, pill, timing);
+    }
+}
+
+/// `.sa-timing-heatmap-slider-track { height: 2px; background-color: white; border-radius: 1px }`
+/// with a 10px circular thumb at `left: value * 100%` (`style.css:580-600`).
+fn heatmap_slider(ui: &mut Ui, palette: &Colors, pill: Rect, timing: &mut TimingState) {
+    let track = Rect::from_min_max(
+        pos2(pill.left() + 8.0, pill.bottom() + 4.0),
+        pos2(pill.right() - 8.0, pill.bottom() + 6.0),
+    );
+    if track.width() <= 0.0 {
+        return;
+    }
+    ui.painter().rect_filled(track, 1.0, Color32::WHITE);
+    let thumb_x = track.left() + track.width() * timing.heatmap_max.clamp(0.0, 1.0);
+    let thumb = pos2(thumb_x, track.center().y);
+    ui.painter().circle_filled(thumb, 5.0, Color32::WHITE);
+    // `sliderTrack` drag handler (`createTimingTab.js:142-177`).
+    let hit = Rect::from_min_max(pos2(track.left(), track.top() - 6.0), pos2(track.right(), track.bottom() + 6.0));
+    let resp = ui
+        .interact(hit, ui.scope_id().with(("debugger-heatmap-slider", pill.left().to_bits())), Sense::click_and_drag())
+        .on_hover_cursor(CursorIcon::Grab);
+    if (resp.dragged() || resp.clicked())
+        && let Some(pos) = resp.interact_pointer_pos()
+    {
+        timing.heatmap_max = ((pos.x - track.left()) / track.width()).clamp(0.0, 1.0);
+    }
+    let _ = palette;
+}
+
+impl FooterItem {
+    fn hover(&self) -> Option<&'static str> {
+        self.button.hover_text()
     }
 }
 
@@ -1095,13 +1311,19 @@ fn logs_body(ui: &mut Ui, palette: &Colors, logs: &[DebuggerEntry], action: &mut
             ui.spacing_mut().item_spacing = Vec2::ZERO;
             for index in range {
                 if let Some(entry) = logs.get(index) {
-                    log_row(ui, palette, entry, action);
+                    log_row(ui, palette, index, entry, action);
                 }
             }
         });
 }
 
-fn log_row(ui: &mut Ui, palette: &Colors, entry: &DebuggerEntry, action: &mut DebuggerAction) {
+fn log_row(
+    ui: &mut Ui,
+    palette: &Colors,
+    index: usize,
+    entry: &DebuggerEntry,
+    action: &mut DebuggerAction,
+) {
     let (rect, _) = ui.allocate_exact_size(
         vec2(ui.available_width().max(1.0), LOG_ROW_HEIGHT),
         Sense::hover(),
@@ -1208,9 +1430,11 @@ fn log_row(ui: &mut Ui, palette: &Colors, entry: &DebuggerEntry, action: &mut De
 
     if let Some(name) = link_name {
         let resp = ui
+            // One widget per row: two logs can share a sprite name, so the row index must be part
+            // of the id (`logs.js:69-72` appends one link per row).
             .interact(
                 link_rect,
-                ui.scope_id().with(("debugger-log-link", name)),
+                ui.scope_id().with(("debugger-log-link", index)),
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -1266,6 +1490,10 @@ fn threads_body(
         );
         return;
     }
+    // `threads.js:104-210` flattens every running thread into header / compiled / stack rows; the
+    // LogView then only materializes the visible slice (`log-view.js:210-218`). Same shape here:
+    // one flat row list, virtualized by `show_rows`.
+    let rows = thread_rows(threads);
     let mut list = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(outer)
@@ -1276,171 +1504,198 @@ fn threads_body(
     egui::ScrollArea::vertical()
         .id_salt("debugger_threads_scroll")
         .auto_shrink([false, false])
-        .show(&mut list, |ui| {
+        .show_rows(&mut list, LOG_ROW_HEIGHT, rows.len(), |ui, range| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for thread in threads {
-                thread_rows(ui, palette, thread, action);
+            for index in range {
+                let Some(row) = rows.get(index) else {
+                    continue;
+                };
+                thread_row(ui, palette, row, action);
             }
         });
 }
 
-fn thread_rows(
+/// One line of the Threads tab (`threads.js:104-210`).
+enum ThreadRow<'a> {
+    /// `threads.js:36-56`: `depth`, target name, thread number.
+    Header {
+        depth: usize,
+        thread: &'a DebuggerThread,
+    },
+    /// `threads.js:65-72`: the compiled-thread note.
+    Compiled,
+    /// `threads.js:58-63`: one stack frame.
+    Stack {
+        thread: &'a DebuggerThread,
+        frame: &'a crate::runtime::DebuggerStackFrame,
+        running: bool,
+    },
+}
+
+fn thread_rows(threads: &[DebuggerThread]) -> Vec<ThreadRow<'_>> {
+    let mut rows = Vec::new();
+    for thread in threads {
+        rows.push(ThreadRow::Header { depth: 0, thread });
+        if thread.is_compiled {
+            rows.push(ThreadRow::Compiled);
+            continue;
+        }
+        for frame in &thread.stack {
+            rows.push(ThreadRow::Stack {
+                thread,
+                frame,
+                running: thread.running,
+            });
+        }
+    }
+    rows
+}
+
+fn thread_row(
     ui: &mut Ui,
     palette: &Colors,
-    thread: &DebuggerThread,
+    row: &ThreadRow<'_>,
     action: &mut DebuggerAction,
 ) {
-    // Header row (`threads.js:36-56`): indent, optional sub-thread icon below the first level,
-    // the bold target name and `msg("thread", {id})`.
-    let (rect, _) = ui.allocate_exact_size(
+    // `.sa-debugger-log { height: 20px; ... font-family: monospace }` with the 12px size from
+    // `.sa-debugger-log-inner` — style.css:216-260; the Threads tab reuses those rows.
+    let mono_style = mono(LOG_FONT_SIZE);
+    let (rect, resp) = ui.allocate_exact_size(
         vec2(ui.available_width().max(1.0), LOG_ROW_HEIGHT),
-        Sense::hover(),
+        Sense::click(),
     );
-    // `.sa-debugger-thread-running { background-color: rgba(255, 187, 0, 0.233) }` —
-    // style.css:340-343, toggled in `renderRow` (`threads.js:83-86`).
-    if thread.running {
+    // `.sa-debugger-thread-running { background-color: rgba(255, 187, 0, 0.233) }` — style.css:340.
+    if matches!(row, ThreadRow::Stack { running: true, .. }) {
         ui.painter().rect_filled(rect, 0.0, THREAD_RUNNING_BG);
     }
     ui.painter().line_segment(
         [rect.left_bottom(), rect.right_bottom()],
         Stroke::new(1.0, palette.black_transparent),
     );
-    let name_style = gui(LOG_FONT_SIZE).bold();
-    let id_style = gui(LOG_FONT_SIZE);
-    let mut x = rect.left() + LOG_PAD_LEFT;
-    let name = text::layout(ui.ctx(), &thread.target_name, name_style, Overflow::Visible);
-    name.paint(
-        ui.painter(),
-        pos2(x, rect.center().y - name.size.y / 2.0),
-        palette.foreground,
-    );
-    x += name.size.x + THREAD_NAME_GAP;
-    // `threads.js:50-56` (`msg("thread", {id})`); ICU needs a string argument.
-    let id = thread.id.to_string();
-    let id_text = rw_i18n::addon_msg_args("debugger/thread", &[("id", &id)]);
-    let id_text = if id_text.is_empty() {
-        format!("Thread {id}")
-    } else {
-        id_text
-    };
-    let id_layout = text::layout(ui.ctx(), &id_text, id_style, Overflow::Visible);
-    id_layout.paint(
-        ui.painter(),
-        pos2(x, rect.center().y - id_layout.size.y / 2.0),
-        palette.foreground,
-    );
-
-    if thread.is_compiled {
-        // `threads.js:65-72`: one `compiled` row per compiled thread.
-        let (note, _) = ui.allocate_exact_size(
-            vec2(ui.available_width().max(1.0), LOG_ROW_HEIGHT),
-            Sense::hover(),
-        );
-        let indent = LOG_PAD_LEFT + THREAD_INDENT;
-        let layout = text::layout(
-            ui.ctx(),
-            "Compiled threads can't be stepped and have no stack information.",
-            gui(LOG_FONT_SIZE),
-            Overflow::Ellipsis((note.width() - indent - 8.0).max(0.0)),
-        );
-        layout.paint(
-            ui.painter(),
-            pos2(note.left() + indent, note.center().y - layout.size.y / 2.0),
-            palette.foreground,
-        );
+    if !ui.is_rect_visible(rect) {
         return;
     }
-
-    for frame in &thread.stack {
-        // Stack rows are one indent level deeper (`threads.js:33`, `--level = depth + 1`).
-        let (row, resp) = ui.allocate_exact_size(
-            vec2(ui.available_width().max(1.0), LOG_ROW_HEIGHT),
-            Sense::click(),
-        );
-        ui.painter().line_segment(
-            [row.left_bottom(), row.right_bottom()],
-            Stroke::new(1.0, palette.black_transparent),
-        );
-        let mut x = row.left() + LOG_PAD_LEFT + THREAD_INDENT;
-        // `.sa-debugger-block-preview` (style.css:345-357) shows the frame's block as a coloured
-        // pill; `data-shape="round"` gets `border-radius: 100px` (`:351-353`).
-        if !frame.label.is_empty() {
-            let preview_style = gui(LOG_FONT_SIZE);
-            let text_w = text::measure_width(ui.ctx(), &frame.label, preview_style);
-            let pill_w =
-                (text_w + PREVIEW_PAD_X * 2.0).min((row.right() - x - LOG_LINK_PAD).max(0.0));
-            if pill_w > 0.0 {
-                let pill_h = LOG_FONT_SIZE + PREVIEW_PAD_Y * 2.0;
-                let pill = Rect::from_min_size(
-                    pos2(x, row.center().y - pill_h / 2.0),
-                    vec2(pill_w, pill_h),
-                );
-                let fill = frame
-                    .color
-                    .as_deref()
-                    .and_then(parse_hex_color)
-                    .unwrap_or(Color32::from_rgb(0x29, 0xBE, 0xB8));
-                let radius = if frame.shape == "round" { 100.0 } else { 3.0 };
-                ui.painter().rect_filled(pill, radius, fill);
-                if let Some(border) = frame.border.as_deref().and_then(parse_hex_color) {
-                    ui.painter().rect_stroke(
-                        pill,
-                        radius,
-                        Stroke::new(1.0, border),
-                        StrokeKind::Inside,
+    match row {
+        ThreadRow::Header { depth, thread } => {
+            // `.sa-debugger-thread-indent { width: calc(16px * var(--level)) }` — style.css:329.
+            let mut x = rect.left() + LOG_PAD_LEFT + THREAD_INDENT * *depth as f32;
+            // `.sa-debugger-thread-target-name { font-weight: bold; margin-right: 8px }`.
+            let name =
+                text::layout(ui.ctx(), &thread.target_name, mono_style.bold(), Overflow::Visible);
+            name.paint(
+                ui.painter(),
+                pos2(x, rect.center().y - name.size.y / 2.0),
+                palette.foreground,
+            );
+            x += name.size.x + THREAD_NAME_GAP;
+            // `threads.js:50-56` (`msg("thread", {id})`); ICU needs a string argument.
+            let id = thread.id.to_string();
+            let id_text = rw_i18n::addon_msg_args("debugger/thread", &[("id", &id)]);
+            let id_text = if id_text.is_empty() {
+                format!("Thread {id}")
+            } else {
+                id_text
+            };
+            let id_layout = text::layout(ui.ctx(), &id_text, mono_style, Overflow::Visible);
+            id_layout.paint(
+                ui.painter(),
+                pos2(x, rect.center().y - id_layout.size.y / 2.0),
+                palette.foreground,
+            );
+        }
+        ThreadRow::Compiled => {
+            let indent = LOG_PAD_LEFT + THREAD_INDENT;
+            let layout = text::layout(
+                ui.ctx(),
+                "Compiled threads can't be stepped and have no stack information.",
+                mono_style,
+                Overflow::Ellipsis((rect.width() - indent - 8.0).max(0.0)),
+            );
+            layout.paint(
+                ui.painter(),
+                pos2(rect.left() + indent, rect.center().y - layout.size.y / 2.0),
+                palette.foreground,
+            );
+        }
+        ThreadRow::Stack { thread, frame, .. } => {
+            // Stack rows sit one indent level below their header (`threads.js:33`).
+            let mut x = rect.left() + LOG_PAD_LEFT + THREAD_INDENT;
+            // `.sa-debugger-block-preview` (style.css:345-357); `data-shape="round"` is pill-shaped.
+            if !frame.label.is_empty() {
+                let text_w = text::measure_width(ui.ctx(), &frame.label, mono_style);
+                let pill_w =
+                    (text_w + PREVIEW_PAD_X * 2.0).min((rect.right() - x - LOG_LINK_PAD).max(0.0));
+                if pill_w > 0.0 {
+                    let pill_h = LOG_FONT_SIZE + PREVIEW_PAD_Y * 2.0;
+                    let pill = Rect::from_min_size(
+                        pos2(x, rect.center().y - pill_h / 2.0),
+                        vec2(pill_w, pill_h),
                     );
-                }
-                let layout = text::layout(
-                    ui.ctx(),
-                    &frame.label,
-                    preview_style,
-                    Overflow::Ellipsis((pill_w - PREVIEW_PAD_X * 2.0).max(0.0)),
-                );
-                layout.paint(
-                    ui.painter(),
-                    pos2(
-                        pill.left() + PREVIEW_PAD_X,
-                        pill.center().y - layout.size.y / 2.0,
-                    ),
-                    frame
-                        .text_color
+                    let fill = frame
+                        .color
                         .as_deref()
                         .and_then(parse_hex_color)
-                        .unwrap_or(Color32::WHITE),
-                );
-                x += pill_w + LOG_LINK_PAD;
+                        .unwrap_or(Color32::from_rgb(0x29, 0xBE, 0xB8));
+                    let radius = if frame.shape == "round" { 100.0 } else { 3.0 };
+                    ui.painter().rect_filled(pill, radius, fill);
+                    if let Some(border) = frame.border.as_deref().and_then(parse_hex_color) {
+                        ui.painter().rect_stroke(
+                            pill,
+                            radius,
+                            Stroke::new(1.0, border),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    let layout = text::layout(
+                        ui.ctx(),
+                        &frame.label,
+                        mono_style,
+                        Overflow::Ellipsis((pill_w - PREVIEW_PAD_X * 2.0).max(0.0)),
+                    );
+                    layout.paint(
+                        ui.painter(),
+                        pos2(
+                            pill.left() + PREVIEW_PAD_X,
+                            pill.center().y - layout.size.y / 2.0,
+                        ),
+                        frame
+                            .text_color
+                            .as_deref()
+                            .and_then(parse_hex_color)
+                            .unwrap_or(Color32::WHITE),
+                    );
+                    x += pill_w + LOG_LINK_PAD;
+                }
             }
-        }
-        // `threads.js:74-76` appends `createBlockLink(...)` for every frame; clicking jumps to the
-        // block.
-        let name = &thread.target_name;
-        if !name.is_empty() && !frame.block.is_empty() {
-            let style = gui(LOG_FONT_SIZE);
-            let layout = text::layout(ui.ctx(), name, style, Overflow::Visible);
-            let pos = pos2(
-                (row.right() - LOG_PAD_LEFT - LOG_LINK_PAD * 1.5 - layout.size.x).max(x),
-                row.center().y - layout.size.y / 2.0,
-            );
-            let color = if resp.hovered() {
-                palette.accent
-            } else {
-                palette.foreground.gamma_multiply(0.5)
-            };
-            layout.paint(ui.painter(), pos, color);
-            let underline_y = pos.y + layout.size.y - 1.0;
-            ui.painter().line_segment(
-                [
-                    pos2(pos.x, underline_y),
-                    pos2(pos.x + layout.size.x, underline_y),
-                ],
-                Stroke::new(1.0, color),
-            );
-        }
-        if resp.clicked() && !frame.block.is_empty() {
-            action.location = Some(crate::blocks::Location::Block {
-                target: thread.target.clone(),
-                block: frame.block.clone(),
-            });
+            // `threads.js:74-76` appends `createBlockLink(...)` for every frame.
+            let name = &thread.target_name;
+            if !name.is_empty() && !frame.block.is_empty() {
+                let layout = text::layout(ui.ctx(), name, mono_style, Overflow::Visible);
+                let pos = pos2(
+                    (rect.right() - LOG_PAD_LEFT - LOG_LINK_PAD * 1.5 - layout.size.x).max(x),
+                    rect.center().y - layout.size.y / 2.0,
+                );
+                let color = if resp.hovered() {
+                    palette.accent
+                } else {
+                    palette.foreground.gamma_multiply(0.5)
+                };
+                layout.paint(ui.painter(), pos, color);
+                let underline_y = pos.y + layout.size.y - 1.0;
+                ui.painter().line_segment(
+                    [
+                        pos2(pos.x, underline_y),
+                        pos2(pos.x + layout.size.x, underline_y),
+                    ],
+                    Stroke::new(1.0, color),
+                );
+            }
+            if resp.clicked() && !frame.block.is_empty() {
+                action.location = Some(crate::blocks::Location::Block {
+                    target: thread.target.clone(),
+                    block: frame.block.clone(),
+                });
+            }
         }
     }
 }
@@ -1698,17 +1953,23 @@ fn timing_rows(timers: &[DebuggerTimer], timing: &TimingState, show_ratio: bool)
         .collect();
     let descending = timing.descending;
     let key = timing.sort;
-    rows.sort_by(|a, b| {
-        let ord = match key {
-            // `idx` is the timer's creation index; the payload is already ordered by it
-            // (`TimingManager` assigns `idx` in creation order, `buildDebuggerTimers` sorts by it).
-            TimingSort::Idx => return std::cmp::Ordering::Equal,
-            TimingSort::TotalTime => a.total_time.total_cmp(&b.total_time),
-            TimingSort::AvgTime => a.avg_time.total_cmp(&b.avg_time),
-            TimingSort::CallCount => a.call_count.cmp(&b.call_count),
-        };
-        if descending { ord.reverse() } else { ord }
-    });
+    if key == TimingSort::Idx && !descending {
+        // `sortRows` (`TableRows.js:134-143`) multiplies the same comparator by the direction; the
+        // payload already arrives in `idx` order, so only ascending needs to reverse it.
+        rows.reverse();
+        return rows;
+    }
+    if key != TimingSort::Idx {
+        rows.sort_by(|a, b| {
+            let ord = match key {
+                TimingSort::Idx => std::cmp::Ordering::Equal,
+                TimingSort::TotalTime => a.total_time.total_cmp(&b.total_time),
+                TimingSort::AvgTime => a.avg_time.total_cmp(&b.avg_time),
+                TimingSort::CallCount => a.call_count.cmp(&b.call_count),
+            };
+            if descending { ord.reverse() } else { ord }
+        });
+    }
     rows
 }
 
@@ -1776,16 +2037,21 @@ fn timing_body(
         ),
     ];
     let mut x = header_rect.left() + LOG_PAD_LEFT;
-    for (sort, title, width) in headers {
+    for (column, (sort, title, width)) in headers.into_iter().enumerate() {
         let cell = Rect::from_min_size(
             pos2(x, header_rect.top()),
             vec2(width, header_rect.height()),
         );
-        let active = timing.sort == sort;
+        // `.sa-timing-timer.sa-timing-header span.active-header { font-weight: bold; color:
+        // var(--looks-secondary) }` — style.css:416-430 highlights exactly the clicked span, and
+        // Total Time and Percent Time are two spans mapped to the same `totalTime` key
+        // (`tableHeader.js:26-32,39-45`). One widget per column keeps them independently
+        // clickable.
+        let active = timing.active_header == Some(column);
         let resp = ui
             .interact(
                 cell,
-                ui.scope_id().with(("debugger-timing-sort", sort.label(), active)),
+                ui.scope_id().with(("debugger-timing-sort", column)),
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -1800,21 +2066,21 @@ fn timing_body(
             ui.painter(),
             pos2(cell.left(), cell.center().y - layout.size.y / 2.0),
             if active {
-                // `span.active-header { color: var(--looks-secondary) }` — style.css:426-430.
                 palette.accent
             } else {
                 palette.foreground
             },
         );
         if resp.clicked() {
-            // `createTableHeader` (`tableHeader.js:33-47`): clicking the active header flips the
+            // `createTableHeader` (`tableHeader.js:33-45`): clicking the active header flips the
             // direction, otherwise it becomes the descending sort key.
-            if timing.sort == sort {
+            if timing.sort == sort && timing.active_header == Some(column) {
                 timing.descending = !timing.descending;
             } else {
                 timing.sort = sort;
                 timing.descending = true;
             }
+            timing.active_header = Some(column);
         }
         x += width;
     }
@@ -1834,13 +2100,17 @@ fn timing_body(
     );
     list.set_clip_rect(list_rect.intersect(list.clip_rect()));
     list.spacing_mut().item_spacing = Vec2::ZERO;
+    // `LogView` only materializes the visible rows plus a 5-row margin
+    // (`log-view.js:210-218`); `show_rows` gives the same bound.
     egui::ScrollArea::vertical()
         .id_salt("debugger_timing_scroll")
         .auto_shrink([false, false])
-        .show(&mut list, |ui| {
+        .show_rows(&mut list, TIMING_ROW_HEIGHT, rows.len(), |ui, range| {
             ui.spacing_mut().item_spacing = Vec2::ZERO;
-            for row in &rows {
-                timing_row(ui, palette, row, input.show_ratio, action);
+            for index in range {
+                if let Some(row) = rows.get(index) {
+                    timing_row(ui, palette, index, row, input.show_ratio, action);
+                }
             }
         });
 }
@@ -1848,6 +2118,7 @@ fn timing_body(
 fn timing_row(
     ui: &mut Ui,
     palette: &Colors,
+    index: usize,
     row: &TimingRow,
     show_ratio: bool,
     action: &mut DebuggerAction,
@@ -1888,7 +2159,7 @@ fn timing_row(
     let resp = clickable.then(|| {
         ui.interact(
             label_rect,
-            ui.scope_id().with(("debugger-timing-label", &row.block)),
+            ui.scope_id().with(("debugger-timing-label", index)),
             Sense::click(),
         )
         .on_hover_cursor(CursorIcon::PointingHand)
@@ -1999,6 +2270,27 @@ mod tests {
         );
     }
 
+    /// The addon-block proccodes are the ones `web/addons/runtime.js` registers, and the lookup
+    /// recognises only those (`api.js:520-538`).
+    #[test]
+    fn addon_block_detection_covers_the_debugger_proccodes_only() {
+        for (code, _, _) in ADDON_BLOCKS {
+            assert!(is_addon_block(code), "{code:?} must be an addon block");
+            assert!(addon_block_display(code).is_some());
+        }
+        assert!(is_addon_block("\u{200B}\u{200B}log\u{200B}\u{200B} %s"));
+        assert!(!is_addon_block("my custom block"));
+        assert!(!is_addon_block("\u{200B}\u{200B}not a debugger block\u{200B}\u{200B}"));
+        // The hidden `sa-pause` alias is not a palette block and has no display name.
+        assert!(!is_addon_block(HIDDEN_PAUSE_BLOCK));
+        assert!(addon_block_display(HIDDEN_PAUSE_BLOCK).is_none());
+        // English display names come from `addons-l10n/en.json`.
+        assert_eq!(
+            addon_block_display("\u{200B}\u{200B}log\u{200B}\u{200B} %s"),
+            Some("log %s")
+        );
+    }
+
     #[test]
     fn warn_and_error_rows_use_the_reference_hsl_palette() {
         // style.css:261-270.
@@ -2082,6 +2374,243 @@ mod tests {
         let geometry = Geometry::default();
         assert_eq!(geometry.size, vec2(540.0, 400.0));
         assert_eq!(geometry.position, egui::Pos2::ZERO);
+    }
+
+    fn run_frame(
+        ctx: &egui::Context,
+        theme: &rw_theme::Theme,
+        geometry: &mut Geometry,
+        tab: &mut DebuggerTab,
+        timing: &mut TimingState,
+        input: &DebuggerInput<'_>,
+        events: Vec<egui::Event>,
+        pointer: Option<egui::Pos2>,
+    ) -> Option<DebuggerAction> {
+        let mut action = None;
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(1280.0, 720.0))),
+            events,
+            ..Default::default()
+        };
+        if let Some(pointer) = pointer {
+            raw.events.push(egui::Event::PointerMoved(pointer));
+        }
+        let output = ctx.run_ui(raw, |ui| {
+            action = show(ui.ctx(), theme, geometry, tab, timing, input);
+        });
+        output.textures_delta.clear();
+        action
+    }
+
+    /// `press` then `release` at `pos`, in two frames (egui needs both to report a click).
+    fn click(
+        ctx: &egui::Context,
+        theme: &rw_theme::Theme,
+        geometry: &mut Geometry,
+        tab: &mut DebuggerTab,
+        timing: &mut TimingState,
+        input: &DebuggerInput<'_>,
+        pos: egui::Pos2,
+    ) -> Option<DebuggerAction> {
+        run_frame(
+            ctx,
+            theme,
+            geometry,
+            tab,
+            timing,
+            input,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            Some(pos),
+        );
+        run_frame(
+            ctx,
+            theme,
+            geometry,
+            tab,
+            timing,
+            input,
+            vec![egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            Some(pos),
+        )
+    }
+
+    /// Body top of the default window with no compiler warning: the 1px card border plus the
+    /// header's `8px + pill + 8px` (style.css:56-66, card.css:82-83).
+    fn body_top() -> f32 {
+        1.0 + TABS_PAD_Y * 2.0 + TAB_ICON + TAB_PAD_Y_EM * TAB_FONT_SIZE * 2.0
+    }
+
+    /// Two log rows for the same sprite must navigate to their own blocks: the link widget id
+    /// includes the row index (`logs.js:69-72` appends one link per row), so a click on the second
+    /// row cannot be swallowed by the first row's widget.
+    #[test]
+    fn log_links_from_the_same_sprite_navigate_to_their_own_block() {
+        use rw_theme::Theme;
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut geometry = Geometry::default();
+        let mut tab = DebuggerTab::Logs;
+        let mut timing = TimingState::default();
+        let logs: Vec<DebuggerEntry> = ["b1", "b2"]
+            .iter()
+            .enumerate()
+            .map(|(i, block)| DebuggerEntry {
+                kind: "log".into(),
+                message: format!("line {i}"),
+                target: "sprite".into(),
+                target_name: "Sprite1".into(),
+                block: (*block).into(),
+                count: 1,
+                internal: false,
+            })
+            .collect();
+        let input = DebuggerInput {
+            paused: false,
+            compiler_enabled: false,
+            logs: &logs,
+            threads: &[],
+            perf_fps: &[],
+            perf_clones: &[],
+            max_fps: 60.0,
+            max_clones: 300.0,
+            timers: &[],
+            fancy_graphs: false,
+            show_ratio: false,
+            profiling_available: true,
+        };
+        // Warm up so the row widgets are registered.
+        run_frame(&ctx, &theme, &mut geometry, &mut tab, &mut timing, &input, vec![], None);
+        // The `.sa-debugger-log-link` is right-aligned in a 20px row; click inside its last 40px.
+        let right = geometry.size.x - 1.0 - 20.0;
+        let mut blocks = Vec::new();
+        for row in 0..2 {
+            let y = body_top() + LOG_ROW_HEIGHT * row as f32 + LOG_ROW_HEIGHT / 2.0;
+            let action = click(
+                &ctx,
+                &theme,
+                &mut geometry,
+                &mut tab,
+                &mut timing,
+                &input,
+                pos2(right, y),
+            );
+            if let Some(crate::blocks::Location::Block { block, .. }) =
+                action.and_then(|action| action.location)
+            {
+                blocks.push(block);
+            }
+        }
+        assert_eq!(
+            blocks,
+            vec!["b1".to_string(), "b2".to_string()],
+            "each row's link must jump to its own block"
+        );
+    }
+
+    /// Total Time and Percent Time share the `totalTime` key but are separate spans
+    /// (`tableHeader.js:26-45`), so clicking Percent after Total must not count as a second click
+    /// on Total and flip the direction back.
+    #[test]
+    fn total_and_percent_timing_headers_are_separately_clickable() {
+        use rw_theme::Theme;
+        let ctx = egui::Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut geometry = Geometry::default();
+        let mut tab = DebuggerTab::Timing;
+        let mut timing = TimingState::default();
+        let timers = vec![
+            DebuggerTimer {
+                label: "a".into(),
+                total_time: 10.0,
+                call_count: 1,
+                ..DebuggerTimer::default()
+            },
+            DebuggerTimer {
+                label: "b".into(),
+                total_time: 40.0,
+                call_count: 1,
+                ..DebuggerTimer::default()
+            },
+        ];
+        let input = DebuggerInput {
+            paused: false,
+            compiler_enabled: false,
+            logs: &[],
+            threads: &[],
+            perf_fps: &[],
+            perf_clones: &[],
+            max_fps: 60.0,
+            max_clones: 300.0,
+            timers: &timers,
+            fancy_graphs: false,
+            show_ratio: false,
+            profiling_available: true,
+        };
+        run_frame(&ctx, &theme, &mut geometry, &mut tab, &mut timing, &input, vec![], None);
+        // Header columns start at the list's left + 4px: 100, 95, 95, 95, 95 wide.
+        let column_center = |column: usize| {
+            let mut x = 1.0 + LOG_PAD_LEFT;
+            for width in [TIMING_LABEL_WIDTH, TIMING_CELL_WIDTH, TIMING_CELL_WIDTH][..column].iter() {
+                x += width;
+            }
+            let width = if column == 0 {
+                TIMING_LABEL_WIDTH
+            } else {
+                TIMING_CELL_WIDTH
+            };
+            x + width / 2.0
+        };
+        let header_y = body_top() + TIMING_ROW_HEIGHT / 2.0;
+        // Click Total Time (column 1) then Percent Time (column 3).
+        click(
+            &ctx,
+            &theme,
+            &mut geometry,
+            &mut tab,
+            &mut timing,
+            &input,
+            pos2(column_center(1), header_y),
+        );
+        assert_eq!(timing.active_header, Some(1));
+        assert_eq!(timing.sort, TimingSort::TotalTime);
+        assert!(timing.descending, "first click sorts descending");
+        click(
+            &ctx,
+            &theme,
+            &mut geometry,
+            &mut tab,
+            &mut timing,
+            &input,
+            pos2(column_center(3), header_y),
+        );
+        assert_eq!(timing.active_header, Some(3), "percent is its own span");
+        assert!(
+            timing.descending,
+            "clicking Percent must not flip the Total Time direction"
+        );
+        // A second click on the same Percent column now flips it.
+        click(
+            &ctx,
+            &theme,
+            &mut geometry,
+            &mut timing,
+            &mut tab,
+            &input,
+            pos2(column_center(3), header_y),
+        );
+        assert!(!timing.descending);
     }
 
     /// Render the window through egui and confirm the CSS box, the header drag handle and the

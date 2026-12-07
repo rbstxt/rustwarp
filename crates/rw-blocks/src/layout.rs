@@ -429,6 +429,8 @@ impl Layout {
         crate::LAYOUT_BUILDS.with(|count| count.set(count.get() + 1));
         let block_count = workspace.blocks.len();
         let settings = rw_addons::Addons::settings_for(ctx);
+        // Read the debugger-block patch flag once per layout build (`api.js:509-534`).
+        let debugger_blocks = rw_addons::debugger::addon_blocks_active(ctx);
         let text_style = block_text_style(settings.as_deref(), FIELD_TEXT_FONT_SIZE);
         let shadow_text = settings.as_deref().is_some_and(|settings| {
             settings.enabled("custom-block-text")
@@ -500,6 +502,7 @@ impl Layout {
                         &mut width_cache,
                         &choices,
                         rtl,
+                        debugger_blocks,
                     );
                     if let Some((marker_id, width)) = marker
                         && id == marker_id
@@ -998,7 +1001,7 @@ fn interpolate(message: &str, args: &[Arg]) -> Vec<Token> {
     tokens
 }
 
-fn rows(block: &Block, def: &Definition) -> Vec<Row> {
+fn rows(block: &Block, def: &Definition, debugger_blocks: bool) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut inline = Vec::new();
     let mut tokens: Vec<(Token, RowAlign)> = Vec::new();
@@ -1013,7 +1016,7 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
             .unwrap_or("block");
         // `api.js:527-538`: the call block renders the addon block's localized display name
         // instead of its procedure code.
-        let code = if block.opcode == "procedures_call" {
+        let code = if block.opcode == "procedures_call" && debugger_blocks {
             rw_addons::debugger::addon_block_display(proccode).unwrap_or(proccode)
         } else {
             proccode
@@ -1302,6 +1305,7 @@ impl Measure {
         width_cache: &mut FxHashMap<String, f32>,
         choices: &impl Fn(&Block, &Arg) -> Vec<(String, String)>,
         rtl: bool,
+        debugger_blocks: bool,
     ) -> Self {
         let square_setting = match block.opcode.as_str() {
             "text" | "argument_editor_string_number" => Some("text"),
@@ -1345,6 +1349,7 @@ impl Measure {
         // `procedures_call` whose procedure code belongs to an addon block takes the addon
         // category's colours (`theme.getBlockColors().addons`) instead of `more`.
         let addon_block = block.opcode == "procedures_call"
+            && debugger_blocks
             && block
                 .mutation
                 .as_ref()
@@ -1434,7 +1439,7 @@ impl Measure {
         } else {
             colors[0]
         };
-        let rows = rows(block, def);
+        let rows = rows(block, def, debugger_blocks);
         let has_mouth = rows.iter().any(|row| row.statement.is_some());
         // Block labels live in Scratch Blocks' RTL block, so they take the block's own direction
         // (a plain `\u202B` RTL embedding covers them; only editable `math_number` fields get the

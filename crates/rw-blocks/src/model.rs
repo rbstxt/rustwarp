@@ -654,11 +654,6 @@ impl Workspace {
                 .as_ref()
                 .is_none_or(|id| reachable.contains(id))
         });
-        // scratch-blocks' `populateArgumentOnCaller_` (`blocks_vertical/procedures.js:462-486`)
-        // shadows every non-boolean argument of a `procedures_call` whose mutation says
-        // `generateshadows`; projects that omit the shadow still render the addon blocks' string
-        // slots. Mirrors the palette repair in `toolbox::restore_procedure_call_shadows`.
-        self.restore_call_shadows();
         report.blocks = self.blocks.len();
     }
 
@@ -2543,5 +2538,67 @@ mod tests {
             Workspace::decode_binary(&payload[..payload.len() - 8], 2).is_none(),
             "an unreadable record past the cap must not be ignored"
         );
+    }
+
+    /// scratch-blocks attaches an empty `text` shadow to every `%s` argument of a
+    /// `generateshadows` call when it builds the palette (`blocks_vertical/procedures.js:462-486`);
+    /// the debugger's `log`/`warn`/`error`/timer blocks need that repair, and no other procedure
+    /// call may be touched.
+    #[test]
+    fn restore_call_shadows_fills_addon_block_inputs_only() {
+        let xml = r#"<xml>
+            <block id="addon" type="procedures_call">
+                <mutation generateshadows="true" proccode="​​log​​ %s"
+                    argumentids='["arg0"]' argumentdefaults='[""]' warp="false"/>
+            </block>
+            <block id="timer" type="procedures_call">
+                <mutation generateshadows="true" proccode="​​start timer​​ %s"
+                    argumentids='["arg0"]' argumentdefaults='["timer1"]' warp="false"/>
+            </block>
+            <block id="custom" type="procedures_call">
+                <mutation generateshadows="true" proccode="my block %s"
+                    argumentids='["arg0"]' argumentdefaults='[""]' warp="false"/>
+            </block>
+            <block id="boolean" type="procedures_call">
+                <mutation generateshadows="true" proccode="​​breakpoint​​"
+                    argumentids='[]' argumentdefaults='[]' warp="false"/>
+            </block>
+        </xml>"#;
+        let workspace = Workspace::parse(xml).expect("valid workspace xml");
+        // `.sa-pause`/breakpoint has no arguments, so nothing to attach.
+        assert!(workspace.blocks["boolean"].inputs.is_empty());
+        // The ordinary custom block is left alone: a project saved without the addon keeps its
+        // exact shape.
+        assert!(workspace.blocks["custom"].inputs.is_empty());
+        for id in ["addon", "timer"] {
+            let input = workspace.blocks[id]
+                .inputs
+                .get("arg0")
+                .unwrap_or_else(|| panic!("{id} must gain a shadow input"));
+            let shadow = input.shadow.as_ref().expect("shadow block id");
+            let child = &workspace.blocks[shadow];
+            assert!(child.shadow, "{id} shadow must be a shadow");
+            assert_eq!(child.opcode, "text");
+            assert!(input.active.is_none());
+        }
+        assert_eq!(
+            workspace.blocks[&workspace.blocks["timer"].inputs["arg0"].shadow.clone().unwrap()]
+                .fields["TEXT"]
+                .text,
+            "timer1",
+            "argumentdefaults fill the shadow value"
+        );
+        assert_eq!(
+            workspace.blocks[&workspace.blocks["addon"].inputs["arg0"].shadow.clone().unwrap()]
+                .fields["TEXT"]
+                .text,
+            "",
+            "an empty default is an empty shadow"
+        );
+        // Running it twice is idempotent.
+        let mut again = workspace.clone();
+        let before = again.blocks.len();
+        again.restore_call_shadows();
+        assert_eq!(again.blocks.len(), before);
     }
 }

@@ -119,6 +119,8 @@ pub(crate) struct StageAddons {
     debugger_tab: DebuggerTab,
     /// `left`/`top` and the resized box (`userscript.js:171-206`, `style.css:39`).
     debugger_geometry: crate::debugger::Geometry,
+    /// Last Threads-tab visibility sent to the runtime.
+    debugger_threads_visible: Option<bool>,
     pub(crate) gamepad: bool,
     pub(crate) hide: bool,
     breakpoint_count: usize,
@@ -812,12 +814,9 @@ impl Addons {
         if state.fullscreen || state.player_only {
             self.stage.debugger = false;
         }
-        let breakpoints = self
-            .runtime
-            .debugger
-            .iter()
-            .filter(|entry| entry.kind == "breakpoint")
-            .count();
+        // `userscript.js:31-41`: a breakpoint pauses and shows the window; it logs nothing, so the
+        // runtime reports a hit counter instead of a log row.
+        let breakpoints = self.runtime.debugger_state.breakpoint_count as usize;
         if breakpoints > self.stage.breakpoint_count && !state.fullscreen && !state.player_only {
             self.stage.debugger = true;
         }
@@ -858,6 +857,16 @@ impl Addons {
                 &mut self.stage.timing,
                 &input,
             );
+            // Tell the runtime whether the Threads tab is on screen so it only builds the thread
+            // payload while it is rendered (`threads.js:99-103`). Cheap: only sent on change.
+            let threads_visible = self.stage.debugger_tab == DebuggerTab::Threads;
+            if self.stage.debugger_threads_visible != Some(threads_visible) {
+                self.stage.debugger_threads_visible = Some(threads_visible);
+                self.invoke(
+                    "setDebuggerThreadsVisible",
+                    &json!({ "visible": threads_visible }),
+                );
+            }
             if let Some(action) = result {
                 if action.open_settings {
                     state.modals.open(rw_core::ModalKind::Settings);

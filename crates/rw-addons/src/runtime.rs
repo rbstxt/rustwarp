@@ -49,6 +49,8 @@ pub struct DebuggerEntry {
 #[serde(default, rename_all = "camelCase")]
 pub struct DebuggerState {
     pub compiler_enabled: bool,
+    /// Monotonic count of breakpoint hits (`userscript.js:31-41` shows the window on each hit).
+    pub breakpoint_count: u32,
     pub threads: Vec<DebuggerThread>,
     pub perf_fps: Vec<f32>,
     pub perf_clones: Vec<f32>,

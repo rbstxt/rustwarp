@@ -84,6 +84,11 @@ export function installEditorRuntime(vm, host) {
     let debuggerAddon = null;
     let timers = Object.create(null);
     let lastTimerLabel = null;
+    // Monotonic counter of breakpoint hits, so the editor can open the debugger window on a new
+    // hit the way `userscript.js:31-41` calls `setInterfaceVisible(true)`.
+    let breakpointCount = 0;
+    // `threads.js:99-103`: the Threads list is only built while its tab is visible.
+    let debuggerThreadsVisible = false;
     // Debugger Timing profilers (`addons/debugger/timing/InterpreterProfiler.js:1-137`,
     // `timing/SamplingProfiler.js:1-95`, `timing/createTimingTab.js:277-345`).
     const profiler = {
@@ -636,6 +641,7 @@ export function installEditorRuntime(vm, host) {
         generation++;
         broadcastUndo.clear();
         logs.length = 0;
+        breakpointCount = 0;
         clearTimers();
         resetPerf();
         executingBlocks = [];
@@ -866,6 +872,11 @@ export function installEditorRuntime(vm, host) {
         case "setEditorTab":
             editorTab = Number.isInteger(args.tab) ? args.tab : 0;
             return true;
+        case "setDebuggerThreadsVisible":
+            // `threads.js:99-103` builds/updates the Threads list only while the tab is shown.
+            debuggerThreadsVisible = Boolean(args.visible);
+            lastPollSig = null;
+            return true;
         case "switchCostume": {
             const target = vm.editingTarget;
             const costumes = target?.sprite?.costumes;
@@ -905,42 +916,116 @@ export function installEditorRuntime(vm, host) {
         addons: ["#29beb8", "#3aa8a4"],
     };
     const BLOCK_PREVIEW_TEXT = "#ffffff";
+    // Cached `_blockInfo` flattened by block id, rebuilt when the category list changes.
+    let blockInfoCache = null;
+    let blockInfoCacheSize = -1;
+    const blockInfoById = () => {
+        const info = vm.runtime._blockInfo || [];
+        if (blockInfoCache && blockInfoCacheSize === info.length) return blockInfoCache;
+        const map = new Map();
+        for (const category of info) {
+            for (const entry of category.blocks || []) {
+                if (entry?.info?.id) map.set(entry.info.id, entry);
+            }
+        }
+        blockInfoCache = map;
+        blockInfoCacheSize = info.length;
+        return map;
+    };
+
+    // `userscript.js:389-396` (`formatProcedureCode`): `%n`/`%b`/`%s` become `()`.
+    const formatProcedureCode = code => code.replace(/%[nbs]/g, "()");
+    // `userscript.js:399-450` (`formatBlocklyBlockData`): split on `%1`, `%2`, … and draw every
+    // argument as `()`; scratch-blocks field images (green flag, rotate) become their translated
+    // label.
+    const formatBlocklyBlockData = jsonData => {
+        const parts = [];
+        for (let i = 0; ; i++) {
+            const message = jsonData[`message${i}`];
+            if (!message) break;
+            const args = jsonData[`args${i}`] || [];
+            const segments = message.split(/%\d+/g);
+            let formatted = "";
+            for (let j = 0; j < segments.length; j++) {
+                formatted += segments[j];
+                const arg = args[j];
+                if (!arg) continue;
+                if (arg.type === "field_vertical_separator") continue;
+                if (arg.type === "field_image") {
+                    const src = String(arg.src || "");
+                    if (src.endsWith("rotate-left.svg")) formatted += addonText("/_general/blocks/anticlockwise", "counterclockwise");
+                    else if (src.endsWith("rotate-right.svg")) formatted += addonText("/_general/blocks/clockwise", "clockwise");
+                    else if (src.endsWith("green-flag.svg")) formatted += addonText("/_general/blocks/green-flag", "green flag");
+                    continue;
+                }
+                formatted += "()";
+            }
+            const trimmed = formatted.trim();
+            if (trimmed) parts.push(trimmed);
+        }
+        return parts.join(" ");
+    };
 
     function blockPreview(blk, target) {
         if (!blk || blk.opcode === "text") return null;
         let text = null;
         let category = null;
         let shape = "stacked";
-        if (blk.opcode === "procedures_call") {
-            const code = blk.mutation?.proccode ?? "";
-            const addonBlock = vm.runtime.getAddonBlock?.(code);
-            text = addonBlock?.displayName ?? code;
-            text = text.replace(/%[nbs]/g, "()");
-            category = addonBlock ? "addons" : "more";
-        } else if (blk.opcode === "procedures_definition") {
-            text = "define";
-            category = "more";
-        } else if (
+        if (
             blk.opcode === "data_variable" ||
             blk.opcode === "data_listcontents" ||
             blk.opcode === "argument_reporter_string_number" ||
             blk.opcode === "argument_reporter_boolean"
         ) {
+            // `userscript.js:468-482`: the first field's value, a data/list colour and a round
+            // reporter shape; argument reporters use the `more` colour.
             text = Object.values(blk.fields ?? {})[0]?.value ?? "";
-            category = blk.opcode === "data_listcontents" ? "data_lists" : "data";
+            category = blk.opcode === "data_variable"
+                ? "data"
+                : blk.opcode === "data_listcontents"
+                    ? "data_lists"
+                    : "more";
             shape = "round";
+        } else if (blk.opcode === "procedures_call") {
+            // `userscript.js:483-491`.
+            const code = blk.mutation?.proccode ?? "";
+            const addonBlock = vm.runtime.getAddonBlock?.(code);
+            text = formatProcedureCode(addonBlock?.displayName ?? code);
+            category = addonBlock ? "addons" : "more";
+        } else if (blk.opcode === "procedures_definition") {
+            // `userscript.js:492-500`: `define <proccode>` translated.
+            const code = blk.mutation?.proccode ?? "";
+            const addonBlock = vm.runtime.getAddonBlock?.(code);
+            text = formatProcedureCode(addonBlock?.displayName ?? code) || "define";
+            category = "more";
         } else if (blk.opcode === "control_stop") {
-            text = "stop";
+            // `userscript.js:501-505`.
+            text = addonText("/_general/blocks/stop", "stop");
             category = "control";
         } else {
-            // Fall back to the VM's block definition message for a rough label.
-            const info = vm.runtime._blockInfo
-                .flatMap(category => category.blocks)
-                .find(entry => entry.info?.id === blk.opcode);
-            text = info?.info?.text || blk.opcode.replace(/_/g, " ");
-            const prefix = blk.opcode.split("_")[0];
-            category = BLOCK_PREVIEW_COLORS[prefix] ? prefix : "more";
-            if (blk.opcode.startsWith("procedures_")) category = "more";
+            // `userscript.js:506-543`: build the block's message from its JSON definition, then
+            // take the category from its `colours_*` extension or its opcode prefix.
+            const info = blockInfoById().get(blk.opcode);
+            if (info?.json) {
+                text = formatBlocklyBlockData(info.json);
+                const extensions = info.json.extensions || [];
+                const colourExt = extensions.find(name => name.startsWith("colours_"));
+                category = colourExt ? colourExt.slice("colours_".length) : (info.json.category || null);
+                const statement = extensions.includes("shape_statement")
+                    || extensions.includes("shape_hat")
+                    || extensions.includes("shape_end")
+                    || "previousStatement" in info.json
+                    || "nextStatement" in info.json;
+                if (!statement) shape = "round";
+            }
+            if (!text) {
+                // The opcode prefix maps to a palette; `operator_*` is the `operators` category.
+                const prefix = blk.opcode.split("_")[0];
+                const key = prefix === "operator" ? "operators" : prefix;
+                category = BLOCK_PREVIEW_COLORS[key] ? key : "more";
+                text = blk.opcode.replace(/_/g, " ");
+            }
+            if (!BLOCK_PREVIEW_COLORS[category]) category = "more";
         }
         if (!text) return null;
         const [color, border] = BLOCK_PREVIEW_COLORS[category] || BLOCK_PREVIEW_COLORS.more;
@@ -1023,11 +1108,12 @@ export function installEditorRuntime(vm, host) {
             debugger: logs,
             debuggerState: {
                 compilerEnabled: Boolean(runtime.compilerOptions?.enabled),
-                threads: buildDebuggerThreads(),
+                threads: debuggerThreadsVisible ? buildDebuggerThreads() : [],
                 perfFps,
                 perfClones,
                 maxFps: maxFps || 30,
                 timers: buildDebuggerTimers(),
+                breakpointCount,
             },
             gamepad: {
                 connected, cursor, stored: Boolean(gamepadComment?.()),
@@ -1221,8 +1307,17 @@ export function installEditorRuntime(vm, host) {
                     displayName,
                     callback(values, util) {
                         if (addon.self.disabled) return;
-                        pushLog(kind, kind === "breakpoint" ? "" : values.content, util.thread, false);
-                        if (kind === "breakpoint") pause.setPaused(true);
+                        if (kind === "breakpoint") {
+                            // `userscript.js:31-41`: the breakpoint callback only pauses and shows
+                            // the window; it does not append a log row. The counter drives the
+                            // editor's auto-open.
+                            breakpointCount++;
+                            pause.setPaused(true);
+                            lastPollSig = null;
+                            host?.notify?.();
+                            return;
+                        }
+                        pushLog(kind, values.content, util.thread, false);
                     },
                 });
             };
@@ -1230,9 +1325,12 @@ export function installEditorRuntime(vm, host) {
                 procedureCode: "sa-pause",
                 hidden: true,
                 callback(_args, util) {
+                    // `sa-pause` is the hidden alias of the breakpoint block (`userscript.js:43-47`).
                     if (!addon.self.disabled && !host.playerOnly) {
-                        pushLog("breakpoint", "", util.thread, false);
+                        breakpointCount++;
                         pause.setPaused(true);
+                        lastPollSig = null;
+                        host?.notify?.();
                     }
                 },
             });
