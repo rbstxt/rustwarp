@@ -2395,7 +2395,7 @@ mod tests {
         if let Some(pointer) = pointer {
             raw.events.push(egui::Event::PointerMoved(pointer));
         }
-        let output = ctx.run_ui(raw, |ui| {
+        let mut output = ctx.run_ui(raw, |ui| {
             action = show(ui.ctx(), theme, geometry, tab, timing, input);
         });
         output.textures_delta.clear();
@@ -2605,8 +2605,8 @@ mod tests {
             &ctx,
             &theme,
             &mut geometry,
-            &mut timing,
             &mut tab,
+            &mut timing,
             &input,
             pos2(column_center(3), header_y),
         );
