@@ -600,15 +600,17 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             dismissPopups();
             closeMenu();
             handle.setPointerCapture(event.pointerId);
+            // `containers/list-monitor.jsx:31-32,153-160`: TurboWarp stores the *inner*
+            // `.list-monitor` size in the monitor record, so the list box is 2px larger
+            // than `width`/`height`. `clientWidth` is that inner size (the list element
+            // is content-box and has no padding); `offsetWidth` is the bordered box.
             resizeDrag = {
                 view,
                 pointer: event.pointerId,
                 clientX: event.clientX,
                 clientY: event.clientY,
-                startW: view.element.offsetWidth || view.monitor.width || 100,
-                startH: view.element.offsetHeight || view.monitor.height || 200,
-                width: view.element.offsetWidth || view.monitor.width || 100,
-                height: view.element.offsetHeight || view.monitor.height || 200,
+                startW: view.element.clientWidth || view.monitor.width || 100,
+                startH: view.element.clientHeight || view.monitor.height || 200,
             };
         });
         handle.addEventListener('pointermove', event => {
@@ -620,8 +622,6 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             const dy = (event.clientY - resizeDrag.clientY) * nativeHeight / height;
             const nextW = Math.round(Math.max(100, Math.min(nativeWidth, resizeDrag.startW + dx)));
             const nextH = Math.round(Math.max(60, Math.min(nativeHeight, resizeDrag.startH + dy)));
-            resizeDrag.width = nextW;
-            resizeDrag.height = nextH;
             view.element.style.width = `${nextW}px`;
             view.element.style.height = `${nextH}px`;
             renderVisibleRows(view);
@@ -630,7 +630,9 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             if (resizeDrag?.view !== view || resizeDrag.pointer !== event.pointerId) return;
             const {width, height} = resizeDrag;
             resizeDrag = null;
-            layout.resize(view.monitor.id, width, height);
+            // `containers/monitor.jsx:110-114` resizes the collision rect with the
+            // rendered (bordered) box, while the record keeps the inner size.
+            layout.resize(view.monitor.id, view.element.offsetWidth, view.element.offsetHeight);
             change(view.monitor, {width, height});
         };
         handle.addEventListener('pointerup', finishResize);
@@ -673,7 +675,6 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             addBtn.className = 'monitor-list-add no-drag';
             addBtn.setAttribute('aria-label', 'Add item');
             addBtn.textContent = '+';
-            addBtn.hidden = !draggable;
             addBtn.addEventListener('click', event => {
                 if (!draggable) return;
                 event.stopPropagation();
@@ -693,7 +694,6 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             resizeHandle.className = 'monitor-list-resize no-drag';
             resizeHandle.setAttribute('aria-label', 'Resize list');
             resizeHandle.textContent = '=';
-            resizeHandle.hidden = !draggable;
 
             footer.append(addBtn, lengthSpan, resizeHandle);
             element.append(label, body, footer);
@@ -706,6 +706,8 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             view.listAdd = addBtn;
             view.listLength = lengthSpan;
             view.listResize = resizeHandle;
+            addBtn.classList.toggle('is-draggable', draggable);
+            resizeHandle.classList.toggle('is-draggable', draggable);
 
             container.append(element);
             connectPointer(view);
@@ -779,8 +781,8 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
             draggable = Boolean(value);
             closeMenu();
             for (const view of elements.values()) {
-                if (view.listAdd) view.listAdd.hidden = !draggable;
-                if (view.listResize) view.listResize.hidden = !draggable;
+                if (view.listAdd) view.listAdd.classList.toggle('is-draggable', draggable);
+                if (view.listResize) view.listResize.classList.toggle('is-draggable', draggable);
                 if (!draggable && view.activeIndex !== null) {
                     view.activeIndex = null;
                 }
@@ -816,8 +818,8 @@ export function connectMonitors(vm, container, reportError, dismissPopups = () =
                         view.element.style.width = `${monitor.width || 100}px`;
                         view.element.style.height = `${monitor.height || 200}px`;
                     }
-                    if (view.listAdd) view.listAdd.hidden = !draggable;
-                    if (view.listResize) view.listResize.hidden = !draggable;
+                    if (view.listAdd) view.listAdd.classList.toggle('is-draggable', draggable);
+                    if (view.listResize) view.listResize.classList.toggle('is-draggable', draggable);
                     view.listLength.textContent = listLengthLabel(values.length);
                     renderVisibleRows(view);
                 } else {
