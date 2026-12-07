@@ -668,7 +668,20 @@ fn paint_addon_icon(
     enabled: bool,
     theme: &Theme,
 ) {
-    let source = String::from_utf8_lossy(svg);
+    use std::collections::HashMap;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    #[derive(Clone, Copy, PartialEq, Eq, Hash)]
+    struct AddonIconKey {
+        ptr: usize,
+        len: usize,
+        key: &'static str,
+        dark: bool,
+    }
+
+    static CACHE: OnceLock<Mutex<HashMap<AddonIconKey, (&'static str, Arc<[u8]>)>>> =
+        OnceLock::new();
+
     let dark = theme.mode == rw_theme::Mode::Dark;
     let key = match (enabled, filter) {
         // `[data-enabled="true"] .…-image { filter: brightness(0) invert(1) }`
@@ -679,35 +692,54 @@ fn paint_addon_icon(
         (false, IconFilter::PaintGray) if dark => "g",
         _ => "l",
     };
-    let replaced = match key {
-        "w" => recolor_hex(&source, |_, _, _| [255, 255, 255]),
-        // `$filter-icon-black: invert(100%)` (lib/themes/gui/dark.js:42).
-        "i" => recolor_hex(&source, |r, g, b| {
-            let [r, g, b, _] = theme
-                .apply_filter_icon_black(Color32::from_rgb(r, g, b))
-                .to_srgba_unmultiplied();
-            [r, g, b]
-        }),
-        // `$filter-icon-white: brightness(0) invert(100%)` (lib/themes/gui/dark.js:44).
-        "g" => recolor_hex(&source, |r, g, b| {
-            let [r, g, b, _] = theme
-                .apply_paint_filter_icon_gray(Color32::from_rgb(r, g, b))
-                .to_srgba_unmultiplied();
-            [r, g, b]
-        }),
-        _ => source.into_owned(),
+    let cache_key = AddonIconKey {
+        ptr: svg.as_ptr() as usize,
+        len: svg.len(),
+        key,
+        dark,
     };
-    // The URI has to end in `.svg`: `egui_extras`' `SvgLoader` claims a URI by extension
-    // (`egui_extras-0.37.0/src/loaders/svg_loader.rs` `is_supported` -> `has_extension(uri,
-    // "svg")`), and every other `bytes://` icon URI in the workspace ends in `.svg`
-    // (`rw-paint/src/toolbar.rs`, `rw-gui/src/menu_bar/browser_icon.rs`). Without it the icons
-    // fell through to `egui::Image`'s ⚠️ error glyph (paint-addon row, run 46314072810).
-    egui::Image::from_bytes(
-        format!("bytes://addon-paint/{key}/{}.svg", svg.len()),
-        replaced.into_bytes(),
-    )
-    .show_loading_spinner(false)
-    .paint_at(ui, rect);
+    let (uri, bytes) = {
+        let mut map = CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+            .unwrap();
+        if let Some(&(uri, ref shared)) = map.get(&cache_key) {
+            (uri, egui::load::Bytes::Shared(Arc::clone(shared)))
+        } else {
+            let source = String::from_utf8_lossy(svg);
+            let replaced = match key {
+                "w" => recolor_hex(&source, |_, _, _| [255, 255, 255]),
+                // `$filter-icon-black: invert(100%)` (lib/themes/gui/dark.js:42).
+                "i" => recolor_hex(&source, |r, g, b| {
+                    let [r, g, b, _] = theme
+                        .apply_filter_icon_black(Color32::from_rgb(r, g, b))
+                        .to_srgba_unmultiplied();
+                    [r, g, b]
+                }),
+                // `$filter-icon-white: brightness(0) invert(100%)` (lib/themes/gui/dark.js:44).
+                "g" => recolor_hex(&source, |r, g, b| {
+                    let [r, g, b, _] = theme
+                        .apply_paint_filter_icon_gray(Color32::from_rgb(r, g, b))
+                        .to_srgba_unmultiplied();
+                    [r, g, b]
+                }),
+                _ => source.into_owned(),
+            };
+            // The URI has to end in `.svg`: `egui_extras`' `SvgLoader` claims a URI by extension
+            // (`egui_extras-0.37.0/src/loaders/svg_loader.rs` `is_supported` -> `has_extension(uri,
+            // "svg")`), and every other `bytes://` icon URI in the workspace ends in `.svg`
+            // (`rw-paint/src/toolbar.rs`, `rw-gui/src/menu_bar/browser_icon.rs`). Without it the icons
+            // fell through to `egui::Image`'s ⚠️ error glyph (paint-addon row, run 46314072810).
+            let uri: &'static str =
+                Box::leak(format!("bytes://addon-paint/{key}/{}.svg", svg.len()).into_boxed_str());
+            let shared: Arc<[u8]> = Arc::from(replaced.into_bytes());
+            map.insert(cache_key, (uri, Arc::clone(&shared)));
+            (uri, egui::load::Bytes::Shared(shared))
+        }
+    };
+    egui::Image::from_bytes(uri, bytes)
+        .show_loading_spinner(false)
+        .paint_at(ui, rect);
 }
 
 /// Rewrite every `#rgb` / `#rrggbb` colour in an SVG through `map`, mirroring how a CSS `filter`

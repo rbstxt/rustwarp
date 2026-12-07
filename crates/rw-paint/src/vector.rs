@@ -1,4 +1,8 @@
-use std::{collections::HashSet, fmt::Write, sync::Arc};
+use std::{
+    collections::HashSet,
+    fmt::Write,
+    sync::{Arc, OnceLock},
+};
 
 use egui::Color32;
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape, Vec2};
@@ -94,11 +98,77 @@ enum Content {
     Text(String),
 }
 
+#[derive(Debug, Default)]
+struct GeometryCache(OnceLock<Option<(Arc<BezPath>, Rect)>>);
+
+impl Clone for GeometryCache {
+    fn clone(&self) -> Self {
+        match self.0.get() {
+            Some(cached) => {
+                let next = OnceLock::new();
+                let _ = next.set(cached.clone());
+                Self(next)
+            }
+            None => Self(OnceLock::new()),
+        }
+    }
+}
+
+impl PartialEq for GeometryCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+#[derive(Debug, Default)]
+struct AffineCache(OnceLock<Affine>);
+
+impl Clone for AffineCache {
+    fn clone(&self) -> Self {
+        match self.0.get() {
+            Some(&cached) => {
+                let next = OnceLock::new();
+                let _ = next.set(cached);
+                Self(next)
+            }
+            None => Self(OnceLock::new()),
+        }
+    }
+}
+
+impl PartialEq for AffineCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+fn attr_affects_geometry(name: &str) -> bool {
+    matches!(
+        name,
+        "d" | "x"
+            | "y"
+            | "width"
+            | "height"
+            | "rx"
+            | "ry"
+            | "cx"
+            | "cy"
+            | "r"
+            | "x1"
+            | "y1"
+            | "x2"
+            | "y2"
+            | "points"
+    )
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Element {
     tag: String,
     attrs: Vec<(String, String)>,
     children: Vec<Content>,
+    geom_cache: GeometryCache,
+    affine_cache: AffineCache,
 }
 
 const XML_PRESENTATION_ATTRS: [&str; 10] = [
@@ -140,6 +210,8 @@ impl Element {
             tag: tag.into(),
             attrs: Vec::new(),
             children: Vec::new(),
+            geom_cache: GeometryCache::default(),
+            affine_cache: AffineCache::default(),
         }
     }
 
@@ -410,6 +482,12 @@ impl Element {
     }
 
     pub fn set(&mut self, name: &str, value: impl Into<String>) {
+        if attr_affects_geometry(name) {
+            self.geom_cache = GeometryCache::default();
+        }
+        if name == "transform" {
+            self.affine_cache = AffineCache::default();
+        }
         let value = value.into();
         if let Some((_, current)) = self.attrs.iter_mut().find(|(key, _)| key == name) {
             *current = value;
@@ -419,6 +497,12 @@ impl Element {
     }
 
     pub(crate) fn remove(&mut self, name: &str) {
+        if attr_affects_geometry(name) {
+            self.geom_cache = GeometryCache::default();
+        }
+        if name == "transform" {
+            self.affine_cache = AffineCache::default();
+        }
         self.attrs.retain(|(key, _)| key != name);
     }
 
@@ -617,11 +701,13 @@ impl Element {
     }
 
     pub(crate) fn affine(&self) -> Affine {
-        self.get("transform")
-            .and_then(|value| value.parse::<svgtypes::Transform>().ok())
-            .map_or(Affine::IDENTITY, |m| {
-                Affine::new([m.a, m.b, m.c, m.d, m.e, m.f])
-            })
+        *self.affine_cache.0.get_or_init(|| {
+            self.get("transform")
+                .and_then(|value| value.parse::<svgtypes::Transform>().ok())
+                .map_or(Affine::IDENTITY, |m| {
+                    Affine::new([m.a, m.b, m.c, m.d, m.e, m.f])
+                })
+        })
     }
 
     fn with_transform(mut self, transform: Affine) -> Element {
@@ -632,6 +718,22 @@ impl Element {
     }
 
     pub(crate) fn bezier(&self) -> Option<BezPath> {
+        self.bezier_cached().map(|(path, _)| path.clone())
+    }
+
+    pub(crate) fn bezier_cached(&self) -> Option<(&BezPath, Rect)> {
+        self.geom_cache
+            .0
+            .get_or_init(|| {
+                let path = self.parse_bezier()?;
+                let bbox = path.bounding_box();
+                Some((Arc::new(path), bbox))
+            })
+            .as_ref()
+            .map(|(path, bbox)| (path.as_ref(), *bbox))
+    }
+
+    fn parse_bezier(&self) -> Option<BezPath> {
         let num = |key: &str| {
             self.get(key)
                 .and_then(|value| parse_css_length(value, 0.0))
@@ -706,7 +808,7 @@ impl Element {
             || transparent("fill-opacity")
             || self.property("fill") == Some("transparent")
         {
-            return self.bezier().map(|path| path.bounding_box());
+            return self.bezier_cached().map(|(_, bbox)| bbox);
         }
         None
     }
@@ -721,6 +823,9 @@ impl Element {
             node.remove(attr);
         }
         node.set("d", path.to_svg());
+        let cache = OnceLock::new();
+        let _ = cache.set(Some((Arc::new(path.clone()), path.bounding_box())));
+        node.geom_cache = GeometryCache(cache);
         node
     }
 
@@ -1073,6 +1178,44 @@ impl Element {
         let _ = write!(output, "</{}>", self.tag);
     }
 
+    fn write_with_transform(&self, output: &mut String, extra: Affine) {
+        if is_identity_affine(extra) {
+            self.write(output);
+            return;
+        }
+        let combined = matrix(extra * self.affine());
+        output.push('<');
+        output.push_str(&self.tag);
+        let mut wrote_transform = false;
+        for (key, value) in &self.attrs {
+            let _ = write!(output, " {key}=\"");
+            if key == "transform" {
+                escape(output, &combined);
+                wrote_transform = true;
+            } else {
+                escape(output, value);
+            }
+            output.push('"');
+        }
+        if !wrote_transform {
+            output.push_str(" transform=\"");
+            escape(output, &combined);
+            output.push('"');
+        }
+        if self.children.is_empty() {
+            output.push_str("/>");
+            return;
+        }
+        output.push('>');
+        for child in &self.children {
+            match child {
+                Content::Element(child) => child.write(output),
+                Content::Text(text) => escape(output, text),
+            }
+        }
+        let _ = write!(output, "</{}>", self.tag);
+    }
+
     #[cfg(target_arch = "wasm32")]
     fn write_for_render(
         &self,
@@ -1268,6 +1411,10 @@ fn resource(tag: &str) -> bool {
 }
 
 fn escape(output: &mut String, text: &str) {
+    if !text.bytes().any(|b| matches!(b, b'&' | b'<' | b'>' | b'"')) {
+        output.push_str(text);
+        return;
+    }
     for ch in text.chars() {
         match ch {
             '&' => output.push_str("&amp;"),
@@ -1548,6 +1695,16 @@ impl Vector {
     }
 
     pub fn import(svg: &str, center: Point, board: Rect) -> Result<Self, String> {
+        Self::import_with_fonts(svg, center, board, &fonts::ProjectFonts::default())
+            .map(|(vector, _)| vector)
+    }
+
+    pub(crate) fn import_with_fonts(
+        svg: &str,
+        center: Point,
+        board: Rect,
+        project: &fonts::ProjectFonts,
+    ) -> Result<(Self, usvg::Tree), String> {
         let xml = parse_svg_with_depth_limit(svg, MAX_SVG_DEPTH)?;
         let root = xml.root_element();
         if root.tag_name().name() != "svg" {
@@ -1671,8 +1828,8 @@ impl Vector {
             }
         }
 
-        let _ = vector.tree()?;
-        Ok(vector)
+        let tree = vector.tree_with_fonts(project)?;
+        Ok((vector, tree))
     }
 
     fn svg(
@@ -1684,12 +1841,39 @@ impl Vector {
         crisp: bool,
         render_project: Option<(&fonts::ProjectFonts, Option<(Affine, Rect)>)>,
     ) -> String {
+        self.svg_subset(
+            crop_origin,
+            size,
+            transform,
+            annotate,
+            crisp,
+            render_project,
+            None,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn svg_subset(
+        &self,
+        crop_origin: Point,
+        size: [f64; 2],
+        transform: Affine,
+        annotate: bool,
+        crisp: bool,
+        render_project: Option<(&fonts::ProjectFonts, Option<(Affine, Rect)>)>,
+        only_indices: Option<&[usize]>,
+        used_resources: Option<&HashSet<String>>,
+    ) -> String {
         #[cfg(not(target_arch = "wasm32"))]
         let _ = render_project;
         let [width, height] = size;
         let w = format_num(width);
         let h = format_num(height);
-        let mut output = format!(
+        let item_count = only_indices.map_or(self.items.len(), <[usize]>::len);
+        let mut output = String::with_capacity(item_count * 128 + 256);
+        let _ = write!(
+            output,
             "<svg version=\"1.1\" xmlns=\"http://www.w3.org/2000/svg\" xmlns:xlink=\"http://www.w3.org/1999/xlink\" width=\"{w}\" height=\"{h}\" viewBox=\"0,0,{w},{h}\""
         );
         if crisp {
@@ -1702,9 +1886,17 @@ impl Vector {
         }
         output.push('>');
         for res in &self.resources {
+            if let Some(used) = used_resources
+                && matches!(res.tag.as_str(), "linearGradient" | "radialGradient")
+                && let Some(id) = res.get("id")
+                && id.starts_with("rw_Paint_Gradient_")
+                && !used.contains(id)
+            {
+                continue;
+            }
             res.write(&mut output);
         }
-        let wrap_crop = !annotate && !self.items.is_empty();
+        let wrap_crop = !annotate && item_count > 0;
         if wrap_crop {
             // scratch-paint hocs/update-image-hoc.jsx:150-156 exports a translated painting layer.
             // Keep the translation outside the artwork groups and unwrap it on import.
@@ -1712,7 +1904,7 @@ impl Vector {
             let y = format_num(-crop_origin.y);
             let _ = write!(output, "<g transform=\"translate({x},{y})\"><g>");
         }
-        for (index, item) in self.items.iter().enumerate() {
+        let mut write_item = |index: usize, item: &Item| {
             if annotate {
                 let _ = write!(
                     output,
@@ -1728,15 +1920,24 @@ impl Vector {
                         viewport.map(|(world, clip)| (world * item.transform, clip)),
                     );
                     output.push_str("</g>");
-                    continue;
+                    return;
                 }
                 item.node.write(&mut output);
                 output.push_str("</g>");
             } else {
                 item.node
-                    .clone()
-                    .with_transform(transform * item.transform)
-                    .write(&mut output);
+                    .write_with_transform(&mut output, transform * item.transform);
+            }
+        };
+        if let Some(indices) = only_indices {
+            for &index in indices {
+                if let Some(item) = self.items.get(index) {
+                    write_item(index, item);
+                }
+            }
+        } else {
+            for (index, item) in self.items.iter().enumerate() {
+                write_item(index, item);
             }
         }
         if wrap_crop {
@@ -1744,6 +1945,38 @@ impl Vector {
         }
         output.push_str("</svg>");
         output
+    }
+
+    pub(crate) fn contains_text(&self) -> bool {
+        fn has_text(element: &Element) -> bool {
+            element.tag == "text"
+                || element
+                    .children
+                    .iter()
+                    .any(|child| matches!(child, Content::Element(child) if has_text(child)))
+        }
+        self.items.iter().any(|item| has_text(&item.node))
+    }
+
+    pub(crate) fn tree_for_indices(
+        &self,
+        indices: &[usize],
+        project: &fonts::ProjectFonts,
+        crisp: bool,
+    ) -> Result<usvg::Tree, String> {
+        let svg = self.svg_subset(
+            Point::ORIGIN,
+            [self.board.width(), self.board.height()],
+            Affine::IDENTITY,
+            true,
+            crisp,
+            Some((project, None)),
+            Some(indices),
+            None,
+        );
+        let xml = parse_svg_with_depth_limit(&svg, MAX_SVG_DEPTH + 4)?;
+        usvg::Tree::from_xmltree(&xml, &fonts::svg_options_with_crisp(project, crisp))
+            .map_err(|error| error.to_string())
     }
 
     pub(crate) fn has_independent_items(&self) -> bool {
@@ -1809,14 +2042,7 @@ impl Vector {
         width: u32,
         height: u32,
     ) -> Option<usvg::Tree> {
-        fn contains_text(element: &Element) -> bool {
-            element.tag == "text"
-                || element
-                    .children
-                    .iter()
-                    .any(|child| matches!(child, Content::Element(child) if contains_text(child)))
-        }
-        if !self.items.iter().any(|item| contains_text(&item.node)) {
+        if !self.contains_text() {
             return None;
         }
         let clip = Rect::new(0.0, 0.0, width.into(), height.into());
@@ -1825,10 +2051,12 @@ impl Vector {
     }
 
     pub fn export(&self, tree: Option<&usvg::Tree>) -> (String, Point) {
-        let mut clean = self.clone();
-        clean.prune_unused_resources();
-        let bounds = union_bounds(clean.items.iter().enumerate().filter_map(|(index, item)| {
-            let drawn = tree.and_then(|tree| visual_bounds(tree, index));
+        let used = self.used_resource_ids();
+        let visual = tree.map(|tree| collect_visual_bounds(tree, self.items.len()));
+        let bounds = union_bounds(self.items.iter().enumerate().filter_map(|(index, item)| {
+            let drawn = visual
+                .as_ref()
+                .and_then(|bounds| bounds.get(index).copied().flatten());
             let transparent = item
                 .node
                 .transparent_rect()
@@ -1857,15 +2085,17 @@ impl Vector {
         let svg_scale = Affine::scale(0.5);
         let origin = svg_scale * bounds.origin();
         (
-            clean.svg(
+            self.svg_subset(
                 origin,
                 [bounds.width() / 2.0, bounds.height() / 2.0],
                 svg_scale,
                 false,
                 false,
                 None,
+                None,
+                Some(&used),
             ),
-            (svg_scale * clean.board.center() - origin).to_point(),
+            (svg_scale * self.board.center() - origin).to_point(),
         )
     }
 
@@ -1879,8 +2109,7 @@ impl Vector {
         Item::new(node)
     }
 
-    /// Prune any `<linearGradient>` / `<radialGradient>` in `self.resources` not referenced by any item.
-    pub fn prune_unused_resources(&mut self) {
+    fn used_resource_ids(&self) -> HashSet<String> {
         let mut used = HashSet::new();
         for item in &self.items {
             item.node.collect_url_refs(&mut used);
@@ -1897,6 +2126,12 @@ impl Vector {
                 break;
             }
         }
+        used
+    }
+
+    /// Prune any `<linearGradient>` / `<radialGradient>` in `self.resources` not referenced by any item.
+    pub fn prune_unused_resources(&mut self) {
+        let used = self.used_resource_ids();
         self.resources.retain(|res| {
             if matches!(res.tag.as_str(), "linearGradient" | "radialGradient")
                 && let Some(id) = res.get("id")
@@ -2014,7 +2249,7 @@ impl Vector {
         }
     }
 
-    pub fn apply_paint(&mut self, selection: &[usize], property: &str, paint: Paint) {
+    pub(crate) fn apply_paint_preview(&mut self, selection: &[usize], property: &str, paint: Paint) {
         let (value, opacity) = self.paint_parts(paint);
         for &index in selection {
             if let Some(item) = self.items.get_mut(index) {
@@ -2022,6 +2257,10 @@ impl Vector {
                     .apply_paint_attr(property, &value, opacity.as_deref());
             }
         }
+    }
+
+    pub fn apply_paint(&mut self, selection: &[usize], property: &str, paint: Paint) {
+        self.apply_paint_preview(selection, property, paint);
         self.prune_unused_resources();
     }
 
@@ -2239,20 +2478,41 @@ impl Vector {
             return;
         };
         merged_bez.apply_affine(new_item.transform * new_item.node.affine());
+        let mut merged_bbox = merged_bez.bounding_box();
 
-        // Collect world BezPath for each top-level path item below `new_item_index`.
-        let world_paths: Vec<Option<BezPath>> = self
+        // Precompute cheap world AABBs from cached local geometry and materialize transformed
+        // BezPaths lazily only when a candidate actually passes color and bbox filters.
+        let world_bboxes: Vec<Option<Rect>> = self
             .items
             .iter()
             .map(|item| {
                 if item.node.tag == "g" {
                     return None;
                 }
-                let mut bez = item.node.bezier()?;
-                bez.apply_affine(item.transform * item.node.affine());
-                Some(bez)
+                let (_, local_bbox) = item.node.bezier_cached()?;
+                let world = item.transform * item.node.affine();
+                Some(world.transform_rect_bbox(local_bbox))
             })
             .collect();
+        let mut world_paths: Vec<Option<BezPath>> = vec![None; self.items.len()];
+        fn get_world_path<'a>(
+            idx: usize,
+            items: &[Item],
+            cache: &'a mut [Option<BezPath>],
+        ) -> Option<&'a BezPath> {
+            if cache[idx].is_none() {
+                let item = &items[idx];
+                if item.node.tag != "g" {
+                    let mut bez = item.node.bezier()?;
+                    bez.apply_affine(item.transform * item.node.affine());
+                    cache[idx] = Some(bez);
+                }
+            }
+            cache[idx].as_ref()
+        }
+        let bboxes_touch = |a: Rect, b: Rect| {
+            !(a.x1 < b.x0 - 1.0 || b.x1 < a.x0 - 1.0 || a.y1 < b.y0 - 1.0 || b.y1 < a.y0 - 1.0)
+        };
 
         let color_matches = |item: &Item| {
             item.node.tag == "path"
@@ -2269,27 +2529,46 @@ impl Vector {
         let mut i = new_item_index;
         while i > 0 {
             i -= 1;
-            let Some(other_bez) = &world_paths[i] else {
-                continue;
-            };
-            if !geometry::paths_touch(&merged_bez, other_bez) {
+            if !color_matches(&self.items[i]) {
                 continue;
             }
-            if !color_matches(&self.items[i]) {
+            let Some(other_bbox) = world_bboxes[i] else {
+                continue;
+            };
+            if !bboxes_touch(merged_bbox, other_bbox) {
+                continue;
+            }
+            let Some(other_bez) = get_world_path(i, &self.items, &mut world_paths).cloned() else {
+                continue;
+            };
+            if !geometry::paths_touch(&merged_bez, &other_bez) {
                 continue;
             }
             // Z-order safety check: don't merge across an intervening different-colored overlapping item.
             let top_idx = target_z.unwrap_or(new_item_index);
-            let occluded = ((i + 1)..top_idx).any(|j| {
-                !absorbed.contains(&j)
-                    && world_paths[j]
-                        .as_ref()
-                        .is_some_and(|mid| geometry::paths_touch(mid, other_bez))
-            });
+            let mut occluded = false;
+            for j in (i + 1)..top_idx {
+                if absorbed.contains(&j) {
+                    continue;
+                }
+                let Some(mid_bbox) = world_bboxes[j] else {
+                    continue;
+                };
+                if !bboxes_touch(mid_bbox, other_bbox) {
+                    continue;
+                }
+                if get_world_path(j, &self.items, &mut world_paths)
+                    .is_some_and(|mid| geometry::paths_touch(mid, &other_bez))
+                {
+                    occluded = true;
+                    break;
+                }
+            }
             if occluded {
                 continue;
             }
-            if let Some(united) = geometry::union(&merged_bez, other_bez) {
+            if let Some(united) = geometry::union(&merged_bez, &other_bez) {
+                merged_bbox = united.bounding_box();
                 merged_bez = united;
                 if target_z.is_none() {
                     target_z = Some(i);
@@ -2316,15 +2595,27 @@ impl Vector {
     }
 
     pub fn anchors(&self, index: usize) -> Option<(BezPath, Affine)> {
+        let (path, transform) = self.anchors_ref(index)?;
+        Some((path.clone(), transform))
+    }
+
+    pub(crate) fn anchors_ref(&self, index: usize) -> Option<(&BezPath, Affine)> {
         let item = self.items.get(index)?;
         let (node, transform) = item.single_shape();
-        Some((node.bezier()?, transform))
+        let (path, _) = node.bezier_cached()?;
+        Some((path, transform))
     }
 
     /// Resolve a `NodePath` to its leaf `Element`'s `BezPath` and accumulated world `Affine`.
     pub fn anchors_at(&self, path: &NodePath) -> Option<(BezPath, Affine)> {
+        let (bez, transform) = self.anchors_at_ref(path)?;
+        Some((bez.clone(), transform))
+    }
+
+    pub(crate) fn anchors_at_ref(&self, path: &NodePath) -> Option<(&BezPath, Affine)> {
         let (node, transform) = self.leaf_at(path)?;
-        Some((node.bezier()?, transform))
+        let (bez, _) = node.bezier_cached()?;
+        Some((bez, transform))
     }
 
     pub fn leaf_bounds_outline(
@@ -2414,8 +2705,19 @@ impl Vector {
     /// Subselect hit-test for Reshape mode: descends into `<g>` groups in reverse z-order to find
     /// the topmost leaf shape hit at `point`.
     pub fn hit_leaf(&self, tree: &usvg::Tree, point: Point, tolerance: f64) -> Option<NodePath> {
+        self.hit_leaf_with_bounds(tree, None, point, tolerance)
+    }
+
+    pub(crate) fn hit_leaf_with_bounds(
+        &self,
+        tree: &usvg::Tree,
+        item_visual_bounds: Option<&[Option<Rect>]>,
+        point: Point,
+        tolerance: f64,
+    ) -> Option<NodePath> {
         HitTest {
             tree,
+            item_visual_bounds,
             point,
             tolerance,
             segments: false,
@@ -2436,7 +2738,7 @@ impl Vector {
                         prefix.pop();
                     }
                 }
-            } else if node.bezier().is_some() {
+            } else if node.bezier_cached().is_some() {
                 out.push(NodePath(prefix.clone()));
             }
         }
@@ -2462,7 +2764,7 @@ impl Vector {
                     node = child;
                 }
                 _ => {
-                    return node.bezier().map(|_| NodePath(path));
+                    return node.bezier_cached().map(|_| NodePath(path));
                 }
             }
         }
@@ -2473,6 +2775,18 @@ impl Vector {
             .get(index)?
             .text_bounds(tree, index)
             .or_else(|| geometry_bounds(tree, index))
+    }
+
+    pub(crate) fn item_bounds_indexed(
+        &self,
+        tree: &usvg::Tree,
+        bounds: &SceneBounds,
+        index: usize,
+    ) -> Option<Rect> {
+        self.items
+            .get(index)?
+            .text_bounds(tree, index)
+            .or_else(|| bounds.geometry.get(index).copied().flatten())
     }
 
     /// Partial-intersection marquee test matching Paper.js `_handleRectangularSelectionItems`:
@@ -2530,14 +2844,11 @@ impl Vector {
     pub fn open_path_info(&self, index: usize) -> Option<(BezPath, Affine, Point, Point, usize)> {
         let item = self.items.get(index)?;
         let (node, transform) = item.single_shape();
-        // Closed primitives cannot supply line-snap endpoints. Avoid parsing their
-        // path geometry on each mouse move when checking the line tool's snap targets.
         match node.tag.as_str() {
-            "path" if !node.get("d")?.contains(['z', 'Z']) => {}
-            "line" | "polyline" => {}
+            "path" | "line" | "polyline" => {}
             _ => return None,
         }
-        let path = node.bezier()?;
+        let (path, _) = node.bezier_cached()?;
         let elements = path.elements();
         if elements.len() < 2
             || elements[1..]
@@ -2549,7 +2860,32 @@ impl Vector {
         let first = geometry::endpoint(elements[0])?;
         let last = geometry::endpoint(elements[elements.len() - 1])?;
         let len = elements.len();
-        Some((path, transform, transform * first, transform * last, len))
+        Some((path.clone(), transform, transform * first, transform * last, len))
+    }
+
+    fn open_path_endpoints(&self, index: usize, point: Point, tolerance: f64) -> Option<(Point, Point)> {
+        let item = self.items.get(index)?;
+        let (node, transform) = item.single_shape();
+        match node.tag.as_str() {
+            "path" | "line" | "polyline" => {}
+            _ => return None,
+        }
+        let (path, local_bbox) = node.bezier_cached()?;
+        let world_bbox = transform.transform_rect_bbox(local_bbox).inflate(tolerance, tolerance);
+        if !world_bbox.contains(point) {
+            return None;
+        }
+        let elements = path.elements();
+        if elements.len() < 2
+            || elements[1..]
+                .iter()
+                .any(|el| matches!(el, kurbo::PathEl::ClosePath | kurbo::PathEl::MoveTo(_)))
+        {
+            return None;
+        }
+        let first = geometry::endpoint(elements[0])?;
+        let last = geometry::endpoint(elements[elements.len() - 1])?;
+        Some((transform * first, transform * last))
     }
 
     pub fn snap_endpoint(
@@ -2562,7 +2898,7 @@ impl Vector {
             if exclude_item == Some(index) {
                 continue;
             }
-            let Some((_, _, first, last, _)) = self.open_path_info(index) else {
+            let Some((first, last)) = self.open_path_endpoints(index, point, tolerance) else {
                 continue;
             };
             if first.distance(point) < tolerance {
@@ -2727,23 +3063,116 @@ impl Element {
 }
 
 fn prefixed_references(value: &str, ids: &[String], prefix: &str) -> String {
+    if !value.contains('#') {
+        return value.to_owned();
+    }
     let mut value = value.to_owned();
+    let mut positions = Vec::new();
     for id in ids {
-        let pattern = format!("#{id}");
-        for (index, _) in value.clone().rmatch_indices(&pattern) {
-            if value[index + pattern.len()..]
-                .starts_with(|ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+        let mut search_start = 0;
+        positions.clear();
+        while let Some(rel) = value[search_start..].find('#') {
+            let hash_idx = search_start + rel;
+            let after_hash = hash_idx + 1;
+            if let Some(rest) = value[after_hash..].strip_prefix(id.as_str())
+                && !rest
+                    .starts_with(|ch: char| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
             {
-                continue;
+                positions.push(after_hash);
             }
-            value.insert_str(index + 1, prefix);
+            search_start = after_hash;
+        }
+        for pos in positions.iter().rev().copied() {
+            value.insert_str(pos, prefix);
         }
     }
     value
 }
 
+fn parse_paint_item_id(id: &str) -> Option<usize> {
+    id.strip_prefix("rw_Paint_Item_")?.parse::<usize>().ok()
+}
+
 fn svg_node(tree: &usvg::Tree, index: usize) -> Option<&usvg::Node> {
-    tree.node_by_id(&format!("rw_Paint_Item_{index}"))
+    let children = tree.root().children();
+    if let Some(node) = children.get(index)
+        && parse_paint_item_id(node.id()) == Some(index)
+    {
+        return Some(node);
+    }
+    fn find(group: &usvg::Group, index: usize) -> Option<&usvg::Node> {
+        for node in group.children() {
+            if parse_paint_item_id(node.id()) == Some(index) {
+                return Some(node);
+            }
+            if let usvg::Node::Group(child) = node
+                && let Some(found) = find(child, index)
+            {
+                return Some(found);
+            }
+        }
+        None
+    }
+    find(tree.root(), index)
+}
+
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SceneBounds {
+    pub(crate) visual: Vec<Option<Rect>>,
+    pub(crate) geometry: Vec<Option<Rect>>,
+    pub(crate) artwork: Option<Rect>,
+    pub(crate) supports_partial: bool,
+}
+
+fn collect_visual_bounds(tree: &usvg::Tree, item_count: usize) -> Vec<Option<Rect>> {
+    let mut visual = vec![None; item_count];
+    fn walk(group: &usvg::Group, visual: &mut [Option<Rect>]) {
+        for node in group.children() {
+            if let Some(index) = parse_paint_item_id(node.id())
+                && index < visual.len()
+            {
+                visual[index] = node_bounds(node, true);
+                continue;
+            }
+            if let usvg::Node::Group(child) = node {
+                walk(child, visual);
+            }
+        }
+    }
+    walk(tree.root(), &mut visual);
+    visual
+}
+
+pub(crate) fn compute_scene_bounds(tree: &usvg::Tree, item_count: usize) -> SceneBounds {
+    let mut visual = vec![None; item_count];
+    let mut geometry = vec![None; item_count];
+    fn walk(
+        group: &usvg::Group,
+        visual: &mut [Option<Rect>],
+        geometry: &mut [Option<Rect>],
+    ) {
+        for node in group.children() {
+            if let Some(index) = parse_paint_item_id(node.id())
+                && index < visual.len()
+            {
+                visual[index] = node_bounds(node, true);
+                geometry[index] = node_bounds(node, false);
+                continue;
+            }
+            if let usvg::Node::Group(child) = node {
+                walk(child, visual, geometry);
+            }
+        }
+    }
+    walk(tree.root(), &mut visual, &mut geometry);
+    let artwork = union_bounds(visual.iter().copied().flatten());
+    let supports_partial = supports_partial_render(tree);
+    SceneBounds {
+        visual,
+        geometry,
+        artwork,
+        supports_partial,
+    }
 }
 
 /// `x`/`y`/`width`/`height` mapped by `world`, tested like `_checkBoundsItem`: any corner inside
@@ -2877,8 +3306,19 @@ pub(crate) fn hit(
     point: Point,
     tolerance: f64,
 ) -> Option<usize> {
+    hit_with_bounds(tree, None, items, point, tolerance)
+}
+
+pub(crate) fn hit_with_bounds(
+    tree: &usvg::Tree,
+    item_visual_bounds: Option<&[Option<Rect>]>,
+    items: &[Item],
+    point: Point,
+    tolerance: f64,
+) -> Option<usize> {
     HitTest {
         tree,
+        item_visual_bounds,
         point,
         tolerance,
         segments: true,
@@ -2889,6 +3329,7 @@ pub(crate) fn hit(
 
 struct HitTest<'a> {
     tree: &'a usvg::Tree,
+    item_visual_bounds: Option<&'a [Option<Rect>]>,
     point: Point,
     tolerance: f64,
     segments: bool,
@@ -2896,7 +3337,15 @@ struct HitTest<'a> {
 
 impl HitTest<'_> {
     fn find(&self, items: &[Item]) -> Option<NodePath> {
+        let pad = self.tolerance + 2.0;
         for (index, item) in items.iter().enumerate().rev() {
+            if let Some(bounds) = self
+                .item_visual_bounds
+                .and_then(|slice| slice.get(index).copied().flatten())
+                && !bounds.inflate(pad, pad).contains(self.point)
+            {
+                continue;
+            }
             let mut path = vec![index];
             if self.walk(&item.node, item.transform, InheritedStyle::default(), &mut path) {
                 return Some(NodePath(path));
@@ -2937,7 +3386,7 @@ impl HitTest<'_> {
 
         let local = world.inverse() * self.point;
         let has_fill = style.fill != Some("none") && node.tag != "line";
-        let Some(curve) = node.bezier() else {
+        let Some((curve, local_bbox)) = node.bezier_cached() else {
             return (node.tag != "text" || has_fill)
                 && placed_bounds(node, world, self.tree, path[0])
                     .is_some_and(|bounds| bounds.contains(local));
@@ -2948,7 +3397,7 @@ impl HitTest<'_> {
             0.0
         };
         let [a, b, c, d, _, _] = world.as_coeffs();
-        let bounds = world.transform_rect_bbox(curve.bounding_box()).inflate(
+        let bounds = world.transform_rect_bbox(local_bbox).inflate(
             self.tolerance + stroke_radius * a.hypot(c),
             self.tolerance + stroke_radius * b.hypot(d),
         );
@@ -2966,8 +3415,8 @@ impl HitTest<'_> {
             .fill_rule
             .is_some_and(|r| r.eq_ignore_ascii_case("evenodd"));
         hits_segment
-            || geometry::hits_curve(&curve, world, self.point, self.tolerance, stroke_radius)
-            || (has_fill && geometry::contains_with_rule(&curve, local, even_odd))
+            || geometry::hits_curve(curve, world, self.point, self.tolerance, stroke_radius)
+            || (has_fill && geometry::contains_with_rule(curve, local, even_odd))
     }
 }
 

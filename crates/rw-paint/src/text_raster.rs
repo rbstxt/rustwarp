@@ -16,7 +16,7 @@ use crate::{
 #[cfg(target_arch = "wasm32")]
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
 };
 
 #[cfg(target_arch = "wasm32")]
@@ -176,25 +176,149 @@ fn canvas_context(
     Some((canvas, ctx))
 }
 
+/// The scratch canvas used for measuring and for `rasterize_text_element`.
+///
+/// `document.create_element("canvas")` allocates a DOM node and a backing store every call; the
+/// element and its 2D context are reusable, so keep one per thread and only resize it. The
+/// context is created with `willReadFrequently` because the raster path always calls
+/// `getImageData`, and the extra readback flag costs nothing on the measure-only path.
+#[cfg(target_arch = "wasm32")]
+struct ScratchCanvas {
+    canvas: web_sys::HtmlCanvasElement,
+    ctx: web_sys::CanvasRenderingContext2d,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn scratch_canvas() -> Option<(
+    web_sys::HtmlCanvasElement,
+    web_sys::CanvasRenderingContext2d,
+)> {
+    thread_local! {
+        static SCRATCH: RefCell<Option<ScratchCanvas>> = const { RefCell::new(None) };
+    }
+    SCRATCH.with_borrow_mut(|slot| {
+        if slot.is_none() {
+            let (canvas, ctx) = canvas_context(true)?;
+            *slot = Some(ScratchCanvas { canvas, ctx });
+        }
+        let scratch = slot.as_ref()?;
+        // `web_sys` handles are refcounted JS object references, so this is a pointer bump, not a
+        // DOM copy.
+        Some((scratch.canvas.clone(), scratch.ctx.clone()))
+    })
+}
+
+/// Resets every piece of 2D state a previous draw may have left behind (transform, alpha, font,
+/// styles, alignment, RTL direction or line caps) so nothing leaks between draws.
+#[cfg(target_arch = "wasm32")]
+fn reset_scratch_state(ctx: &web_sys::CanvasRenderingContext2d) {
+    let _ = ctx.set_transform(1.0, 0.0, 0.0, 1.0, 0.0, 0.0);
+    ctx.set_global_alpha(1.0);
+    ctx.set_font("10px sans-serif");
+    ctx.set_text_align("left");
+    ctx.set_text_baseline("alphabetic");
+    ctx.set_line_width(1.0);
+    ctx.set_line_join("miter");
+    ctx.set_line_cap("butt");
+    ctx.set_fill_style_str("#000000");
+    ctx.set_stroke_style_str("#000000");
+    let _ = js_sys::Reflect::set(
+        ctx.as_ref(),
+        &wasm_bindgen::JsValue::from_str("direction"),
+        &wasm_bindgen::JsValue::from_str("ltr"),
+    );
+}
+
+/// Resizes the scratch canvas to `width × height`, clears the backing store and resets the 2D
+/// state so no transform, style, alignment or RTL direction leaks between draws.
+#[cfg(target_arch = "wasm32")]
+fn prepare_scratch(
+    canvas: &web_sys::HtmlCanvasElement,
+    ctx: &web_sys::CanvasRenderingContext2d,
+    width: u32,
+    height: u32,
+) {
+    let resized = canvas.width() != width || canvas.height() != height;
+    if canvas.width() != width {
+        canvas.set_width(width);
+    }
+    if canvas.height() != height {
+        canvas.set_height(height);
+    }
+    reset_scratch_state(ctx);
+    // A size assignment yields a transparent backing store; an unchanged one still holds the
+    // previous draw's pixels, which must not show through the next text.
+    if !resized {
+        ctx.clear_rect(0.0, 0.0, f64::from(width), f64::from(height));
+    }
+}
+
+/// Measured advance widths for point texts.
+#[cfg(target_arch = "wasm32")]
+struct WidthCache {
+    registered: usize,
+    pending: usize,
+    widths: HashMap<(String, u64, String), f64>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl WidthCache {
+    /// Empties the cache when the web-font state moved (advances change as fonts arrive) or the
+    /// cache grew past its bound.
+    fn prepare(&mut self, state: (usize, usize)) {
+        if self.registered != state.0 || self.pending != state.1 || self.widths.len() >= 256 {
+            self.widths.clear();
+            self.registered = state.0;
+            self.pending = state.1;
+        }
+    }
+
+    fn matches(&self, state: (usize, usize)) -> bool {
+        self.registered == state.0 && self.pending == state.1
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn measured_width(elem: &Element) -> Option<f64> {
-    use std::cell::RefCell;
+    // `selection_bounds()` walks the whole artwork and asks for every point text's width, so the
+    // same layout can be measured ten times in one frame. Cache `(font, size bits, text)`; the
+    // cache is dropped whenever the web-font state changes because advances shift as fonts load.
     thread_local! {
-        static CONTEXT: RefCell<Option<web_sys::CanvasRenderingContext2d>> = const { RefCell::new(None) };
+        static WIDTHS: RefCell<WidthCache> = RefCell::new(WidthCache {
+            registered: 0,
+            pending: 0,
+            widths: HashMap::new(),
+        });
     }
-    // CanvasView.getTextWidth (paper-full.js:13613-13621) measures typographic advances.
-    CONTEXT.with_borrow_mut(|slot| {
-        if slot.is_none() {
-            *slot = Some(canvas_context(false)?.1);
+    let state = font_state();
+    let key = (canvas_font(elem), elem.text_size().to_bits(), elem.text_content_pub());
+
+    if let Some(width) = WIDTHS.with_borrow(|cache| {
+        if cache.matches(state) {
+            cache.widths.get(&key).copied()
+        } else {
+            None
         }
-        let ctx = slot.as_ref()?;
-        ctx.set_font(&canvas_font(elem));
-        elem.text_content_pub()
-            .split('\n')
-            .try_fold(0.0_f64, |width, line| {
-                Some(width.max(ctx.measure_text(line).ok()?.width()))
-            })
-    })
+    }) {
+        return Some(width);
+    }
+
+    let width = {
+        let (_, ctx) = scratch_canvas()?;
+        // The scratch context is shared with the raster path, which may leave `direction: rtl`
+        // or a transformed state behind; measurement must start from a clean context.
+        reset_scratch_state(&ctx);
+        ctx.set_font(&key.0);
+        key.2.split('\n').try_fold(0.0_f64, |width, line| {
+            Some(width.max(ctx.measure_text(line).ok()?.width()))
+        })?
+    };
+
+    WIDTHS.with_borrow_mut(|cache| {
+        cache.prepare(state);
+        cache.widths.insert(key, width);
+    });
+    Some(width)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -205,18 +329,33 @@ fn has_rtl_chars(s: &str) -> bool {
     })
 }
 
-/// Rasterize an SVG `<text>` element into a PNG data URL + tight logical `Rect` (cached in LRU).
+/// LRU cache of rasterized `<text>` data URLs, keyed by serialized element + font state +
+/// viewport.
+#[cfg(target_arch = "wasm32")]
+struct TextCache {
+    entries: HashMap<String, (String, Rect)>,
+    /// Insertion/usage order, oldest first, for LRU eviction.
+    order: VecDeque<String>,
+}
+
+/// Rasterize an SVG `<text>` element into a PNG data URL + tight logical `Rect`.
+///
+/// The result is cached by serialized element + font state + viewport in a small LRU so redrawing
+/// unchanged text (every frame while another property changes) never re-invokes Canvas2D.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn rasterize_text_data_url(
     elem: &Element,
     resources: &[Element],
     viewport: Option<(Affine, Rect)>,
 ) -> Option<(String, Rect)> {
-    use std::cell::RefCell;
-    use std::collections::VecDeque;
+    /// Maximum number of rasterized texts kept. Matches the old ring-buffer bound.
+    const CACHE_LIMIT: usize = 64;
 
     thread_local! {
-        static CACHE: RefCell<VecDeque<(String, String, Rect)>> = RefCell::new(VecDeque::new());
+        static CACHE: RefCell<TextCache> = RefCell::new(TextCache {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        });
     }
 
     let mut key = String::new();
@@ -232,12 +371,17 @@ pub(crate) fn rasterize_text_data_url(
         }
     }
 
-    if let Some((url, rect)) = CACHE.with_borrow(|c| {
-        c.iter()
-            .find(|(k, _, _)| k == &key)
-            .map(|(_, url, rect)| (url.clone(), *rect))
+    if let Some(hit) = CACHE.with_borrow_mut(|cache| {
+        let hit = cache.entries.get(&key).cloned()?;
+        // Refresh recency so the LRU keeps entries that are still on screen.
+        if let Some(position) = cache.order.iter().position(|cached| cached == &key)
+            && let Some(touched) = cache.order.remove(position)
+        {
+            cache.order.push_back(touched);
+        }
+        Some(hit)
     }) {
-        return Some((url, rect));
+        return Some(hit);
     }
 
     let (img, rect) = rasterize_text_element(elem, resources, viewport)?;
@@ -245,11 +389,16 @@ pub(crate) fn rasterize_text_data_url(
     use base64::{Engine as _, engine::general_purpose::STANDARD};
     let url = format!("data:image/png;base64,{}", STANDARD.encode(&png));
 
-    CACHE.with_borrow_mut(|c| {
-        if c.len() >= 64 {
-            c.pop_front();
+    CACHE.with_borrow_mut(|cache| {
+        // The lookup above already missed, so this key is new: evict the oldest entries first.
+        while cache.entries.len() >= CACHE_LIMIT {
+            let Some(oldest) = cache.order.pop_front() else {
+                break;
+            };
+            cache.entries.remove(&oldest);
         }
-        c.push_back((key, url.clone(), rect));
+        cache.order.push_back(key.clone());
+        cache.entries.insert(key, (url.clone(), rect));
     });
 
     Some((url, rect))
@@ -263,8 +412,74 @@ fn extract_url_id(value: &str) -> Option<&str> {
         .strip_prefix('#')
 }
 
+/// One entry of the bitmap-text raster cache.
+#[cfg(target_arch = "wasm32")]
+#[derive(PartialEq, Eq)]
+struct BitmapTextKey {
+    x: u64,
+    y: u64,
+    text: String,
+    font: String,
+    size: u64,
+    paint: [Option<[u8; 4]>; 2],
+    gradient: u8,
+}
+
+/// Recently rasterized bitmap texts; tiny because typing invalidates the previous entry anyway.
+#[cfg(target_arch = "wasm32")]
+struct BitmapTextCache {
+    registered: usize,
+    pending: usize,
+    entries: VecDeque<(BitmapTextKey, RgbaImage, Rect)>,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl BitmapTextCache {
+    /// Small bound: typing replaces the previous entry anyway, and each value is a full RGBA tile.
+    const LIMIT: usize = 8;
+    /// Skip caching pathological rasters (a full float: text is bounded by its ink crop, so this
+    /// only excludes absurd inputs and keeps the cache from pinning hundreds of MB).
+    const MAX_PIXELS: u64 = 4_000_000;
+
+    fn matches(&self, state: (usize, usize)) -> bool {
+        self.registered == state.0 && self.pending == state.1
+    }
+
+    fn get(&self, state: (usize, usize), key: &BitmapTextKey) -> Option<(RgbaImage, Rect)> {
+        if !self.matches(state) {
+            return None;
+        }
+        self.entries
+            .iter()
+            .find(|(cached, _, _)| cached == key)
+            .map(|(_, image, rect)| (image.clone(), *rect))
+    }
+
+    fn insert(
+        &mut self,
+        state: (usize, usize),
+        key: BitmapTextKey,
+        image: RgbaImage,
+        rect: Rect,
+    ) {
+        if u64::from(image.width()) * u64::from(image.height()) > Self::MAX_PIXELS {
+            return;
+        }
+        if !self.matches(state) || self.entries.len() >= Self::LIMIT {
+            self.entries.clear();
+            self.registered = state.0;
+            self.pending = state.1;
+        }
+        self.entries.push_back((key, image, rect));
+    }
+}
+
 /// Rasterize a Bitmap text entry directly via browser Canvas2D (on wasm32) or `None` on native
 /// (where native falls back to `usvg` with `load_system_fonts()`).
+///
+/// While typing, the floating bitmap text is re-rendered whenever *any* tool property changes, so
+/// an unchanged `(anchor, text, font, size, paint)` hits a small cache instead of invoking Canvas2D
+/// `getImageData` again.
 #[cfg(target_arch = "wasm32")]
 pub(crate) fn rasterize_bitmap_text(
     point: kurbo::Point,
@@ -274,6 +489,34 @@ pub(crate) fn rasterize_bitmap_text(
     paint: Paint,
     _project: &ProjectFonts,
 ) -> Option<(RgbaImage, Rect)> {
+    thread_local! {
+        static CACHE: RefCell<BitmapTextCache> = RefCell::new(BitmapTextCache {
+            registered: 0,
+            pending: 0,
+            entries: VecDeque::new(),
+        });
+    }
+
+    let state = font_state();
+    let key = BitmapTextKey {
+        x: point.x.to_bits(),
+        y: point.y.to_bits(),
+        text: text.to_owned(),
+        font: font.to_owned(),
+        size: size.to_bits(),
+        paint: paint.colors.map(|color| color.map(|c| c.to_array())),
+        gradient: match paint.gradient {
+            crate::vector::Gradient::Solid => 0,
+            crate::vector::Gradient::Horizontal => 1,
+            crate::vector::Gradient::Vertical => 2,
+            crate::vector::Gradient::Radial => 3,
+        },
+    };
+
+    if let Some(hit) = CACHE.with_borrow(|cache| cache.get(state, &key)) {
+        return Some(hit);
+    }
+
     let mut node = Element::text_with_size(point, text, font, size);
     let mut dummy_resources = Vec::new();
     match paint.gradient {
@@ -294,7 +537,9 @@ pub(crate) fn rasterize_bitmap_text(
             dummy_resources = vec.resources_clone();
         }
     }
-    rasterize_text_element(&node, &dummy_resources, None)
+    let (image, rect) = rasterize_text_element(&node, &dummy_resources, None)?;
+    CACHE.with_borrow_mut(|cache| cache.insert(state, key, image.clone(), rect));
+    Some((image, rect))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -327,18 +572,20 @@ fn rasterize_text_element(
         Some("end") => "right",
         _ => "left",
     };
-    let (canvas, ctx) = canvas_context(true)?;
+    let (canvas, ctx) = scratch_canvas()?;
+    // Measure with a clean context; there is no need to resize the canvas just to measure.
+    reset_scratch_state(&ctx);
     let set_text_style = || {
         ctx.set_font(&css_font);
         ctx.set_text_baseline("alphabetic");
         ctx.set_text_align(canvas_align);
-        if has_rtl_chars(&text) {
-            let _ = js_sys::Reflect::set(
-                ctx.as_ref(),
-                &wasm_bindgen::JsValue::from_str("direction"),
-                &wasm_bindgen::JsValue::from_str("rtl"),
-            );
-        }
+        // Reset RTL explicitly: the scratch context is reused, so a previous right-to-left draw
+        // would otherwise leave `direction: rtl` and mirror this one.
+        let _ = js_sys::Reflect::set(
+            ctx.as_ref(),
+            &wasm_bindgen::JsValue::from_str("direction"),
+            &wasm_bindgen::JsValue::from_str(if has_rtl_chars(&text) { "rtl" } else { "ltr" }),
+        );
     };
     set_text_style();
 
@@ -393,8 +640,10 @@ fn rasterize_text_element(
     }
     let px_w = rect.width() as u32;
     let px_h = rect.height() as u32;
-    canvas.set_width(px_w);
-    canvas.set_height(px_h);
+    if px_w == 0 || px_h == 0 {
+        return None;
+    }
+    prepare_scratch(&canvas, &ctx, px_w, px_h);
     let [a, b, c, d, x_px, y_px] = transform.as_coeffs();
     ctx.set_transform(a, b, c, d, x_px - rect.x0, y_px - rect.y0)
         .ok()?;
