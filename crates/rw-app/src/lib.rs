@@ -1906,14 +1906,12 @@ fn draw_green_flag_overlay(
     // epaint の円ストロークは半径の**外側**へ描かれる（`PathStroke::outside()`）ため、
     // 外径 40px になる半径は 40 - 3 = 37px。
     let rem = rw_theme::player_rem_scale(ui.ctx());
-    let diameter = 5.0 * rw_theme::REM * rem; // scratch-gui components/stage/stage.css:145-146
-    let border = 3.0; // scratch-gui components/stage/stage.css:140
-    let icon_width = diameter - 2.0 * (rw_theme::REM * rem + border); // stage.css:137,140,149-151
+    let g = green_flag_overlay_geometry(frame.center(), rem);
     ui.painter().circle(
-        frame.center(),
-        diameter / 2.0 - border,
+        g.center,
+        g.outer_radius - g.border,
         Color32::from_white_alpha(191),
-        Stroke::new(border, Color32::WHITE),
+        Stroke::new(g.border, Color32::WHITE),
     );
     // `.green-flag-overlay > img`（stage.css:149-152）: content box は
     // 80 - 2*16（padding）- 2*3（border）= 42px 幅、`width: 100%` + 自動高さで
@@ -1923,11 +1921,54 @@ fn draw_green_flag_overlay(
         Icon::GreenFlag,
         Filter::None,
         theme.looks_secondary,
-        Rect::from_center_size(frame.center(), vec2(icon_width, icon_width * 17.5 / 16.63)),
+        Rect::from_center_size(g.center, g.icon_size),
     );
     if play.clicked() {
         state.has_started = true;
         rt.send(rw_core::Command::GreenFlag);
+    }
+}
+
+/// The `.green-flag-overlay` circle over the stage.
+///
+/// `components/stage/stage.jsx:136-141` renders `<GreenFlagOverlay>` (from
+/// `containers/green-flag-overlay.jsx`, which draws a `<Box className={wrapperClass}>` around a
+/// `<div className={className}>` holding the flag image) unless `isStarted`.
+/// `components/stage/stage.css`:
+///
+/// - `:124-134` the wrapper fills the stage, dims it with `rgba(0,0,0,0.25)` and rounds the
+///   corners to `0.5rem` (drawn by the caller, which owns the stage rect).
+/// - `:136-147` the button is `width/height: 5rem`, `padding: 1rem`, `border: 3px solid
+///   $ui-white-default`, `border-radius: 100%`, `background: rgba(255,255,255,0.75)` and
+///   `box-sizing: border-box`.
+/// - `:149-152` the image is `width: 100%` with automatic height.
+///
+/// The catch: `5rem` is 80px, but the padding box is 80 - 2*16 - 2*3 = 42px wide and the
+/// `<img>` only sets a width, so the flag keeps its own `16.63 : 17.5` aspect ratio.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct GreenFlagOverlayGeometry {
+    center: egui::Pos2,
+    /// Outer radius of the white ring: half of the `5rem` border box.
+    outer_radius: f32,
+    border: f32,
+    icon_size: egui::Vec2,
+}
+
+fn green_flag_overlay_geometry(center: egui::Pos2, rem_scale: f32) -> GreenFlagOverlayGeometry {
+    let rem = rw_theme::REM * rem_scale;
+    // stage.css:145-146
+    let diameter = 5.0 * rem;
+    // stage.css:140
+    let border = 3.0;
+    // stage.css:137 (padding: 1rem) + :140 (border) subtracted from the 5rem border box.
+    let icon_width = diameter - 2.0 * (rem + border);
+    GreenFlagOverlayGeometry {
+        center,
+        outer_radius: diameter / 2.0,
+        border,
+        // stage.css:149-151 (`width: 100%`, height auto) with the viewBox of
+        // components/green-flag/icon--green-flag.svg:1 (`0 0 16.63 17.5`).
+        icon_size: vec2(icon_width, icon_width * 17.5 / 16.63),
     }
 }
 
@@ -2802,6 +2843,32 @@ mod tests {
 
     fn viewport(width: f32, height: f32) -> Rect {
         Rect::from_min_size(pos2(0.0, 0.0), vec2(width, height))
+    }
+
+    /// `components/stage/stage.css:124-152` — the numbers the `stage-player` capture shows.
+    ///
+    /// In the canonical TurboWarp reference
+    /// (`tools/pixeldiff/reference/stage-player/reference.png`) the white ring spans
+    /// x=600..679, y=241..320 around the stage centre (640, 281): an 80px border box containing
+    /// a 3px `$ui-white-default` border and a `rgba(255,255,255,0.75)` fill, with a 42 x
+    /// 44.197px flag in the 42px padding box. The `stage-player` rustwarp capture differs from
+    /// it on 57 of the 6400 overlay pixels by more than 16/255, all glyph anti-aliasing around
+    /// the flag; the ring, the `rgba(0,0,0,0.25)` dim and the fill match exactly. This test pins
+    /// the geometry the raster is generated from rather than the anti-aliasing itself.
+    #[test]
+    fn green_flag_overlay_matches_the_reference_geometry() {
+        let geometry = green_flag_overlay_geometry(pos2(640.0, 281.0), 1.0);
+        // 5rem = 80px wide border box (stage.css:145-146).
+        assert_eq!(geometry.outer_radius, 40.0);
+        assert_eq!(geometry.border, 3.0); // stage.css:140
+        // 80 - 2 * 1rem (padding, stage.css:137) - 2 * 3px (border) = 42px.
+        assert_eq!(geometry.icon_size.x, 42.0);
+        // stage.css:149-151 keeps the 16.63 : 17.5 viewBox ratio of
+        // components/green-flag/icon--green-flag.svg:1.
+        assert!((geometry.icon_size.y - 42.0 * 17.5 / 16.63).abs() < 0.01);
+        assert_eq!(geometry.center, pos2(640.0, 281.0));
+        // The white ring is drawn outside-in, so its painted radius is 40 - 3 = 37px.
+        assert_eq!(geometry.outer_radius - geometry.border, 37.0);
     }
 
     #[test]
