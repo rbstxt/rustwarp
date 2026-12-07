@@ -2438,7 +2438,7 @@ mod tests {
             ..Default::default()
         };
         let screen = Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0));
-        let run = |editor: &mut Editor, state: &mut AppState| {
+        let mut run = |editor: &mut Editor, state: &mut AppState| {
             ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(screen),
