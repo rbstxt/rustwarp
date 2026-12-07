@@ -797,7 +797,18 @@ impl Editor {
         }
         if categories.contains(pointer) {
             let (rects, extension) = self.category_rects(categories);
-            if extension.contains(pointer) || rects.iter().any(|r| r.contains(pointer)) {
+            let columns = self
+                .addon_settings
+                .as_deref()
+                .is_some_and(|s| s.enabled("columns"));
+            let button = if columns {
+                columns_button_rect(categories, rw_i18n::is_rtl())
+            } else {
+                extension
+            };
+            if button.contains(pointer)
+                || (pointer.y < extension.top() && rects.iter().any(|r| r.contains(pointer)))
+            {
                 return Some(egui::CursorIcon::PointingHand); // scratch-blocks/core/css.js:1332
             }
             return None;
@@ -1451,7 +1462,7 @@ impl Editor {
             .as_deref()
             .is_some_and(|s| s.enabled("columns"));
         let ext_h = if columns {
-            columns_ext_height(&self.flyout.categories, compact)
+            columns_footer_height(&self.flyout.categories)
         } else if compact.active {
             compact.toolbox_ext_btn_height
         } else {
@@ -1472,11 +1483,17 @@ impl Editor {
             let rtl = rw_i18n::is_rtl();
             for i in 0..count {
                 let (row, col) = columns_category_row_col(&self.flyout.categories, i);
+                let section_padding =
+                    if is_columns_builtin_category(&self.flyout.categories[i].id) {
+                        0.0
+                    } else {
+                        2.0 * COLUMNS_MENU_PADDING
+                    };
                 let visual_col = if rtl { 1 - col } else { col };
                 let x = categories.left()
                     + COLUMNS_MENU_PADDING
                     + visual_col as f32 * (col_w + COLUMNS_COLUMN_GAP);
-                let y = categories.top() + COLUMNS_MENU_PADDING + row as f32 * row_h
+                let y = categories.top() + COLUMNS_MENU_PADDING + section_padding + row as f32 * row_h
                     - self.category_scroll;
                 rects.push(Rect::from_min_size(pos2(x, y), vec2(col_w, row_h)));
             }
@@ -1504,7 +1521,7 @@ impl Editor {
 
     pub(crate) fn category_index_at(&self, categories: Rect, pointer: Pos2) -> Option<usize> {
         let (rects, extension) = self.category_rects(categories);
-        if pointer.y >= extension.top() {
+        if !categories.contains(pointer) || pointer.y >= extension.top() {
             return None;
         }
         rects.iter().position(|r| r.contains(pointer))
@@ -1522,8 +1539,8 @@ impl Editor {
             .is_some_and(|s| s.enabled("columns"));
         let (total_cat_h, ext_h) = if columns {
             (
-                columns_total_rows(&self.flyout.categories) as f32 * columns_row_height(compact),
-                columns_ext_height(&self.flyout.categories, compact),
+                columns_menu_height(&self.flyout.categories, compact),
+                columns_footer_height(&self.flyout.categories),
             )
         } else if compact.active {
             (
@@ -1686,22 +1703,49 @@ pub(super) fn columns_row_height(compact: rw_addons::theme::CompactMetrics) -> f
     compact.toolbox_bubble_size + 2.0 * COLUMNS_ITEM_PADDING
 }
 
-/// Add-extension button area reserved below the 2-column category list:
-/// `2rem` (32px) when no extensions are loaded, `2.25rem` (36px) with extensions
-/// (scratch-gui/src/addons/addons/columns/style.css:17,22).
-pub(super) fn columns_ext_height(
+// blocks/blocks.css:45 adds a 1px bottom border to the toolbox's offsetHeight.
+pub(super) const COLUMNS_BORDER: f32 = 1.0;
+
+pub(super) fn columns_footer_height(categories: &[toolbox::Category]) -> f32 {
+    // columns/style.css:13-22 reserves 2rem with an empty second menu and 2.25rem
+    // with extensions. editor-compact/userstyle.css excludes columns from its button override.
+    let padding = if categories.iter().all(|c| is_columns_builtin_category(&c.id)) {
+        32.0
+    } else {
+        36.0
+    };
+    padding + COLUMNS_BORDER
+}
+
+pub(super) fn columns_menu_height(
     categories: &[toolbox::Category],
     compact: rw_addons::theme::CompactMetrics,
 ) -> f32 {
-    let has_extensions = categories
-        .iter()
-        .any(|c| !is_columns_builtin_category(&c.id));
-    let base = if has_extensions { 36.0 } else { 32.0 };
-    if compact.active {
-        compact.toolbox_ext_btn_height.min(base)
+    // columns/style.css:7-22 gives the extension grid the same top padding as
+    // the primary menu, with its bottom padding accounted for by the footer.
+    let extension_padding = if categories.iter().all(|c| is_columns_builtin_category(&c.id)) {
+        0.0
     } else {
-        base
-    }
+        COLUMNS_MENU_PADDING
+    };
+    columns_total_rows(categories) as f32 * columns_row_height(compact)
+        + 2.0 * COLUMNS_MENU_PADDING
+        + extension_padding
+}
+
+pub(super) fn columns_button_rect(categories: Rect, rtl: bool) -> Rect {
+    // columns/style.css:40-49 (8px inline margin, 292×26 content box).
+    // gui.css:247 and blocks.css:43-61 give the button and toolbox 1px borders.
+    // The button is positioned in the tab panel, one pixel outside the injection SVG.
+    let width = 294.0_f32.min((categories.width() - 16.0).max(0.0));
+    let x = if rtl {
+        categories.right() + COLUMNS_BORDER - 8.0 - width
+    } else {
+        categories.left() - COLUMNS_BORDER + 8.0
+    };
+    // columns/userscript.js sets the top to toolbox offsetHeight minus 33px.
+    let y = categories.bottom() - COLUMNS_BORDER - 33.0;
+    Rect::from_min_size(pos2(x, y), vec2(width, 28.0))
 }
 
 /// Compute `(row, col)` for category `index` in `columns` addon mode:
