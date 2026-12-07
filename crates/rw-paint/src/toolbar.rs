@@ -303,7 +303,32 @@ pub(crate) fn show(
     } else {
         Rect::from_min_max(pos2(area.left() + 1.0, area.top()), area.max)
     };
-    ui.painter().rect_filled(content, 0.0, theme.ui_white);
+    // `.detail-area` has no background of its own (scratch-gui
+    // components/asset-panel/asset-panel.css:26-37); the white comes from `.wrapper`, whose
+    // 8px `border-radius` and translucent border live here. A square fill over `content` erases
+    // the wrapper's border arc on the stage-facing side, so the fill follows the wrapper's inner
+    // radius (8 - 1px border = 7px) and stays square everywhere else, exactly like the CSS box.
+    // The detail pane sits on the physical side `!rtl`.
+    let corners = match rw_addons::Addons::settings_for(ui.ctx()) {
+        Some(settings) => {
+            let [nw, ne, sw, se] = settings.editor_panel_content_radius(
+                rtl,
+                rw_addons::Addons::stage_hidden_for(ui.ctx()),
+                !rtl,
+            );
+            egui::CornerRadius { nw, ne, sw, se }
+        }
+        None => {
+            let (left, right) = if rtl { (7, 0) } else { (0, 7) };
+            egui::CornerRadius {
+                nw: left,
+                ne: right,
+                sw: left,
+                se: right,
+            }
+        }
+    };
+    ui.painter().rect_filled(content, corners, theme.ui_white);
 
     let pad = metrics::paint_editor_horizontal_padding(ui.ctx().content_rect().width());
     let min_editor_width = metrics::PAINT_CANVAS_ROW_MIN_WIDTH + 2.0 * pad;
