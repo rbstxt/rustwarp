@@ -385,16 +385,18 @@ export function frameWorkspaceBinary(targetId, payload) {
     return w.finish();
 }
 
-export function frameCostumeThumbnail(targetId, index, raster) {
-    // `raster` is `ImageData` (`width`, `height`, `data`). The receiver reads
-    // `target, index, width, height, rgba` (rw-bridge `decode_binary_batch`).
-    const rgba = raster.data;
-    const w = new BinWriter(rgba.byteLength + 64);
+export function frameCostumeThumbnail(targetId, index, assetId, raster) {
+    // `target`, `index`, the asset id, then the raster: `u32 width`, `u32 height` and
+    // `width * height * 4` straight-alpha RGBA bytes. A failure reply is `0 x 0` with no bytes.
+    // The receiver reads the same layout (rw-bridge `decode_binary_batch`).
+    const rgba = raster ? raster.data : new Uint8ClampedArray(0);
+    const w = new BinWriter(rgba.byteLength + 96);
     w.u8(TAG_COSTUME_THUMBNAIL);
     w.str(targetId);
     w.u32(index);
-    w.u32(raster.width);
-    w.u32(raster.height);
+    w.str(assetId ?? '');
+    w.u32(raster ? raster.width : 0);
+    w.u32(raster ? raster.height : 0);
     w.bytes(rgba);
     return w.finish();
 }

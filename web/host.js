@@ -4,7 +4,7 @@ import Renderer from 'scratch-render';
 import AudioEngine from 'scratch-audio';
 import {BitmapAdapter} from '@turbowarp/scratch-svg-renderer';
 
-import {assetMethods, emitCostumeAsset, emitCostumeThumbnail, emitSoundData, emitSoundSamples, getTarget} from './assets.js';
+import {assetMethods, emitCostumeAsset, emitCostumeThumbnail, emitCostumeThumbnailFailure, emitSoundData, emitSoundSamples, getTarget} from './assets.js';
 import {assetActions} from './asset-actions.js';
 import {audioMethods, getEditorAudioContext} from './editor-audio.js';
 import {editorActions} from './editor-actions.js';
@@ -212,10 +212,17 @@ export function createHost(editorCanvas) {
     // (each one waiting for a full canvas rasterize + readback). The raster work is synchronous, so
     // this lane now starts a small batch per task instead: the first tile of a screenful is still
     // immediate, and the rest run in the same microtask chain without a round trip per tile.
+    //
+    // A job always *answers*: `emitCostumeThumbnail` emits an empty raster on failure, so the UI
+    // stops asking for a broken asset. A failure is therefore not reported as an editor alert —
+    // a corrupt costume would otherwise pop one alert per retry.
     const thumbQueue = [];
     const thumbByKey = new Map();
     let activeThumbs = 0;
     const THUMB_CONCURRENCY = 8;
+    /// Thumbnail errors already logged; a corrupt costume must not spam the console (or the
+    /// editor's alert dialog) once per retry.
+    let thumbErrorsLogged = 0;
     const resolveThumbJob = job => {
         const resolvers = job.resolvers;
         job.resolvers = [];
@@ -232,7 +239,7 @@ export function createHost(editorCanvas) {
             activeThumbs++;
             Promise.resolve()
                 .then(() => {
-                    if (job.gen !== loads.generation() || !loads.canUseVm()) return;
+                    if (job.gen !== loads.generation() || !loads.canUseVm()) return false;
                     return emitCostumeThumbnail(
                         vm,
                         frame => {
@@ -242,7 +249,11 @@ export function createHost(editorCanvas) {
                     );
                 })
                 .catch(error => {
-                    if (job.gen === loads.generation()) reportError(error, 'getCostumeThumbnail');
+                    // `emitCostumeThumbnail` answers failures itself, so reaching here is a bug or
+                    // a removed VM. Log it once; never raise an editor alert.
+                    if (job.gen === loads.generation() && thumbErrorsLogged++ === 0) {
+                        console.warn('[RustWarp] getCostumeThumbnail:', error);
+                    }
                 })
                 .finally(() => {
                     activeThumbs--;
@@ -251,6 +262,12 @@ export function createHost(editorCanvas) {
                 });
         }
     };
+    /// Emit an empty raster for a queued request that will never run.
+    const answerThumbnailFailure = job => {
+        if (job.gen !== loads.generation() || !loads.canUseVm()) return;
+        emitCostumeThumbnailFailure(vm, emitBinary, job.command ?? {});
+    };
+
     function enqueueThumbnail(command) {
         return new Promise(resolve => {
             const key = `${command.target ?? ''}:${command.index}`;
@@ -268,10 +285,13 @@ export function createHost(editorCanvas) {
                 thumbQueue.push(job);
             }
             // Cap queued stale thumbnails (e.g. rapid costume switches during playback)
-            // by dropping the oldest queued entry when the backlog grows large.
+            // by dropping the oldest queued entry when the backlog grows large. Answer it with an
+            // empty frame rather than dropping it silently, so the UI can mark the request done
+            // instead of treating it as still in flight.
             while (thumbQueue.length > 64) {
                 const dropped = thumbQueue.shift();
                 thumbByKey.delete(dropped.key);
+                answerThumbnailFailure(dropped);
                 resolveThumbJob(dropped);
             }
             drainThumbs();

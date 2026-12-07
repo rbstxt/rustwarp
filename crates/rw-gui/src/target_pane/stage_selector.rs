@@ -198,7 +198,7 @@ pub fn show(
         .map(|[w, h]| (w / h) as f32)
         .or_else(|| {
             let key = thumb_key.clone()?;
-            thumbnail_aspect_ratio(state.costume_thumbnails.get(&key)?)
+            thumbnail_aspect_ratio(state.costume_thumbnails.get(&key)?.image.as_deref()?)
         });
     let source = stage.and_then(|s| thumbnails::source(state, &s.id, s.current_costume));
     if source.is_none() {
@@ -891,7 +891,7 @@ mod tests {
         let raster = |width: u32, height: u32| rw_core::ThumbnailImage {
             width,
             height,
-            rgba: Vec::new(),
+            rgba: std::sync::Arc::from(Vec::<u8>::new()),
         };
 
         assert_eq!(thumbnail_aspect_ratio(&raster(96, 72)), Some(4.0 / 3.0));

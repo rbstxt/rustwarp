@@ -123,19 +123,25 @@ pub struct Costume {
 /// PNG encode (JS `canvas.toBlob`) followed by a PNG decode (`createImageBitmap`) was pure
 /// overhead on the frame path — and it happened for every tile of the sprite pane, the costume
 /// list and the stage selector. `width`/`height` are the raster's pixel size; `rgba` is
-/// `width * height * 4` bytes of straight (un-premultiplied) alpha.
+/// `width * height * 4` bytes of straight (un-premultiplied) alpha, shared so the UI can hand the
+/// same allocation to the texture loader without copying a multi-megabyte buffer.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThumbnailImage {
     pub width: u32,
     pub height: u32,
+    /// Straight-alpha RGBA, `width * height * 4` bytes. Shared, so the UI can hand the very same
+    /// allocation to the texture loader without copying a multi-megabyte buffer.
     #[serde(default)]
-    pub rgba: Vec<u8>,
+    pub rgba: std::sync::Arc<[u8]>,
 }
 
 impl ThumbnailImage {
-    /// Bytes this raster keeps alive (the RGBA payload plus the struct).
-    pub fn byte_len(&self) -> usize {
-        self.rgba.len() + std::mem::size_of::<Self>()
+    /// Byte length of the RGBA payload; `0` if `width × height × 4` does not match `rgba.len()`.
+    pub fn valid_len(&self) -> Option<usize> {
+        let expected = (self.width as usize)
+            .checked_mul(self.height as usize)?
+            .checked_mul(4)?;
+        (self.width > 0 && self.height > 0 && expected == self.rgba.len()).then_some(expected)
     }
 
     /// Longest side in pixels. A thumbnail is always rasterized from a costume's own aspect, so
@@ -143,6 +149,19 @@ impl ThumbnailImage {
     pub fn longest_side(&self) -> u32 {
         self.width.max(self.height)
     }
+}
+
+/// A costume thumbnail as the editor caches it.
+///
+/// `image` is empty for a *failure* reply (the host always answers a request, even when the
+/// costume cannot be rasterized), which lets the UI stop asking for a broken asset instead of
+/// re-requesting it forever.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CostumeThumbnail {
+    /// The asset the raster was rendered from; a reply for an older asset at the same index is
+    /// dropped instead of painting the wrong costume.
+    pub asset_id: String,
+    pub image: Option<std::sync::Arc<ThumbnailImage>>,
 }
 
 /// A font listed by the TurboWarp project's font manager.
@@ -480,8 +499,14 @@ pub enum Event {
     CostumeThumbnail {
         target: TargetId,
         index: usize,
-        /// The rasterized thumbnail, straight-alpha RGBA at `width × height`.
-        image: ThumbnailImage,
+        /// The asset the raster was rendered from. A reply whose asset no longer matches the
+        /// costume at `index` is dropped, so a stale frame can never paint the next costume.
+        #[serde(default)]
+        asset_id: String,
+        /// `Some` with the RGBA raster, or `None` for a failure reply (nothing to paint; stop
+        /// re-requesting the asset). The raster is `width × height × 4` straight-alpha RGBA and is
+        /// shared, so carrying it through `apply` is a pointer move.
+        image: Option<std::sync::Arc<ThumbnailImage>>,
     },
     SoundSamples {
         target: TargetId,
@@ -589,7 +614,8 @@ pub struct AppState {
     pub stage_rect: Option<[f32; 4]>,
     /// サムネイルの RGBA ピクセル。`(target id, costume index)` をキーにする。
     /// `Event::CostumeThumbnail` で届いたものを保持し、rw-gui がテクスチャにする。
-    pub costume_thumbnails: std::collections::HashMap<(TargetId, usize), ThumbnailImage>,
+    /// 失敗応答は `image: None`（同じアセットを再要求しないため）。
+    pub costume_thumbnails: std::collections::HashMap<(TargetId, usize), CostumeThumbnail>,
     /// サムネイル変更世代（`(ptr, len)` ABA 問題を回避する単調増加カウンター）。
     pub costume_thumbnail_gen: std::collections::HashMap<(TargetId, usize), u64>,
     /// プロジェクト読込ごとに増加する世代（`thumbnails.rs` のキャッシュ全破棄トリガー）。
@@ -703,6 +729,49 @@ impl AppState {
     pub fn editing(&self) -> Option<&Target> {
         let id = self.editing_target.as_ref()?;
         self.targets.iter().find(|t| &t.id == id)
+    }
+
+    /// Keep the retained costume rasters under a byte budget.
+    ///
+    /// Every target can hold one thumbnail per costume, and a 1024px vector raster is 4 MiB, so a
+    /// project with many large costumes would otherwise keep tens of megabytes of RGBA alive with
+    /// nothing on screen. Drop the largest rasters until the total is back under budget; the
+    /// visible tile's loader cache re-requests (and the host re-serves from its own LRU) on the
+    /// next frame it is painted, so this only ever costs a decode that was about to happen anyway.
+    fn trim_thumbnail_bytes(&mut self) {
+        /// Rasters retained outside the texture cache. One screenful of 32 px tiles at 4× zoom is
+        /// 16 × 128² × 4 B = 1 MiB, and the stage tile is 96² × 4 B, so this holds every costume of
+        /// a few hundred sprite project without churning.
+        const MAX_RETAINED_BYTES: usize = 48 * 1024 * 1024;
+        let mut total: usize = self
+            .costume_thumbnails
+            .values()
+            .filter_map(|thumbnail| thumbnail.image.as_ref())
+            .map(|image| image.rgba.len())
+            .sum();
+        if total <= MAX_RETAINED_BYTES {
+            return;
+        }
+        let mut largest: Vec<(usize, (TargetId, usize))> = self
+            .costume_thumbnails
+            .iter()
+            .filter_map(|(key, thumbnail)| {
+                let len = thumbnail.image.as_ref()?.rgba.len();
+                (len > 0).then_some((len, key.clone()))
+            })
+            .collect();
+        // Largest first: the big supersampled rasters are what blow the budget.
+        largest.sort_by(|a, b| b.0.cmp(&a.0));
+        for (len, key) in largest {
+            if total <= MAX_RETAINED_BYTES {
+                break;
+            }
+            // Removal (not `image = None`) is the "never asked yet" state, so the tile requests
+            // its raster again when it is painted instead of being treated as a failed asset.
+            self.costume_thumbnails.remove(&key);
+            self.costume_thumbnail_gen.remove(&key);
+            total = total.saturating_sub(len);
+        }
     }
 
     /// Drop on the other target under the pointer, as in
@@ -1215,28 +1284,38 @@ impl AppState {
             Event::CostumeThumbnail {
                 target,
                 index,
+                asset_id,
                 image,
             } => {
-                if self
+                let current_asset = self
                     .targets
                     .iter()
                     .find(|t| t.id == *target)
                     .and_then(|t| t.costumes.get(*index))
-                    .is_some()
-                {
+                    .map(|costume| costume.asset_id.as_str());
+                // JSON events (this one among them) are polled before the binary queue, so a
+                // stale reply can arrive after the costume index was reused. Only apply it to the
+                // asset it was rendered from.
+                if current_asset.is_some_and(|current| current == asset_id) {
                     let key = (target.clone(), *index);
                     self.next_thumbnail_gen = self.next_thumbnail_gen.wrapping_add(1);
-                    self.costume_thumbnail_gen.insert(key.clone(), self.next_thumbnail_gen);
-                    // The event is dropped right after `apply`, so hand the raster over instead of
-                    // copying a whole RGBA buffer (up to 512² × 4 B) per tile.
-                    match self.costume_thumbnails.entry(key) {
-                        std::collections::hash_map::Entry::Occupied(mut slot) => {
-                            slot.get_mut().clone_from(image);
-                        }
-                        std::collections::hash_map::Entry::Vacant(slot) => {
-                            slot.insert(image.clone());
-                        }
-                    }
+                    self.costume_thumbnail_gen
+                        .insert(key.clone(), self.next_thumbnail_gen);
+                    // A failure reply stores `None` so the tile stops asking for a broken asset.
+                    // An invalid raster is a failure too: storing it would latch the tile blank
+                    // and stop it from ever asking again.
+                    let image = image
+                        .as_ref()
+                        .filter(|image| image.valid_len().is_some())
+                        .cloned();
+                    self.costume_thumbnails.insert(
+                        key,
+                        CostumeThumbnail {
+                            asset_id: asset_id.clone(),
+                            image,
+                        },
+                    );
+                    self.trim_thumbnail_bytes();
                 }
             }
             _ => {}
@@ -1247,6 +1326,83 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn target_with_costume(id: &str, asset_id: &str) -> Target {
+        Target {
+            id: id.into(),
+            name: "Sprite".into(),
+            is_stage: false,
+            costumes: vec![Costume {
+                name: "costume1".into(),
+                asset_id: asset_id.into(),
+                data_format: "svg".into(),
+                ..Default::default()
+            }],
+            current_costume: 0,
+            ..Default::default()
+        }
+    }
+
+    fn raster(width: u32, height: u32) -> ThumbnailImage {
+        ThumbnailImage {
+            width,
+            height,
+            rgba: vec![0u8; (width * height * 4) as usize].into(),
+        }
+    }
+
+    #[test]
+    fn costume_thumbnail_replies_are_validated_and_asset_checked() {
+        let mut state = AppState::default();
+        state.targets = vec![target_with_costume("s", "asset-a")];
+
+        // A reply for the wrong asset (the index was reused) is dropped.
+        state.apply(&Event::CostumeThumbnail {
+            target: "s".into(),
+            index: 0,
+            asset_id: "asset-b".into(),
+            image: Some(std::sync::Arc::new(raster(2, 2))),
+        });
+        assert!(!state.costume_thumbnails.contains_key(&("s".to_string(), 0)));
+
+        // A failed reply is stored as no image, so the tile stops asking.
+        state.apply(&Event::CostumeThumbnail {
+            target: "s".into(),
+            index: 0,
+            asset_id: "asset-a".into(),
+            image: None,
+        });
+        let stored = &state.costume_thumbnails[&("s".to_string(), 0)];
+        assert_eq!(stored.asset_id, "asset-a");
+        assert!(stored.image.is_none());
+
+        // A raster whose byte count does not match its size is a failure, not a blank tile.
+        state.apply(&Event::CostumeThumbnail {
+            target: "s".into(),
+            index: 0,
+            asset_id: "asset-a".into(),
+            image: Some(std::sync::Arc::new(ThumbnailImage {
+                width: 4,
+                height: 4,
+                rgba: vec![0u8; 8].into(),
+            })),
+        });
+        assert!(state.costume_thumbnails[&("s".to_string(), 0)].image.is_none());
+
+        // A valid reply for the current asset is kept and shares its buffer.
+        let image = std::sync::Arc::new(raster(2, 2));
+        state.apply(&Event::CostumeThumbnail {
+            target: "s".into(),
+            index: 0,
+            asset_id: "asset-a".into(),
+            image: Some(image.clone()),
+        });
+        let stored = state.costume_thumbnails[&("s".to_string(), 0)]
+            .image
+            .as_ref()
+            .expect("valid raster kept");
+        assert!(std::sync::Arc::ptr_eq(stored, &image));
+    }
 
     #[test]
     fn player_document_failures_use_the_crash_surface_not_the_editor_modal() {

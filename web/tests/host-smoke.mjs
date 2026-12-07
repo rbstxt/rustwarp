@@ -97,10 +97,11 @@ try {
                         else if (tag === 2) {
                             const target = readStr();
                             const index = readU32();
+                            const assetId = readStr();
                             const width = readU32();
                             const height = readU32();
                             const rgba = Array.from(readBytes());
-                            window.testEvents.push({type: 'costumeThumbnail', target, index, width, height, rgba});
+                            window.testEvents.push({type: 'costumeThumbnail', target, index, assetId, width, height, rgba});
                         } else if (tag === 3) {
                             readStr(); readU32(); readStr(); readU32();
                             const ch = readU32();
@@ -196,7 +197,9 @@ try {
     await page.waitForFunction(() => window.testEvents.filter(event => event.type === 'costumeThumbnail').length >= 2);
     assert.ok(await page.evaluate(() => {
         const thumbnails = window.testEvents.filter(event => event.type === 'costumeThumbnail').slice(0, 2);
-        const checks = thumbnails.map(({rgba, width, height, target}) => {
+        const checks = thumbnails.map(({rgba, width, height, target, assetId}) => {
+            // Every reply names the asset it rendered, so a stale frame cannot paint the wrong one.
+            if (typeof assetId !== 'string' || assetId.length === 0) return false;
             if (!(width > 0 && height > 0)) return false;
             if (rgba.length !== width * height * 4) return false;
             if (window.vm.runtime.getTargetById(target)?.isStage) {

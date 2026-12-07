@@ -444,7 +444,7 @@ mod desktop {
                     Event::CostumeThumbnail { index, image, .. } => {
                         thumbnails += 1;
                         produced.insert(index);
-                        if image.rgba.is_empty() {
+                        if image.is_none() {
                             missing.push(format!("{} costume #{index}: empty raster", target.name));
                         }
                     }

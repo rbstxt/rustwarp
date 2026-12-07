@@ -818,9 +818,17 @@
         }
         case 'getCostumeThumbnail': {
             const [owner, costume] = requireAsset(cmd.target, cmd.index, 'costume');
-            if (!g.__rw_emit_thumbnail(owner.id, cmd.index, costume.asset?.data, costume.dataFormat === 'svg', cmd.size)) {
-                throw new Error('Could not render costume thumbnail');
-            }
+            // Always answer, even for a corrupt asset: an empty raster tells the GUI to stop
+            // asking instead of retrying forever. The 3rd argument is the asset id so a stale
+            // frame cannot paint a different costume now at the same index.
+            g.__rw_emit_thumbnail(
+                owner.id,
+                cmd.index,
+                costume.asset?.data,
+                costume.dataFormat === 'svg',
+                cmd.size,
+                costume.assetId ?? '',
+            );
             break;
         }
         case 'getSoundSamples':

@@ -43,7 +43,7 @@ command name inside the linked file rather than relying on a line anchor.
 | `blockEvent` | [rw-blocks/src/lib.rs](../crates/rw-blocks/src/lib.rs) | `json`, a serialized Blockly event | Routes the event to the requested VM listener. |
 | `getToolbox` | [rw-blocks/src/lib.rs](../crates/rw-blocks/src/lib.rs) | `target`, optional target ID | Emits `toolboxUpdate`. |
 | `getCostumeAsset` | [rw-paint/src/editor.rs](../crates/rw-paint/src/editor.rs) | `target`, `index` | Emits `costumeAsset`. |
-| `getCostumeThumbnail` | [rw-gui/src/target_pane/thumbnails.rs](../crates/rw-gui/src/target_pane/thumbnails.rs) | `target`, `index`, optional `size` | Emits a `costumeThumbnail` binary frame: straight-alpha RGBA (`u32` width, `u32` height, then `width * height * 4` bytes) rasterized from the costume asset. No PNG is encoded on either side. |
+| `getCostumeThumbnail` | [rw-gui/src/target_pane/thumbnails.rs](../crates/rw-gui/src/target_pane/thumbnails.rs) | `target`, `index`, optional `size` | Always answers with a `costumeThumbnail` binary frame: target, index, asset id, `u32` width, `u32` height, then `width * height * 4` straight-alpha RGBA bytes (`0 x 0` with no bytes for a failure). No PNG is encoded on either side. |
 | `getSoundSamples` | Public bridge method | `target`, `index` | Emits deinterleaved `soundSamples`. |
 
 A Blockly event uses the normal `toJson()` fields. Include the serialized block XML as `xml` for a create event. The host parses it as XML and passes the DOM element to the VM. The optional `listener` field accepts `workspace` (default), `flyout` (also updates monitor blocks), `variable` (the stage variable map), or `monitor`. A move needs `blockId`, `newParentId` and `newInputName` when attaching to an input. For a top-level position, `newCoordinate` accepts either the Blockly `"x, y"` string or an object with numeric `x` and `y`.
@@ -212,7 +212,7 @@ The addon runtime uses direct calls through `rustwarpHost.addons`. Its consumers
 | `scriptGlow`, `blockGlow` | `id`, `active` |
 | `visualReport` | `id`, `value` (formatted string) |
 | `costumeAsset` | `target`, `index`, `asset_id`, `data_url` (base64-encoded source SVG or bitmap) |
-| `costumeThumbnail` | `target`, `index`, `png` (bytes rendered from the skin) |
+| `costumeThumbnail` | `target`, `index`, `asset_id`, `width`, `height`, `rgba` (straight-alpha pixels, empty for a failure reply) |
 | `soundSamples` | `target`, `index`, `asset_id`, `sample_rate`, `channels` (deinterleaved float PCM) |
 | `soundData` | `target`, `index`, `name`, `samples` (channel 0 PCM), `rate` (sample rate), `channels` (original channel count), `size` (source asset bytes) |
 | `error` | `message` |

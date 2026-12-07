@@ -151,23 +151,45 @@ fn decode_binary_batch(bytes: &[u8], out: &mut Vec<Event>) {
                 }
             }
             TAG_COSTUME_THUMBNAIL => {
-                // `target`, `index`, then the raw straight-alpha RGBA raster: `width`, `height`
-                // (`u32` little-endian) and `width * height * 4` bytes. Sending pixels instead of
-                // a PNG removes the host's `canvas.toBlob` encode and the decoder's
-                // `createImageBitmap` step from the frame path.
-                let (Some(target), Some(index), Some(width), Some(height), Some(rgba)) =
-                    (r.string(), r.u32(), r.u32(), r.u32(), r.bytes())
+                // `target`, `index`, `asset_id`, `width`, `height`, then `width * height * 4`
+                // straight-alpha RGBA bytes (empty and `0 x 0` for a failure reply). Sending
+                // pixels instead of a PNG removes the host's `canvas.toBlob` encode and the
+                // decoder's `createImageBitmap` step from the frame path.
+                let (
+                    Some(target),
+                    Some(index),
+                    Some(asset_id),
+                    Some(width),
+                    Some(height),
+                    Some(rgba),
+                ) = (
+                    r.string(),
+                    r.u32(),
+                    r.string(),
+                    r.u32(),
+                    r.u32(),
+                    r.bytes(),
+                )
                 else {
                     break;
                 };
+                // An inconsistent raster is a failure, not a satisfied raster: storing it would
+                // latch the tile blank and stop it from ever requesting the asset again.
+                let image = (width > 0 && height > 0)
+                    .then(|| (width as usize).checked_mul(height as usize))
+                    .flatten()
+                    .and_then(|pixels| pixels.checked_mul(4))
+                    .filter(|expected| *expected == rgba.len())
+                    .map(|_| rw_core::ThumbnailImage {
+                        width,
+                        height,
+                        rgba: rgba.into(),
+                    });
                 Event::CostumeThumbnail {
                     target,
                     index: index as usize,
-                    image: rw_core::ThumbnailImage {
-                        width,
-                        height,
-                        rgba: rgba.to_vec(),
-                    },
+                    asset_id,
+                    image: image.map(std::sync::Arc::new),
                 }
             }
             TAG_SOUND_SAMPLES => {

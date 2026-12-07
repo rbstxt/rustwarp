@@ -35,10 +35,38 @@ function thumbnailCacheGet(cacheKey) {
 }
 
 function thumbnailCacheSet(cacheKey, raster) {
-    thumbnailCache.delete(cacheKey);
+    // A replaced entry must give back its bytes, otherwise the running total drifts upward and
+    // evicts the whole cache long before the real budget is reached.
+    const previous = thumbnailCache.get(cacheKey);
+    if (previous !== undefined) {
+        thumbnailCache.delete(cacheKey);
+        thumbnailCacheBytes -= previous.data.byteLength;
+    }
     thumbnailCacheBytes += raster.data.byteLength;
     thumbnailCache.set(cacheKey, raster);
     thumbnailCacheEvict();
+}
+
+// Assets that could not be rasterized, with the assetId they were tried at. A costume edit gives
+// a new asset id, so the entry stops applying; until then a repeat request fails fast instead of
+// re-running a decode that will fail again.
+const thumbnailFailures = new Set();
+const THUMBNAIL_FAILURE_MAX = 512;
+
+// One in-flight rasterize per assetId+size: a tile that is requested again while its first
+// rasterize is still running (the throttle's retry, a second visible tile showing the same
+// costume) awaits the same promise instead of starting a duplicate canvas pass.
+const thumbnailInFlight = new Map();
+
+function thumbnailRasterOnce(cacheKey, start) {
+    if (!cacheKey) return start();
+    const existing = thumbnailInFlight.get(cacheKey);
+    if (existing) return existing;
+    const promise = Promise.resolve()
+        .then(start)
+        .finally(() => thumbnailInFlight.delete(cacheKey));
+    thumbnailInFlight.set(cacheKey, promise);
+    return promise;
 }
 
 export function getTarget(vm, id) {
@@ -103,9 +131,33 @@ async function thumbnailRaster(costume, customFonts, requestedSize) {
     const cacheKey = costume.assetId ?
         `${costume.assetId}:${costume.dataFormat ?? ''}:${fontKey}:${requestedForRaster}` : null;
     if (cacheKey) {
+        if (thumbnailFailures.has(cacheKey)) return null;
         const hit = thumbnailCacheGet(cacheKey);
         if (hit) return hit;
     }
+    return thumbnailRasterOnce(cacheKey, async () => {
+        // Another caller may have finished between the lookup above and the dedupe queue.
+        if (cacheKey) {
+            const hit = thumbnailCacheGet(cacheKey);
+            if (hit) return hit;
+        }
+        try {
+            const raster = await rasterizeCostume(
+                costume, asset, fmt, requestedForRaster, customFonts,
+            );
+            if (cacheKey) thumbnailCacheSet(cacheKey, raster);
+            return raster;
+        } catch (error) {
+            if (cacheKey) {
+                if (thumbnailFailures.size >= THUMBNAIL_FAILURE_MAX) thumbnailFailures.clear();
+                thumbnailFailures.add(cacheKey);
+            }
+            throw error;
+        }
+    });
+}
+
+async function rasterizeCostume(costume, asset, fmt, requestedForRaster, customFonts) {
     const mime = fmt === 'svg' ? 'image/svg+xml' :
         fmt === 'jpg' || fmt === 'jpeg' ? 'image/jpeg' :
         fmt === 'gif' ? 'image/gif' :
@@ -148,7 +200,6 @@ async function thumbnailRaster(costume, customFonts, requestedSize) {
         naturalHeight = image.naturalHeight;
     }
 
-    let raster;
     try {
         const [width, height] = costume.size?.every(value => value > 0) ?
             costume.size : [naturalWidth, naturalHeight];
@@ -163,13 +214,10 @@ async function thumbnailRaster(costume, customFonts, requestedSize) {
         // The canvas buffer is exactly what the Rust texture upload wants; no PNG encode.
         // The loader scales it to the painted box (`paint_bitmap`), keeping the historical
         // area-average downscale for 32px tiles and the full-resolution minify for the stage.
-        raster = ctx.getImageData(0, 0, w, h);
+        return ctx.getImageData(0, 0, w, h);
     } finally {
         cleanup();
     }
-
-    if (cacheKey) thumbnailCacheSet(cacheKey, raster);
-    return raster;
 }
 
 export function emitCostumeAsset(vm, emit, {target, index}) {
@@ -179,18 +227,42 @@ export function emitCostumeAsset(vm, emit, {target, index}) {
     emit('costumeAsset', {target, index, asset_id: costume.assetId, data_url: dataUrl});
 }
 
+/**
+ * Answer one `getCostumeThumbnail` request, always.
+ *
+ * A failure is still an answer (`raster == null`): the receiver then stops re-requesting that
+ * asset instead of retrying a corrupt or missing costume forever. The reply carries the asset id
+ * the raster was rendered from, so a stale frame cannot paint a different costume that now lives
+ * at the same index.
+ */
+export function emitCostumeThumbnailFailure(vm, emitBinary, {target, index}) {
+    const owner = target == null ? vm.editingTarget : vm.runtime.getTargetById(target);
+    const costume = owner?.getCostumes?.()[index];
+    if (!owner || !costume) return;
+    emitBinary(frameCostumeThumbnail(owner.id, index, costume.assetId ?? '', null));
+}
+
 export async function emitCostumeThumbnail(vm, emitBinary, {target, index, size}) {
     const owner = target == null ? vm.editingTarget : vm.runtime.getTargetById(target);
-    if (!owner) return;
+    if (!owner) return false;
     const costume = owner.getCostumes()[index];
-    if (!costume) return;
+    if (!costume) return false;
     const asset = costume.asset;
-    if (!asset?.data) return;
-    const raster = await thumbnailRaster(costume, vm.renderer?.customFonts, size);
-    if (!raster) return;
+    const assetId = costume.assetId ?? asset?.assetId ?? '';
+    let raster = null;
+    if (asset?.data) {
+        try {
+            raster = await thumbnailRaster(costume, vm.renderer?.customFonts, size);
+        } catch {
+            // A corrupt asset (or a browser that cannot rasterize it) is a permanent failure for
+            // this asset; report it as such rather than throwing per retry.
+            raster = null;
+        }
+    }
     if (vm.runtime.getTargetById(owner.id) !== owner ||
-        owner.getCostumes()[index] !== costume || costume.asset !== asset) return;
-    emitBinary(frameCostumeThumbnail(owner.id, index, raster));
+        owner.getCostumes()[index] !== costume || costume.asset !== asset) return false;
+    emitBinary(frameCostumeThumbnail(owner.id, index, assetId, raster));
+    return true;
 }
 
 function soundBuffer(sprite, index) {
