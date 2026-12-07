@@ -2263,6 +2263,11 @@ mod tests {
 
     fn build_layout(xml: &str, mode: Mode, blocks: BlockTheme) -> Layout {
         let _locale = rw_i18n::test_util::locale_guard("en");
+        build_layout_in_current_locale(xml, mode, blocks)
+    }
+
+    /// For callers that already hold a locale guard, whose lock is not reentrant.
+    fn build_layout_in_current_locale(xml: &str, mode: Mode, blocks: BlockTheme) -> Layout {
         let ws = Workspace::parse(xml).expect("valid test workspace XML");
         let theme = Theme::new(mode, Accent::Red, blocks);
         let ctx = Context::default();
@@ -2781,7 +2786,7 @@ mod tests {
                     </block>
                 </xml>"#
             );
-            let layout = build_layout(&xml, Mode::Light, BlockTheme::Three);
+            let layout = build_layout_in_current_locale(&xml, Mode::Light, BlockTheme::Three);
             let def = layout.block("def").unwrap();
             let proto = layout.block("proto").unwrap();
             Hat {
