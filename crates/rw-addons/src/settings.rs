@@ -583,6 +583,75 @@ mod tests {
     }
 
     #[test]
+    fn reload_prompt_covers_every_upstream_and_rustwarp_reload_case() {
+        // `addons/settings/settings.jsx:960-985` raises the prompt when a committed change has
+        // `reloadRequired`: a disable without `dynamicDisable`, or a setting without `dynamic`.
+        // The 11 addons without `dynamicDisable` are the ones whose disable needs a reload.
+        const RELOAD_ON_DISABLE: [&str; 11] = [
+            "2d-color-picker",
+            "cat-blocks",
+            "custom-zoom",
+            "debugger",
+            "editor-devtools",
+            "folders",
+            "mediarecorder",
+            "middle-click-popup",
+            "tw-disable-cloud-variables",
+            "tw-disable-compiler",
+            "tw-disable-vibration",
+        ];
+        for addon in &CATALOG.addons {
+            let manifest_dynamic = addon.dynamic_disable;
+            let expected = !RELOAD_ON_DISABLE.contains(&addon.id.as_str());
+            assert_eq!(
+                manifest_dynamic, expected,
+                "{} dynamicDisable disagrees with the audited reload set",
+                addon.id
+            );
+        }
+        for id in RELOAD_ON_DISABLE {
+            let mut store = SettingsStore::new(Capabilities::default());
+            store.set_enabled(id, Some(true)).unwrap();
+            store.take_changes();
+            assert!(store.enabled(id), "{id} must be enabled first");
+            store.set_enabled(id, Some(false)).unwrap();
+            let changes = store.take_changes().1;
+            assert!(
+                changes.iter().any(|change| change.reload_required),
+                "{id} must request a reload when disabled"
+            );
+        }
+
+        // A `dynamicDisable` addon disables live, but any non-`dynamic` setting still prompts.
+        let mut store = SettingsStore::new(Capabilities::default());
+        store.set_enabled("search-sprites", Some(true)).unwrap();
+        store.take_changes();
+        assert!(store.enabled("search-sprites"));
+        store.set_enabled("search-sprites", Some(false)).unwrap();
+        assert!(
+            !store
+                .take_changes()
+                .1
+                .iter()
+                .any(|change| change.reload_required),
+            "a dynamicDisable addon disables live"
+        );
+        let setting = manifest("hide-flyout").unwrap().setting("lockLoad").unwrap();
+        assert!(!setting.dynamic, "lockLoad is a reload setting");
+        store
+            .set_setting("hide-flyout", "lockLoad", json!(true))
+            .unwrap();
+        assert!(
+            store
+                .take_changes()
+                .1
+                .iter()
+                .any(|change| change.reload_required),
+            "a non-dynamic setting must request a reload"
+        );
+    }
+
+    #[test]
     fn bundled_addons_keep_manifest_defaults_and_bounds() {
         let store = SettingsStore::default();
         // addons/addons/onion-skinning/_manifest_entry.js:21-59,108-109

@@ -944,9 +944,13 @@ const SEARCH_RESET_FONT_SIZE: f32 = 25.0;
 const SEARCH_RESET_TEXT: &str = "×";
 
 fn sprite_search_font() -> rw_theme::text::TextStyle {
-    // search-sprites/search-bar.css:7-15 leaves font and color to the browser.
-    // Chromium html.css:415-423 uses -webkit-small-control (13.3333px Arial) and FieldText.
-    rw_theme::text::TextStyle::custom_family("Arial", 40.0 / 3.0)
+    // search-sprites/search-bar.css:7-15 leaves the font to the browser. The input inherits the
+    // `.sprite-selector` stack `"Helvetica Neue", Helvetica, Arial, sans-serif`
+    // (components/sprite-selector/sprite-selector.css:8), because `normalize.css:2` only sets
+    // `font: inherit` on `input` and `lib/normalize.css` is imported before the editor CSS
+    // (`playground/import-first.js:3`). Rec1.png/search.png therefore render the placeholder at
+    // 16px Helvetica, not at the 13.3333px `-webkit-small-control` UA default.
+    rw_theme::text::TextStyle::gui(16.0)
 }
 
 fn search_height(line_height: f32) -> f32 {
@@ -960,8 +964,10 @@ fn show_search(
     theme: &Theme,
     font: rw_theme::text::TextStyle,
 ) {
-    // lib/themes/global-styles.css:6-8 sets the color scheme used by native form controls.
-    let value_color = if theme.mode == rw_theme::Mode::Dark {
+    // `:root { color-scheme: var(--color-scheme) }` (lib/themes/global-styles.css:7) makes the
+    // native `<input>` use Blink's dark FieldText (white), light otherwise. The field's own
+    // `background-color: transparent` (search-bar.css:9) leaves it inheriting the `color-scheme`.
+    let value_color = if theme.color_scheme == rw_theme::Mode::Dark {
         Color32::WHITE
     } else {
         Color32::BLACK
@@ -994,7 +1000,9 @@ fn show_search(
         .changed();
     let mut cleared = false;
     if !query.is_empty() {
-        let style = rw_theme::text::TextStyle::custom_family("Arial", SEARCH_RESET_FONT_SIZE);
+        // `.sa-search-sprites-reset { font-size: 25px; padding-right: 5px }` inherits the
+        // `.sprite-selector` stack (search-bar.css:18-28, sprite-selector.css:8).
+        let style = rw_theme::text::TextStyle::gui(SEARCH_RESET_FONT_SIZE);
         let reset_size = rw_theme::text::measure(ui.ctx(), SEARCH_RESET_TEXT, style);
         let clear = Rect::from_center_size(
             egui::pos2(
@@ -1386,6 +1394,13 @@ mod tests {
         assert_eq!(SEARCH_RESET_FONT_SIZE, 25.0);
         assert_eq!(SEARCH_RESET_TEXT, "×");
         assert_eq!(search_height(15.0), 26.0);
+        // The input inherits the `.sprite-selector` font stack, so `font: inherit` makes it 16px
+        // and `line-height: normal` gives Blink's 18px line box: 18 + 2*5 + 1 = 29 CSS px of
+        // field. Upstream rec1.png shows exactly 29 (the placeholder ink is 14.5px tall).
+        // The old 13.3333px Arial UA default produced a 26.5px field with smaller ink, which is
+        // the mismatch the reporter saw. search.png's 25.5px fill is that old field.
+        assert_eq!(sprite_search_font().size, 16.0);
+        assert_eq!(search_height(18.0), 29.0);
 
         let _locale = rw_i18n::test_util::locale_guard("en");
         let ctx = egui::Context::default();
