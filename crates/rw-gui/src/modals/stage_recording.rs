@@ -6,7 +6,7 @@ use rw_theme::{
     text::{self, Overflow, TextStyle, Weight},
 };
 
-use super::frame::{self, ModalSpec, Palette};
+use super::frame::{self, ModalSpec, Palette, modal};
 
 /// `.mediaRecorderPopup { width: 700px }`.
 // scratch-gui addons/addons/mediarecorder/style.css:3
