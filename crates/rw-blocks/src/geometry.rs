@@ -224,9 +224,11 @@ impl Flatten {
         }
         let step = 2.0 * (FLATTEN_TOLERANCE_PX / (2.0 * r)).sqrt().min(1.0).asin();
         if step <= 1e-5 {
-            return 64;
+            return 256;
         }
-        ((sweep.abs() / step).ceil() as usize).clamp(2, 64)
+        // The cap only guards against a degenerate radius; at max zoom (3 × ppp 3) a 16wu
+        // reporter cap needs ~120 chords for the 0.05px tolerance, so 64 would facet it.
+        ((sweep.abs() / step).ceil() as usize).clamp(2, 256)
     }
 
     /// Number of chords for a cubic Bézier, from its second-difference control polygon.
@@ -241,7 +243,7 @@ impl Flatten {
         if !d.is_finite() || d <= 1e-6 {
             return 1;
         }
-        ((0.75 * d / FLATTEN_TOLERANCE_PX).sqrt().ceil() as usize).clamp(1, 48)
+        ((0.75 * d / FLATTEN_TOLERANCE_PX).sqrt().ceil() as usize).clamp(1, 256)
     }
 }
 
