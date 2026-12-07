@@ -531,18 +531,19 @@ pub(crate) fn load(
     #[cfg(not(target_arch = "wasm32"))]
     {
         if let Some(image) = costume_thumb_image(&source) {
-            return native::load(ctx, &image, source_uri(&source));
+            let uri = source_uri(&source);
+            return native::load(ctx, &image, &uri);
         }
         egui::Image::new(source).load_for_size(ctx, rect.size())
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn source_uri(source: &ImageSource<'_>) -> &str {
+fn source_uri(source: &ImageSource<'_>) -> String {
     match source {
-        ImageSource::Texture(_) => "",
-        ImageSource::Uri(uri) => uri.as_ref(),
-        ImageSource::Bytes { uri, .. } => uri.as_ref(),
+        ImageSource::Texture(_) => String::new(),
+        ImageSource::Uri(uri) => uri.to_string(),
+        ImageSource::Bytes { uri, .. } => uri.to_string(),
     }
 }
 
@@ -1187,7 +1188,7 @@ mod deferred {
             // pixels. That removes the host's `canvas.toBlob` PNG encode and the
             // `createImageBitmap(blob)` decode from every tile, while keeping the exact
             // area-average downscale the tiles have always used.
-            if let Some((width, height)) = costume_thumb_size(&uri) {
+            if let Some((width, height)) = super::costume_thumb_size(&uri) {
                 let Ok(BytesPoll::Ready { bytes: rgba, .. }) = ctx.try_load_bytes(&uri) else {
                     // The bytes are included by `load`; a miss means the entry was dropped, so let
                     // the next frame re-enqueue exactly like the generic path does.
@@ -1404,11 +1405,13 @@ mod deferred {
         // `ImageData` -> `ImageBitmap` is a copy-free hand-off in Chromium. If the browser cannot
         // do it, put the raster on a canvas and draw from that instead; both are the same
         // `drawImage` filter.
-        let bitmap = window
-            .create_image_bitmap_with_image_data(&data)
-            .ok()
-            .and_then(|promise| JsFuture::from(promise).ok())
-            .and_then(|value| value.dyn_into::<web_sys::ImageBitmap>().ok());
+        let bitmap = match window.create_image_bitmap_with_image_data(&data) {
+            Ok(promise) => JsFuture::from(promise)
+                .await
+                .ok()
+                .and_then(|value| value.dyn_into::<web_sys::ImageBitmap>().ok()),
+            Err(_) => None,
+        };
         if let Some(bitmap) = &bitmap {
             let image = paint_bitmap(&window, bitmap, hint, box_rect, ppp, baseline);
             bitmap.close();

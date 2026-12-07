@@ -647,6 +647,9 @@ pub fn show_kind(
                         AssetKind::Sounds => rw_addons::theme::AssetKind::Sound,
                     })
                 });
+                // A costume tile always owns a costumeURL upstream, and a sound tile always paints
+                // the sound icon, so the preview row is reserved before either source is ready.
+                let has_preview = kind == AssetKind::Costumes || placeholder.is_some();
                 let options = ItemOptions {
                     name: label,
                     details: details.as_deref(),
@@ -655,9 +658,7 @@ pub fn show_kind(
                     show_delete,
                     thumbnail,
                     placeholder,
-                    // A costume/none tile keeps its preview row even while the raster is still
-                    // in flight; a costume always owns a costumeURL upstream.
-                    has_preview: kind == AssetKind::Costumes || placeholder.is_some(),
+                    has_preview,
                     background_tint: in_folder.as_deref().map(folders::folder_color),
                     collage: None,
                     thumbnail_backdrop: None,
