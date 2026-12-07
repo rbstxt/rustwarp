@@ -548,27 +548,25 @@ impl Flyout {
             .map(str::to_owned);
         let colors = palette.category(&id);
         let mut entries = Vec::new();
-        if id == "tw" {
-            // These two reporters are looked up by name inside scratch-vm
-            // (`scratch3_procedures.js:120-127`, `compiler/irgen.js:246`): the
-            // `VALUE` field must stay exactly "is compiled?" / "is TurboWarp?" or
-            // the blocks stop reporting true. The second one is an identity check
-            // that genuinely answers "am I running on a TurboWarp-compatible
-            // runtime?", so the upstream label is also correct here.
-            for label in ["is compiled?", "is TurboWarp?"] {
-                add_block(
-                    &mut self.workspace,
-                    &mut entries,
-                    "argument_reporter_boolean",
-                    "VALUE",
-                    Field {
-                        text: label.to_owned(),
-                        ..Field::default()
-                    },
-                    &[],
-                );
-            }
-        }
+        // `make-toolbox-xml.js:750-757,807-810` prepends two argument reporters to the TurboWarp
+        // category by inserting them *before the first `<block`* of the generated category XML:
+        //
+        // ```js
+        // if (turbowarpXML && !turbowarpXML.includes(extraTurboWarpBlocks)) {
+        //     turbowarpXML = turbowarpXML.replace('<block', `${extraTurboWarpBlocks}<block`);
+        // }
+        // ```
+        //
+        // scratch-vm emits the `docsURI` button before the extension's own blocks
+        // (`runtime.js:1155-1168` pushes it into `categoryInfo.blocks` first), so the button stays
+        // above them and the reporters land between the button and the first real block.
+        //
+        // These two reporters are looked up by name inside scratch-vm
+        // (`scratch3_procedures.js:120-127`, `compiler/irgen.js:246`): the `VALUE` field must stay
+        // exactly "is compiled?" / "is TurboWarp?" or the blocks stop reporting true. The second
+        // one is an identity check that genuinely answers "am I running on a
+        // TurboWarp-compatible runtime?", so the upstream label is also correct here.
+        let mut pending_tw_extras = id == "tw" && !tw_extras_present(node);
         let mut heading_gap = MARGIN;
         match node.attribute("custom") {
             Some("VARIABLE") => add_variables(&mut self.workspace, &mut entries, project, data_tweaks),
@@ -604,6 +602,10 @@ impl Flyout {
                 for child in node.children().filter(Node::is_element) {
                     match child.tag_name().name() {
                         "block" | "shadow" => {
+                            if pending_tw_extras && child.has_tag_name("block") {
+                                pending_tw_extras = false;
+                                add_tw_extras(&mut self.workspace, &mut entries);
+                            }
                             self.workspace.add_root(child);
                             if let Some(id) = self.workspace.roots.last().cloned() {
                                 if !extension {
@@ -863,6 +865,40 @@ fn add_block(
     inputs: &[(&str, &str, &str)],
 ) {
     add_block_with_gap(workspace, entries, opcode, name, field, inputs, None);
+}
+
+/// `make-toolbox-xml.js:808`: the two reporters are only injected when the category XML does not
+/// already contain them (`.includes(extraTurboWarpBlocks)`).
+fn tw_extras_present(node: Node<'_, '_>) -> bool {
+    const EXTRA: [&str; 2] = ["is compiled?", "is TurboWarp?"];
+    EXTRA.iter().all(|label| {
+        node.children().any(|child| {
+            child.has_tag_name("block")
+                && child.attribute("type") == Some("argument_reporter_boolean")
+                && child.children().any(|field| {
+                    field.has_tag_name("field")
+                        && field.attribute("name") == Some("VALUE")
+                        && field.text().map(str::trim) == Some(*label)
+                })
+        })
+    })
+}
+
+/// `make-toolbox-xml.js:750-757` `extraTurboWarpBlocks`.
+fn add_tw_extras(workspace: &mut Workspace, entries: &mut Vec<Entry>) {
+    for label in ["is compiled?", "is TurboWarp?"] {
+        add_block(
+            workspace,
+            entries,
+            "argument_reporter_boolean",
+            "VALUE",
+            Field {
+                text: label.to_owned(),
+                ..Field::default()
+            },
+            &[],
+        );
+    }
 }
 
 pub(crate) fn compare_var_names(
@@ -2288,6 +2324,143 @@ mod tests {
         assert_eq!(CATEGORY_BUBBLE_SIZE, 20.0);
         assert_eq!(CATEGORY_LABEL_TOP_OFFSET, 28.0);
         assert_eq!(category_label_style().font, rw_theme::text::Font::Blocks);
+    }
+
+    #[test]
+    fn tw_category_puts_the_extra_reporters_after_the_docs_button() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        // scratch-vm/src/engine/runtime.js:1155-1168 pushes the docsURI button into
+        // categoryInfo.blocks before the extension's own blocks, and
+        // scratch-gui/src/lib/make-toolbox-xml.js:807-810 splices the two
+        // `extraTurboWarpBlocks` in front of the first `<block`. The resulting order is
+        // docs button, `is compiled?`, `is TurboWarp?`, then the extension's blocks.
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let state = AppState::default();
+        let defs = Definitions::new();
+        let palette = Palette::new(&Theme::default(), false, false);
+        let project = Workspace::default();
+        let fields = BTreeMap::new();
+        let ext_xml = concat!(
+            r##"<category name="TurboWarp" id="tw" colour="#ff4c4c" secondaryColour="#e64444">"##,
+            r##"<button text="Open Documentation" callbackKey="OPEN_EXTENSION_DOCS" callbackData="https://docs.turbowarp.org/blocks"></button>"##,
+            r##"<block type="tw_getLastKeyPressed"></block>"##,
+            r##"<block type="tw_getButtonIsDown"><value name="MOUSE_BUTTON"><shadow type="tw_menu_mouseButton"></shadow></value></block>"##,
+            r##"</category>"##,
+        );
+
+        ctx.run_ui(Default::default(), |ui| {
+            let flyout = Flyout::build(
+                ui.ctx(),
+                &Defaults::new(&state),
+                ext_xml,
+                &project,
+                &defs,
+                palette,
+                &state,
+                &fields,
+            );
+            let order = flyout
+                .categories
+                .iter()
+                .find(|c| c.id == "tw")
+                .expect("tw category")
+                .test_order()
+                .to_vec();
+            let kinds: Vec<&str> = order.iter().map(|(k, _, _)| *k).collect();
+            // One docs button, the two extra reporters, then the extension's two blocks.
+            assert_eq!(
+                kinds,
+                ["button", "block", "block", "block", "block"],
+                "docs button first, then the two extra reporters, then the extension blocks"
+            );
+            assert_eq!(order[0].1.as_deref(), Some("Open Documentation"));
+            // The extras must sit above the extension's own blocks.
+            let reporter_tops: Vec<f32> = flyout
+                .layout
+                .scripts
+                .iter()
+                .filter(|script| {
+                    flyout
+                        .workspace
+                        .blocks
+                        .get(&script.root)
+                        .is_some_and(|block| block.opcode == "argument_reporter_boolean")
+                })
+                .map(|script| script.bounds.min.y)
+                .collect();
+            let first_real = flyout
+                .layout
+                .scripts
+                .iter()
+                .find(|script| {
+                    flyout
+                        .workspace
+                        .blocks
+                        .get(&script.root)
+                        .is_some_and(|block| block.opcode == "tw_getLastKeyPressed")
+                })
+                .map(|script| script.bounds.min.y)
+                .expect("extension block");
+            assert_eq!(reporter_tops.len(), 2);
+            assert!(
+                reporter_tops.iter().all(|top| *top < first_real),
+                "reporters {reporter_tops:?} must be above the extension block at {first_real}"
+            );
+            let button = flyout
+                .labels
+                .iter()
+                .find(|label| label.text == "Open Documentation")
+                .expect("docs button");
+            assert!(
+                reporter_tops.iter().all(|top| *top > button.rect.top()),
+                "reporters must be below the docs button"
+            );
+        })
+        .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn tw_category_keeps_authored_extras_when_the_xml_already_has_them() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        // `make-toolbox-xml.js:808`: `.includes(extraTurboWarpBlocks)` skips the splice when the
+        // category XML already carries both reporters, so they must not be duplicated.
+        let ctx = Context::default();
+        Theme::default().install(&ctx);
+        let state = AppState::default();
+        let defs = Definitions::new();
+        let palette = Palette::new(&Theme::default(), false, false);
+        let project = Workspace::default();
+        let fields = BTreeMap::new();
+        let ext_xml = concat!(
+            r##"<category name="TurboWarp" id="tw" colour="#ff4c4c" secondaryColour="#e64444">"##,
+            r##"<block type="argument_reporter_boolean"><field name="VALUE">is compiled?</field></block>"##,
+            r##"<block type="argument_reporter_boolean"><field name="VALUE">is TurboWarp?</field></block>"##,
+            r##"<block type="tw_getLastKeyPressed"></block>"##,
+            r##"</category>"##,
+        );
+
+        ctx.run_ui(Default::default(), |ui| {
+            let flyout = Flyout::build(
+                ui.ctx(),
+                &Defaults::new(&state),
+                ext_xml,
+                &project,
+                &defs,
+                palette,
+                &state,
+                &fields,
+            );
+            let reporters = flyout
+                .layout
+                .scripts
+                .iter()
+                .filter_map(|script| flyout.workspace.blocks.get(&script.root))
+                .filter(|block| block.opcode == "argument_reporter_boolean")
+                .count();
+            assert_eq!(reporters, 2, "authored extras must not be duplicated");
+        })
+        .drop_without_applying_deltas();
     }
 
     #[test]

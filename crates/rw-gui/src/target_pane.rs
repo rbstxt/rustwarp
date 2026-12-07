@@ -475,7 +475,27 @@ pub fn show_watermark(ui: &egui::Ui, state: &AppState, panel: egui::Rect) {
     let Some(target) = state.editing() else {
         return;
     };
-    let Some(source) = thumbnails::source(state, &target.id, target.current_costume) else {
+    // containers/watermark.jsx:76 `ThrottledPropertyHOC('asset', 500)`: a costume change within
+    // 500ms of the last one that was shown waits.
+    let now = ui.input(|input| input.time);
+    let key = egui::Id::new("rw-watermark");
+    let current = (target.id.clone(), target.current_costume);
+    let shown = ui.data(|data| data.get_temp::<((String, usize), f64)>(key));
+    let costume_index = match shown {
+        Some((shown, _)) if shown == current => shown.1,
+        Some((shown, since)) if shown.0 == current.0 && now - since <= 0.5 => {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_secs_f64(0.5 - (now - since)));
+            shown.1
+        }
+        _ => {
+            ui.data_mut(|data| data.insert_temp(key, (current, now)));
+            target.current_costume
+        }
+    };
+    let Some(source) = thumbnails::source(state, &target.id, costume_index)
+        .or_else(|| thumbnails::source(state, &target.id, target.current_costume))
+    else {
         return;
     };
     let rtl = rw_i18n::is_rtl();
@@ -493,7 +513,7 @@ pub fn show_watermark(ui: &egui::Ui, state: &AppState, panel: egui::Rect) {
     let image = egui::Image::new(source);
     match image.load_for_size(ui.ctx(), bounds.size()) {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
-            let costume = target.costumes.get(target.current_costume);
+            let costume = target.costumes.get(costume_index);
             let intrinsic = costume
                 .and_then(|c| c.size)
                 .map(|[w, h]| {
