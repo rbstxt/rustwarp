@@ -5,10 +5,74 @@ import {frameCostumeThumbnail, frameSoundData, frameSoundSamples} from './worksp
 // A timed-out VM encoder can still finish later. Keep its asset reference so
 // another edit cannot overtake it.
 const pendingBitmapAssets = new WeakMap();
-// LRU cache of encoded PNG thumbnail bytes keyed by assetId so duplicate costumes
-// (hundreds in massive projects) never re-decode or re-rasterize.
+// LRU cache of rasterized thumbnail `ImageData` keyed by assetId so duplicate costumes
+// (hundreds in massive projects) never re-decode or re-rasterize. Bounded by *bytes* as well as
+// by count: a browser-zoomed vector raster is up to 1024² × 4 B = 4 MiB, so a fixed count of 256
+// would let the cache grow to a gigabyte.
 const thumbnailCache = new Map();
 const THUMBNAIL_CACHE_MAX = 256;
+const THUMBNAIL_CACHE_MAX_BYTES = 32 * 1024 * 1024;
+let thumbnailCacheBytes = 0;
+
+function thumbnailCacheEvict() {
+    while (
+        thumbnailCache.size > 0 &&
+        (thumbnailCache.size >= THUMBNAIL_CACHE_MAX ||
+            thumbnailCacheBytes > THUMBNAIL_CACHE_MAX_BYTES)
+    ) {
+        const [key, value] = thumbnailCache.entries().next().value;
+        thumbnailCache.delete(key);
+        thumbnailCacheBytes -= value.data.byteLength;
+    }
+}
+
+function thumbnailCacheGet(cacheKey) {
+    const hit = thumbnailCache.get(cacheKey);
+    if (hit === undefined) return null;
+    thumbnailCache.delete(cacheKey);
+    thumbnailCache.set(cacheKey, hit);
+    return hit;
+}
+
+function thumbnailCacheSet(cacheKey, raster) {
+    // A replaced entry must give back its bytes, otherwise the running total drifts upward and
+    // evicts the whole cache long before the real budget is reached.
+    const previous = thumbnailCache.get(cacheKey);
+    if (previous !== undefined) {
+        thumbnailCache.delete(cacheKey);
+        thumbnailCacheBytes -= previous.data.byteLength;
+    }
+    thumbnailCacheBytes += raster.data.byteLength;
+    thumbnailCache.set(cacheKey, raster);
+    thumbnailCacheEvict();
+}
+
+// Assets that could not be rasterized, with the assetId they were tried at. A costume edit gives
+// a new asset id, so the entry stops applying; until then a repeat request fails fast instead of
+// re-running a decode that will fail again.
+const thumbnailFailures = new Set();
+const THUMBNAIL_FAILURE_MAX = 512;
+/// Drop the negative cache: a new project (or a recovered VM) must not inherit the previous one's
+/// failures, and two projects can share an assetId for different content.
+export function resetThumbnailFailures() {
+    thumbnailFailures.clear();
+}
+
+// One in-flight rasterize per assetId+size: a tile that is requested again while its first
+// rasterize is still running (the throttle's retry, a second visible tile showing the same
+// costume) awaits the same promise instead of starting a duplicate canvas pass.
+const thumbnailInFlight = new Map();
+
+function thumbnailRasterOnce(cacheKey, start) {
+    if (!cacheKey) return start();
+    const existing = thumbnailInFlight.get(cacheKey);
+    if (existing) return existing;
+    const promise = Promise.resolve()
+        .then(start)
+        .finally(() => thumbnailInFlight.delete(cacheKey));
+    thumbnailInFlight.set(cacheKey, promise);
+    return promise;
+}
 
 export function getTarget(vm, id) {
     const target = id == null ? vm.editingTarget : vm.runtime.getTargetById(id);
@@ -43,15 +107,21 @@ function canvasFor(width, height) {
  *
  * The sprite tile paints `.sprite-image` at `max-width/max-height: 32px`
  * (`reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:57-62`) as an
- * `<img>` of the costume's own data URL (`lib/get-costume-url.js`), so upstream rasterizes a vector
- * fresh at 32 CSS px × `devicePixelRatio` × browser zoom. RustWarp renders the PNG at
- * `max(96, 32 × ppp)` — 96 keeps the historical unzoomed tile identical, and above it the raster
- * tracks the tile so a zoomed-in browser stays sharp. Bitmaps stay at the 96px output.
+ * `<img>` of the costume's own data URL (`lib/get-costume-url.js`), so upstream is a fresh vector
+ * rasterization at 32 CSS px × `devicePixelRatio` × browser zoom. Rendering the raster at that same
+ * device-pixel size is what keeps a zoomed-in browser sharp.
  */
 const THUMBNAIL_DEFAULT_SIZE = 96;
 const THUMBNAIL_MAX_SIZE = 1024;
 
-async function thumbnailPngBytes(costume, customFonts, requestedSize) {
+/**
+ * The raw raster of one costume thumbnail: straight-alpha RGBA plus its pixel size.
+ *
+ * The Rust side only ever uploads these texels to a wgpu texture, so the old PNG round trip
+ * (`canvas.toBlob('image/png')` here, `createImageBitmap` there) was two full encodes/decodes of
+ * every tile. `ImageData` is already the canvas's own buffer format.
+ */
+async function thumbnailRaster(costume, customFonts, requestedSize) {
     const asset = costume.asset;
     if (!asset?.data) throw new Error('Missing costume thumbnail asset');
     const fmt = (costume.dataFormat || asset.dataFormat || '').toLowerCase();
@@ -65,12 +135,34 @@ async function thumbnailPngBytes(costume, customFonts, requestedSize) {
     const fontKey = fmt === 'svg' && customFonts ? Object.keys(customFonts).sort().join(',') : '';
     const cacheKey = costume.assetId ?
         `${costume.assetId}:${costume.dataFormat ?? ''}:${fontKey}:${requestedForRaster}` : null;
-    if (cacheKey && thumbnailCache.has(cacheKey)) {
-        const hit = thumbnailCache.get(cacheKey);
-        thumbnailCache.delete(cacheKey);
-        thumbnailCache.set(cacheKey, hit);
-        return hit;
+    if (cacheKey) {
+        if (thumbnailFailures.has(cacheKey)) return null;
+        const hit = thumbnailCacheGet(cacheKey);
+        if (hit) return hit;
     }
+    return thumbnailRasterOnce(cacheKey, async () => {
+        // Another caller may have finished between the lookup above and the dedupe queue.
+        if (cacheKey) {
+            const hit = thumbnailCacheGet(cacheKey);
+            if (hit) return hit;
+        }
+        try {
+            const raster = await rasterizeCostume(
+                costume, asset, fmt, requestedForRaster, customFonts,
+            );
+            if (cacheKey) thumbnailCacheSet(cacheKey, raster);
+            return raster;
+        } catch (error) {
+            if (cacheKey) {
+                if (thumbnailFailures.size >= THUMBNAIL_FAILURE_MAX) thumbnailFailures.clear();
+                thumbnailFailures.add(cacheKey);
+            }
+            throw error;
+        }
+    });
+}
+
+async function rasterizeCostume(costume, asset, fmt, requestedForRaster, customFonts) {
     const mime = fmt === 'svg' ? 'image/svg+xml' :
         fmt === 'jpg' || fmt === 'jpeg' ? 'image/jpeg' :
         fmt === 'gif' ? 'image/gif' :
@@ -113,7 +205,6 @@ async function thumbnailPngBytes(costume, customFonts, requestedSize) {
         naturalHeight = image.naturalHeight;
     }
 
-    let pngBytes;
     try {
         const [width, height] = costume.size?.every(value => value > 0) ?
             costume.size : [naturalWidth, naturalHeight];
@@ -121,25 +212,17 @@ async function thumbnailPngBytes(costume, customFonts, requestedSize) {
         const w = Math.max(1, Math.round(width * scale));
         const h = Math.max(1, Math.round(height * scale));
         const canvas = canvasFor(w, h);
-        // This canvas is read back immediately by toBlob. Keep that work off the GPU queue.
+        // Read the texels back immediately, so keep that work off the GPU queue.
         const ctx = canvas.getContext('2d', {willReadFrequently: true});
         if (!ctx) throw new Error('2D canvas context unavailable');
         ctx.drawImage(source, 0, 0, w, h);
-        const outBlob = await new Promise((resolve, reject) => {
-            canvas.toBlob(b => (b ? resolve(b) : reject(new Error('PNG encode failed'))), 'image/png');
-        });
-        pngBytes = new Uint8Array(await outBlob.arrayBuffer());
+        // The canvas buffer is exactly what the Rust texture upload wants; no PNG encode.
+        // The loader scales it to the painted box (`paint_bitmap`), keeping the historical
+        // area-average downscale for 32px tiles and the full-resolution minify for the stage.
+        return ctx.getImageData(0, 0, w, h);
     } finally {
         cleanup();
     }
-
-    if (cacheKey) {
-        if (thumbnailCache.size >= THUMBNAIL_CACHE_MAX) {
-            thumbnailCache.delete(thumbnailCache.keys().next().value);
-        }
-        thumbnailCache.set(cacheKey, pngBytes);
-    }
-    return pngBytes;
 }
 
 export function emitCostumeAsset(vm, emit, {target, index}) {
@@ -149,18 +232,38 @@ export function emitCostumeAsset(vm, emit, {target, index}) {
     emit('costumeAsset', {target, index, asset_id: costume.assetId, data_url: dataUrl});
 }
 
+/**
+ * Answer one `getCostumeThumbnail` request, always.
+ *
+ * A failure is still an answer (`raster == null`): the receiver then stops re-requesting that
+ * asset instead of retrying a corrupt or missing costume forever. The reply carries the asset id
+ * the raster was rendered from (or `null` when the costume is already gone), so a stale frame
+ * cannot paint a different costume that now lives at the same index, and a failure reply can
+ * never overwrite a good raster for a different asset.
+ */
 export async function emitCostumeThumbnail(vm, emitBinary, {target, index, size}) {
     const owner = target == null ? vm.editingTarget : vm.runtime.getTargetById(target);
-    if (!owner) return;
+    if (!owner) return false;
     const costume = owner.getCostumes()[index];
-    if (!costume) return;
+    if (!costume) return false;
     const asset = costume.asset;
-    if (!asset?.data) return;
-    const bytes = await thumbnailPngBytes(costume, vm.renderer?.customFonts, size);
-    if (!bytes) return;
+    const assetId = costume.assetId ?? asset?.assetId ?? null;
+    let raster = null;
+    if (asset?.data && assetId) {
+        try {
+            raster = await thumbnailRaster(costume, vm.renderer?.customFonts, size);
+        } catch {
+            // A corrupt asset (or a browser that cannot rasterize it) is a permanent failure for
+            // this asset; report it as such rather than throwing per retry.
+            raster = null;
+        }
+    }
+    // The asset id is captured from *this* costume; if the costume changed while rasterizing, the
+    // caller's command is stale and the answer is meaningless.
     if (vm.runtime.getTargetById(owner.id) !== owner ||
-        owner.getCostumes()[index] !== costume || costume.asset !== asset) return;
-    emitBinary(frameCostumeThumbnail(owner.id, index, bytes));
+        owner.getCostumes()[index] !== costume || costume.asset !== asset) return false;
+    emitBinary(frameCostumeThumbnail(owner.id, index, assetId ?? '', raster));
+    return true;
 }
 
 function soundBuffer(sprite, index) {

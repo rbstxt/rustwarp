@@ -56,23 +56,41 @@ const PLAY_ICON_WIDTH: f32 = PLAY_BUTTON_SIZE * 0.5;
 const PLAY_ICON_HEIGHT: f32 = PLAY_ICON_WIDTH * 52.0 / 49.0;
 
 thread_local! {
-    static LOADED_LIBRARY_URIS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// Library card art and icons whose decoded textures stay cached across library opens.
+    ///
+    /// Closing the library used to `forget_image` every one of them, so reopening the same tab
+    /// re-fetched and re-decoded the whole screenful (and every row scrolled past) from scratch.
+    /// Upstream keeps the browser's decoded `<img>` objects alive for the page, so a reopen is
+    /// instant. The entries are retained in an MRU list capped at [`LIBRARY_URI_BUDGET`]; the
+    /// oldest tile is forgotten when the cap is exceeded, which bounds GPU memory while keeping a
+    /// reopened tab and its scroll-back warm. The thumbnail loader's own LRU still bounds the
+    /// textures themselves.
+    static LOADED_LIBRARY_URIS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-fn track_library_uri(uri: &str) {
+/// How many library image URIs stay decoded across library opens/closes.
+///
+/// One screenful of the 160px grid is 28 cards plus featured art; the biggest gallery
+/// (extensions, ~120 cards) is four screens. Four screens' worth means a reopened tab and its
+/// scroll-back never re-fetch, without keeping the whole multi-thousand-card catalogue resident.
+const LIBRARY_URI_BUDGET: usize = 4 * 7 * 4 * 2;
+
+fn track_library_uri(ctx: &egui::Context, uri: &str) {
     LOADED_LIBRARY_URIS.with(|set| {
         let mut set = set.borrow_mut();
-        if !set.contains(uri) {
-            set.insert(uri.to_owned());
+        if let Some(index) = set.iter().position(|tracked| tracked == uri) {
+            // Move to the most-recently-used end so an actively painted tile stays warm.
+            if index + 1 != set.len() {
+                let uri = set.remove(index);
+                set.push(uri);
+            }
+            return;
         }
-    });
-}
-
-fn forget_library_images(ctx: &egui::Context) {
-    LOADED_LIBRARY_URIS.with(|set| {
-        for uri in set.borrow_mut().drain() {
-            ctx.forget_image(&uri);
+        while set.len() >= LIBRARY_URI_BUDGET {
+            let oldest = set.remove(0);
+            ctx.forget_image(&oldest);
         }
+        set.push(uri.to_owned());
     });
 }
 
@@ -259,7 +277,8 @@ pub fn show(
         if kind == LibraryKind::Extension {
             extension_gallery::on_extension_library_closed();
         }
-        forget_library_images(ctx);
+        // Decoded card art stays cached so reopening the tab is instant; [`LOADED_LIBRARY_URIS`]
+        // caps it. Upstream keeps the browser's `<img>` objects for the page as well.
         state.modals.close();
         return;
     }
@@ -1324,7 +1343,7 @@ fn ordinary_item(
         } else {
             icon
         };
-        track_library_uri(asset.uri);
+        track_library_uri(ui.ctx(), asset.uri);
         paint_library_thumbnail(ui, image_container, asset.source(), None);
     } else {
         let base_url = item
@@ -1339,9 +1358,9 @@ fn ordinary_item(
             base_url.clone().unwrap_or_default()
         };
         if !primary_url.is_empty() {
-            track_library_uri(&primary_url);
+            track_library_uri(ui.ctx(), &primary_url);
             if let Some(base) = base_url.as_deref() {
-                track_library_uri(base);
+                track_library_uri(ui.ctx(), base);
             }
             let fallback_url = if is_hovered_card {
                 lib.last_sprite_tex_url.as_deref().or(base_url.as_deref())
@@ -1737,7 +1756,7 @@ fn prefetch_cells(
             } else {
                 icon
             };
-            track_library_uri(asset.uri);
+            track_library_uri(ui.ctx(), asset.uri);
             prefetch_one(ui.ctx(), item, asset.source(), rect, baseline);
             continue;
         }
@@ -1754,7 +1773,7 @@ fn prefetch_cells(
             .map(str::to_owned)
             .or(base_url);
         let Some(uri) = uri else { continue };
-        track_library_uri(&uri);
+        track_library_uri(ui.ctx(), &uri);
         prefetch_one(
             ui.ctx(),
             item,
@@ -1997,7 +2016,7 @@ fn featured_item(
     let mut painted_image = false;
     if let Some(source) = source {
         if let Some(uri) = source.uri() {
-            track_library_uri(uri);
+            track_library_uri(ui.ctx(), uri);
         }
         match thumbnails::load(ui.ctx(), source, image_rect) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
@@ -2009,7 +2028,7 @@ fn featured_item(
             }
             Err(_) if item.raw_icon.is_none() => {
                 let fallback = data::sprite_icon();
-                track_library_uri(fallback.uri);
+                track_library_uri(ui.ctx(), fallback.uri);
                 painted_image = paint_library_thumbnail(ui, image_rect, fallback.source(), None);
             }
             _ => {}
@@ -2023,7 +2042,7 @@ fn featured_item(
     let inline = featured_inline_metrics(ui);
     let mut y = image_rect.bottom() + inline.size.y - inline.baseline;
     if let Some(inset) = item.inset_icon {
-        track_library_uri(inset.uri);
+        track_library_uri(ui.ctx(), inset.uri);
         // library-item.css:65-71 places the badge before the text in flex flow.
         let inset_top = y - INSET_RISE;
         let inset_outer = if rtl {
@@ -2381,7 +2400,7 @@ fn paint_progress_ring(
 
 /// ライブラリの項目を選んだときの処理。scratch-vm のメソッド名は modals.rs 冒頭に一覧がある。
 fn select(
-    ctx: &egui::Context,
+    _ctx: &egui::Context,
     state: &mut AppState,
     rt: &mut dyn Runtime,
     theme: &Theme,
@@ -2391,7 +2410,6 @@ fn select(
     let _ = theme;
     if let Some(href) = item.href.as_deref() {
         open_url(rt, href);
-        forget_library_images(ctx);
         state.modals.close();
         return;
     }
@@ -2400,7 +2418,6 @@ fn select(
         LibraryKind::Extension => {
             let extension_id = item.extension_id.as_deref().unwrap_or("");
             if extension_id == "custom_extension" {
-                forget_library_images(ctx);
                 state.modals.close();
                 state.modals.open(ModalKind::CustomExtension);
                 return;
@@ -2421,7 +2438,6 @@ fn select(
                     args_json: serde_json::to_string(&[url]).unwrap_or_default(),
                 });
                 if super::connection::is_hardware_extension(extension_id) {
-                    forget_library_images(ctx);
                     state.modals.close();
                     super::connection::open_for_extension(state, rt, extension_id);
                     return;
@@ -2505,7 +2521,8 @@ fn select(
             }
         }
     }
-    forget_library_images(ctx);
+    // Keep the decoded card art: the next open of this tab reuses it (upstream's `<img>` objects
+    // stay alive for the page too), and [`LOADED_LIBRARY_URIS`] bounds the cache.
     state.modals.close();
 }
 

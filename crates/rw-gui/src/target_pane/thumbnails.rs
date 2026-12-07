@@ -1,22 +1,30 @@
 //! コスチュームのサムネイル。
 //!
 //! ランタイム（scratch-vm）に `Command::GetCostumeThumbnail` を送り、
-//! `Event::CostumeThumbnail { target, index, png }` で PNG を受け取る。
-//! 受け取ったバイト列は `rw_core::AppState::costume_thumbnails` に入り、
-//! ここで egui のテクスチャにする。届くまでは呼び出し側がプレースホルダーを描く。
+//! `Event::CostumeThumbnail { target, index, asset_id, image }` で **RGBA ピクセル**を受け取る
+//! （ホストは PNG にエンコードしない）。受け取ったピクセルは
+//! `rw_core::AppState::costume_thumbnails` に入り、ここで egui のテクスチャにする。
+//! `image: None` は失敗応答（壊れたアセットを再要求しない）。届くまでは呼び出し側が
+//! プレビュー領域だけ確保して何も描かない。
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::hash::{Hash, Hasher};
 
 use egui::ImageSource;
 use egui::load::Bytes;
 use rw_bridge::Runtime;
 use rw_core::{AppState, Command, Target};
 
-/// 4 秒経過しても届かなかったリクエストは可視時に再要求できるようにする。
-const REQUEST_RETRY_SECS: f64 = 4.0;
+/// 返信のないまま次の要求を出すまでの初回待ち（秒）。以降は試行回数に応じて倍々に伸びる。
+const MISSING_RETRY_SECS: f64 = 0.25;
+
+/// 返信のない要求を何回まで送るか。ホストは必ず応答するので、これは「要求が届かなかった」
+/// 場合の上限で、これを超えたらそのアセットは諦める（壊れたコスチュームを永久に要求し続けない）。
+const MAX_THUMBNAIL_ATTEMPTS: u32 = 6;
+
+/// 再生中に既に画面にあるサムネイルを再要求するまでに空ける秒数（約 3 Hz）。
+const THROTTLE_SECS: f64 = 0.33;
 
 /// `containers/sprite-selector-item.jsx:194-200` paints `.sprite-image`
 /// (`max-width: 32px; max-height: 32px`, `sprite-selector-item.css:57-62`) as an `<img>` whose
@@ -60,9 +68,40 @@ fn thumbnail_bucket(ctx: &egui::Context) -> u32 {
     thumbnail_raster_size(ctx.pixels_per_point())
 }
 
+/// One costume asset's request bookkeeping.
+///
+/// `attempts` counts requests sent since the last reply for this asset; any reply (success *or*
+/// failure) resets it. `last_at` is the time of the last attempt, and the next attempt waits
+/// `MISSING_RETRY_SECS * 2^attempts` (capped), so a request that never lands backs off instead of
+/// hammering the host at 3 Hz.
+#[derive(Clone, Debug)]
+struct RequestState {
+    asset_id: String,
+    last_at: f64,
+    attempts: u32,
+    /// The thumbnail generation whose reply this entry already accounted for.
+    last_answered_gen: u64,
+}
+
+impl RequestState {
+    /// Earliest time the next attempt is allowed.
+    fn next_at(&self) -> f64 {
+        // `last_at` starts at -inf, so the first attempt is always allowed.
+        let shift = self.attempts.min(5);
+        self.last_at + MISSING_RETRY_SECS * (1u32 << shift) as f64
+    }
+
+    /// A *new* reply for this asset resets the backoff; repeating it for the same generation is
+    /// a no-op so a painted failure reply cannot keep clearing its own backoff.
+    fn answered(&mut self, generation: u64) {
+        self.attempts = 0;
+        self.last_at = f64::NEG_INFINITY;
+        self.last_answered_gen = generation;
+    }
+}
+
 struct CachedSource {
     generation: u64,
-    hash: u64,
     uri: String,
     source: ImageSource<'static>,
 }
@@ -74,8 +113,8 @@ thread_local! {
     static LAST_RUNNING_REQUEST: Cell<f64> = const { Cell::new(-1.0) };
     /// 再生中スロットリングで許可したフレームの pass 番号（同一フレーム内の全可視タイルを通す）。
     static RUNNING_ALLOW_PASS: Cell<u64> = const { Cell::new(u64::MAX) };
-    /// 送信済みのリクエスト `(target_id, costume_index) -> (asset_id, requested_at)`。
-    static REQUESTED: RefCell<HashMap<(String, usize), (String, f64)>> = RefCell::new(HashMap::new());
+    /// 送信済みのリクエスト `(target_id, costume_index) -> そのアセットの試行状態`。
+    static REQUESTED: RefCell<HashMap<(String, usize), RequestState>> = RefCell::new(HashMap::new());
     /// テクスチャ URI のキャッシュ（単調増加世代 `gen` で ABA 回避 & 毎フレームハッシュ回避）。
     static SOURCES: RefCell<HashMap<(String, usize), CachedSource>> = RefCell::new(HashMap::new());
     /// The bucket a thumbnail currently on screen was rasterized at, keyed with the generation it
@@ -95,39 +134,28 @@ thread_local! {
     static STALE_URIS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-fn png_hash(png: &[u8]) -> u64 {
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    png.hash(&mut hasher);
-    hasher.finish()
-}
-
-/// Longest side of a PNG's `IHDR` (bytes 16..24, big-endian width/height). `None` for a payload
-/// that is not a PNG (the runtime always encodes PNG, so this only guards a malformed reply).
-fn png_longest_side(png: &[u8]) -> Option<u32> {
-    const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
-    if png.len() < 24 || png[..8] != SIGNATURE || &png[12..16] != b"IHDR" {
-        return None;
-    }
-    let width = u32::from_be_bytes([png[16], png[17], png[18], png[19]]);
-    let height = u32::from_be_bytes([png[20], png[21], png[22], png[23]]);
-    Some(width.max(height))
-}
-
-/// The stable identity of a costume thumbnail: `bytes://costume-thumb/{target}/{asset}` with the
-/// trailing `/{hash}.png` stripped.
+/// The part of a costume-thumbnail URI that identifies the *costume*, not one raster of it:
+/// `bytes://costume-thumb/{asset}` (the generation and size are dropped).
 ///
-/// The deferred loader's stale-texture fallback (`ready_by_uri`) must remember the texture it
-/// already had for *this costume* while a newer raster decodes. The full URI changes with every
-/// raster (the hash) and every edit, so using it as that key would never find the previous
-/// texture at a new zoom; the `target + asset` prefix is stable across re-rasterizations. Returns
-/// `None` for a URI that is not a costume thumbnail. Only the wasm deferred loader uses it.
-#[cfg(target_arch = "wasm32")]
+/// Every reply gets a new generation in its URI, so the deferred loader's exact-URI alias can
+/// never bridge a zoom upgrade or an edited costume — the tile would blank until the new raster
+/// decoded. This stable identity lets it keep painting the previous raster of the same costume
+/// while the next one is in flight. `None` for any other image.
 fn costume_thumb_identity(uri: &str) -> Option<&str> {
     const PREFIX: &str = "bytes://costume-thumb/";
     let rest = uri.strip_prefix(PREFIX)?;
-    // `{target}/{asset}/{hash}.png` → drop the last path segment.
-    let (identity, _file) = rest.rsplit_once('/')?;
-    Some(&uri[..PREFIX.len() + identity.len()])
+    let (asset, _) = rest.split_once('/')?;
+    Some(&uri[..PREFIX.len() + asset.len()])
+}
+
+/// Split the `bytes://costume-thumb/{asset}/{generation}/{w}x{h}.rgba` URI `source` builds back
+/// into the raster's pixel size. `None` for any other image.
+fn costume_thumb_size(uri: &str) -> Option<(u32, u32)> {
+    const PREFIX: &str = "bytes://costume-thumb/";
+    let rest = uri.strip_prefix(PREFIX)?;
+    let size = rest.rsplit('/').next()?.strip_suffix(".rgba")?;
+    let (w, h) = size.split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
 }
 
 fn uri_still_referenced(uri: &str) -> bool {
@@ -181,11 +209,11 @@ pub fn sync_cache(ctx: &egui::Context, state: &AppState) {
     REQUESTED.with(|requests| {
         let mut requests = requests.borrow_mut();
         if !requests.is_empty() {
-            requests.retain(|(target_id, index), (asset_id, _)| {
+            requests.retain(|(target_id, index), state| {
                 targets_by_id
                     .get(target_id.as_str())
                     .and_then(|t| t.costumes.get(*index))
-                    .is_some_and(|c| c.asset_id == *asset_id)
+                    .is_some_and(|c| c.asset_id == state.asset_id)
             });
         }
     });
@@ -243,7 +271,9 @@ pub fn source(state: &AppState, target: &str, index: usize) -> Option<ImageSourc
     let is_current_costume =
         owner.is_some_and(|t| t.current_costume == index && !t.costumes.is_empty());
 
-    let Some(png) = state.costume_thumbnails.get(&key) else {
+    // `Some(None)` is a failure reply: nothing to paint, and (importantly) the tile must not
+    // keep asking. `None` is "not arrived yet".
+    let Some(thumbnail) = state.costume_thumbnails.get(&key) else {
         if is_current_costume {
             return LAST_TARGET_SOURCE
                 .with(|last| last.borrow().get(target).map(|(_, src)| src.clone()));
@@ -251,62 +281,73 @@ pub fn source(state: &AppState, target: &str, index: usize) -> Option<ImageSourc
         return None;
     };
     let generation = state.costume_thumbnail_gen.get(&key).copied().unwrap_or(0);
+    // A *new* reply for this asset ends the retry backoff. Doing it on every paint would reset the
+    // backoff for a failure reply each frame, so a broken costume would be retried 4x/s forever.
+    REQUESTED.with(|requests| {
+        if let Some(state) = requests.borrow_mut().get_mut(&key)
+            && state.asset_id == thumbnail.asset_id
+            && state.last_answered_gen != generation
+        {
+            state.answered(generation);
+        }
+    });
+    let Some(image) = thumbnail.image.as_deref() else {
+        if is_current_costume {
+            return LAST_TARGET_SOURCE
+                .with(|last| last.borrow().get(target).map(|(_, src)| src.clone()));
+        }
+        return None;
+    };
     // The runtime rendered a vector costume at the requested size; remember the size that is
     // actually on screen so `request_at` only asks again once the device pixel ratio outgrows it.
-    if let Some(size) = png_longest_side(png) {
-        let raster = size.min(THUMBNAIL_MAX_PX);
-        SATISFIED.with(|satisfied| {
-            satisfied
-                .borrow_mut()
-                .insert(key.clone(), (generation, raster));
-        });
-        // Only clear the in-flight marker once a raster at least as large as the request arrives;
-        // an older, smaller payload that is still on screen must not look like the reply.
-        INFLIGHT_SIZE.with(|inflight| {
-            let mut inflight = inflight.borrow_mut();
-            if inflight
-                .get(&key)
-                .is_none_or(|(gen_at, wanted)| *gen_at != generation || raster >= *wanted)
-            {
-                inflight.remove(&key);
-            }
-        });
-    }
+    let raster = image.longest_side().min(THUMBNAIL_MAX_PX);
+    SATISFIED.with(|satisfied| {
+        satisfied
+            .borrow_mut()
+            .insert(key.clone(), (generation, raster));
+    });
+    // Only clear the in-flight marker once a raster at least as large as the request arrives;
+    // an older, smaller payload that is still on screen must not look like the reply.
+    INFLIGHT_SIZE.with(|inflight| {
+        let mut inflight = inflight.borrow_mut();
+        if inflight
+            .get(&key)
+            .is_none_or(|(gen_at, wanted)| *gen_at != generation || raster >= *wanted)
+        {
+            inflight.remove(&key);
+        }
+    });
     let (uri, src) = SOURCES.with(|sources| {
         let mut sources = sources.borrow_mut();
-        // Fast path: the generation is unchanged, so the bytes are identical — never hash the
-        // whole PNG on every frame (the comment on `SOURCES` promises exactly this).
+        // Fast path: the generation is unchanged, so the pixels are identical — never hash or copy
+        // the whole RGBA buffer on every frame (the comment on `SOURCES` promises exactly this).
         if let Some(cached) = sources.get(&key)
             && cached.generation == generation
             && generation != 0
         {
             return (cached.uri.clone(), cached.source.clone());
         }
-        let hash = png_hash(png);
-        if let Some(cached) = sources.get_mut(&key)
-            && cached.hash == hash
-        {
-            cached.generation = generation;
-            return (cached.uri.clone(), cached.source.clone());
-        }
         let asset_id = owner
             .and_then(|t| t.costumes.get(index))
             .map_or("", |costume| costume.asset_id.as_str());
-        // Include the target so two sprites sharing an asset id (a duplicated sprite) do not share
-        // the loader's stale-texture fallback. The trailing `{hash}` makes each raster (and each
-        // edit) a distinct cache entry, while `costume_thumb_identity` strips it back to a stable
-        // `target/asset` key so a re-raster at a new size still finds the previous texture.
-        // Whether the PNG is a supersampled vector raster is decided at load time by its size.
-        let uri = format!("bytes://costume-thumb/{target}/{asset_id}/{hash:x}.png");
+        // `w`/`h` in the URI let the loader size the texture without a header inside the payload.
+        // The generation is unique per arrived raster, so it doubles as the cache-busting hash and
+        // saves hashing megabytes of RGBA every frame.
+        let uri = format!(
+            "bytes://costume-thumb/{asset_id}/{generation}/{w}x{h}.rgba",
+            w = image.width,
+            h = image.height
+        );
+        // Share the state's buffer instead of copying it: a 1024px raster is 4 MiB, and the
+        // loader hands this same `Arc` to egui's byte cache.
         let source = ImageSource::Bytes {
             uri: Cow::Owned(uri.clone()),
-            bytes: Bytes::Shared(png.clone().into()),
+            bytes: Bytes::Shared(image.rgba.clone()),
         };
         if let Some(old) = sources.insert(
             key,
             CachedSource {
                 generation,
-                hash,
                 uri: uri.clone(),
                 source: source.clone(),
             },
@@ -328,6 +369,12 @@ pub fn source(state: &AppState, target: &str, index: usize) -> Option<ImageSourc
     Some(src)
 }
 
+/// 再生中は 30fps アニメーションでのフラッドを防ぐため要求を最大 3 Hz にスロットリングする。
+///
+/// The clock only throttles a *repeat* request for a key that is already on screen. A tile that
+/// has never been painted (a freshly loaded project, a sprite scrolled into view for the first
+/// time) is always requested on its first visible frame — that first tile is what the reporter
+/// saw missing while the label sat at the top of the tile.
 fn running_allows_request(ctx: &egui::Context, state: &AppState) -> bool {
     if !state.running {
         LAST_RUNNING_REQUEST.with(|t| t.set(-1.0));
@@ -341,7 +388,7 @@ fn running_allows_request(ctx: &egui::Context, state: &AppState) -> bool {
     let now = ctx.input(|i| i.time);
     LAST_RUNNING_REQUEST.with(|last| {
         let prev = last.get();
-        if prev < 0.0 || now - prev >= 0.33 {
+        if prev < 0.0 || now - prev >= THROTTLE_SECS {
             last.set(now);
             RUNNING_ALLOW_PASS.with(|p| p.set(pass));
             true
@@ -382,16 +429,31 @@ pub fn request_at(
         return;
     }
     let key = (target.id.clone(), index);
-    // Only a vector costume is re-rasterized when the device pixel ratio grows; a bitmap costume
-    // is served as a bitmap upstream and its 96px PNG is all there is (`lib/get-costume-url.js:35-40`).
+    let asset_id = target.costumes[index].asset_id.as_str();
     let is_vector = target.costumes[index]
         .data_format
         .eq_ignore_ascii_case("svg");
     let generation = state.costume_thumbnail_gen.get(&key).copied().unwrap_or(0);
     let wanted = thumbnail_bucket(ctx);
 
-    if state.costume_thumbnails.contains_key(&key) {
-        if !is_vector {
+    // Only a reply for the *current* asset counts; anything else is "not arrived yet".
+    let current = state
+        .costume_thumbnails
+        .get(&key)
+        .filter(|thumbnail| thumbnail.asset_id == asset_id);
+    match current {
+        // A failure reply is final for this asset: stop asking (the host would only fail again)
+        // until the costume's asset changes.
+        Some(thumbnail) if thumbnail.image.is_none() => {
+            REQUESTED.with(|requests| {
+                requests.borrow_mut().remove(&key);
+            });
+            INFLIGHT_SIZE.with(|inflight| {
+                inflight.borrow_mut().remove(&key);
+            });
+            return;
+        }
+        Some(_) if !is_vector => {
             // A bitmap thumbnail is final at any zoom.
             REQUESTED.with(|requests| {
                 requests.borrow_mut().remove(&key);
@@ -404,121 +466,119 @@ pub fn request_at(
             });
             return;
         }
-        // Already have pixels at (or above) the bucket this frame needs: nothing to do.
-        let satisfied = SATISFIED.with(|satisfied| {
-            satisfied
-                .borrow()
-                .get(&key)
-                .is_some_and(|(gen_at, size)| *gen_at == generation && *size >= wanted)
-        });
-        if satisfied {
-            REQUESTED.with(|requests| {
-                requests.borrow_mut().remove(&key);
+        Some(_) => {
+            // Already have pixels at (or above) the bucket this frame needs: nothing to do.
+            let satisfied = SATISFIED.with(|satisfied| {
+                satisfied
+                    .borrow()
+                    .get(&key)
+                    .is_some_and(|(gen_at, size)| *gen_at == generation && *size >= wanted)
             });
-            REQUESTED_BUCKET.with(|bucket| {
-                bucket.borrow_mut().remove(&key);
-            });
-            return;
-        }
-        // A different bucket is on screen and no request for the new one is in flight yet.
-        let inflight = INFLIGHT_SIZE.with(|inflight| {
-            inflight
-                .borrow()
-                .get(&key)
-                .is_some_and(|(gen_at, size)| *gen_at == generation && *size >= wanted)
-        });
-        // A request older than the retry window is treated as lost: drop its in-flight marker so
-        // the request below fires again. This also clears a `gave_up` suppression (below) that a
-        // reply for a *previous* size may have set, so a lost reply can never block re-rasterizing
-        // at this size for good.
-        let stale = REQUESTED.with(|requests| {
-            requests
-                .borrow()
-                .get(&key)
-                .is_some_and(|(_, at)| now > 0.0 && now - *at >= REQUEST_RETRY_SECS)
-        });
-        if inflight {
-            if !stale {
+            if satisfied {
+                REQUESTED.with(|requests| {
+                    requests.borrow_mut().remove(&key);
+                });
+                REQUESTED_BUCKET.with(|bucket| {
+                    bucket.borrow_mut().remove(&key);
+                });
                 return;
             }
-            INFLIGHT_SIZE.with(|inflight| {
-                inflight.borrow_mut().remove(&key);
-            });
-        }
-        // Suppress re-requesting only after a *reply* actually arrived (a reply bumps the
-        // generation, so `gen_at != generation`) with a payload still too small for `wanted` (an
-        // older runtime that ignores `size`, or a bitmap it never upscales) — and only while that
-        // reply is fresh. A request that produced no reply keeps the generation unchanged, and once
-        // the 4-second window lapses the marker is dropped so we try again instead of staying blurry.
-        let gave_up = !stale
-            && REQUESTED_BUCKET.with(|last| {
+            // A newer request at this bucket already came back with a payload that is still too
+            // small (an older runtime that ignores `size`, or a bitmap it never upscales).
+            // `gen_at != generation` means a reply arrived since; stop asking.
+            let gave_up = REQUESTED_BUCKET.with(|last| {
                 last.borrow()
                     .get(&key)
-                    .is_some_and(|(gen_at, asked)| *gen_at != generation && *asked == wanted)
+                    .is_some_and(|(gen_at, asked)| *asked == wanted && *gen_at != generation)
             });
-        if gave_up {
-            return;
+            if gave_up {
+                return;
+            }
         }
-        if stale {
-            REQUESTED_BUCKET.with(|bucket| {
-                bucket.borrow_mut().remove(&key);
-            });
-        }
+        None => {}
     }
 
-    let asset_id = &target.costumes[index].asset_id;
-    let is_new = REQUESTED.with(|requests| {
+    // When to send the next attempt, keyed by `(target, index, asset)`. `attempts` counts the
+    // requests sent since the last reply for this asset; a reply (success or failure) resets it.
+    let (attempts, next_at) = REQUESTED.with(|requests| {
         let mut requests = requests.borrow_mut();
-        if let Some((old_asset, requested_at)) = requests.get(&key)
-            && old_asset == asset_id
-            && (now <= 0.0 || now - *requested_at < REQUEST_RETRY_SECS)
-        {
-            return false;
+        let entry = requests
+            .entry(key.clone())
+            .or_insert_with(|| RequestState {
+                asset_id: asset_id.to_owned(),
+                last_at: f64::NEG_INFINITY,
+                attempts: 0,
+                last_answered_gen: 0,
+            });
+        if entry.asset_id != asset_id {
+            *entry = RequestState {
+                asset_id: asset_id.to_owned(),
+                last_at: f64::NEG_INFINITY,
+                attempts: 0,
+                last_answered_gen: 0,
+            };
         }
-        requests.insert(key.clone(), (asset_id.clone(), now));
-        true
+        (entry.attempts, entry.next_at())
     });
-    if is_new {
-        INFLIGHT_SIZE.with(|inflight| {
-            inflight
-                .borrow_mut()
-                .insert(key.clone(), (generation, wanted));
-        });
-        REQUESTED_BUCKET.with(|bucket| {
-            bucket
-                .borrow_mut()
-                .insert(key.clone(), (generation, wanted));
-        });
-        rt.send(Command::GetCostumeThumbnail {
-            target: target.id.clone(),
-            index,
-            size: Some(wanted),
-        });
+    if now > 0.0 && now < next_at {
+        return;
     }
+    // Give up after a few unanswered requests. The host always answers, so reaching this cap
+    // means the request never made it (the VM was mid-load, the queue dropped it); retrying
+    // forever at 3 Hz would keep burning canvas work for a tile nobody can fix.
+    if attempts >= MAX_THUMBNAIL_ATTEMPTS {
+        return;
+    }
+
+    REQUESTED.with(|requests| {
+        let mut requests = requests.borrow_mut();
+        if let Some(entry) = requests.get_mut(&key) {
+            entry.last_at = now;
+            entry.attempts += 1;
+        }
+    });
+    INFLIGHT_SIZE.with(|inflight| {
+        inflight
+            .borrow_mut()
+            .insert(key.clone(), (generation, wanted));
+    });
+    REQUESTED_BUCKET.with(|bucket| {
+        bucket
+            .borrow_mut()
+            .insert(key.clone(), (generation, wanted));
+    });
+    rt.send(Command::GetCostumeThumbnail {
+        target: target.id.clone(),
+        index,
+        size: Some(wanted),
+    });
 }
 
 /// スプライト一覧の可視行（＋プリフェッチ行）から個別にカレントコスチュームを要求する。
+///
+/// The 3 Hz throttle only applies while the project is running: it exists to stop an animated
+/// costume from flooding the queue, and making a freshly loaded project's first paint wait for the
+/// next slot is what left its sprite tiles blank. Per-key duplicates are always collapsed by
+/// `REQUESTED`, so a visible tile queues at most one command either way.
 pub fn request_target_current(
     ctx: &egui::Context,
     target: &Target,
     state: &AppState,
     rt: &mut dyn Runtime,
 ) {
-    if !running_allows_request(ctx, state) {
+    if state.running && !running_allows_request(ctx, state) {
         return;
     }
     let now = ctx.input(|i| i.time);
     request_at(ctx, now, state, rt, target, target.current_costume);
 }
 
-/// ステージと編集中のターゲットの現在のコスチュームのみを要求する。
+/// ステージと編集中のターゲットの現在のコスチュームを要求する。
 /// スプライト一覧の可視タイルは `sprite_list` 側から `request_target_current` で要求する。
-/// プロジェクト実行中は 30fps アニメーションでのフラッドを防ぐため最大 3 Hz にスロットリングする。
+/// プロジェクト実行中は 30fps アニメーションでのフラッドを防ぐため、再要求のみ最大 3 Hz に
+/// スロットリングする（未描画のタイルはこのフレームで要求する）。
 pub fn request_visible(ctx: &egui::Context, state: &AppState, rt: &mut dyn Runtime) {
     sync_cache(ctx, state);
-    if !running_allows_request(ctx, state) {
-        return;
-    }
     let now = ctx.input(|i| i.time);
     if let Some(stage) = state.targets.iter().find(|t| t.is_stage) {
         request_at(ctx, now, state, rt, stage, stage.current_costume);
@@ -545,7 +605,130 @@ pub(crate) fn load(
         return deferred::load(ctx, source, rect, None);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    egui::Image::new(source).load_for_size(ctx, rect.size())
+    {
+        // Look the URI up before touching the payload: the cache hit must not pay for copying or
+        // even validating a multi-megabyte raster every frame.
+        if let Some(uri) = source.uri()
+            && let Some(texture) = native::cached(uri)
+        {
+            return Ok(egui::load::TexturePoll::Ready { texture });
+        }
+        if let Some(image) = costume_thumb_image(&source) {
+            let uri = source.uri().unwrap_or_default();
+            return native::load(ctx, &image, uri);
+        }
+        egui::Image::new(source).load_for_size(ctx, rect.size())
+    }
+}
+
+/// The decoded raster of a costume thumbnail source, if it is one.
+///
+/// Every costume thumbnail is `bytes://costume-thumb/{asset}/{generation}/{w}x{h}.rgba` (see
+/// [`source`]) carrying straight-alpha RGBA. Tokio-free native builds cannot run the wasm
+/// canvas path, so they paint the raster headlessly here instead of handing the payload to an
+/// image decoder that does not know the `.rgba` container.
+#[cfg(not(target_arch = "wasm32"))]
+fn costume_thumb_image(source: &ImageSource<'_>) -> Option<rw_core::ThumbnailImage> {
+    // The payload is shared, so this borrows the very buffer `source` already holds instead of
+    // copying a multi-megabyte raster on every frame. The native texture cache is keyed by the
+    // URI, so it is checked before this is ever uploaded.
+    let ImageSource::Bytes { uri, bytes } = source else {
+        return None;
+    };
+    let (width, height) = costume_thumb_size(uri)?;
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    let Bytes::Shared(rgba) = bytes else {
+        return None;
+    };
+    if width == 0 || height == 0 || rgba.len() != expected {
+        return None;
+    }
+    Some(rw_core::ThumbnailImage {
+        width,
+        height,
+        rgba: rgba.clone(),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use std::cell::RefCell;
+
+    use egui::load::{SizedTexture, TextureLoadResult, TexturePoll};
+    use egui::TextureHandle;
+
+    /// Uploaded costume textures, in most-recently-used order, with a byte budget.
+    ///
+    /// Every costume thumbnail in the project plus the browser-zoom variants is at most a few MiB
+    /// each, so a plain `clear()` at a fixed count would either keep tens of MiB or drop
+    /// everything at once. This is a real LRU bounded by bytes: an entry the UI is still painting
+    /// stays warm, and the oldest is dropped first.
+    struct Cache {
+        entries: Vec<(String, TextureHandle, usize)>,
+        bytes: usize,
+    }
+
+    impl Cache {
+        fn touch(&mut self, uri: &str) -> Option<TextureHandle> {
+            let index = self.entries.iter().position(|(key, _, _)| key == uri)?;
+            let entry = self.entries.remove(index);
+            let handle = entry.1.clone();
+            self.entries.push(entry);
+            Some(handle)
+        }
+
+        fn insert(&mut self, uri: String, handle: TextureHandle, size: usize) {
+            /// One screenful of zoomed 32 px tiles is a couple of MiB; hold several screens so
+            /// scrolling back never re-uploads.
+            const MAX_BYTES: usize = 64 * 1024 * 1024;
+            if let Some(index) = self.entries.iter().position(|(key, _, _)| *key == uri) {
+                let (_, _, old) = self.entries.remove(index);
+                self.bytes = self.bytes.saturating_sub(old);
+            }
+            self.bytes += size;
+            self.entries.push((uri, handle, size));
+            while self.bytes > MAX_BYTES && self.entries.len() > 1 {
+                let (_, _, size) = self.entries.remove(0);
+                self.bytes = self.bytes.saturating_sub(size);
+            }
+        }
+    }
+
+    thread_local! {
+        static CACHE: RefCell<Cache> = RefCell::new(Cache { entries: Vec::new(), bytes: 0 });
+    }
+
+    /// A texture already uploaded for this URI.
+    pub(super) fn cached(uri: &str) -> Option<SizedTexture> {
+        CACHE.with(|cache| cache.borrow_mut().touch(uri).map(|handle| SizedTexture::from_handle(&handle)))
+    }
+
+    /// Upload a costume thumbnail that the native runtime already rasterized.
+    pub(super) fn load(
+        ctx: &egui::Context,
+        image: &rw_core::ThumbnailImage,
+        uri: &str,
+    ) -> TextureLoadResult {
+        let handle = CACHE.with(|cache| {
+            let cached = cache.borrow_mut().touch(uri);
+            if let Some(handle) = cached {
+                return handle;
+            }
+            let color = egui::ColorImage::from_rgba_unmultiplied(
+                [image.width as usize, image.height as usize],
+                &image.rgba,
+            );
+            let bytes = color.pixels.len() * size_of::<egui::Color32>();
+            let handle = ctx.load_texture(uri.to_owned(), color, Default::default());
+            cache.borrow_mut().insert(uri.to_owned(), handle.clone(), bytes);
+            handle
+        });
+        Ok(TexturePoll::Ready {
+            texture: SizedTexture::from_handle(&handle),
+        })
+    }
 }
 
 /// Fit the raw <img> viewport into the tile. The SVG viewBox only maps artwork into that
@@ -781,7 +964,10 @@ mod eviction_policy_tests {
         let bytes = [1; 3];
         assert!(eviction_victims(&last_used, &bytes, 9, 1, 1).is_empty());
         // One pass later, tile 2 (stored at pass 8) is cold and can go.
-        assert_eq!(eviction_victims(&last_used, &bytes, 10, 2, 100), vec![2]);
+        assert_eq!(
+            eviction_victims(&last_used, &bytes, 10, 2, 100),
+            vec![2]
+        );
     }
 }
 
@@ -853,6 +1039,13 @@ mod deferred {
     const MAX_BYTES: usize = MAX_TILES * TILE_BUDGET_BYTES;
 
     const LOAD_BUDGET_MS: f64 = 4.0;
+    /// Budget for a drain pass with no pointer movement or wheel input.
+    ///
+    /// The 4 ms cap exists so a wheel event never waits behind a backlog of decodes while
+    /// scrolling. With nobody touching the page there is no input to keep responsive, and the
+    /// tiles the user is staring at are what matters, so the pass gets long enough to clear a
+    /// screenful in one or two tasks instead of one tile per 4 ms task.
+    const IDLE_BUDGET_MS: f64 = 14.0;
     /// How long a tile may count as in flight before [`pending_count`] stops reporting it.
     ///
     /// A healthy decode finishes in well under a second; this only exists so a stalled or
@@ -889,12 +1082,12 @@ mod deferred {
         loaded: VecDeque<(Id, usize)>,
         /// Pass number in which a tile was last handed to the UI, for second-chance eviction.
         used: HashMap<Id, u64>,
-        /// The ready key currently standing in for a costume (or URI). A tile whose device-pixel
-        /// key changed (scroll or zoom) keeps painting this texture until the new size decodes, so
-        /// scrolling never flashes an empty card (see [`load`]). Keyed by
-        /// [`super::costume_thumb_identity`] for costume thumbnails (stable across re-rasterization)
-        /// and by the full URI otherwise.
+        /// The ready key currently standing in for a URI. A tile whose device-pixel key changed
+        /// (scroll or zoom) keeps painting this texture until the new size decodes, so scrolling
+        /// never flashes an empty card (see [`load`]).
         ready_by_uri: HashMap<String, Id>,
+        /// The most recent ready key per costume identity (see [`costume_thumb_identity`]).
+        ready_by_identity: HashMap<String, Id>,
         bytes: usize,
         scheduled: bool,
     }
@@ -967,30 +1160,28 @@ mod deferred {
                 .clone()
         });
         let mut stale: Option<SizedTexture> = None;
-        // The key the stale-texture fallback is looked up and stored under: a costume's stable
-        // `target/asset` identity so a re-raster at a new size finds the previous texture, the
-        // full URI otherwise.
-        let ready_key = super::costume_thumb_identity(&uri)
-            .map(str::to_owned)
-            .unwrap_or_else(|| uri.to_string());
         {
             let mut cache = cache.lock().unwrap();
             let pass = ctx.cumulative_pass_nr();
             // The device-pixel key changed (scroll, zoom or a resize): keep painting the texture
-            // the grid already had for this costume while the new size decodes, and count it as
-            // used so eviction cannot drop the texture that is still on screen. A job for the new
-            // key is enqueued below and `store` repoints `ready_by_uri` at it. Without this the
-            // card drops to its dark placeholder for every device-pixel of scroll and every zoom
-            // step. It also stands in while the new key is queued or after its decode failed.
+            // the grid already had for this URI while the new size decodes, and count it as used
+            // so eviction cannot drop the texture that is still on screen. A job for the new key is
+            // enqueued below and `store` repoints `ready_by_uri` at it. Without this the card drops
+            // to its dark placeholder for every device-pixel of scroll and every zoom step.
+            // It also stands in while the new key is queued or after its decode failed.
             let previous = cache
                 .ready_by_uri
-                .get(&ready_key)
+                .get(uri.as_ref())
                 .copied()
+                .or_else(|| {
+                    // A new generation for the same costume: fall back to the raster that tile
+                    // was already painting so a zoom upgrade or costume edit never blanks it.
+                    let identity = super::costume_thumb_identity(uri.as_ref())?;
+                    cache.ready_by_identity.get(identity).copied()
+                })
                 .filter(|id| *id != key);
             let stale_texture = previous.and_then(|id| match cache.entries.get(&id) {
-                Some(Tile::Ready(handle, size)) => {
-                    Some((id, SizedTexture::new(handle.id(), *size)))
-                }
+                Some(Tile::Ready(handle, size)) => Some((id, SizedTexture::new(handle.id(), *size))),
                 _ => None,
             });
             if let Some((previous, texture)) = stale_texture
@@ -1036,9 +1227,10 @@ mod deferred {
             } else {
                 match ctx.try_load_bytes(&uri)? {
                     egui::load::BytesPoll::Pending { size } => {
-                        return Ok(stale.map_or(TexturePoll::Pending { size }, |texture| {
-                            TexturePoll::Ready { texture }
-                        }));
+                        return Ok(stale.map_or(
+                            TexturePoll::Pending { size },
+                            |texture| TexturePoll::Ready { texture },
+                        ));
                     }
                     egui::load::BytesPoll::Ready { .. } => {}
                 }
@@ -1058,20 +1250,18 @@ mod deferred {
                 baseline,
             });
             if cache.scheduled {
-                return Ok(
-                    stale.map_or(TexturePoll::Pending { size: None }, |texture| {
-                        TexturePoll::Ready { texture }
-                    }),
-                );
+                return Ok(stale.map_or(
+                    TexturePoll::Pending { size: None },
+                    |texture| TexturePoll::Ready { texture },
+                ));
             }
             cache.scheduled = true;
         }
         schedule(ctx.clone(), cache);
-        Ok(
-            stale.map_or(TexturePoll::Pending { size: None }, |texture| {
-                TexturePoll::Ready { texture }
-            }),
-        )
+        Ok(stale.map_or(
+            TexturePoll::Pending { size: None },
+            |texture| TexturePoll::Ready { texture },
+        ))
     }
 
     fn schedule(ctx: Context, cache: SharedCache) {
@@ -1087,7 +1277,14 @@ mod deferred {
     fn drain(ctx: Context, cache: SharedCache) {
         let clock = web_sys::window().and_then(|window| window.performance());
         let start = clock.as_ref().map_or(0.0, web_sys::Performance::now);
-        let mut repaint = false;
+        // A wheel/pointer gesture must stay smooth; an idle page can spend the whole task on its
+        // thumbnails, which is the common case right after a project load.
+        let budget = if ctx.input(|i| i.pointer.any_down() || i.smooth_scroll_delta != egui::Vec2::ZERO)
+        {
+            LOAD_BUDGET_MS
+        } else {
+            IDLE_BUDGET_MS
+        };        let mut repaint = false;
         loop {
             let job = cache.lock().unwrap().jobs.pop_front();
             let Some(Job {
@@ -1113,7 +1310,39 @@ mod deferred {
                 .iter()
                 .any(|ext| egui::load::has_extension(&uri, ext));
             let svg = egui::load::has_extension(&uri, "svg");
-            if svg && let Ok(BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(&uri) {
+            // `bytes://costume-thumb/…` carries straight-alpha RGBA with its size in the URI, so
+            // there is no PNG to inflate: the same 2D canvas paint as before runs on the raw
+            // pixels. That removes the host's `canvas.toBlob` PNG encode and the
+            // `createImageBitmap(blob)` decode from every tile, while keeping the exact
+            // area-average downscale the tiles have always used.
+            if let Some((width, height)) = super::costume_thumb_size(&uri) {
+                let Ok(BytesPoll::Ready { bytes: rgba, .. }) = ctx.try_load_bytes(&uri) else {
+                    // The bytes are included by `load`; a miss means the entry was dropped, so let
+                    // the next frame re-enqueue exactly like the generic path does.
+                    cache.lock().unwrap().entries.remove(&key);
+                    repaint = true;
+                    continue;
+                };
+                let ctx = ctx.clone();
+                let cache = cache.clone();
+                spawn_local(async move {
+                    let image = decode_rgba_thumbnail(
+                        &rgba,
+                        width,
+                        height,
+                        hint,
+                        box_rect,
+                        pixels_per_point,
+                        baseline,
+                    )
+                    .await;
+                    let _perf = crate::scroll_span("thumbnail-decode-upload");
+                    let result =
+                        image.ok_or_else(|| LoadError::Loading("thumbnail paint failed".into()));
+                    store(&ctx, &cache, key, uri, result);
+                    ctx.request_repaint();
+                });
+            } else if svg && let Ok(BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(&uri) {
                 let image =
                     decode_svg(&bytes, box_rect, pixels_per_point, baseline).or_else(|| match ctx
                         .try_load_image(&uri, hint)
@@ -1128,24 +1357,9 @@ mod deferred {
             } else if raster && let Ok(BytesPoll::Ready { bytes, .. }) = ctx.try_load_bytes(&uri) {
                 let ctx = ctx.clone();
                 let cache = cache.clone();
-                // A vector costume thumbnail is supersampled (rendered larger than 96px) when the
-                // browser is zoomed; it must keep that resolution — the GPU minifies it onto the
-                // tile in one step instead of this canvas shrinking it back to the CSS box. A
-                // plain 96px (bitmap, or unzoomed vector) PNG keeps the historical area-average
-                // downscale, so the canonical captures decode exactly as before.
-                let native_raster = uri.starts_with("bytes://costume-thumb/")
-                    && super::png_longest_side(&bytes)
-                        .is_some_and(|side| side > super::THUMBNAIL_DEFAULT_PX);
                 spawn_local(async move {
-                    let image = decode_raster(
-                        &bytes,
-                        hint,
-                        box_rect,
-                        pixels_per_point,
-                        baseline,
-                        native_raster,
-                    )
-                    .await;
+                    let image = decode_raster(&bytes, hint, box_rect, pixels_per_point, baseline)
+                        .await;
                     let _perf = crate::scroll_span("thumbnail-decode-upload");
                     let image = image.or_else(|| match ctx.try_load_image(&uri, hint) {
                         Ok(ImagePoll::Ready { image }) => Some(image),
@@ -1168,7 +1382,7 @@ mod deferred {
                         repaint = true;
                         if clock
                             .as_ref()
-                            .is_none_or(|clock| clock.now() - start >= LOAD_BUDGET_MS)
+                            .is_none_or(|clock| clock.now() - start >= budget)
                         {
                             break;
                         }
@@ -1181,7 +1395,7 @@ mod deferred {
             }
             if clock
                 .as_ref()
-                .is_none_or(|clock| clock.now() - start >= LOAD_BUDGET_MS)
+                .is_none_or(|clock| clock.now() - start >= budget)
             {
                 break;
             }
@@ -1220,13 +1434,11 @@ mod deferred {
         cache.entries.insert(key, tile);
         cache.inflight.remove(&key);
         if ready {
-            // The newest raster for this costume (or URI) supersedes any older key standing in.
-            // Keyed by the stable costume identity so a re-raster at a new zoom replaces the older
-            // texture it is standing in for instead of leaving a second entry.
-            let ready_key = super::costume_thumb_identity(&uri)
-                .map(str::to_owned)
-                .unwrap_or(uri);
-            cache.ready_by_uri.insert(ready_key, key);
+            // The newest raster for this URI supersedes any older key standing in for it.
+            if let Some(identity) = super::costume_thumb_identity(&uri) {
+                cache.ready_by_identity.insert(identity.to_owned(), key);
+            }
+            cache.ready_by_uri.insert(uri, key);
         }
         cache.loaded.push_back((key, bytes));
         cache.bytes += bytes;
@@ -1287,20 +1499,90 @@ mod deferred {
         cache
             .ready_by_uri
             .retain(|_, key| resident.contains(key) && ready_ids.contains(key));
+        cache
+            .ready_by_identity
+            .retain(|_, key| resident.contains(key) && ready_ids.contains(key));
+    }
+
+    /// Paint an already-decoded RGBA costume thumbnail into the tile.
+    ///
+    /// The host sends raw `ImageData` instead of a PNG, so the only remaining work is the same
+    /// 2D-canvas placement and area-average downscale the tile has always used. Keeping it on a
+    /// canvas preserves the exact pixels: `decode_raster`'s `paint_bitmap` already did this for a
+    /// bitmap decoded from that PNG.
+    async fn decode_rgba_thumbnail(
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        hint: SizeHint,
+        box_rect: Rect,
+        ppp: f32,
+        baseline: Option<f32>,
+    ) -> Option<Arc<egui::ColorImage>> {
+        let expected = (width as usize)
+            .checked_mul(height as usize)?
+            .checked_mul(4)?;
+        if width == 0 || height == 0 || bytes.len() < expected {
+            return None;
+        }
+        // The tile is the same 2D-canvas paint the PNG path used (`imageSmoothingQuality: "high"`
+        // area average into the box), so its pixels are unchanged while the PNG encode/inflate
+        // pair is gone.
+        let window = web_sys::window()?;
+        let data = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
+            wasm_bindgen::Clamped(&bytes[..expected]),
+            width,
+            height,
+        )
+        .ok()?;
+        // `ImageData` -> `ImageBitmap` is a copy-free hand-off in Chromium. If the browser cannot
+        // do it, put the raster on a canvas and draw from that instead; both are the same
+        // `drawImage` filter.
+        let bitmap = match window.create_image_bitmap_with_image_data(&data) {
+            Ok(promise) => JsFuture::from(promise)
+                .await
+                .ok()
+                .and_then(|value| value.dyn_into::<web_sys::ImageBitmap>().ok()),
+            Err(_) => None,
+        };
+        if let Some(bitmap) = &bitmap {
+            let image = paint_bitmap(&window, bitmap, hint, box_rect, ppp, baseline);
+            bitmap.close();
+            return image;
+        }
+        let canvas: web_sys::HtmlCanvasElement = window
+            .document()?
+            .create_element("canvas")
+            .ok()?
+            .dyn_into()
+            .ok()?;
+        canvas.set_width(width);
+        canvas.set_height(height);
+        let options = web_sys::ContextAttributes2d::new();
+        options.set_will_read_frequently(true);
+        let context: web_sys::CanvasRenderingContext2d = canvas
+            .get_context_with_context_options("2d", &options)
+            .ok()??
+            .dyn_into()
+            .ok()?;
+        context.put_image_data(&data, 0.0, 0.0).ok()?;
+        paint_drawable(
+            &window,
+            Drawable::Canvas(&canvas),
+            hint,
+            box_rect,
+            ppp,
+            baseline,
+        )
     }
 
     /// Decode an already-fetched raster at the tile's size instead of its source resolution.
-    ///
-    /// `native_raster` keeps the PNG's own resolution (costume thumbnails, which are already
-    /// authored at the device-pixel size of their 32px tile), so the GPU minifies it onto the tile
-    /// in one step instead of this canvas downscaling away the extra detail.
     async fn decode_raster(
         bytes: &[u8],
         hint: SizeHint,
         box_rect: Rect,
         ppp: f32,
         baseline: Option<f32>,
-        native_raster: bool,
     ) -> Option<Arc<egui::ColorImage>> {
         let window = web_sys::window()?;
         let parts = js_sys::Array::of1(js_sys::Uint8Array::from(bytes).as_ref());
@@ -1311,15 +1593,7 @@ mod deferred {
                 .ok()?
                 .dyn_into()
                 .ok()?;
-        let image = paint_bitmap(
-            &window,
-            &bitmap,
-            hint,
-            box_rect,
-            ppp,
-            baseline,
-            native_raster,
-        );
+        let image = paint_bitmap(&window, &bitmap, hint, box_rect, ppp, baseline);
         bitmap.close();
         image
     }
@@ -1330,8 +1604,8 @@ mod deferred {
     /// max-width/max-height` only shrinks, so the fitted box keeps the source aspect ratio and is
     /// clipped to the source size.
     ///
-    /// Costume thumbnails take the `native_raster` branch in [`paint_bitmap`] instead, so this is
-    /// only used for library tiles and the standalone costume-thumbnail fallback paths.
+    /// Costume thumbnails take the [`paint_bitmap`] target branch instead, so this is only used
+    /// for library tiles and the standalone costume-thumbnail fallback paths.
     fn fitted_target(natural: Vec2, hint: SizeHint) -> Vec2 {
         let target = match hint {
             SizeHint::Scale(scale) => natural * scale.into_inner(),
@@ -1503,6 +1777,24 @@ mod deferred {
         )
     }
 
+    /// Anything the 2D context can draw: a decoded bitmap, a canvas holding `ImageData`, or an
+    /// `HTMLImageElement`.
+    pub(super) enum Drawable<'a> {
+        Bitmap(&'a web_sys::ImageBitmap),
+        Canvas(&'a web_sys::HtmlCanvasElement),
+    }
+
+    impl Drawable<'_> {
+        fn natural(&self) -> Vec2 {
+            match self {
+                Self::Bitmap(bitmap) => Vec2::new(bitmap.width() as f32, bitmap.height() as f32),
+                Self::Canvas(canvas) => {
+                    Vec2::new(canvas.width() as f32, canvas.height() as f32)
+                }
+            }
+        }
+    }
+
     fn paint_bitmap(
         window: &web_sys::Window,
         bitmap: &web_sys::ImageBitmap,
@@ -1510,14 +1802,27 @@ mod deferred {
         box_rect: Rect,
         ppp: f32,
         baseline: Option<f32>,
-        native_raster: bool,
     ) -> Option<Arc<egui::ColorImage>> {
-        let natural = Vec2::new(bitmap.width() as f32, bitmap.height() as f32);
-        let (canvas_size, offset, draw_size, source_size) = if native_raster {
-            // A costume thumbnail is already at the device-pixel size of its tile; keep the
-            // bitmap's resolution and let `paint_thumbnail` minify it in one GPU step.
-            (natural, Vec2::ZERO, natural, natural)
-        } else if let Some(baseline) = baseline {
+        paint_drawable(
+            window,
+            Drawable::Bitmap(bitmap),
+            hint,
+            box_rect,
+            ppp,
+            baseline,
+        )
+    }
+
+    fn paint_drawable(
+        window: &web_sys::Window,
+        source: Drawable<'_>,
+        hint: SizeHint,
+        box_rect: Rect,
+        ppp: f32,
+        baseline: Option<f32>,
+    ) -> Option<Arc<egui::ColorImage>> {
+        let natural = source.natural();
+        let (canvas_size, offset, draw_size, source_size) = if let Some(baseline) = baseline {
             let (canvas, offset, size) = library_raster_geometry(box_rect, natural, ppp, baseline);
             (canvas, offset, size, box_rect.size())
         } else {
@@ -1550,13 +1855,26 @@ mod deferred {
             &wasm_bindgen::JsValue::from_str("imageSmoothingQuality"),
             &wasm_bindgen::JsValue::from_str("high"),
         );
-        let _ = context.draw_image_with_image_bitmap_and_dw_and_dh(
-            bitmap,
-            f64::from(offset.x),
-            f64::from(offset.y),
-            f64::from(draw_size.x),
-            f64::from(draw_size.y),
-        );
+        match source {
+            Drawable::Bitmap(bitmap) => {
+                let _ = context.draw_image_with_image_bitmap_and_dw_and_dh(
+                    bitmap,
+                    f64::from(offset.x),
+                    f64::from(offset.y),
+                    f64::from(draw_size.x),
+                    f64::from(draw_size.y),
+                );
+            }
+            Drawable::Canvas(source) => {
+                let _ = context.draw_image_with_html_canvas_element_and_dw_and_dh(
+                    source,
+                    f64::from(offset.x),
+                    f64::from(offset.y),
+                    f64::from(draw_size.x),
+                    f64::from(draw_size.y),
+                );
+            }
+        }
         let data = context
             .get_image_data(0.0, 0.0, f64::from(width), f64::from(height))
             .ok()?
@@ -1572,8 +1890,92 @@ mod deferred {
 }
 
 #[cfg(test)]
+mod request_backoff_tests {
+    use super::{MISSING_RETRY_SECS, RequestState};
+
+    fn state(attempts: u32) -> RequestState {
+        RequestState {
+            asset_id: "a".into(),
+            last_at: 10.0,
+            attempts,
+            last_answered_gen: 0,
+        }
+    }
+
+    #[test]
+    fn unanswered_requests_back_off_exponentially() {
+        // 0.25, 0.5, 1, 2, 4, 8 (capped shift), never a fixed 3 Hz hammer.
+        assert_eq!(state(0).next_at(), 10.0 + MISSING_RETRY_SECS);
+        assert_eq!(state(1).next_at(), 10.0 + MISSING_RETRY_SECS * 2.0);
+        assert_eq!(state(2).next_at(), 10.0 + MISSING_RETRY_SECS * 4.0);
+        assert_eq!(state(5).next_at(), 10.0 + MISSING_RETRY_SECS * 32.0);
+        // The shift is capped, so a runaway attempt count cannot overflow the wait.
+        assert_eq!(state(u32::MAX).next_at(), state(5).next_at());
+    }
+
+    #[test]
+    fn a_reply_resets_the_backoff() {
+        let mut s = state(4);
+        s.answered(7);
+        assert_eq!(s.attempts, 0);
+        assert_eq!(s.last_at, f64::NEG_INFINITY);
+        // A fresh first attempt is allowed immediately.
+        assert!(s.next_at() < 0.0);
+    }
+
+    #[test]
+    fn the_first_attempt_is_allowed_immediately() {
+        let first = RequestState {
+            asset_id: "a".into(),
+            last_at: f64::NEG_INFINITY,
+            attempts: 0,
+            last_answered_gen: 0,
+        };
+        assert!(first.next_at() < 0.0);
+    }
+}
+
+#[cfg(test)]
 mod raster_size_tests {
-    use super::{THUMBNAIL_MAX_PX, png_longest_side, thumbnail_raster_size};
+    use super::{THUMBNAIL_MAX_PX, costume_thumb_identity, costume_thumb_size, thumbnail_raster_size};
+
+    /// `source` encodes the raster size in the URI and the loader reads it back; if these two
+    /// disagree every costume tile silently drops to "decode failed".
+    #[test]
+    fn costume_thumb_size_round_trips_the_uri() {
+        assert_eq!(
+            costume_thumb_size("bytes://costume-thumb/abc123/7/96x72.rgba"),
+            Some((96, 72))
+        );
+        assert_eq!(
+            costume_thumb_size("bytes://costume-thumb/abc.def/12/1024x1024.rgba"),
+            Some((1024, 1024))
+        );
+        // Any other URI (library tiles, backpack PNGs, sprites) is not a costume thumbnail.
+        assert_eq!(
+            costume_thumb_size("https://cdn.assets.scratch.mit.edu/internalapi/asset/x.svg/get/"),
+            None
+        );
+        assert_eq!(costume_thumb_size("bytes://backpack/1.png"), None);
+        assert_eq!(costume_thumb_size("bytes://costume-thumb/a/1/96x.rgba"), None);
+    }
+
+    /// Two rasters of the same costume share an identity even though their URIs (which carry the
+    /// generation and the size) differ; different costumes never do.
+    #[test]
+    fn costume_thumb_identity_is_stable_across_generations() {
+        let a = costume_thumb_identity("bytes://costume-thumb/abc123/7/96x72.rgba");
+        let b = costume_thumb_identity("bytes://costume-thumb/abc123/8/128x96.rgba");
+        assert_eq!(a, Some("bytes://costume-thumb/abc123"));
+        assert_eq!(a, b);
+        assert_ne!(
+            a,
+            costume_thumb_identity("bytes://costume-thumb/def456/1/96x96.rgba")
+        );
+        assert_eq!(costume_thumb_identity("https://cdn.example/x.svg"), None);
+        assert_eq!(costume_thumb_identity("bytes://backpack/1.png"), None);
+        assert_eq!(costume_thumb_identity("bytes://costume-thumb/noasset"), None);
+    }
 
     /// The 32px tile (`sprite-selector-item.css:57-62`) needs `max(96, 32 × ppp)` device pixels:
     /// 96 is the historical floor that keeps the canonical ppp-1 captures identical, and above
@@ -1603,21 +2005,5 @@ mod raster_size_tests {
         );
         // A pathological ppp is clamped.
         assert_eq!(thumbnail_raster_size(10_000.0), THUMBNAIL_MAX_PX);
-    }
-
-    /// `png_longest_side` reads the `IHDR` width/height and rejects anything that is not a PNG.
-    #[test]
-    fn png_longest_side_reads_ihdr() {
-        let mut png = Vec::new();
-        png.extend_from_slice(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
-        png.extend_from_slice(&13u32.to_be_bytes());
-        png.extend_from_slice(b"IHDR");
-        png.extend_from_slice(&256u32.to_be_bytes());
-        png.extend_from_slice(&128u32.to_be_bytes());
-        png.extend_from_slice(&[8, 6, 0, 0, 0]);
-        assert_eq!(png_longest_side(&png), Some(256));
-
-        assert_eq!(png_longest_side(b"not a png"), None);
-        assert_eq!(png_longest_side(&png[..20]), None);
     }
 }

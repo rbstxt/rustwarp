@@ -24,6 +24,16 @@ pub struct ItemOptions<'a> {
     pub thumbnail: Option<ImageSource<'static>>,
     /// サムネイルが無いときの代わり。`None` なら灰色の四角。
     pub placeholder: Option<ImageSource<'static>>,
+    /// Reserve the preview row even before the thumbnail exists.
+    ///
+    /// Upstream renders `.sprite-image-outer` whenever `props.costumeURL` is truthy
+    /// (`components/sprite-selector-item/sprite-selector-item.jsx:33-46`), and a sprite's costume
+    /// URL is available synchronously from the asset it already holds (`lib/get-costume-url.js`).
+    /// The layout therefore never moves. RustWarp receives the pixels asynchronously, so the
+    /// preview area must be reserved from the moment the sprite *has* a costume; keying it on the
+    /// raster (`thumbnail.is_some()`) put the label at the top of the tile until the image landed
+    /// and then jumped it to the bottom (bug: `thumb.png`).
+    pub has_preview: bool,
     /// Folder / member tile background tint (`hsla(hue, 100%, 85%, 0.5)`).
     pub background_tint: Option<Color32>,
     /// Optional 2x2 collage thumbnails for collapsed folder tiles (up to 4 items).
@@ -133,6 +143,14 @@ fn card_colors(
     }
 }
 
+/// Paint one tile's thumbnail.
+///
+/// A costume thumbnail is re-rasterized whenever the device pixel ratio outgrows its bucket
+/// (browser zoom) or the costume changes. The fresh URI starts out `Pending`, and the deferred
+/// loader keeps painting the texture the tile already had for that URI (`ready_by_uri`) until the
+/// replacement is ready — a stale-texture *handle* it owns and stamps as used, unlike the old
+/// bare-id map this function used to keep. Painting nothing for a `Pending` poll is therefore
+/// only the very first load, which is the same as upstream before its `<img>` decodes.
 fn paint_thumbnail(
     painter: &egui::Painter,
     rect: Rect,
@@ -142,21 +160,9 @@ fn paint_thumbnail(
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
-    let project_thumbnail = matches!(&source, ImageSource::Bytes { uri, .. }
-        if uri.starts_with("bytes://costume-thumb/"));
-    // A costume thumbnail is re-rasterized whenever the device pixel ratio outgrows the size it
-    // was rendered at (browser zoom). Painting nothing while the new raster decodes blinked the
-    // tile back to its placeholder, so `thumbnails::load` keeps the texture it already had for
-    // this costume on screen (`ready_by_uri`) — keyed on the uri's stable `target/asset` prefix,
-    // not the tile's `egui::Id` (the backpack mints a fresh one every frame). Non-costume images
-    // keep egui's loader.
-    let texture = if project_thumbnail {
-        super::thumbnails::load(painter.ctx(), source, rect)
-    } else {
-        egui::Image::new(source).load_for_size(painter.ctx(), rect.size())
-    };
-    let Ok(egui::load::TexturePoll::Ready { texture }) = texture else {
-        return;
+    let texture = match super::thumbnails::load(painter.ctx(), source, rect) {
+        Ok(egui::load::TexturePoll::Ready { texture }) => texture,
+        Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => return,
     };
     if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
         return;
@@ -230,11 +236,7 @@ pub(crate) fn draw_with_thumbnail_limit(
     // or the height available to the thumbnail (sprite-selector-item.css:40-55,64-88).
     let pad = 4.0; // sprite-selector-item.css:65 `padding: 0.25rem`
     // `white-space: nowrap` (css:82) collapses a name made of spaces, leaving no line box.
-    let name_line_h = if options
-        .name
-        .chars()
-        .all(|c| matches!(c, ' ' | '\t' | '\n' | '\r'))
-    {
+    let name_line_h = if options.name.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r')) {
         0.0
     } else {
         text::cached_gui_layout(
@@ -258,8 +260,12 @@ pub(crate) fn draw_with_thumbnail_limit(
     let info_h = pad * 2.0 + name_line_h + detail_line_h.map_or(0.0, |height| detail_gap + height);
     let detail_line_h = detail_line_h.unwrap_or(0.0);
     // Without a costume URL, there is no preview flex child (sprite-selector-item.jsx:33-46).
-    let has_preview =
-        options.thumbnail.is_some() || options.placeholder.is_some() || options.collage.is_some();
+    // `has_preview` is set by the caller for every tile that owns a costume, so the label sits at
+    // the bottom of the tile from the first frame instead of jumping there when the raster lands.
+    let has_preview = options.has_preview
+        || options.thumbnail.is_some()
+        || options.placeholder.is_some()
+        || options.collage.is_some();
     let info_top = if has_preview {
         (inner.bottom() - info_h).max(inner.top())
     } else {
@@ -567,6 +573,7 @@ mod tests {
                 show_delete: true,
                 thumbnail: None,
                 placeholder: None,
+                has_preview: false,
                 background_tint: None,
                 collage: None,
                 thumbnail_backdrop: None,

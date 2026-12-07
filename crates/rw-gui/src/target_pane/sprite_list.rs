@@ -396,6 +396,8 @@ pub fn show(
                     show_delete: false,
                     thumbnail,
                     placeholder: None,
+                    // A folder always paints its icon or 2x2 collage.
+                    has_preview: true,
                     background_tint: Some(folders::folder_color(name)),
                     collage,
                     thumbnail_backdrop: None,
@@ -601,6 +603,11 @@ pub fn show(
                     }),
                     thumbnail,
                     placeholder: None,
+                    // `.sprite-selector-item` renders `.sprite-image-outer` as soon as the sprite
+                    // has a costume (`sprite-selector-item.jsx:33-46`), so the label is always at
+                    // the bottom even before RustWarp's asynchronous raster arrives
+                    // (bug `thumb.png`: the label jumped from the top when the image landed).
+                    has_preview: !sprite.costumes.is_empty(),
                     background_tint: if is_raised || raised_alpha > 0.0 {
                         Some(theme.drop_highlight.gamma_multiply(raised_alpha))
                     } else {
@@ -1276,8 +1283,13 @@ fn paint_drag_image(
         egui::Order::Tooltip,
         egui::Id::unique("rw-sprite-drag-image"),
     ));
-    let image = egui::Image::new(source);
-    let texture = match image.load_for_size(ctx, Vec2::splat(MAX)) {
+    // Costume thumbnails are raw RGBA (`bytes://costume-thumb/…`); only `thumbnails::load`
+    // understands that payload, so the drag card goes through it too.
+    let texture = match thumbnails::load(
+        ctx,
+        source,
+        Rect::from_min_size(egui::Pos2::ZERO, Vec2::splat(MAX)),
+    ) {
         Ok(egui::load::TexturePoll::Ready { texture }) => texture,
         Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => return,
     };
