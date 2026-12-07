@@ -77,10 +77,12 @@ pub enum AssetKind {
 /// [`show_kind`] と詳細エリア（左に 1px の境界線）を置く。
 pub fn draw_wrapper(painter: &egui::Painter, rect: Rect, theme: &Theme) {
     let rtl = rw_i18n::is_rtl();
-    // editor-stage-left/stageleft.css:30-47 moves the rounded side when the stage is on the left.
+    // editor-stage-left/stageleft.css:30-47 moves the rounded side when the stage is on the left;
+    // hide-stage/style.css:6-10 squares it entirely while the stage is hidden.
+    let hidden = rw_addons::Addons::stage_hidden_for(painter.ctx());
     let radius = match rw_addons::Addons::settings_for(painter.ctx()) {
         Some(settings) => {
-            let [nw, ne, sw, se] = settings.editor_panel_radius(rtl, 8);
+            let [nw, ne, sw, se] = settings.editor_panel_radius_when(rtl, 8, hidden);
             egui::CornerRadius { nw, ne, sw, se }
         }
         None => egui::CornerRadius {
@@ -111,10 +113,12 @@ fn draw_panel_wrapper(
     rtl: bool,
 ) {
     // Base LTR rounds the panel's right (stage-facing) side
-    // (`components/asset-panel/asset-panel.css:14-20`); `editor-stage-left` flips it.
+    // (`components/asset-panel/asset-panel.css:14-20`); `editor-stage-left` flips it and
+    // `hide-stage/style.css:6-10` squares it while the stage is hidden.
+    let hidden = rw_addons::Addons::stage_hidden_for(painter.ctx());
     let radius = match rw_addons::Addons::settings_for(painter.ctx()) {
         Some(settings) => {
-            let [nw, ne, sw, se] = settings.editor_panel_radius(rtl, 8);
+            let [nw, ne, sw, se] = settings.editor_panel_radius_when(rtl, 8, hidden);
             egui::CornerRadius { nw, ne, sw, se }
         }
         None => {
@@ -216,6 +220,37 @@ pub fn show(ui: &mut Ui, state: &mut AppState, rt: &mut dyn Runtime, theme: &The
     let _ = show_kind(ui, state, rt, theme, AssetKind::Costumes, None);
 }
 
+/// The inner radius of the asset-panel wrapper, for a fill that reaches the panel edge.
+///
+/// `.wrapper` is a border box whose stage-facing side has both the 8px `border-radius` and the 1px
+/// border (scratch-gui components/asset-panel/asset-panel.css:4-20), and neither `.wrapper` nor
+/// `.detail-area` clips its children, so the border arc stays visible. The content fill that
+/// reaches that edge has to use the inner radius — 8px minus the 1px border — or it squares the
+/// arc off. `hide-stage/style.css:6-10` squares the wrapper entirely while the stage is hidden.
+///
+/// `fill_on_right` is the physical side the fill sits on, so callers that pass the wrong side get
+/// square corners instead of rounding an interior edge.
+pub fn panel_content_corners(
+    ctx: &egui::Context,
+    rtl: bool,
+    fill_on_right: bool,
+) -> egui::CornerRadius {
+    let hidden = rw_addons::Addons::stage_hidden_for(ctx);
+    let [nw, ne, sw, se] = match rw_addons::Addons::settings_for(ctx) {
+        Some(settings) => settings.editor_panel_content_radius(rtl, hidden, fill_on_right),
+        None => {
+            // Base CSS (`asset-panel.css:14-20`): LTR rounds the right (stage-facing) edge.
+            if fill_on_right == !rtl {
+                let (left, right) = if rtl { (7, 0) } else { (0, 7) };
+                [left, right, left, right]
+            } else {
+                [0; 4]
+            }
+        }
+    };
+    egui::CornerRadius { nw, ne, sw, se }
+}
+
 /// 一覧を描き、選択中のインデックスを返す。
 pub fn show_kind(
     ui: &mut Ui,
@@ -230,9 +265,10 @@ pub fn show_kind(
         AssetKind::Sounds => "asset-list:sound",
     });
     let prepare_perf = crate::scroll_span("asset-list-layout");
+    let rtl = rw_i18n::is_rtl();
     let full = ui.available_rect_before_wrap();
     let width = selector_width(ui.ctx()).min(full.width());
-    let rect = if rw_i18n::is_rtl() {
+    let rect = if rtl {
         Rect::from_min_size(
             Pos2::new(full.right() - width, full.top()),
             Vec2::new(width, full.height()),
@@ -258,7 +294,13 @@ pub fn show_kind(
             && crate::drop_zones::DropZones::file_drag_hovering(ui.ctx(), rect),
         theme.ui_tertiary,
     );
-    ui.painter().rect_filled(rect, 0.0, background);
+    // `.wrapper` gives the selector its `$ui-tertiary` fill and does not clip it
+    // (scratch-gui components/asset-panel/selector.css:7-14). The selector always sits at the
+    // panel's inline start, which is the wrapper's rounded stage-facing edge only when that edge
+    // is also the inline start (`editor-stage-left/stageleft.css:30-47` turns it into an interior
+    // edge in the default layout). `panel_content_corners` returns zero for the wrong side.
+    let corners = panel_content_corners(ui.ctx(), rtl, rtl);
+    ui.painter().rect_filled(rect, corners, background);
 
     // 編集対象（ステージなら背景）と、そのアセット。
     let Some(target) = asset_target(state) else {

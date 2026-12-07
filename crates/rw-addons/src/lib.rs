@@ -100,6 +100,18 @@ impl Addons {
         ctx.data(|data| data.get_temp(egui::Id::unique("rw-active-addons")))
     }
 
+    /// Whether the hide-stage addon currently hides the stage, published for the current frame.
+    ///
+    /// Editor chrome painters that only receive a `Context` need it for the
+    /// `hide-stage/style.css:6-10` corner override (`Addons::stage_hidden` lives on the
+    /// non-`Send` addon state, which those painters cannot borrow).
+    pub fn stage_hidden_for(ctx: &egui::Context) -> bool {
+        ctx.data(|data| {
+            data.get_temp::<bool>(egui::Id::unique("rw-addons-stage-hidden"))
+                .unwrap_or(false)
+        })
+    }
+
     pub fn block_count_for(ctx: &egui::Context) -> Option<u32> {
         ctx.data(|data| data.get_temp(egui::Id::unique("rw-addon-block-count")))
             .flatten()
@@ -346,6 +358,14 @@ impl Addons {
             data.insert_temp(
                 egui::Id::unique("rw-active-addons"),
                 Arc::clone(&self.active),
+            )
+        });
+        // Published before the editor chrome is laid out in the same frame, so painters that only
+        // get a `Context` can apply `hide-stage/style.css:6-10`.
+        ctx.data_mut(|data| {
+            data.insert_temp(
+                egui::Id::unique("rw-addons-stage-hidden"),
+                self.stage_hidden(),
             )
         });
         if self.is_settings_page() {
