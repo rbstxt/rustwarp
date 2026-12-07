@@ -865,8 +865,8 @@ impl Addons {
                 if action.close {
                     self.stage.debugger = false;
                 }
-                if let Some(location) = action.location {
-                    location = Some(location);
+                if let Some(target) = action.location {
+                    location = Some(target);
                 }
                 match action.invoke {
                     Some("togglePause") => {

@@ -15,8 +15,8 @@ use egui::{
     pos2, vec2,
 };
 use rw_theme::{
-    Font, Theme,
-    text::{self, Overflow, TextStyle},
+    Theme,
+    text::{self, Font, Overflow, TextStyle},
 };
 
 use crate::runtime::{DebuggerEntry, DebuggerThread, DebuggerTimer};
@@ -770,7 +770,7 @@ fn header(ui: &mut Ui, palette: &Colors, tab: &mut DebuggerTab, action: &mut Deb
         );
         let selected = *tab == kind;
         let resp = ui
-            .interact(pill, ui.id().with(("debugger-tab", name)), Sense::click())
+            .interact(pill, ui.scope_id().with(("debugger-tab", name)), Sense::click())
             .on_hover_cursor(CursorIcon::PointingHand);
         if selected {
             // `.sa-debugger-tabs li.sa-debugger-tab-selected { background-color:
@@ -828,7 +828,7 @@ fn header(ui: &mut Ui, palette: &Colors, tab: &mut DebuggerTab, action: &mut Deb
     );
     let close_rect = Rect::from_center_size(close_center, Vec2::splat(CLOSE_SIZE));
     let close_resp = ui
-        .interact(close_rect, ui.id().with("debugger-close"), Sense::click())
+        .interact(close_rect, ui.scope_id().with("debugger-close"), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand)
         // `userscript.js:285` (`title: msg("close")`).
         .on_hover_text(rw_i18n::addon_msg_or("debugger/close", "Close"));
@@ -897,7 +897,7 @@ fn compiler_warning(ui: &mut Ui, palette: &Colors, rect: Rect) -> bool {
     );
     ui.interact(
         rect,
-        ui.id().with("debugger-compiler-warning"),
+        ui.scope_id().with("debugger-compiler-warning"),
         Sense::click(),
     )
     .on_hover_cursor(CursorIcon::PointingHand)
@@ -969,7 +969,7 @@ fn footer_bar(
         let mut resp = ui
             .interact(
                 pill,
-                ui.id().with(("debugger-footer", index)),
+                ui.scope_id().with(("debugger-footer", index)),
                 Sense::click(),
             )
             .on_hover_cursor(if enabled {
@@ -1210,7 +1210,7 @@ fn log_row(ui: &mut Ui, palette: &Colors, entry: &DebuggerEntry, action: &mut De
         let resp = ui
             .interact(
                 link_rect,
-                ui.id().with(("debugger-log-link", name)),
+                ui.scope_id().with(("debugger-log-link", name)),
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -1469,7 +1469,7 @@ fn performance_body(ui: &mut Ui, palette: &Colors, input: &DebuggerInput<'_>) {
     );
     body.set_clip_rect(content.intersect(body.clip_rect()));
     body.spacing_mut().item_spacing = Vec2::ZERO;
-    let inner = egui::ScrollArea::vertical()
+    egui::ScrollArea::vertical()
         .id_salt("debugger_performance_scroll")
         .auto_shrink([false, false])
         .show(&mut body, |ui| {
@@ -1785,7 +1785,7 @@ fn timing_body(
         let resp = ui
             .interact(
                 cell,
-                ui.id().with(("debugger-timing-sort", sort.label(), active)),
+                ui.scope_id().with(("debugger-timing-sort", sort.label(), active)),
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand);
@@ -1888,7 +1888,7 @@ fn timing_row(
     let resp = clickable.then(|| {
         ui.interact(
             label_rect,
-            ui.id().with(("debugger-timing-label", &row.block)),
+            ui.scope_id().with(("debugger-timing-label", &row.block)),
             Sense::click(),
         )
         .on_hover_cursor(CursorIcon::PointingHand)
