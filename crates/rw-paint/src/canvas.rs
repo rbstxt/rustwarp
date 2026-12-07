@@ -56,6 +56,9 @@ const LOUPE_ZOOM_SCALE: usize = 3; // scratch-paint helper/tools/eye-dropper.js:
 const LOUPE_BOX_SIZE: f32 = 5.0; // scratch-paint components/loupe/loupe.jsx:22 (boxSize = 5)
 const LOUPE_RING_WIDTH: f32 = 15.0; // scratch-paint components/loupe/loupe.jsx:24 (colorRingWidth = 15; inner half = 7.5 visible)
 const OVERSCAN_FRAC: f64 = 0.35;
+/// Upper bound for the baked checkerboard texture. Beyond this the tiled path is used instead
+/// (the bake would be rejected by the driver anyway); canonical 1x/2x captures stay far below.
+const MAX_CHECKER_SIDE: usize = 4096;
 
 #[derive(Clone, Copy)]
 struct VectorCache {
@@ -970,6 +973,30 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn checker_key_ignores_the_canvas_origin() {
+        // A page scroll moves the editor viewport (and with it the canvas rectangle) without
+        // changing `view`; the baked checkerboard depends only on canvas-relative geometry, so the
+        // cache key must not change or every scrolled frame re-bakes a canvas-sized texture.
+        let board = Rect::new(0.0, 0.0, 480.0, 360.0);
+        let checker = Checkerboard::new(board, false, false);
+        let view = View::default();
+        let ppp = 10.0;
+        let at = |min: Pos2| Mapping {
+            canvas: egui::Rect::from_min_size(min, ScreenVec::new(465.0, 395.0)),
+            view,
+        };
+        let key = checker.key(at(pos2(100.0, 200.0)), ppp);
+        assert_eq!(key, checker.key(at(pos2(100.0, 240.0)), ppp));
+        assert_eq!(key, checker.key(at(pos2(140.0, 260.0)), ppp));
+        // A different canvas size is a different bake.
+        let bigger = Mapping {
+            canvas: egui::Rect::from_min_size(pos2(100.0, 200.0), ScreenVec::new(466.0, 395.0)),
+            view,
+        };
+        assert_ne!(key, checker.key(bigger, ppp));
+    }
+
 
     include!("canvas_bench.rs");
 
@@ -1198,13 +1225,18 @@ fn make_checker_tile(
     };
     ctx.load_texture(name, ColorImage::new([side, side], pixels), options)
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct CheckerKey {
     board: [f64; 4],
     workspace: [f64; 4],
     center: (f64, f64),
     zoom: f64,
-    canvas: [f32; 4],
+    /// Canvas size in CSS px, not its screen position: the baked pattern only depends on the
+    /// canvas-relative geometry (see `background_texture`), so moving the editor viewport — a page
+    /// scroll that moves `map.canvas` but not `map.view` — reuses the texture instead of
+    /// re-baking a canvas-sized surface every frame.
+    canvas_size: [f32; 2],
+    ppp: f32,
     size: [usize; 2],
     dark: bool,
     bitmap: bool,
@@ -1233,6 +1265,33 @@ impl Checkerboard {
             PAPER_CANVAS_BG_DARK
         } else {
             PAPER_CANVAS_BG_LIGHT
+        }
+    }
+
+    /// Cache identity for the baked `background_texture`.
+    ///
+    /// Every sample in the bake is relative to the canvas: `world = view.center +
+    /// ((pixel + 0.5)/ppp - canvas.width/2) / zoom`, so `canvas.min` never reaches the pixels.
+    /// Keying on the canvas *size* (not its screen rect) is what makes a page scroll — which moves
+    /// `map.canvas` while `map.view` stays put — reuse the texture instead of re-baking a
+    /// canvas-sized surface every frame. At high browser zoom (devicePixelRatio 10) the old
+    /// position-keyed cache burned a multi-megapixel CPU bake per frame (~12 fps while scrolling).
+    fn key(self, map: Mapping, ppp: f32) -> CheckerKey {
+        CheckerKey {
+            board: [self.board.x0, self.board.y0, self.board.x1, self.board.y1],
+            workspace: [
+                self.workspace.x0,
+                self.workspace.y0,
+                self.workspace.x1,
+                self.workspace.y1,
+            ],
+            center: (map.view.center.x, map.view.center.y),
+            zoom: map.view.zoom,
+            canvas_size: [map.canvas.width(), map.canvas.height()],
+            ppp,
+            size: device_size(map.canvas, ppp),
+            dark: self.dark,
+            bitmap: self.bitmap,
         }
     }
 
@@ -1277,26 +1336,8 @@ impl Checkerboard {
     /// pixels. Baking the coverage reproduces those fractional edges.
     fn background_texture(self, ui: &Ui, map: Mapping) -> TextureHandle {
         let ppp = ui.ctx().pixels_per_point();
-        let canvas = map.canvas;
-        let size = [
-            ((canvas.width() * ppp).round() as usize).max(1),
-            ((canvas.height() * ppp).round() as usize).max(1),
-        ];
-        let key = CheckerKey {
-            board: [self.board.x0, self.board.y0, self.board.x1, self.board.y1],
-            workspace: [
-                self.workspace.x0,
-                self.workspace.y0,
-                self.workspace.x1,
-                self.workspace.y1,
-            ],
-            center: (map.view.center.x, map.view.center.y),
-            zoom: map.view.zoom,
-            canvas: [canvas.min.x, canvas.min.y, canvas.max.x, canvas.max.y],
-            size,
-            dark: self.dark,
-            bitmap: self.bitmap,
-        };
+        let key = self.key(map, ppp);
+        let size = key.size;
         let id = egui::Id::unique("paint-checker-background");
         let cached = ui
             .ctx()
@@ -1306,6 +1347,11 @@ impl Checkerboard {
         {
             return handle.clone();
         }
+        // Sample relative to the canvas centre: `canvas.min` cancels out, so the baked pixels are
+        // the same for every screen position of the canvas (`background_texture`'s key relies on
+        // this).
+        let canvas_size = map.canvas.size();
+        let center = pos2(canvas_size.x / 2.0, canvas_size.y / 2.0);
 
         // scratch-paint containers/paper-canvas.css:8,11 (#D9E3F2 light, #222 dark)
         let outside = self.outside_color();
@@ -1337,8 +1383,8 @@ impl Checkerboard {
         };
         let columns = axis(
             size[0],
-            canvas.min.x,
-            canvas.center().x,
+            0.0,
+            center.x,
             map.view.center.x,
             board_center.x,
             self.workspace.x0..=self.workspace.x1,
@@ -1346,8 +1392,8 @@ impl Checkerboard {
         );
         let rows = axis(
             size[1],
-            canvas.min.y,
-            canvas.center().y,
+            0.0,
+            center.y,
             map.view.center.y,
             board_center.y,
             self.workspace.y0..=self.workspace.y1,
@@ -1487,8 +1533,20 @@ impl Checkerboard {
         let cell_px = CHECKERBOARD_SIZE * map.view.zoom * f64::from(ppp);
         let cell_int = cell_px.round().max(1.0);
         let is_int_cell = (cell_px - cell_int).abs() < 1e-3 && cell_int <= 256.0;
-        if is_int_cell || (view_moving && cell_int <= 256.0) {
+        // At very high browser zoom (devicePixelRatio 10) the canvas can exceed the driver's
+        // texture limit; the cheap tiled path keeps the checker pattern scrolling there. The
+        // canonical 1x/2x captures never reach the limit, so exact-coverage edges below are
+        // unchanged. The tile is drawn with world-mapped UVs, so a clamped cell only softens it.
+        let oversized = device_size(map.canvas, ppp)
+            .iter()
+            .any(|side| *side >= MAX_CHECKER_SIDE);
+        if is_int_cell || (cell_int <= 256.0 && (oversized || view_moving)) {
             self.show_tiled(ui, painter, map, cell_int as u32);
+            return;
+        }
+        if oversized {
+            // Same cell cap as the tiled path above, so zooming never bakes a huge tile.
+            self.show_tiled(ui, painter, map, 256);
             return;
         }
         let handle = self.background_texture(ui, map);
@@ -1499,6 +1557,20 @@ impl Checkerboard {
             Color32::WHITE,
         );
     }
+}
+
+/// Device-pixel size of the checkerboard bake.
+///
+/// The bake covers the whole canvas at device resolution. Very high browser zoom can make the
+/// canvas's device size exceed the driver's texture limit (a 500 % browser zoom on a 2x display is
+/// devicePixelRatio 10, so a 465x395 CSS canvas becomes 4650x3950 px); the surface is then capped
+/// rather than uploaded and rejected. Capping only affects zoom levels far above the canonical
+/// 1x/2x captures.
+fn device_size(canvas: egui::Rect, ppp: f32) -> [usize; 2] {
+    [
+        ((canvas.width() * ppp).round() as usize).clamp(1, MAX_CHECKER_SIDE),
+        ((canvas.height() * ppp).round() as usize).clamp(1, MAX_CHECKER_SIDE),
+    ]
 }
 
 fn stripe_coverage(center: f64, width: f64) -> f64 {

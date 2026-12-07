@@ -178,6 +178,22 @@ pub fn sync_featured_scrollbar(ctx: &egui::Context, theme: &Theme, modal_open: b
     );
 }
 
+/// Hides the DOM focus ring of the URL input while a canvas-drawn modal or menu covers it: the
+/// ring's element is layered above the whole egui canvas.
+#[cfg(target_arch = "wasm32")]
+pub fn sync_input_ring(ctx: &egui::Context, modal_open: bool) {
+    let popups = rw_theme::foreground_popups(ctx);
+    probe(|p| {
+        p.project_input_covered = modal_open
+            || p.project_input_box.is_some_and(|[x, y, w, h]| {
+                let input = Rect::from_min_size(pos2(x, y), vec2(w, h));
+                popups.iter().any(|&[x, y, w, h]| {
+                    Rect::from_min_size(pos2(x, y), vec2(w, h)).intersects(input)
+                })
+            });
+    });
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn sections(
     ui: &mut Ui,
@@ -289,11 +305,22 @@ pub fn pixel_capture_sections(
         ),
     );
     // TurboWarp's `<input>` keeps its UA outline, so a focused field shows Chrome's
-    // `:focus-visible` ring. `reference/stage-player/layout.json` records
-    // `outline: 1px auto rgb(0, 95, 204)` but `reference.png` paints it as a 2px `#101010`
-    // band (left x 398-399 / top y 469-470) — the dark-scheme rendering the capture took.
-    // `Middle` keeps the 2px band one pixel either side of the border box, matching the left
-    // edge at 398.
+    // `:focus-visible` ring. Its colour depends on the platform and the scheme, so on wasm32 the
+    // browser paints it from `web/project-page-focus.js`, positioned by the same probe the DOM
+    // focus proxy reads (`page_focus_items_json`). Native has no browser, so keep the canonical
+    // capture colour there.
+    //
+    // `reference/stage-player/reference.png` paints the Linux Chromium ring: a 2px band just
+    // outside the border box (left x 398-399, top y 469-470) in `#005fcc`, with a rounded corner.
+    #[cfg(target_arch = "wasm32")]
+    probe(|p| {
+        p.project_input = Some(rect_array(input));
+        p.project_input_box = Some(rect_array(input));
+        p.project_input_text = "https://scratch.mit.edu/projects/".to_owned();
+        p.project_input_focused = true;
+        p.project_input_dark = false;
+    });
+    #[cfg(not(target_arch = "wasm32"))]
     ui.painter().rect_stroke(
         input,
         4,
@@ -456,6 +483,11 @@ fn featured_placeholders(ui: &Ui, theme: &Theme, x: f32, y: f32, width: f32) -> 
 pub struct PageProbe {
     pub stage_frame: Option<[f32; 4]>,
     pub project_input: Option<[f32; 4]>,
+    /// The `<input>`'s border box (`project-input` content width + UA `padding: 1px 2px`,
+    /// project-input.css:5-6 and the UA sheet). `project_input` is the `.section` width that
+    /// `web/tests/project-page.mjs` compares against the stage; the DOM focus proxy needs the
+    /// real border box to draw the browser's `:focus-visible` outline at the right place.
+    pub project_input_box: Option<[f32; 4]>,
     pub cloud_badge: Option<[f32; 4]>,
     pub description: Option<[f32; 4]>,
     pub intro: Option<[f32; 4]>,
@@ -486,6 +518,14 @@ pub struct PageProbe {
     pub project_input_text: String,
     /// 入力欄がキーボードフォーカスを持つか（DOM focus proxy 用）。
     pub project_input_focused: bool,
+    /// Whether the page's `color-scheme` is dark. The DOM focus proxy uses it so the browser
+    /// paints the native focus ring for the theme TurboWarp renders (`scratch-gui`
+    /// `lib/themes/gui/dark.js:2` sets `color-scheme: dark`, and `global-styles.css:7` applies it
+    /// to `:root`). The `<input>`'s UA outline is only drawn by the browser, so letting the DOM
+    /// paint it is the only way to stay correct across platforms.
+    pub project_input_dark: bool,
+    /// Whether a modal or menu covers the input, so its DOM focus ring must not show.
+    pub project_input_covered: bool,
     /// このフレームでクリックされたリンクの遷移先（`@user` / `#tag` / URL /
     /// `View project on Scratch` / スタジオ）。ヘッドレス環境では `window.open` が
     /// 観測できないことがあるため、クリックが実際に届いたかをここで確かめる。
@@ -504,6 +544,7 @@ impl PageProbe {
         serde_json::json!({
             "stageFrame": rect(&self.stage_frame),
             "projectInput": rect(&self.project_input),
+            "projectInputBox": rect(&self.project_input_box),
             "cloudBadge": rect(&self.cloud_badge),
             "description": rect(&self.description),
             "intro": rect(&self.intro),
@@ -529,6 +570,7 @@ impl PageProbe {
             "viewOnScratchFocused": self.view_on_scratch_focused,
             "projectInputText": self.project_input_text,
             "projectInputFocused": self.project_input_focused,
+            "projectInputDark": self.project_input_dark,
             "clicks": self.clicks,
             "frames": self.frames,
         })
@@ -635,6 +677,9 @@ pub struct PageFocusItem {
 /// DOM does (`playground/render-interface.jsx` renders them as real `<a>`/`<input>` nodes).
 /// `web/project-page-focus.js` mirrors this list into a visually transparent DOM shadow tree so
 /// Tab and Shift+Tab walk the same elements in the same order with a visible ring.
+///
+/// Returns `{ "dark": bool, "covered": bool, "items": [...] }`: `dark` drives the proxy's `color-scheme` so the
+/// browser paints the native `<input>` focus ring for the same theme TurboWarp uses.
 #[cfg(target_arch = "wasm32")]
 pub fn page_focus_items_json() -> String {
     PAGE_PROBE.with(|slot| {
@@ -646,7 +691,7 @@ pub fn page_focus_items_json() -> String {
                 order,
                 kind: "input",
                 text: probe.project_input_text.clone(),
-                rect,
+                rect: probe.project_input_box.unwrap_or(rect),
                 href: String::new(),
                 focused: probe.project_input_focused,
                 value: probe.project_input_text.clone(),
@@ -678,23 +723,26 @@ pub fn page_focus_items_json() -> String {
             order += 1;
         }
         items.sort_by_key(|item| item.order);
-        serde_json::to_string(
-            &items
-                .iter()
-                .map(|item| {
-                    serde_json::json!({
-                        "order": item.order,
-                        "kind": item.kind,
-                        "text": item.text,
-                        "rect": item.rect,
-                        "href": item.href,
-                        "focused": item.focused,
-                        "value": item.value,
-                    })
+        let items = items
+            .iter()
+            .map(|item| {
+                serde_json::json!({
+                    "order": item.order,
+                    "kind": item.kind,
+                    "text": item.text,
+                    "rect": item.rect,
+                    "href": item.href,
+                    "focused": item.focused,
+                    "value": item.value,
                 })
-                .collect::<Vec<_>>(),
-        )
-        .unwrap_or_else(|_| "[]".to_owned())
+            })
+            .collect::<Vec<_>>();
+        serde_json::json!({
+            "dark": probe.project_input_dark,
+            "covered": probe.project_input_covered,
+            "items": items,
+        })
+        .to_string()
     })
 }
 
@@ -788,17 +836,20 @@ pub fn project_input(
     let focused_before = ui.memory(|m| m.has_focus(input_id));
     if focused_before {
         // TurboWarp's `<input>` keeps its UA outline, so a focused field shows Chrome's
-        // `:focus-visible` ring. The canonical captures (which the pixel gate compares) paint it
-        // as a 2px band just outside the border box with a 2px corner radius: `#101010` in the
-        // light scheme and `#eeeeee` (the dark `$page-foreground`) in the dark scheme. Match what
-        // the captures paint so homepage / homepage-dark stay at parity.
-        let ring = if theme.color_scheme == rw_theme::Mode::Dark {
-            theme.page_foreground
-        } else {
-            Color32::from_rgb(16, 16, 16)
-        };
-        let painter = ui.ctx().layer_painter(ui.layer_id());
-        painter.rect_stroke(rect, 2, Stroke::new(2.0, ring), StrokeKind::Middle);
+        // `:focus-visible` ring. Its colour is platform- and scheme-dependent (macOS Chrome dark
+        // paints a light blue, Linux captures `#101010`/`#eeeeee`), so on wasm32 the browser draws
+        // it from `web/project-page-focus.js` at the same rect; see `project_page`'s
+        // `page_focus_items_json`. Native has no browser, so keep the canonical capture colour.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let ring = if theme.color_scheme == rw_theme::Mode::Dark {
+                theme.page_foreground
+            } else {
+                Color32::from_rgb(16, 16, 16)
+            };
+            let painter = ui.ctx().layer_painter(ui.layer_id());
+            painter.rect_stroke(rect, 2, Stroke::new(2.0, ring), StrokeKind::Middle);
+        }
     } else {
         let bg_resp = ui
             .interact(
@@ -968,16 +1019,20 @@ pub fn project_input(
 
     probe(|p| p.project_input = Some(rect_array(outer)));
     // The DOM focus proxy positions a transparent `<input>` over this field and mirrors its
-    // value/focus, so the page's Tab order matches TurboWarp's real `<input>`.
+    // value/focus, so the page's Tab order matches TurboWarp's real `<input>`. The proxy also
+    // needs the page's `color-scheme` so the browser's native focus ring matches the theme.
     {
         let focused = ui.memory(|m| m.has_focus(input_id));
         let text = ui
             .ctx()
             .data(|d| d.get_temp::<String>(input_id))
             .unwrap_or_default();
+        let dark = theme.color_scheme == rw_theme::Mode::Dark;
         probe(|p| {
             p.project_input_text = text;
             p.project_input_focused = focused;
+            p.project_input_dark = dark;
+            p.project_input_box = Some(rect_array(rect));
         });
     }
     rect.bottom()

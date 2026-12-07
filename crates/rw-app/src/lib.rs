@@ -1626,6 +1626,11 @@ impl eframe::App for RustWarpApp {
         #[cfg(target_arch = "wasm32")]
         project_page::sync_featured_scrollbar(&ctx, &theme, state.modals.any_modal_open());
         #[cfg(target_arch = "wasm32")]
+        project_page::sync_input_ring(
+            &ctx,
+            state.modals.any_modal_open() || state.modals.loader.visible,
+        );
+        #[cfg(target_arch = "wasm32")]
         rt.set_stage_rect(
             state.stage_rect.map(|rect| rect.map(|value| value * ctx.zoom_factor())),
         );

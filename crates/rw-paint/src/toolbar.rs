@@ -571,6 +571,20 @@ fn highlighted(spec: &ButtonSpec, response: &Response) -> bool {
     spec.selected || (spec.enabled && response.is_pointer_button_down_on())
 }
 
+/// Tooltip over the icon only, as `LabeledIconButton` sets `title` on its `<img>` rather than on
+/// the surrounding `<button>` (scratch-paint
+/// components/labeled-icon-button/labeled-icon-button.jsx:28-35). Upstream therefore shows it only
+/// while the pointer is over the 24x24 icon, not over the label or the button padding.
+fn icon_tooltip(ui: &Ui, icon: Rect, name: &str, label: &str) {
+    let id = ui.scope_id().with((
+        "paint-icon-tooltip",
+        name,
+        icon.min.x.to_bits(),
+        icon.min.y.to_bits(),
+    ));
+    ui.interact(icon, id, Sense::hover()).on_hover_text(label);
+}
+
 /// The backdrop for an opaque caption tile (see `paint_opaque_aligned`).
 ///
 /// The reference draws the caption straight onto the button's background, which is
@@ -605,7 +619,10 @@ fn group(
             SMALL_BUTTON
         };
         let rect = Rect::from_min_size(pos2(cursor_x, start.y), vec2(width, height));
-        let response = button(ui, rect, spec, theme).on_hover_text(&spec.label);
+        // Undo/redo (scratch-paint components/fixed-tools/fixed-tools.jsx:118-160) and the zoom /
+        // theme controls (components/paint-editor/paint-editor.jsx:272-311) are plain
+        // `<Button>`s whose `<img>` carries only an `alt`: upstream shows no `title` tooltip.
+        let response = button(ui, rect, spec, theme);
         let border_alpha = if spec.enabled { 1.0 } else { 0.5 };
         let border = Stroke::new(1.0, theme.ui_black_transparent.gamma_multiply(border_alpha));
         let corner = CornerRadius {
@@ -709,7 +726,11 @@ fn labeled_fitted(
         start + vec2(0.0, (LABELED_HEIGHT - height) / 2.0),
         vec2(width, height),
     );
-    let response = button(ui, rect, spec, theme).on_hover_text(&spec.label);
+    let response = button(ui, rect, spec, theme);
+    let mut icon_rect = Rect::from_center_size(
+        pos2(rect.center().x, rect.top() + 16.0),
+        Vec2::splat(24.0),
+    );
     let alpha = if spec.enabled { 255 } else { 128 };
     let text_color = chrome_label_color(theme).gamma_multiply(f32::from(alpha) / 255.0);
     let caption_bg = caption_background(theme, highlighted(spec, &response));
@@ -732,9 +753,10 @@ fn labeled_fitted(
             }
         }
         let icon_y = if layout.lines.len() > 1 { 13.0 } else { 16.0 };
+        icon_rect = Rect::from_center_size(pos2(rect.center().x, rect.top() + icon_y), Vec2::splat(22.0));
         spec.icon.paint_ex_themed(
             ui,
-            Rect::from_center_size(pos2(rect.center().x, rect.top() + icon_y), Vec2::splat(22.0)),
+            icon_rect,
             recolor.then_some(theme.looks_secondary),
             alpha,
             spec.flip_x,
@@ -761,7 +783,7 @@ fn labeled_fitted(
         // scratch-paint components/labeled-icon-button/labeled-icon-button.css:10,19-20,31-32 (pad-top 4px + icon 24px + margin-top 2px + 10px label)
         spec.icon.paint_ex_themed(
             ui,
-            Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0), Vec2::splat(24.0)),
+            icon_rect,
             recolor.then_some(theme.looks_secondary),
             alpha,
             spec.flip_x,
@@ -779,6 +801,7 @@ fn labeled_fitted(
             );
         }
     }
+    icon_tooltip(ui, icon_rect, spec.icon.name, &spec.label);
     response.clicked() && spec.enabled
 }
 
@@ -1005,15 +1028,18 @@ fn fixed(
             );
             let enabled = editor.can(action);
             let spec = ButtonSpec::new(icon, title).enabled(enabled);
-            let response = button(ui, rect, &spec, theme).on_hover_text(&spec.label);
+            let response = button(ui, rect, &spec, theme);
+            let icon_rect =
+                Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0), Vec2::splat(24.0));
             icon.paint_ex_themed(
                 ui,
-                Rect::from_center_size(pos2(rect.center().x, rect.top() + 16.0), Vec2::splat(24.0)),
+                icon_rect,
                 Some(theme.looks_secondary),
                 if enabled { 255 } else { 128 },
                 false,
                 theme,
             );
+            icon_tooltip(ui, icon_rect, icon.name, &spec.label);
             let mut y = rect.top() + FIXED_TOOL_CHROME_HEIGHT - 4.0;
             let color = chrome_label_color(theme).gamma_multiply(if enabled { 1.0 } else { 0.5 });
             let background = caption_background(theme, highlighted(&spec, &response));
@@ -1647,17 +1673,20 @@ fn modes(editor: &mut Editor, ui: &Ui, start: Pos2, theme: &Theme, wide: bool, r
             Vec2::splat(MODE_BUTTON_SIZE),
         );
         let icon = tool_icon(mode, bitmap);
-        let text = match mode {
-            Mode::Select => t("paint.selectMode.select", "Select"),
-            Mode::Reshape => t("paint.reshapeMode.reshape", "Reshape"),
-            Mode::Brush => t("paint.brushMode.brush", "Brush"),
-            Mode::Eraser => t("paint.eraserMode.eraser", "Eraser"),
-            Mode::Fill => t("paint.fillMode.fill", "Fill"),
-            Mode::Text => t("paint.textMode.text", "Text"),
-            Mode::Line => t("paint.lineMode.line", "Line"),
-            Mode::Oval => t("paint.ovalMode.oval", "Circle"),
-            Mode::Rectangle => t("paint.rectMode.rect", "Rectangle"),
+        // scratch-paint components/tool-select-base/tool-select-base.jsx:10-14,25 puts the tooltip
+        // on the tool button and appends the key binding in parentheses.
+        let (text, keybinding) = match mode {
+            Mode::Select => (t("paint.selectMode.select", "Select"), "S"),
+            Mode::Reshape => (t("paint.reshapeMode.reshape", "Reshape"), "A"),
+            Mode::Brush => (t("paint.brushMode.brush", "Brush"), "B"),
+            Mode::Eraser => (t("paint.eraserMode.eraser", "Eraser"), "E"),
+            Mode::Fill => (t("paint.fillMode.fill", "Fill"), "F"),
+            Mode::Text => (t("paint.textMode.text", "Text"), "T"),
+            Mode::Line => (t("paint.lineMode.line", "Line"), "L"),
+            Mode::Oval => (t("paint.ovalMode.oval", "Circle"), "C"),
+            Mode::Rectangle => (t("paint.rectMode.rect", "Rectangle"), "R"),
         };
+        let title = format!("{text} ({keybinding})");
         let response = ui
             .interact(
                 rect,
@@ -1665,7 +1694,7 @@ fn modes(editor: &mut Editor, ui: &Ui, start: Pos2, theme: &Theme, wide: bool, r
                 Sense::click(),
             )
             .on_hover_cursor(CursorIcon::PointingHand)
-            .on_hover_text(text);
+            .on_hover_text(title);
         if response.clicked() {
             editor.set_mode(mode);
         }
@@ -1777,8 +1806,9 @@ fn canvas_controls(
         convert,
         &ButtonSpec::new(icon, &text).enabled(editor.ready()),
         theme,
-    )
-    .on_hover_text(&text);
+    );
+    // scratch-paint components/paint-editor/paint-editor.jsx:246-268: the Convert button is a plain
+    // `<Button>` with an icon and a visible `<span>` label, no `title`, so upstream has no tooltip.
     ui.painter()
         .rect_filled(convert, BITMAP_BUTTON_RADIUS, theme.looks_secondary);
     let icon_inset = padding + icon_size / 2.0;
@@ -2242,10 +2272,10 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
                 }),
                 255,
             );
-            if button(ui, rect, &ButtonSpec::new(icon, title), theme)
-                .on_hover_text(title)
-                .clicked()
-            {
+            // scratch-paint components/color-picker/color-picker.jsx:108-153: the four gradient
+            // swatches are bare `<img>`s with `onClick` and no `title`/`alt`, so upstream shows no
+            // tooltip.
+            if button(ui, rect, &ButtonSpec::new(icon, title), theme).clicked() {
                 if paint.gradient == Gradient::Solid
                     && kind != Gradient::Solid
                     && paint.colors[1].is_none()
@@ -2312,10 +2342,11 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
             let swap_label = t("paint.colorPicker.swap", "Swap");
             let rect = Rect::from_min_size(pos2(left + 62.0, y + 4.0), Vec2::splat(24.0));
             swap.paint(ui, rect, Some(theme.looks_secondary), 255);
-            if button(ui, rect, &ButtonSpec::new(swap, &swap_label), theme)
-                .on_hover_text(&swap_label)
-                .clicked()
-            {
+            // scratch-paint components/color-picker/color-picker.jsx:177-183: the swap control is a
+            // `LabeledIconButton` whose `title` sits on the `<img>`, so the tooltip is icon-only.
+            let swap_clicked = button(ui, rect, &ButtonSpec::new(swap, &swap_label), theme).clicked();
+            icon_tooltip(ui, rect, swap.name, &swap_label);
+            if swap_clicked {
                 paint.colors.swap(0, 1);
                 discrete_commit = true;
             }
@@ -2561,10 +2592,9 @@ fn picker(editor: &mut Editor, ui: &mut Ui, field: ColorField, theme: &Theme) ->
         } else {
             icon.paint_themed(ui, rect.shrink(1.0), None, 255, theme);
         }
-        if button(ui, rect, &ButtonSpec::new(icon, title), theme)
-            .on_hover_text(title)
-            .clicked()
-        {
+        // scratch-paint components/color-picker/color-picker.jsx:305-333: the no-fill and
+        // eyedropper swatches are `<div>`/`<img>` without `title`, so upstream shows no tooltip.
+        if button(ui, rect, &ButtonSpec::new(icon, title), theme).clicked() {
             if i == 0 {
                 paint.colors[stop] = None;
                 hsv = initial_picker_hsv(None);
@@ -3571,7 +3601,9 @@ fn dropdown_styled(
     rtl: bool,
     label_color: Color32,
 ) -> Response {
-    let mut response = ui
+    // scratch-paint components/dropdown/dropdown.jsx:51-70: the dropdown is a plain `<div>` holding
+    // its children and caret, so upstream has no `title` (no tooltip when the text is elided).
+    let response = ui
         .interact(rect, ui.scope_id().with(key), Sense::click())
         .on_hover_cursor(CursorIcon::PointingHand);
     // scratch-paint components/dropdown/dropdown.css:6-11 (border: 1px solid, border-radius: 5px, padding: .5rem)
@@ -3583,9 +3615,6 @@ fn dropdown_styled(
     );
     let max_w = (rect.width() - 32.0).max(8.0);
     let layout = text::layout(ui.ctx(), title, style, Overflow::Ellipsis(max_w));
-    if layout.elided {
-        response = response.on_hover_text(title);
-    }
     if rtl {
         let label_clip = Rect::from_min_max(
             pos2(rect.left() + 20.0, rect.top()),
@@ -3633,7 +3662,7 @@ fn font_menu_row(
     rtl: bool,
 ) -> (bool, bool) {
     // scratch-paint components/font-dropdown/font-dropdown.css:8-11 (width: 8.5rem = 136px, padding: 8px 12px)
-    let (rect, mut response) =
+    let (rect, response) =
         ui.allocate_exact_size(vec2(FONT_DROPDOWN_WIDTH, 36.0), Sense::click());
     let hovered = response.hovered();
     // scratch-paint components/font-dropdown/font-dropdown.css:13-20.
@@ -3649,9 +3678,8 @@ fn font_menu_row(
     }
     let max_w = (rect.width() - 24.0).max(8.0);
     let layout = text::layout(ui.ctx(), title, style, Overflow::Ellipsis(max_w));
-    if layout.elided {
-        response = response.on_hover_text(title);
-    }
+    // scratch-paint components/font-dropdown/font-dropdown.jsx:86-137: the menu rows are
+    // `<Button>`s wrapping a `<DisplayFont>` span with no `title`, so upstream has no tooltip.
     let clip = rect.shrink2(vec2(10.0, 0.0));
     let pos = if rtl {
         pos2(

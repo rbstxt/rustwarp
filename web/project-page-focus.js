@@ -11,9 +11,15 @@
 // `crates/rw-app/src/project_page.rs`) into a visually transparent DOM subtree layered over the
 // canvas. The proxy nodes are `position: fixed`, zero-opacity and pointer-events:none, but they
 // stay in the document's focus order, so Tab / Shift+Tab focus them like upstream. A focus ring is
-// painted by the wasm side (the `.tw-page-focus-ring` cue) — the proxy only forwards focus and
-// activation. Because the nodes are `opacity: 0`, focusing them does not "steal" anything visible:
-// clicking still goes to the canvas, and the wasm input field keeps handling text entry.
+// painted by the wasm side (`.ring` for links) — the proxy only forwards focus and activation.
+// Because the nodes are `opacity: 0`, focusing them does not "steal" anything visible: clicking
+// still goes to the canvas, and the wasm input field keeps handling text entry.
+//
+// The project URL `<input>` is the exception: its upstream focus ring is the *browser's* UA
+// `:focus-visible` outline, whose colour is platform-dependent (macOS Chrome paints a light blue,
+// Linux a near-black line in light mode and near-white in dark mode). A hardcoded ring can never
+// match every platform, so for the input the proxy asks the browser to draw its own outline via
+// `outline: auto` on a `pointer-events: none` element at the input's border box.
 
 const PROXY_ID = 'rustwarp-page-focus';
 const STYLE_ID = 'rustwarp-page-focus-style';
@@ -31,6 +37,11 @@ function ensureStyle() {
     margin: 0; outline: none; background: transparent; color: transparent; }
 #${PROXY_ID} .ring { position: fixed; display: none; pointer-events: none;
     border: 2px solid #005fcc; border-radius: 2px; box-sizing: border-box; }
+/* Chrome's UA :focus-visible rule is "outline: auto 1px -webkit-focus-ring-color", which is
+   exactly what the focused <input> shows upstream. color-scheme comes from the wasm probe so the
+   platform ring follows the TurboWarp theme instead of the OS. */
+#${PROXY_ID} .native-ring { position: fixed; display: none; pointer-events: none;
+    outline: auto; outline: -webkit-focus-ring-color auto 1px; }
 `;
     document.head.append(style);
 }
@@ -48,12 +59,24 @@ function ensureRoot() {
 
 // A visible focus ring drawn by the DOM, matching Chrome's `:focus-visible` outline
 // (`outline: 1px auto rgb(0, 95, 204)`; the reference paints it as a 2px band). It follows the
-// focused proxy node's rect and is hidden when focus leaves the proxy.
+// focused proxy link's rect and is hidden when focus leaves the proxy.
 function ringFor(root) {
     let ring = root.querySelector(':scope > .ring');
     if (!ring) {
         ring = document.createElement('div');
         ring.className = 'ring';
+        root.append(ring);
+    }
+    return ring;
+}
+
+// The native focus ring for the URL input: positioned at the input's border box so the browser
+// paints the same `:focus-visible` outline the real `<input>` would.
+function nativeRingFor(root) {
+    let ring = root.querySelector(':scope > .native-ring');
+    if (!ring) {
+        ring = document.createElement('div');
+        ring.className = 'native-ring';
         root.append(ring);
     }
     return ring;
@@ -114,9 +137,12 @@ export function installProjectPageFocus() {
     let nodes = [];
     let raf = 0;
     let visible = false;
+    // Last probe payload, so `updateRing` can find the input's rect and theme.
+    let model = {dark: false, items: []};
 
     const root = ensureRoot();
     const ring = ringFor(root);
+    const nativeRing = nativeRingFor(root);
 
     const show = value => {
         if (value === visible) return;
@@ -126,15 +152,27 @@ export function installProjectPageFocus() {
 
     const updateRing = () => {
         const active = document.activeElement;
-        if (active && root.contains(active) && active.dataset.kind) {
+        const activeKind = active && root.contains(active) ? active.dataset.kind : null;
+        const input = model.items.find(item => item.kind === 'input');
+        // DOM focus on a link wins: the egui input keeps its own focus while the canvas is blurred.
+        if (input && activeKind !== 'link' && (input.focused || activeKind === 'input')) {
+            // The browser draws the URL input's ring itself, at the input's border box.
+            // A canvas-drawn modal or menu over the input hides it, as it would in the DOM.
+            nativeRing.style.display = model.covered ? 'none' : 'block';
+            nativeRing.style.colorScheme = model.dark ? 'dark' : 'light';
+            place(nativeRing, input.rect);
+            ring.style.display = 'none';
+        } else if (activeKind === 'link') {
             const r = active.getBoundingClientRect();
-            ring.style.display = '';
+            ring.style.display = 'block';
             ring.style.left = `${r.left - 2}px`;
             ring.style.top = `${r.top - 2}px`;
             ring.style.width = `${r.width + 4}px`;
             ring.style.height = `${r.height + 4}px`;
+            nativeRing.style.display = 'none';
         } else {
             ring.style.display = 'none';
+            nativeRing.style.display = 'none';
         }
     };
 
@@ -143,16 +181,20 @@ export function installProjectPageFocus() {
         const read = window.__rustwarpProjectFocusItems;
         if (typeof read !== 'function') {
             show(false);
+            model = {dark: false, items: []};
+            updateRing();
             return;
         }
-        let items;
+        let payload;
         try {
-            items = JSON.parse(read());
+            payload = JSON.parse(read());
         } catch {
             return;
         }
+        const items = Array.isArray(payload) ? payload : payload?.items;
         if (!Array.isArray(items) || items.length === 0) {
             show(false);
+            model = {dark: false, items: []};
             // Drop stale nodes so they leave the Tab order when the page is not a player
             // document (the editor) or a project without a description link.
             for (const node of nodes) node.remove();
@@ -160,6 +202,7 @@ export function installProjectPageFocus() {
             updateRing();
             return;
         }
+        model = {dark: Boolean(payload?.dark), covered: Boolean(payload?.covered), items};
         show(true);
         // Keep tab order by DOM order == `order`. Re-append only when the count changes so a
         // node keeps focus across frames.
