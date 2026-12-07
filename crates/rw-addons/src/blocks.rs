@@ -3210,32 +3210,58 @@ mod tests {
         assert_eq!(plan.moves.len(), 5);
     }
 
-    /// The column average is order-dependent (`DevTools.js:374-380`), so stacks inside one
-    /// cluster must be visited in `getTopBlocks()` order.
+    /// The column average is order-dependent (`DevTools.js:374-380`), which is why the caller
+    /// must pass `getTopBlocks()` order. A stack 200px from both clusters joins whichever one is
+    /// visited first, and the resulting columns are laid out differently.
     #[test]
     fn clean_up_column_average_follows_the_input_order() {
-        // Three stacks within 60px of each other all land in one column, whichever order they
-        // are fed in. Swapping them changes the running average, which is why the caller must
-        // pass `getTopBlocks()` order, but the column count and positions stay the same here.
-        let order_a = [
-            script("a", 0.0, 0.0, 100.0, 50.0, false),
-            script("b", 30.0, 100.0, 100.0, 50.0, false),
-            script("c", 60.0, 200.0, 100.0, 50.0, false),
-        ];
-        let order_b = [
-            script("b", 30.0, 100.0, 100.0, 50.0, false),
-            script("a", 0.0, 0.0, 100.0, 50.0, false),
-            script("c", 60.0, 200.0, 100.0, 50.0, false),
-        ];
-        for scripts in [order_a.as_slice(), order_b.as_slice()] {
-            let plan = clean_up(scripts, None, OrphanAction::Leave);
-            assert_eq!(plan.moves.len(), 3);
-            let x: Vec<f32> = plan.moves.iter().map(|(_, p)| p.x).collect();
-            assert!(
-                x.iter().all(|value| *value == x[0]),
-                "all three stacks share one column: {x:?}"
-            );
-        }
+        let left = || {
+            [
+                script("a1", 0.0, 0.0, 100.0, 50.0, false),
+                script("a2", 0.0, 80.0, 100.0, 50.0, false),
+            ]
+        };
+        let right = || {
+            [
+                script("b1", 400.0, 0.0, 100.0, 50.0, false),
+                script("b2", 400.0, 80.0, 100.0, 50.0, false),
+            ]
+        };
+        let mid = || [script("m", 200.0, 0.0, 100.0, 50.0, false)];
+
+        let mut left_first: Vec<ScriptBounds> = Vec::new();
+        left_first.extend(left());
+        left_first.extend(right());
+        left_first.extend(mid());
+        let mut right_first: Vec<ScriptBounds> = Vec::new();
+        right_first.extend(right());
+        right_first.extend(left());
+        right_first.extend(mid());
+
+        let x_of = |plan: &CleanUp, id: &str| {
+            plan.moves
+                .iter()
+                .find(|(name, _)| *name == id)
+                .map(|(_, p)| p.x)
+                .expect("stack laid out")
+        };
+        // Left cluster absorbs `m` first, then the right cluster starts a fresh column at 000.
+        let a = clean_up(&left_first, None, OrphanAction::Leave);
+        assert!(
+            (x_of(&a, "a1") - x_of(&a, "m")).abs() < 0.01,
+            "m joins the left column"
+        );
+        // Reversed input makes `m` join the right cluster instead, moving the whole layout.
+        let b = clean_up(&right_first, None, OrphanAction::Leave);
+        assert!(
+            (x_of(&b, "b1") - x_of(&b, "m")).abs() < 0.01,
+            "reversed input makes m join the right column"
+        );
+        assert_ne!(
+            (x_of(&a, "m"), x_of(&a, "b1")),
+            (x_of(&b, "m"), x_of(&b, "b1")),
+            "the two orders must produce different layouts"
+        );
     }
 
     /// `DevTools.js:200-212`: uncoupled reporters are deleted after `confirm()` accepts, or kept
@@ -3302,28 +3328,27 @@ mod tests {
     }
 
     /// Running the cleanup on its own output must not move anything: this is the "an already
-    /// cleaned project moves when run again" report. Every column the first pass produces is at
-    /// least its widest stack + 96px from the previous one (`DevTools.js:238`), so as long as a
-    /// column is wider than the 256px column tolerance the second pass rebuilds identical
-    /// columns. (Narrower columns merge on a later pass — that is upstream's own behaviour and
-    /// reported separately.)
+    /// cleaned project moves when run again" report. The reported regression was full-width
+    /// stacks plus an orphaned reporter, so cover that shape: delete the orphan on the first run
+    /// (the default answer), then run again and assert nothing moves.
     #[test]
     fn clean_up_of_a_cleaned_layout_is_stable() {
         let scripts = [
             script("wide", 0.0, 0.0, 500.0, 900.0, false),
             script("mid", 300.0, 0.0, 320.0, 400.0, false),
             script("tail", 68.0, 1000.0, 380.0, 60.0, false),
+            // An uncoupled reporter used to add a phantom leftmost column on every run.
+            script("loose", 1200.0, 0.0, 60.0, 40.0, true),
         ];
-        let first = clean_up(&scripts, None, OrphanAction::Leave);
-        // Rebuild the cleaned layout with the same sizes, in the same order, so the second pass
-        // sees exactly what the first one produced.
+        let first = clean_up(&scripts, None, OrphanAction::Delete);
+        assert_eq!(first.orphan_reporters, vec!["loose"]);
+        // Rebuild the cleaned layout (minus the deleted orphan) with the same sizes and order, so
+        // the second pass sees exactly what the first one produced.
         let moved: Vec<ScriptBounds> = first
             .moves
             .iter()
             .map(|(id, at)| {
                 let source = scripts.iter().find(|s| s.id == *id).expect("known stack");
-                // `id` is the `&'static` literal the fixture used, so it satisfies the
-                // `ScriptBounds<'a>` lifetime.
                 script(*id, at.x, at.y, source.size.x, source.size.y, false)
             })
             .collect();
@@ -3332,6 +3357,16 @@ mod tests {
             second.moves, first.moves,
             "a second cleanup must not move an already cleaned layout"
         );
+        // And a third run is still a no-op.
+        let thrice: Vec<ScriptBounds> = second
+            .moves
+            .iter()
+            .map(|(id, at)| {
+                let source = moved.iter().find(|s| s.id == *id).expect("known stack");
+                script(*id, at.x, at.y, source.size.x, source.size.y, false)
+            })
+            .collect();
+        assert_eq!(clean_up(&thrice, None, OrphanAction::Leave).moves, first.moves);
     }
 
     /// Keeping orphaned reporters used to be unconditional, which inserted a phantom leftmost

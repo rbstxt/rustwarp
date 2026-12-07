@@ -1925,10 +1925,11 @@ fn branded_category_name(id: &str, name: String) -> String {
 /// follows a runtime language switch.
 fn addon_category_name(id: &str, name: String) -> String {
     if matches!(id, "a-b" | "addons") {
-        let localized = rw_i18n::t("tw.blocks.addons", &name);
-        if !localized.is_empty() {
-            return localized;
-        }
+        // The fallback is the literal English default from scratch-vm, not the XML attribute:
+        // if the XML was built while Japanese was active the attribute says アドオン, and a
+        // later switch to a locale without a `tw.blocks.addons` translation must show "Addons"
+        // rather than keep the stale Japanese name.
+        return rw_i18n::t("tw.blocks.addons", "Addons");
     }
     name
 }
@@ -2341,8 +2342,12 @@ mod tests {
         // `scratch-gui/src/lib/tw-translations/generated-translations.json` ja: アドオン.
         assert_eq!(addon_category_name("a-b", "Addons".to_owned()), "アドオン");
         assert_eq!(addon_category_name("pen", "Pen".to_owned()), "Pen");
-        // Switching back at runtime restores the English default.
+        // The XML attribute may already say アドオン (built while Japanese was active), but a
+        // locale without a `tw.blocks.addons` translation must fall back to the English default,
+        // not keep the stale Japanese name.
         assert!(rw_i18n::set_locale_code("en"));
+        assert_eq!(addon_category_name("a-b", "アドオン".to_owned()), "Addons");
+        // Switching back at runtime restores the English default.
         assert_eq!(addon_category_name("a-b", "Addons".to_owned()), "Addons");
     }
 

@@ -16,15 +16,52 @@ pub(super) enum Dialog {
         target_block: Option<(Id, String)>,
     },
     DeleteVariable(Id),
-    DeleteUnusedLocals {
-        ids: Vec<Id>,
-        names: Vec<String>,
-        /// `""` for variables or `"list"` for lists (`DevTools.js:245-283` handles them in two
-        /// separate prompts with different messages).
-        kind: String,
-    },
+    /// A "Clean up Blocks +" run waiting on its per-question prompts (`DevTools.js:194-283`).
+    /// Native has no `window.confirm()`, so the questions are asked one page at a time here and
+    /// every edit they authorise is applied through a single `finish` (one undo group).
+    CleanUp(Box<CleanUpRun>),
     Procedure(Procedure),
     DeleteAll,
+}
+
+/// Owned snapshot of a "Clean up Blocks +" run, captured before any edit so its questions can be
+/// asked across frames and the whole run lands in one undo entry.
+pub(super) struct CleanUpRun {
+    /// Workspace before the run; `Editor::finish` records exactly one undo entry from it.
+    pub(super) before: Workspace,
+    /// Per-stack bounds captured before the run (`DevTools.js:320-406`).
+    pub(super) bounds: Vec<CleanUpBounds>,
+    pub(super) make_space_root: Option<Id>,
+    /// The `getTopBlocks()` order the bounds were captured in.
+    pub(super) pages: Vec<CleanUpPage>,
+    /// Unused-local groups whose deletions are authorised by `answers[page]`.
+    pub(super) locals: Vec<CleanUpLocals>,
+    /// Index into `pages` of the orphan-reporter question, when the run has one.
+    pub(super) orphan_page: Option<usize>,
+    /// One answer per answered page (true = accepted).
+    pub(super) answers: Vec<bool>,
+    /// The page currently on screen.
+    pub(super) page: usize,
+}
+
+pub(super) struct CleanUpBounds {
+    pub(super) id: Id,
+    pub(super) position: Pos2,
+    pub(super) size: egui::Vec2,
+    pub(super) width_with_comments: f32,
+    pub(super) orphan: bool,
+}
+
+pub(super) struct CleanUpLocals {
+    pub(super) ids: Vec<Id>,
+    pub(super) page: usize,
+}
+
+pub(super) enum CleanUpPage {
+    /// `DevTools.js:201-203`: `confirm(msg("orphaned", {count}))`.
+    Orphans(usize),
+    /// `DevTools.js:248-278`: `confirm(msg("unused-var"/"unused-list") + names)`.
+    Locals { kind: String, names: Vec<String> },
 }
 
 #[derive(Clone)]
@@ -4426,12 +4463,9 @@ impl Editor {
         palette: Palette,
     ) {
         if !from_flyout && self.layout_dirty {
-            let choices = |b: &model::Block, arg: &definitions::Arg| {
+            self.rebuild_layout(ctx, state, palette, None, |b, arg| {
                 toolbox::menu_options(&self.workspace, state, b, arg)
-            };
-            self.layout =
-                Layout::build(ctx, &self.workspace, &self.definitions, palette, None, choices);
-            self.layout_dirty = false;
+            });
         }
         let (model, layout, view) = if from_flyout {
             (
@@ -4629,13 +4663,13 @@ impl Editor {
                 // scratch-blocks prompt has no title, so keep the short label the dialog used.
                 "Delete Blocks".to_owned()
             }
-            Dialog::DeleteUnusedLocals { .. } => {
+            Dialog::CleanUp(_) => {
                 rw_i18n::addon_msg_or("editor-devtools/clean-plus", "Clean up Blocks +").to_owned()
             }
         };
         if matches!(
             dialog,
-            Dialog::DeleteAll | Dialog::DeleteVariable(_) | Dialog::DeleteUnusedLocals { .. }
+            Dialog::DeleteAll | Dialog::DeleteVariable(_) | Dialog::CleanUp(_)
         ) && ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, Key::Enter))
         {
             accepted = true;
@@ -4711,8 +4745,19 @@ impl Editor {
                                     .color(theme.text_primary),
                             );
                         }
-                        Dialog::DeleteUnusedLocals { names, kind, .. } => {
-                            let msg = unused_locals_message_for(kind, names);
+                        Dialog::CleanUp(run) => {
+                            // Ask one question per page, in upstream order (`DevTools.js:194-283`),
+                            // so the orphan and unused-variable/list prompts never overwrite each
+                            // other and the whole run shares a single undo entry.
+                            let msg = match run.pages.get(run.page) {
+                                Some(CleanUpPage::Orphans(count)) => {
+                                    orphaned_reporters_message(*count)
+                                }
+                                Some(CleanUpPage::Locals { kind, names }) => {
+                                    unused_locals_message_for(kind, names)
+                                }
+                                None => String::new(),
+                            };
                             ui.label(
                                 egui::RichText::new(msg)
                                     .size(13.0)
@@ -4752,6 +4797,26 @@ impl Editor {
                     });
                 });
             });
+        // "Clean up Blocks +" answers one queued question per page and applies the whole run
+        // with a single `finish` so it is one undo entry. Answering OK records this page's yes;
+        // Cancel (or dismissing the modal) stops the remaining questions but still applies the
+        // pages the user already accepted, matching how a sequence of `confirm()` calls behaves.
+        if matches!(dialog, Dialog::CleanUp(_)) {
+            let Dialog::CleanUp(mut run) = dialog else {
+                unreachable!("matched a CleanUp dialog above")
+            };
+            if accepted {
+                run.answers.push(true);
+            }
+            let stop = cancel || result.should_close() || !accepted;
+            run.page += 1;
+            if !stop && run.page < run.pages.len() {
+                self.dialog = Some(Dialog::CleanUp(run));
+            } else {
+                self.finish_clean_up(&run, rt);
+            }
+            return;
+        }
         if result.should_close() || cancel {
             return;
         }
@@ -5099,10 +5164,8 @@ impl Editor {
                     .comments
                     .retain(|_, comment| comment.block.is_none());
             }
-            Dialog::DeleteUnusedLocals { ids, .. } => {
-                for id in ids {
-                    self.workspace.variables.remove(id);
-                }
+            Dialog::CleanUp(_) => {
+                // Handled before `submit_dialog` is reached: see `answer_clean_up`.
             }
         }
         self.finish(before, rt);

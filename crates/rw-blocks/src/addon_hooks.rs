@@ -1443,29 +1443,32 @@ impl Editor {
     ///
     /// One undo group (a single `finish`) covers the moves, the orphan deletion and the unused
     /// local variable/list removal, mirroring `UndoGroup.startUndoGroup/endUndoGroup`
-    /// (`editor-devtools/UndoGroup.js:10-31`).
+    /// (`editor-devtools/UndoGroup.js:10-31`). On the web the questions are answered with the
+    /// browser's blocking `confirm()`; on native they are queued into a [`widgets::CleanUpRun`]
+    /// dialog so both kinds of prompt are asked (no prompt is silently skipped or overwritten).
     pub(crate) fn cleanup_plus(&mut self, make_space: Option<&str>, rt: &mut dyn Runtime) {
-        use rw_addons::blocks::{OrphanAction, ScriptBounds, clean_up, confirm};
-        // `DevTools.js:195-196`: `makeSpaceForBlock = block && block.getRootBlock()`. "Make Space"
-        // on a block inside a stack moves that stack, which is what `clean_up` receives by id.
+        use rw_addons::blocks::confirm;
+
+        // `DevTools.js:195-196`: `makeSpaceForBlock = block && block.getRootBlock()`.
         let root_for = |id: &str| {
             self.layout
                 .scripts
                 .iter()
                 .find(|script| script.blocks.iter().any(|block| block.id == id))
-                .map(|script| script.root.as_str())
+                .map(|script| script.root.clone())
         };
-        let make_space_root = make_space.and_then(|id| root_for(id));
-        // `DevTools.js:330` iterates `w.getTopBlocks()`, whose order is `workspace.roots`
-        // (`scratch-blocks/core/workspace.js:190-205`). The column running-average is
-        // order-dependent, so the layout must be built from that order, not from a map.
-        let bounds: Vec<_> = self
+        let make_space_root = make_space.and_then(root_for);
+
+        // `DevTools.js:330` iterates `w.getTopBlocks()`, whose order is `workspace.roots`; the
+        // column running-average is order-dependent, so capture this order once, as owned data
+        // (the run may span frames while dialogs are open).
+        let bounds: Vec<widgets::CleanUpBounds> = self
             .layout
             .scripts
             .iter()
             .filter_map(|script| {
                 let root = self.workspace.blocks.get(&script.root)?;
-                // `DevTools.js:338-359` grows the stack width by each attached comment's right
+                // `DevTools.js:338-359`: grow the stack width by each attached comment's right
                 // edge relative to the root block.
                 let width_with_comments = self
                     .workspace
@@ -1479,37 +1482,135 @@ impl Editor {
                     })
                     .map(|comment| comment.at.x + comment.size.x - root.at.x)
                     .fold(script.bounds.width(), f32::max);
-                // `Blockly.BlockSvg.prototype.getHeightWidth` (`core/block_render_svg_vertical.js:613-624`)
-                // returns `this.height`/`this.width` plus the following blocks, i.e. the distance
-                // from the block's own top-left to the bottom-right of the stack. Scratch Blocks
-                // paints a hat above `y = 0`, so the outline bounds start 16.5px higher; anchoring
-                // the size at `root.at` keeps `cursorY += height + 72` identical to upstream.
-                Some(ScriptBounds {
-                    id: &script.root,
+                // `getHeightWidth` (`core/block_render_svg_vertical.js:613-624`) returns the
+                // distance from the block's own top-left to the stack's bottom-right, so anchor
+                // at `root.at` (a hat paints above it) to keep `cursorY += height + 72` exact.
+                Some(widgets::CleanUpBounds {
+                    id: script.root.clone(),
                     position: root.at,
                     size: script.bounds.max - root.at,
                     width_with_comments,
-                    orphan_reporter: root.shape(&self.definitions).reporter(),
+                    orphan: root.shape(&self.definitions).reporter(),
                 })
             })
             .collect();
 
-        // `DevTools.js:200-212`: with orphaned reporters and no "Make Space", upstream asks with
-        // `confirm(msg("orphaned"))` and either deletes them all or keeps them as a column.
-        let orphan_count = bounds.iter().filter(|b| b.orphan_reporter).count();
-        let orphan_action = if orphan_count > 0 && make_space_root.is_none() {
-            match confirm(&widgets::orphaned_reporters_message(orphan_count)) {
-                Some(true) => OrphanAction::Delete,
-                // Declined, or a host without `confirm()` (native, where the in-page dialog asks
-                // the same question): keep them in the leading column.
-                Some(false) | None => OrphanAction::KeepColumn,
-            }
+        // Questions, in upstream order: orphaned reporters (`:201-203`), then unused local
+        // variables and lists (`:245-283`). Each list page asks about one kind.
+        let orphan_count = bounds.iter().filter(|b| b.orphan).count();
+        let mut pages = Vec::new();
+        let mut locals = Vec::new();
+        let orphan_page = if orphan_count > 0 && make_space_root.is_none() {
+            let page = pages.len();
+            pages.push(widgets::CleanUpPage::Orphans(orphan_count));
+            Some(page)
         } else {
-            OrphanAction::Leave
+            None
         };
-        let plan = clean_up(&bounds, make_space_root, orphan_action);
+        if self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|s| s.enabled("editor-devtools"))
+        {
+            let referenced: BTreeSet<&str> = self
+                .workspace
+                .blocks
+                .values()
+                .flat_map(|b| b.fields.values())
+                .filter_map(|f| f.id.as_deref())
+                .collect();
+            for kind in ["", "list"] {
+                let local_ids: Vec<&str> = self
+                    .workspace
+                    .variables
+                    .iter()
+                    .filter(|(_, v)| v.local && v.kind == kind)
+                    .map(|(id, _)| id.as_str())
+                    .collect();
+                let unused: Vec<Id> = rw_addons::blocks::unused_locals(local_ids, &referenced)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                if unused.is_empty() {
+                    continue;
+                }
+                let names: Vec<String> = unused
+                    .iter()
+                    .filter_map(|id| self.workspace.variables.get(id).map(|v| v.name.clone()))
+                    .collect();
+                let page = pages.len();
+                pages.push(widgets::CleanUpPage::Locals {
+                    kind: kind.to_owned(),
+                    names,
+                });
+                locals.push(widgets::CleanUpLocals { ids: unused, page });
+            }
+        }
 
-        let before = self.workspace.clone();
+        let run = widgets::CleanUpRun {
+            before: self.workspace.clone(),
+            bounds,
+            make_space_root,
+            pages,
+            locals,
+            orphan_page,
+            answers: Vec::new(),
+            page: 0,
+        };
+
+        // Answer as many questions as the host can without a dialog. `confirm()` returns `Some`
+        // on the web; native returns `None`, which stops here and shows the queued dialog.
+        let mut run = run;
+        while run.page < run.pages.len() {
+            let message = match &run.pages[run.page] {
+                widgets::CleanUpPage::Orphans(count) => {
+                    widgets::orphaned_reporters_message(*count)
+                }
+                widgets::CleanUpPage::Locals { kind, names } => {
+                    widgets::unused_locals_message_for(kind, names)
+                }
+            };
+            match confirm(&message) {
+                Some(answer) => run.answers.push(answer),
+                None => {
+                    self.dialog = Some(widgets::Dialog::CleanUp(Box::new(run)));
+                    return;
+                }
+            }
+            run.page += 1;
+        }
+        self.finish_clean_up(&run, rt);
+    }
+
+    /// Apply a fully answered "Clean up Blocks +" run and record it as one undo entry.
+    pub(crate) fn finish_clean_up(&mut self, run: &widgets::CleanUpRun, rt: &mut dyn Runtime) {
+        use rw_addons::blocks::{OrphanAction, ScriptBounds, clean_up};
+
+        let orphan_action = match run.orphan_page {
+            Some(page) if run.answers.get(page) == Some(&true) => OrphanAction::Delete,
+            Some(_) => OrphanAction::KeepColumn,
+            None => OrphanAction::Leave,
+        };
+        let scripts: Vec<ScriptBounds> = run
+            .bounds
+            .iter()
+            .map(|b| ScriptBounds {
+                id: b.id.as_str(),
+                position: b.position,
+                size: b.size,
+                width_with_comments: b.width_with_comments,
+                orphan_reporter: b.orphan,
+            })
+            .collect();
+        let plan = clean_up(
+            &scripts,
+            run.make_space_root.as_deref(),
+            orphan_action,
+        );
+
+        // The run captured `before` when it started; `finish` diffs against it so the moves, the
+        // orphan disposal and the variable deletion all land in one undo entry.
+        let before = run.before.clone();
         for (root, position) in &plan.moves {
             let Some(original) = self.workspace.blocks.get(*root).map(|block| block.at) else {
                 continue;
@@ -1540,62 +1641,10 @@ impl Editor {
         for id in &plan.orphan_reporters {
             self.workspace.remove_tree(id);
         }
-        // `UndoGroup.startUndoGroup(workspace)` (`DevTools.js:198`) also leaves the top comments
-        // alone; upstream re-shows them with `needsAutoPositioning_` so they snap next to their
-        // block, which the move above already reproduces by translating each comment by the same
-        // delta. The variable cleanup below joins the same undo group; note `DevTools.js:244`
-        // runs it for "Make Space" too (the `setTimeout` has no `!block` guard).
-        if self
-            .addon_settings
-            .as_deref()
-            .is_some_and(|s| s.enabled("editor-devtools"))
-        {
-            // `DevTools.js:245-283`: unused local variables (`getVariablesOfType("")`) and then
-            // unused local lists (`getVariablesOfType("list")`), each behind its own `confirm()`.
-            let referenced: BTreeSet<&str> = self
-                .workspace
-                .blocks
-                .values()
-                .flat_map(|b| b.fields.values())
-                .filter_map(|f| f.id.as_deref())
-                .collect();
-            for kind in ["", "list"] {
-                let local_ids: Vec<&str> = self
-                    .workspace
-                    .variables
-                    .iter()
-                    .filter(|(_, v)| v.local && v.kind == kind)
-                    .map(|(id, _)| id.as_str())
-                    .collect();
-                let unused: Vec<Id> = rw_addons::blocks::unused_locals(local_ids, &referenced)
-                    .into_iter()
-                    .map(str::to_owned)
-                    .collect();
-                if unused.is_empty() {
-                    continue;
-                }
-                let names: Vec<String> = unused
-                    .iter()
-                    .filter_map(|id| self.workspace.variables.get(id).map(|v| v.name.clone()))
-                    .collect();
-                // `DevTools.js:250-278` builds `msg("unused-var")` / `msg("unused-list")` then
-                // appends the names, and calls the browser's `confirm()`.
-                let message = widgets::unused_locals_message_for(kind, &names);
-                match confirm(&message) {
-                    Some(true) => {
-                        for id in &unused {
-                            self.workspace.variables.remove(id);
-                        }
-                    }
-                    Some(false) => {}
-                    // Native has no `window.confirm()`: keep the in-page dialog.
-                    None => {
-                        self.dialog = Some(widgets::Dialog::DeleteUnusedLocals {
-                            ids: unused,
-                            names,
-                            kind: kind.to_owned(),
-                        });
-                    }
+        for group in &run.locals {
+            if run.answers.get(group.page) == Some(&true) {
+                for id in &group.ids {
+                    self.workspace.variables.remove(id);
                 }
             }
         }
@@ -2077,52 +2126,59 @@ mod tests {
 
     /// The Find Bar dropdown used to re-run `find_items` (an O(blocks²) scan of every script)
     /// on every frame while it was open, which is what dropped a 3010-block project to 18 FPS.
-    /// The memo must serve repeat calls from the cache and drop it when the layout, the editing
-    /// target, the tab or the message table change.
+    /// The memo must serve repeat calls from the cache and drop it when `show` rebuilds the
+    /// layout (a real frame, not a hand-bumped generation), the editing target, the tab or the
+    /// message table changes.
     #[test]
     fn find_items_memoizes_and_invalidates_on_layout_target_tab_and_locale() {
         let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
         let mut editor = Editor::default();
-        let hat = |id: &str, x: f32| {
-            let mut block = model::Block {
-                opcode: "event_whenflagclicked".into(),
-                ..Default::default()
-            };
-            block.at = egui::pos2(x, 0.0);
-            (id.to_owned(), block)
-        };
-        let (flag, flag_block) = hat("flag1", 0.0);
-        editor.workspace.blocks.insert(flag, flag_block);
-        editor.workspace.roots.push("flag1".into());
-        let targets = vec![
-            Target {
-                id: "stage".into(),
-                name: "Stage".into(),
-                is_stage: true,
-                ..Default::default()
-            },
-            Target {
-                id: "sprite1".into(),
-                name: "Sprite1".into(),
-                ..Default::default()
-            },
-        ];
-        let state = AppState {
-            targets,
+        let mut runtime = rw_bridge::NullRuntime::default();
+        let mut state = AppState {
+            targets: vec![
+                rw_core::Target {
+                    id: "stage".into(),
+                    name: "Stage".into(),
+                    is_stage: true,
+                    ..Default::default()
+                },
+                rw_core::Target {
+                    id: "sprite1".into(),
+                    name: "Sprite1".into(),
+                    ..Default::default()
+                },
+            ],
             editing_target: Some("sprite1".into()),
-            tab: rw_core::EditorTab::Code,
             ..Default::default()
         };
-        // The layout is normally built by `show`; build it directly so the test does not need a
-        // frame. `search_generation` advances whenever `show` rebuilds it.
-        editor.search_generation = 1;
-        editor.layout = crate::layout::Layout::build(
-            &egui::Context::default(),
-            &editor.workspace,
-            &editor.definitions,
-            crate::definitions::Palette::new(&rw_theme::Theme::default(), false, false),
-            None,
-            |_, _| Vec::new(),
+        editor.on_event(&Event::ProjectLoaded);
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite1".into(),
+            xml: r#"<xml>
+                <block id="flag1" type="event_whenflagclicked" x="20" y="50"/>
+            </xml>"#
+                .into(),
+        });
+        // A real frame: `show` -> `rebuild` -> `rebuild_layout` bumps the generation. Take the
+        // state/runtime as parameters so the borrow ends between frames and `find_items(&state)`
+        // can run in between.
+        let frame = |editor: &mut Editor, state: &mut AppState, runtime: &mut dyn Runtime| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0))),
+                    ..Default::default()
+                },
+                |ui| editor.show(ui, state, runtime, &theme),
+            )
+            .drop_without_applying_deltas();
+        };
+        frame(&mut editor, &mut state, &mut runtime);
+        assert!(
+            !editor.layout.scripts.is_empty(),
+            "layout built by the frame"
         );
 
         // Same inputs: the second call must return the very same allocation.
@@ -2133,8 +2189,17 @@ mod tests {
             "unchanged inputs must hit the memo"
         );
 
-        // A fresh layout (which any workspace edit produces) invalidates the memo.
-        editor.search_generation += 1;
+        // Editing the workspace and drawing a frame rebuilds the layout through the real path,
+        // which must invalidate the memo without the test touching `search_generation`.
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite1".into(),
+            xml: r#"<xml>
+                <block id="flag1" type="event_whenflagclicked" x="20" y="50"/>
+                <block id="hat2" type="event_whenkeypressed" x="20" y="200"/>
+            </xml>"#
+                .into(),
+        });
+        frame(&mut editor, &mut state, &mut runtime);
         let after_layout = editor.find_items(&state);
         assert!(
             !std::rc::Rc::ptr_eq(&first, &after_layout),
@@ -2145,7 +2210,6 @@ mod tests {
         let mut other_state = AppState {
             targets: state.targets.clone(),
             editing_target: Some("stage".into()),
-            tab: rw_core::EditorTab::Code,
             ..Default::default()
         };
         let other_target = editor.find_items(&other_state);

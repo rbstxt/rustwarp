@@ -894,6 +894,7 @@ impl Editor {
                 self.layout = cached.layout;
                 self.binary_hash = cached.binary_hash;
                 self.layout_dirty = false;
+                self.search_generation = self.search_generation.wrapping_add(1);
             } else {
                 self.workspace = Workspace::default();
                 self.layout = Layout::default();
@@ -1000,6 +1001,40 @@ impl Editor {
         self.block_glows.clear();
     }
 
+    /// Rebuild the workspace layout from the current model and invalidate dependents.
+    ///
+    /// Every place that assigns a fresh `Layout::build` must go through here: the Find Bar item
+    /// memo keys on `search_generation`, so a rebuild that skips the bump leaves the dropdown
+    /// listing blocks that no longer exist (or missing new ones). Centralising it makes that
+    /// impossible to forget.
+    fn rebuild_layout(
+        &mut self,
+        ctx: &Context,
+        state: &AppState,
+        palette: Palette,
+        appearance: Option<rw_addons::theme::StackAppearance>,
+        choices: impl Fn(&model::Block, &definitions::Arg) -> Vec<(String, String)>,
+    ) {
+        self.layout = Layout::build(
+            ctx,
+            &self.workspace,
+            &self.definitions,
+            palette,
+            appearance,
+            choices,
+        );
+        self.layout_dirty = false;
+        self.search_generation = self.search_generation.wrapping_add(1);
+    }
+
+    /// Adopt a layout that was built separately (drag/snap paths translate an existing one for
+    /// the GPU fast path), still invalidating the Find Bar memo.
+    fn adopt_layout(&mut self, layout: Layout) {
+        self.layout = layout;
+        self.layout_dirty = false;
+        self.search_generation = self.search_generation.wrapping_add(1);
+    }
+
     fn rebuild(&mut self, ctx: &Context, state: &AppState, theme: &Theme, palette: Palette) {
         let locale = rw_i18n::locale();
         // The locale code alone cannot tell when a lazily fetched wasm locale
@@ -1039,13 +1074,9 @@ impl Editor {
             .flatten()
             .map(|t| (t.x.round() as i32, t.y.round() as i32));
         if self.layout_dirty {
-            let choices = |b: &model::Block, arg: &definitions::Arg| {
+            self.rebuild_layout(ctx, state, palette, None, |b, arg| {
                 toolbox::menu_options(&self.workspace, state, b, arg)
-            };
-            self.layout =
-                Layout::build(ctx, &self.workspace, &self.definitions, palette, None, choices);
-            self.layout_dirty = false;
-            self.search_generation = self.search_generation.wrapping_add(1);
+            });
             if let Some(drag) = &mut self.drag {
                 // The rebuilt layout omits the dragged stack. A temporary marker produced
                 // against the previous layout also needs new script indices.
