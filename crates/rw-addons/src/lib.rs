@@ -520,7 +520,7 @@ mod tests {
         assert_eq!(Addons::block_count_label(0), "0 blocks");
         assert_eq!(Addons::block_count_label(1), "1 block");
         assert_eq!(Addons::block_count_label(2), "2 blocks");
-        assert_eq!(Addons::block_count_label(1234), "1234 blocks");
+        assert_eq!(Addons::block_count_label(1234), "1,234 blocks");
 
         // ja: addons-l10n/ja.json:91 `{num, plural, other {# ブロック}}`
         assert!(rw_i18n::set_locale_code("ja"));

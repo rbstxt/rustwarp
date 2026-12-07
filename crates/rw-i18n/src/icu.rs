@@ -316,8 +316,7 @@ fn parse_cases(style: &str, in_plural: bool) -> Vec<(&str, &str)> {
 fn grouping(locale: &str) -> (char, usize) {
     match locale {
         "de" | "nl" | "it" | "tr" | "pt-br" | "id" | "el" | "da" | "ro" | "sl" | "hr" | "sr"
-        | "vi" | "is" | "gl" => ('.', 1),
-        "eu" => ('.', 1),
+        | "vi" | "is" | "gl" | "eu" => ('.', 1),
         "es" | "ca" => ('.', 2),
         "fr" => ('\u{202f}', 1),
         "pl" | "pt" | "bg" | "et" | "lv" => ('\u{a0}', 2),

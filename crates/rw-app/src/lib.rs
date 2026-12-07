@@ -404,6 +404,11 @@ impl RustWarpApp {
     fn pump_events(&mut self) {
         self.dismiss_popups = false;
         self.featured.sync_mount(&self.state);
+        // Leaving the costume tab unmounts it, so it opens on the current costume again
+        // (scratch-gui components/gui/gui.jsx:422, containers/costume-tab.jsx:98).
+        if self.state.tab != EditorTab::Costumes {
+            self.asset_selection[AssetKind::Costumes as usize] = None;
+        }
         for ev in self.rt.poll() {
             if matches!(ev, rw_core::Event::DismissPopups) {
                 self.dismiss_popups = true;
