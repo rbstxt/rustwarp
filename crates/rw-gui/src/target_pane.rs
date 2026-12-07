@@ -16,7 +16,7 @@
 //! | `duplicateSprite` | `{"target":id}` | `vm.duplicateSprite(id)` |
 //! | `exportSprite` | `{"target":id}` | `vm.exportSprite(id)` |
 //! | `reorderTarget` | `{"target_index":1始まり,"new_index":1始まり}` | `vm.reorderTarget`（ステージを数えない） |
-//! | `getCostumeThumbnail` | `{"target":id,"index":n}` | 独自。PNG を `Event::CostumeThumbnail` で返す |
+//! | `getCostumeThumbnail` | `{"target":id,"index":n,"size":px}` | 独自。RGBA を `Event::CostumeThumbnail` で返す |
 //! | `openSpriteLibrary` / `openBackdropLibrary` | `{}` | ライブラリを開く（ホスト側） |
 //! | `uploadSprite` / `uploadBackdrop` | `{}` | ファイル選択（ホスト側） |
 //! | `surpriseSprite` / `surpriseBackdrop` | `{}` | ランダム追加（ホスト側） |
@@ -27,8 +27,8 @@
 //! # サムネイル
 //!
 //! スプライトとステージのサムネイルは `getCostumeThumbnail` を要求し、
-//! `rw_core::Event::CostumeThumbnail` → `AppState::costume_thumbnails` で受け取る。
-//! 届くまでは灰色のプレースホルダーを描く。
+//! `rw_core::Event::CostumeThumbnail`（生の RGBA。PNG には encode しない）→
+//! `AppState::costume_thumbnails` で受け取る。届くまではプレビュー領域だけ確保して何も描かない。
 
 use egui::{CornerRadius, Pos2, Rect, Ui};
 use rw_bridge::Runtime;
@@ -490,8 +490,9 @@ pub fn show_watermark(ui: &egui::Ui, state: &AppState, panel: egui::Rect) {
             egui::vec2(48.0, 48.0),
         )
     };
-    let image = egui::Image::new(source);
-    match image.load_for_size(ui.ctx(), bounds.size()) {
+    // The watermark is the editing costume's thumbnail, which arrives as raw RGBA
+    // (`bytes://costume-thumb/…`); only `thumbnails::load` understands that payload.
+    match thumbnails::load(ui.ctx(), source, bounds) {
         Ok(egui::load::TexturePoll::Ready { texture }) => {
             let costume = target.costumes.get(target.current_costume);
             let intrinsic = costume

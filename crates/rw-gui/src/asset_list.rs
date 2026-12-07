@@ -540,6 +540,9 @@ pub fn show_kind(
                     show_delete: false,
                     thumbnail,
                     placeholder: None,
+                    // Folder tiles always paint an icon or a collage, so the label is always at
+                    // the bottom (sprite-selector-item.jsx:33-46).
+                    has_preview: true,
                     background_tint: Some(folders::folder_color(name)),
                     collage,
                     thumbnail_backdrop: None,
@@ -652,6 +655,9 @@ pub fn show_kind(
                     show_delete,
                     thumbnail,
                     placeholder,
+                    // A costume/none tile keeps its preview row even while the raster is still
+                    // in flight; a costume always owns a costumeURL upstream.
+                    has_preview: kind == AssetKind::Costumes || placeholder.is_some(),
                     background_tint: in_folder.as_deref().map(folders::folder_color),
                     collage: None,
                     thumbnail_backdrop: None,
