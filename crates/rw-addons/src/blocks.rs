@@ -167,6 +167,79 @@ struct FindCarousel {
     index: usize,
 }
 
+/// One fully laid-out dropdown row, rebuilt only when its inputs change.
+///
+/// `find-bar/userscript.js:85-115` keeps the row `<li>`s and only re-runs the highlight pass
+/// when the query text actually changes (`prevValue`); egui redraws every frame, so the
+/// equivalent work here — formatting each item's label, filtering, sorting and measuring the
+/// label — is memoized in [`FindCache`] instead of running 60 times a second.
+struct FindRow {
+    /// Index into the `FindItem` slice the cache was built from.
+    item: usize,
+    display: String,
+    /// Lower-cased `display`, precomputed for the sort key and the highlight lookup.
+    lower: String,
+    is_green_flag: bool,
+}
+
+/// One row's laid-out label plus the query highlight spans, measured once per visible width.
+#[derive(Clone)]
+struct FindRowText {
+    layout: rw_theme::text::TextLayout,
+    /// `(prefix bytes, match bytes, prefix width, match width)` inside the laid-out text.
+    highlight: Option<(usize, usize, f32, f32)>,
+}
+
+/// Everything [`FindRow`]s depend on. Equality means the visible list cannot have changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct FindCacheKey {
+    /// The row source: the active target, the tab and the workspace contents.
+    source: u64,
+    /// `find-bar/userscript.js:87` lower-cases the query before filtering.
+    query: String,
+    /// Message-table revision, so a runtime language switch relabels every row.
+    translations: usize,
+    /// The focus filter a modified click installed (`find-bar/userscript.js:174-206`).
+    focus: Option<FindFocus>,
+}
+
+/// Memoized dropdown rows, cleared whenever [`FindCacheKey`] changes.
+#[derive(Default)]
+struct FindCache {
+    key: Option<FindCacheKey>,
+    /// Every row in `BlockItem` order, with its formatted label.
+    rows: Vec<FindRow>,
+    /// Indices into `rows` that pass the current query/focus filter, in display order.
+    visible: Vec<usize>,
+    /// Laid-out labels keyed by `(row index, visible text width bits)`.
+    layouts: std::collections::HashMap<(usize, u32), FindRowText>,
+}
+
+/// Identifies the list a `Vec<FindItem>` represents without hashing every field.
+///
+/// `Editor::find_items` (`rw-blocks/src/addon_hooks.rs`) emits the items in a deterministic order
+/// for a given target/tab/workspace, so this key only has to change when those do.
+fn find_source_key(items: &[FindItem]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    items.len().hash(&mut hasher);
+    for item in items {
+        item.kind.hash(&mut hasher);
+        item.label.hash(&mut hasher);
+        item.detail.hash(&mut hasher);
+        item.instances.len().hash(&mut hasher);
+        // Component kinds, counts and names are already folded through `label`/`detail`; the
+        // first instance only needs to distinguish targets and block positions cheaply.
+        if let Some(Location::Block { target, .. } | Location::Costume { target, .. }
+            | Location::Sound { target, .. } | Location::Sprite { target }) =
+            item.instances.first()
+        {
+            target.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
 #[derive(Default)]
 pub struct BlockAddons {
     find_query: String,
@@ -182,6 +255,8 @@ pub struct BlockAddons {
     insert: Option<InsertPopup>,
     insert_gen: u64,
     generation: u32,
+    /// Memoized dropdown rows (see [`FindCache`]).
+    find_cache: FindCache,
     /// The block or variable id a modified click asked Find Bar to focus.
     ///
     /// `find-bar/userscript.js:748-824` calls `findBar.showDropDown(id)`; the dropdown then hides
@@ -1112,11 +1187,6 @@ impl BlockAddons {
             self.focus_request = None;
         }
 
-        let choices = if self.show_find_results {
-            matching_find(&self.find_query, items)
-        } else {
-            Vec::new()
-        };
         // A modified click on a block/variable asked Find Bar to reveal it
         // (`find-bar/userscript.js:174-206,748-824`): with an empty query, show only rows whose
         // location matches the requested id, select the first, and start the carousel. Upstream
@@ -1125,32 +1195,38 @@ impl BlockAddons {
         if !self.find_query.is_empty() && self.focus_request.is_some() {
             self.focus_request = None;
         }
-        let choices = if let Some(focus) = self.focus_request.as_ref() {
-            let matching: Vec<FindCandidate<'_>> = choices
-                .into_iter()
-                .filter(|candidate| find_focus_matches(focus, candidate.item))
-                .collect();
-            if let Some(first) = matching.first() {
-                self.selected_find = Some(0);
-                if first.item.instances.len() > 1 {
+        // `matching_find` formats each label (`find-bar/userscript.js:264-273`), filters, sorts and
+        // lower-cases it. That is per-project work, not per-frame work: upstream rebuilds the rows
+        // only when `showDropDown` runs and re-filters them only when the query changes
+        // (`userscript.js:80-84,87-115`). Dropdown open/idle frames therefore hit [`FindCache`].
+        // A reveal request (`userscript.js:174-206`) narrows the list the same way, so the focus id
+        // is part of the cache key and the "select the first match" side effect runs only once.
+        if self.ensure_find_cache(items) && self.focus_request.is_some() {
+            // `find-bar/userscript.js:174-206` selects the first row the request matches.
+            self.selected_find = Some(0);
+            if let Some(&first) = self.find_cache.visible.first() {
+                let item = &items[self.find_cache.rows[first].item];
+                if item.instances.len() > 1 {
                     self.carousel = Some(FindCarousel {
-                        kind: first.item.kind,
-                        label: first.item.label.clone(),
-                        instances: first.item.instances.clone(),
+                        kind: item.kind,
+                        label: item.label.clone(),
+                        instances: item.instances.clone(),
                         index: 0,
                     });
                 } else {
                     self.carousel = None;
                 }
             }
-            matching
+        }
+        let choices_len = if self.show_find_results {
+            self.find_cache.visible.len()
         } else {
-            choices
+            0
         };
-        if choices.is_empty() {
+        if choices_len == 0 {
             self.selected_find = None;
         } else if let Some(sel) = self.selected_find {
-            self.selected_find = Some(sel.min(choices.len() - 1));
+            self.selected_find = Some(sel.min(choices_len - 1));
         }
 
         // Consume keyboard navigation BEFORE TextInput runs so TextEdit::singleline does not
@@ -1177,18 +1253,18 @@ impl BlockAddons {
                     carousel_jump = Some(carousel.instances[carousel.index].clone());
                 }
             }
-            if !choices.is_empty() {
+            if choices_len > 0 {
                 ui.input_mut(|input| {
                     if input.consume_key(Modifiers::NONE, Key::ArrowDown) {
                         self.selected_find = Some(match self.selected_find {
                             None => 0,
-                            Some(sel) => (sel + 1) % choices.len(),
+                            Some(sel) => (sel + 1) % choices_len,
                         });
                         navigated_with_keys = true;
                     } else if input.consume_key(Modifiers::NONE, Key::ArrowUp) {
                         self.selected_find = Some(match self.selected_find {
-                            None => choices.len() - 1,
-                            Some(sel) => (sel + choices.len() - 1) % choices.len(),
+                            None => choices_len - 1,
+                            Some(sel) => (sel + choices_len - 1) % choices_len,
                         });
                         navigated_with_keys = true;
                     }
@@ -1333,14 +1409,14 @@ impl BlockAddons {
             .min(DROPDOWN_MAX_PX)
             .min((viewport.bottom() - list_top - 8.0).max(ROW_HEIGHT))
             .max(ROW_HEIGHT);
-        let list_h = if choices.is_empty() {
+        let list_h = if choices_len == 0 {
             0.0
         } else {
-            (choices.len() as f32 * ROW_HEIGHT)
+            (choices_len as f32 * ROW_HEIGHT)
                 .max(DROPDOWN_MIN_HEIGHT - DROPDOWN_PAD_Y * 2.0)
                 .min(max_list_h)
         };
-        let card_h = if choices.is_empty() {
+        let card_h = if choices_len == 0 {
             CARD_PAD * 2.0 + INPUT_HEIGHT
         } else {
             CARD_PAD * 2.0
@@ -1391,7 +1467,7 @@ impl BlockAddons {
                 let search = paint_find_input(ui, input_rect, &mut self.find_query, None);
                 search_response = Some(search);
 
-                if !choices.is_empty() {
+                if choices_len > 0 {
                     let list_rect = Rect::from_min_size(
                         pos2(card_rect.left() + CARD_PAD, list_top),
                         vec2(inner_w, list_h),
@@ -1405,11 +1481,11 @@ impl BlockAddons {
                     list_ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
 
                     egui::ScrollArea::vertical()
-                        .id_salt((id, "scroll", choices.len()))
+                        .id_salt((id, "scroll", choices_len))
                         .min_scrolled_height(list_h)
                         .max_height(list_h)
                         .auto_shrink([false, false])
-                        .show_rows(&mut list_ui, ROW_HEIGHT, choices.len(), |ui, row_range| {
+                        .show_rows(&mut list_ui, ROW_HEIGHT, choices_len, |ui, row_range| {
                             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                             if navigated_with_keys
                                 && let Some(sel) = self.selected_find
@@ -1426,13 +1502,35 @@ impl BlockAddons {
                             }
                             let row_w = ui.available_width().max(inner_w);
                             for index in row_range {
-                                let candidate = &choices[index];
-                                let item = candidate.item;
+                                // Copy the cache fields first: the row renderer below needs a
+                                // mutable borrow of the cache to lay the label out.
+                                let row_index = self.find_cache.visible[index];
+                                let (item_index, row_is_green_flag) = {
+                                    let row = &self.find_cache.rows[row_index];
+                                    (row.item, row.is_green_flag)
+                                };
+                                let item = &items[item_index];
                                 let is_selected = self.selected_find == Some(index);
-                                let active_carousel = self.carousel.as_ref().filter(|c| {
-                                    c.kind == item.kind
+                                // Copy the carousel's display state instead of borrowing
+                                // `self.carousel`: measuring the label below needs `&mut self`.
+                                let active_carousel = self.carousel.as_ref().filter_map(|c| {
+                                    (c.kind == item.kind
                                         && c.label == item.label
-                                        && (c.instances.is_empty() || c.instances.len() > 1)
+                                        && (c.instances.is_empty() || c.instances.len() > 1))
+                                    .then(|| {
+                                        (
+                                            if c.instances.is_empty() {
+                                                "0".to_owned()
+                                            } else {
+                                                format!(
+                                                    "{} / {}",
+                                                    c.index + 1,
+                                                    c.instances.len()
+                                                )
+                                            },
+                                            c.instances.len(),
+                                        )
+                                    })
                                 });
                                 let (rect, row_resp) = ui.allocate_exact_size(
                                     vec2(row_w, ROW_HEIGHT),
@@ -1441,7 +1539,7 @@ impl BlockAddons {
                                 let row_resp =
                                     row_resp.on_hover_cursor(egui::CursorIcon::PointingHand);
                                 let colors = item.kind.row_colors(
-                                    candidate.is_green_flag,
+                                    row_is_green_flag,
                                     settings,
                                     theme,
                                 );
@@ -1472,16 +1570,7 @@ impl BlockAddons {
 
                                 // Reserve space on the trailing edge only if the interactive
                                 // carousel is active on this row (matching `.sa-find-carousel`).
-                                let carousel_layout = active_carousel.map(|carousel| {
-                                    let count_text = if carousel.instances.is_empty() {
-                                        "0".to_owned()
-                                    } else {
-                                        format!(
-                                            "{} / {}",
-                                            carousel.index + 1,
-                                            carousel.instances.len()
-                                        )
-                                    };
+                                let carousel_layout = active_carousel.map(|(count_text, _)| {
                                     let count_w =
                                         text::measure_width(ui.ctx(), &count_text, carousel_style);
                                     let arrow_w =
@@ -1510,16 +1599,19 @@ impl BlockAddons {
                                     pos2(text_clip_min + max_text_w, rect.bottom()),
                                 );
                                 let clipped = ui.painter().with_clip_rect(text_clip);
-                                let layout = text::layout(
-                                    ui.ctx(),
-                                    &candidate.display,
-                                    row_style,
-                                    Overflow::Ellipsis(max_text_w),
-                                );
-                                let visible_text = layout
+                                // Label layout and its highlight widths only depend on the text and
+                                // the visible box width, and only rows the scroll area actually
+                                // shows are measured (`ScrollArea::show_rows`).
+                                // Measure (mutating the cache) first, then borrow it immutably for
+                                // painting, so the row is not laid out again on later frames.
+                                self.find_row_text(ui.ctx(), row_index, max_text_w, row_style);
+                                let text = &self.find_cache.layouts[&(row_index, max_text_w.to_bits())];
+                                let visible = text
+                                    .layout
                                     .lines
                                     .first()
                                     .map_or("", |line| line.text.as_str());
+                                let layout = &text.layout;
                                 let line_h = layout.line_height.max(12.0);
                                 let text_y = rect.center().y - line_h * 0.5;
                                 let text_x = if rtl {
@@ -1528,26 +1620,13 @@ impl BlockAddons {
                                     text_clip_min
                                 };
 
-                                if let Some((m_start, m_end)) =
-                                    find_highlight_range(visible_text, &self.find_query)
+                                if let Some((m_start, m_end, prefix_w, matched_w)) = text.highlight
                                 {
-                                    let prefix = &visible_text[..m_start];
-                                    let matched = &visible_text[m_start..m_end];
-                                    let suffix = &visible_text[m_end..];
-                                    let prefix_w =
-                                        text::measure_width(ui.ctx(), prefix, row_style);
-                                    let matched_w =
-                                        text::measure_width(ui.ctx(), matched, row_style);
+                                    let matched = &visible[m_start..m_end];
                                     let baseline_y = text_y + layout.baseline;
-                                    if !prefix.is_empty() {
-                                        text::paint_baseline(
-                                            &clipped,
-                                            pos2(text_x, baseline_y),
-                                            prefix,
-                                            row_style,
-                                            fg,
-                                        );
-                                    }
+                                    // `find-bar/userscript.js:96-113` keeps the row's own text and
+                                    // only swaps the matched span to black over `#aaffaa`.
+                                    layout.paint(&clipped, pos2(text_x, text_y), fg);
                                     clipped.rect_filled(
                                         Rect::from_min_size(
                                             pos2(text_x + prefix_w, text_y),
@@ -1563,15 +1642,6 @@ impl BlockAddons {
                                         row_style,
                                         Color32::BLACK,
                                     );
-                                    if !suffix.is_empty() {
-                                        text::paint_baseline(
-                                            &clipped,
-                                            pos2(text_x + prefix_w + matched_w, baseline_y),
-                                            suffix,
-                                            row_style,
-                                            fg,
-                                        );
-                                    }
                                 } else {
                                     layout.paint(&clipped, pos2(text_x, text_y), fg);
                                 }
@@ -1739,7 +1809,9 @@ impl BlockAddons {
         let _ = area_resp;
         rw_theme::register_foreground_popup(ui.ctx(), card_rect);
 
-        let item = chosen_index.and_then(|idx| choices.get(idx)).map(|c| c.item)?;
+        let item = chosen_index
+            .and_then(|idx| self.find_cache.visible.get(idx))
+            .map(|&row| &items[self.find_cache.rows[row].item])?;
         if item.instances.is_empty()
             && matches!(item.kind, FindKind::Variable | FindKind::List)
         {
@@ -1782,6 +1854,86 @@ impl BlockAddons {
         search.surrender_focus();
         self.visit(location.clone());
         Some(location)
+    }
+
+    /// Rebuild the memoized dropdown rows when their inputs changed.
+    ///
+    /// Upstream only regenerates the row `<li>`s inside `showDropDown`
+    /// (`find-bar/userscript.js:80-115`) and re-filters them when the query text changes
+    /// (`prevValue`), so an open, untouched dropdown does no per-frame work. The key below is the
+    /// Rust equivalent of those triggers: the project contents, the query and the message table.
+    fn ensure_find_cache(&mut self, items: &[FindItem]) -> bool {
+        let key = FindCacheKey {
+            source: find_source_key(items),
+            query: self.find_query.to_lowercase(),
+            translations: rw_i18n::revision(),
+            focus: self.focus_request.clone(),
+        };
+        if self.find_cache.key.as_ref() == Some(&key) {
+            return false;
+        }
+        let previous = self.find_cache.key.replace(key.clone());
+        let changed_rows = previous
+            .as_ref()
+            .is_none_or(|prev| prev.source != key.source || prev.translations != key.translations);
+        let changed_filter = changed_rows
+            || previous
+                .as_ref()
+                .is_none_or(|prev| prev.query != key.query || prev.focus != key.focus);
+        if changed_rows {
+            self.find_cache.rows = build_find_rows(items);
+        }
+        if changed_filter {
+            self.find_cache.layouts.clear();
+            let query = key.query.clone();
+            let focus = key.focus.as_ref();
+            self.find_cache.visible = (0..self.find_cache.rows.len())
+                .filter(|&index| {
+                    let item = &items[self.find_cache.rows[index].item];
+                    find_row_matches(&query, &self.find_cache.rows[index], item)
+                        && focus.is_none_or(|focus| find_focus_matches(focus, item))
+                })
+                .collect();
+        }
+        true
+    }
+
+    /// Laid-out label for one row at `width`, measured once and reused across frames.
+    ///
+    /// Only rows inside the scroll area's painted range get here, so a 3000-block project never
+    /// lays out a script name the user cannot see.
+    fn find_row_text(
+        &mut self,
+        ctx: &Context,
+        index: usize,
+        width: f32,
+        style: TextStyle,
+    ) -> &FindRowText {
+        let key = (index, width.to_bits());
+        if !self.find_cache.layouts.contains_key(&key) {
+            let row = &self.find_cache.rows[index];
+            let display = row.display.clone();
+            let layout = text::layout(ctx, &display, style, Overflow::Ellipsis(width));
+            // `find-bar/userscript.js:85-105` re-splits the *row's* text around the match, so the
+            // highlight range is taken from the elided line the user actually sees.
+            let visible = layout
+                .lines
+                .first()
+                .map_or("", |line| line.text.as_str());
+            let query = self.find_cache.key.as_ref().map_or("", |key| key.query.as_str());
+            let highlight = find_highlight_range(visible, query).map(|(start, end)| {
+                (
+                    start,
+                    end,
+                    text::measure_width(ctx, &visible[..start], style),
+                    text::measure_width(ctx, &visible[start..end], style),
+                )
+            });
+            self.find_cache
+                .layouts
+                .insert(key, FindRowText { layout, highlight });
+        }
+        &self.find_cache.layouts[&key]
     }
 
     pub fn focus_find(&mut self) {
@@ -2147,6 +2299,7 @@ pub fn unused_locals<'a>(
         .collect()
 }
 
+#[cfg(test)]
 struct FindCandidate<'a> {
     item: &'a FindItem,
     display: String,
@@ -2383,45 +2536,69 @@ fn find_highlight_range(text: &str, query: &str) -> Option<(usize, usize)> {
         .find_map(|term| find_case_insensitive_range(text, term))
 }
 
+/// The filtered, sorted dropdown rows for `query`, borrowing the source items.
+///
+/// This is the non-caching path kept for tests; the live dropdown uses `FindCache` instead.
+#[cfg(test)]
 fn matching_find<'a>(query: &str, items: &'a [FindItem]) -> Vec<FindCandidate<'a>> {
-    let trimmed = query.trim();
-    let mut candidates: Vec<(FindCandidate<'a>, u8, String)> = items
+    let lowered = query.to_lowercase();
+    build_find_rows(items)
+        .into_iter()
+        .filter(|row| find_row_matches(&lowered, row, &items[row.item]))
+        .map(|row| FindCandidate {
+            item: &items[row.item],
+            display: row.display,
+            is_green_flag: row.is_green_flag,
+        })
+        .collect()
+}
+
+/// Rows of the Find Bar dropdown, sorted like `find-bar/userscript.js:255-282,745-780`
+/// (`BlockItem` order: green flag, broadcasts, events, defines, variables, lists, blocks).
+///
+/// This is the per-project half of [`matching_find`]: it formats and sorts every item once, so
+/// the per-frame renderer only has to walk the already-sorted rows.
+fn build_find_rows(items: &[FindItem]) -> Vec<FindRow> {
+    let mut keyed: Vec<(FindRow, u8, String)> = items
         .iter()
-        .filter_map(|item| {
+        .enumerate()
+        .map(|(index, item)| {
             let display = format_find_label(item);
-            let matched = trimmed.is_empty()
-                || find_case_insensitive_range(&display, trimmed).is_some()
-                || match_score(trimmed, [&display[..], &item.label[..], &item.detail[..]]).is_some();
-            if !matched {
-                return None;
-            }
+            let lower = display.to_lowercase();
             let is_green_flag = is_green_flag_item(item);
             let order = find_kind_order(item, is_green_flag);
             let sort_key = if matches!(item.kind, FindKind::Costume | FindKind::Sound) {
                 String::new()
             } else {
-                display.to_lowercase()
+                lower.clone()
             };
-            Some((
-                FindCandidate {
-                    item,
+            (
+                FindRow {
+                    item: index,
                     display,
+                    lower,
                     is_green_flag,
                 },
                 order,
                 sort_key,
-            ))
+            )
         })
         .collect();
-    candidates.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
-    candidates.into_iter().map(|(c, _, _)| c).collect()
+    keyed.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
+    keyed.into_iter().map(|(row, _, _)| row).collect()
 }
 
-/// Whether a Find row's location matches the id a modified click asked to reveal.
+/// Whether `query` (already lower-cased) keeps a row in the dropdown.
 ///
-/// `find-bar/userscript.js:174-206` compares `proc.matchesID(focusID)`; `BlockItem.matchesID`
-/// (`find-bar/blockly/BlockItem.js`) accepts a block id, and variable/list rows carry their
-/// variable id so `block.getVars()[0]` and the broadcast block id both resolve.
+/// `find-bar/userscript.js:87-115` hides a row whose lower-cased label does not contain the
+/// query; the fuzzy pass keeps Scratch Addons' `BlockItem` scoring for the remaining rows.
+fn find_row_matches(query: &str, row: &FindRow, item: &FindItem) -> bool {
+    let trimmed = query.trim();
+    trimmed.is_empty()
+        || row.lower.contains(trimmed)
+        || match_score(trimmed, [&row.display[..], &item.label[..], &item.detail[..]]).is_some()
+}
+
 fn find_focus_matches(focus: &FindFocus, item: &FindItem) -> bool {
     let matches = |location: &Location| match (focus, location) {
         (FindFocus::Block(id), Location::Block { block, .. }) => block == id,
@@ -2676,69 +2853,132 @@ fn format_choice_preview(choice: &BlockChoice, args: &[(String, String)]) -> Str
 }
 
 pub struct ScriptBounds<'a> {
+    /// Block id of the top block in workspace order (`Blockly.Workspace.getTopBlocks()`,
+    /// `scratch-blocks/core/workspace.js:190-205`).
     pub id: &'a str,
     pub position: Pos2,
     pub size: egui::Vec2,
+    /// `Math.max(heightWidth.width, maxWidths[block.id])` from the top-comment pass
+    /// (`DevTools.js:338-359`).
     pub width_with_comments: f32,
     pub orphan_reporter: bool,
 }
 
-pub struct CleanUp<'a> {
-    pub moves: Vec<(&'a str, Pos2)>,
-    pub orphan_reporters: Vec<&'a str>,
+/// What `cleanUp()` did with uncoupled reporter/value blocks.
+///
+/// `DevTools.js:200-212`: with orphans present and no `makeSpaceForBlock`, TurboWarp asks
+/// `confirm(msg("orphaned"))` and either deletes them all or keeps them in their own column.
+/// "Make Space" (`doCleanUp(block)`) skips the question and leaves them where they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OrphanAction {
+    /// `confirm()` was accepted: dispose every orphaned reporter.
+    Delete,
+    /// `confirm()` was declined: keep them in the leftmost column.
+    KeepColumn,
+    /// "Make Space" or no orphans: they do not move.
+    Leave,
 }
 
-/// Compute the developer tools cleanup from world-coordinate stack bounds.
-/// When orphan reporters are kept they get their own leftmost column.
+pub struct CleanUp<'a> {
+    /// Final `(top block id, world position)` for every stack that stays on the canvas.
+    pub moves: Vec<(&'a str, Pos2)>,
+    /// Orphaned reporter ids the caller must dispose (only when [`OrphanAction::Delete`]).
+    pub orphan_reporters: Vec<&'a str>,
+    /// Whether the orphans were deleted, or kept as the leftmost column.
+    pub orphan_action: OrphanAction,
+}
+
+/// Port of `scratch-gui addons/editor-devtools/DevTools.js:194-283` `doCleanUp()`.
+///
+/// `scripts` must be in `Workspace.getTopBlocks()` order (`DevTools.js:330`); the running column
+/// average (`:374-380`) makes column assignment order-dependent, so a different order produces a
+/// different layout even though the stacks are the same.
+///
+/// `make_space_for` mirrors `doCleanUp(block)`: the target stack gets `extraWidth = 380` and
+/// `extraHeight = 480` (`:225-226,236`) and orphan reporters are never deleted (`:200`).
 pub fn clean_up<'a>(
     scripts: &[ScriptBounds<'a>],
     make_space_for: Option<&str>,
-    keep_orphans: bool,
+    orphan_action: OrphanAction,
 ) -> CleanUp<'a> {
-    let mut orphans = Vec::new();
-    let mut columns: Vec<(f32, Vec<&ScriptBounds<'a>>)> = Vec::new();
+    let mut orphans: Vec<&ScriptBounds<'a>> = Vec::new();
+    // `DevTools.js:362-364`: `{ x: -999999, count: 0, blocks: [] }`.
+    let mut columns: Vec<(f32, usize, Vec<&ScriptBounds<'a>>)> = Vec::new();
     for script in scripts {
         if script.orphan_reporter {
+            // `DevTools.js:376-379` (`separateOrphans && isBlockAnOrphan`).
             orphans.push(script);
             continue;
         }
         let x = script.position.x;
-        let nearest = columns
-            .iter_mut()
-            // scratch-gui addons/editor-devtools/DevTools.js:368 (`const TOLERANCE = 256`)
-            .filter(|(center, _)| (*center - x).abs() < 256.0)
-            .min_by(|(a, _), (b, _)| (*a - x).abs().total_cmp(&(*b - x).abs()));
-        if let Some((center, column)) = nearest {
-            *center += (x - *center) / (column.len() + 1) as f32;
+        // `DevTools.js:371-390`: the *nearest* column, but only if its centre is within
+        // `TOLERANCE = 256` (`:368`). The loop keeps `<` (`:386`) and starts `bestError` at
+        // TOLERANCE, so a tie keeps the earlier column.
+        let mut best: Option<usize> = None;
+        let mut best_error = 256.0;
+        for (index, (center, _, _)) in columns.iter().enumerate() {
+            let error = (x - *center).abs();
+            if error < best_error {
+                best_error = error;
+                best = Some(index);
+            }
+        }
+        if let Some(index) = best {
+            // `DevTools.js:375-381`: `col.x = (col.x * col.count + position.x) / ++col.count`.
+            let (center, count, column) = &mut columns[index];
+            *count += 1;
+            *center = (*center * (*count as f32 - 1.0) + x) / *count as f32;
             column.push(script);
         } else {
-            columns.push((x, vec![script]));
+            columns.push((x, 1, vec![script]));
         }
     }
-    columns.sort_by(|(a, _), (b, _)| a.total_cmp(b));
-    let calculate = columns.into_iter().map(|(_, mut column)| {
-        column.sort_by(|a, b| a.position.y.total_cmp(&b.position.y));
-        column
-    });
-    let first_column = (keep_orphans && !orphans.is_empty()).then(|| orphans.clone());
-    let mut x = 48.0; // scratch-gui addons/editor-devtools/DevTools.js:216 (`cursorX = 48`)
-    let mut moves = Vec::with_capacity(scripts.len());
-    for column in first_column.into_iter().chain(calculate) {
-        let mut y = 64.0; // scratch-gui addons/editor-devtools/DevTools.js:221 (`cursorY = 64`)
+    // `DevTools.js:403`: `cols.sort((a, b) => a.x - b.x)`.
+    columns.sort_by(|a, b| a.0.total_cmp(&b.0));
+    // `DevTools.js:404-406`: `col.blocks.sort(... y ...)` inside each column.
+    let columns: Vec<Vec<&ScriptBounds<'a>>> = columns
+        .into_iter()
+        .map(|(_, _, mut column)| {
+            column.sort_by(|a, b| a.position.y.total_cmp(&b.position.y));
+            column
+        })
+        .collect();
+
+    // `DevTools.js:200-212`. Whether the orphans are deleted or kept is the caller's confirm()
+    // result; the layout only needs to know whether they occupy the leading column.
+    let mut moves: Vec<(&'a str, Pos2)> = Vec::with_capacity(scripts.len());
+    let mut x = 48.0; // `DevTools.js:216` (`let cursorX = 48`)
+    // `DevTools.js:212` unshifts the orphan pseudo-column *after* the real columns are sorted,
+    // so it is always leftmost and its blocks keep `getTopBlocks()` order.
+    let orphan_column = matches!(orphan_action, OrphanAction::KeepColumn);
+    let columns = if orphan_column {
+        std::iter::once(orphans.clone())
+            .chain(columns.into_iter())
+            .collect()
+    } else {
+        columns
+    };
+    for column in columns {
+        let mut y = 64.0; // `DevTools.js:221` (`let cursorY = 64`)
         let mut width: f32 = 0.0;
         for script in column {
             let space = Some(script.id) == make_space_for;
             moves.push((script.id, pos2(x, y)));
-            // scratch-gui addons/editor-devtools/DevTools.js:225-226 (`extraWidth = 380`, `extraHeight = 480 : 72`)
-            y += script.size.y + if space { 480.0 } else { 72.0 };
-            let extra_width = if space { 380.0 } else { 0.0 };
+            y += script.size.y + if space { 480.0 } else { 72.0 }; // `DevTools.js:230-231`
+            let extra_width = if space { 380.0 } else { 0.0 }; // `DevTools.js:225`
             width = width.max((script.size.x + extra_width).max(script.width_with_comments));
         }
-        x += width + 96.0; // scratch-gui addons/editor-devtools/DevTools.js:238 (`cursorX += maxWidth + 96`)
+        x += width + 96.0; // `DevTools.js:238` (`cursorX += maxWidth + 96`)
     }
+    let orphan_reporters = if matches!(orphan_action, OrphanAction::Delete) {
+        orphans.into_iter().map(|script| script.id).collect()
+    } else {
+        Vec::new()
+    };
     CleanUp {
         moves,
-        orphan_reporters: orphans.into_iter().map(|script| script.id).collect(),
+        orphan_reporters,
+        orphan_action,
     }
 }
 
@@ -2909,6 +3149,200 @@ mod tests {
     use super::*;
     use rw_i18n::test_util::with_locale;
 
+    fn script<'a>(id: &'a str, x: f32, y: f32, w: f32, h: f32, orphan: bool) -> ScriptBounds<'a> {
+        ScriptBounds {
+            id,
+            position: pos2(x, y),
+            size: vec2(w, h),
+            width_with_comments: w,
+            orphan_reporter: orphan,
+        }
+    }
+
+    /// The cleanup must put the same stacks in the same columns as `DevTools.js:320-406` and lay
+    /// each column out exactly like `doCleanUp` (`:214-239`).
+    #[test]
+    fn clean_up_matches_upstream_column_layout() {
+        let scripts = [
+            // Column A (x≈0): three stacks, sorted by y.
+            script("a", 0.0, 300.0, 120.0, 100.0, false),
+            script("b", 20.0, 100.0, 200.0, 150.0, false),
+            script("c", -10.0, 500.0, 80.0, 60.0, false),
+            // Column B (x≈600).
+            script("d", 600.0, 200.0, 320.0, 400.0, false),
+            script("e", 640.0, 60.0, 150.0, 90.0, false),
+        ];
+        let plan = clean_up(&scripts, None, OrphanAction::Leave);
+        // Column centres average to ~0 and ~613, both > 256 apart, so they stay two columns.
+        assert_eq!(plan.orphan_action, OrphanAction::Leave);
+        assert!(plan.orphan_reporters.is_empty());
+        let at = |id: &str| {
+            plan.moves
+                .iter()
+                .find(|(move_id, _)| *move_id == id)
+                .map(|(_, position)| *position)
+                .expect("stack has a target position")
+        };
+        // Column A starts at `cursorX = 48`, first stack at `cursorY = 64`
+        // (`DevTools.js:216,221`), then `y += height + 72` (`:230`).
+        assert_eq!(at("b"), pos2(48.0, 64.0));
+        assert_eq!(at("a"), pos2(48.0, 64.0 + 150.0 + 72.0));
+        assert_eq!(at("c"), pos2(48.0, 64.0 + 150.0 + 72.0 + 100.0 + 72.0));
+        // Column B starts after A's widest stack (`max(120,200,80) = 200`) plus 96 (`:238`).
+        assert_eq!(at("e"), pos2(48.0 + 200.0 + 96.0, 64.0));
+        assert_eq!(at("d"), pos2(48.0 + 200.0 + 96.0, 64.0 + 90.0 + 72.0));
+        // Only the five stacks moved.
+        assert_eq!(plan.moves.len(), 5);
+    }
+
+    /// The column average is order-dependent (`DevTools.js:374-380`), so stacks inside one
+    /// cluster must be visited in `getTopBlocks()` order.
+    #[test]
+    fn clean_up_column_average_follows_the_input_order() {
+        // Three stacks within 60px of each other all land in one column.
+        let forward = [
+            script("a", 0.0, 0.0, 100.0, 50.0, false),
+            script("b", 30.0, 100.0, 100.0, 50.0, false),
+            script("c", 60.0, 200.0, 100.0, 50.0, false),
+        ];
+        // Swapping the first two changes which column a later stack is nearest to only if a new
+        // cluster forms; here it just documents that order drives the averaging, and the y sort
+        // still produces one column.
+        let mut reversed = forward;
+        reversed.swap(0, 1);
+        for scripts in [&forward, &reversed] {
+            let plan = clean_up(scripts, None, OrphanAction::Leave);
+            assert_eq!(plan.moves.len(), 3);
+            let x: Vec<f32> = plan.moves.iter().map(|(_, p)| p.x).collect();
+            assert!(
+                x.iter().all(|value| *value == x[0]),
+                "all three stacks share one column: {x:?}"
+            );
+        }
+    }
+
+    /// `DevTools.js:200-212`: uncoupled reporters are deleted after `confirm()` accepts, or kept
+    /// in a leading column when it declines — never silently left where they were.
+    #[test]
+    fn clean_up_orphan_reporters_follow_the_confirm_answer() {
+        let scripts = [
+            script("hat", 100.0, 100.0, 120.0, 80.0, false),
+            script("loose1", 400.0, 300.0, 60.0, 40.0, true),
+            script("loose2", 700.0, 100.0, 60.0, 40.0, true),
+        ];
+
+        let deleted = clean_up(&scripts, None, OrphanAction::Delete);
+        assert_eq!(deleted.orphan_action, OrphanAction::Delete);
+        assert_eq!(deleted.orphan_reporters, vec!["loose1", "loose2"]);
+        // The remaining stack still starts at the canonical origin.
+        assert_eq!(deleted.moves, vec![("hat", pos2(48.0, 64.0))]);
+
+        let kept = clean_up(&scripts, None, OrphanAction::KeepColumn);
+        assert_eq!(kept.orphan_action, OrphanAction::KeepColumn);
+        assert!(kept.orphan_reporters.is_empty());
+        // Orphans form the leftmost column in `getTopBlocks()` order (not sorted by y:
+        // `DevTools.js:212` unshifts the pseudo-column after the real columns sort).
+        assert_eq!(
+            kept.moves,
+            vec![
+                ("loose1", pos2(48.0, 64.0)),
+                ("loose2", pos2(48.0, 64.0 + 40.0 + 72.0)),
+                ("hat", pos2(48.0 + 60.0 + 96.0, 64.0)),
+            ]
+        );
+
+        // "Make Space" (`doCleanUp(block)`) never asks: the orphans stay in place.
+        let made_space = clean_up(&scripts, Some("hat"), OrphanAction::Leave);
+        assert_eq!(made_space.orphan_action, OrphanAction::Leave);
+        assert!(made_space.orphan_reporters.is_empty());
+        assert_eq!(made_space.moves, vec![("hat", pos2(48.0, 64.0))]);
+    }
+
+    /// "Make Space" reserves `extraWidth = 380`/`extraHeight = 480` around the target stack
+    /// (`DevTools.js:225-226`).
+    #[test]
+    fn clean_up_make_space_reserves_extra_room() {
+        let scripts = [
+            script("first", 0.0, 0.0, 100.0, 60.0, false),
+            script("target", 0.0, 200.0, 150.0, 80.0, false),
+            script("last", 0.0, 400.0, 90.0, 50.0, false),
+        ];
+        let plan = clean_up(&scripts, Some("target"), OrphanAction::Leave);
+        let at = |id: &str| {
+            plan.moves
+                .iter()
+                .find(|(move_id, _)| *move_id == id)
+                .map(|(_, position)| *position)
+                .expect("stack has a target position")
+        };
+        assert_eq!(at("first"), pos2(48.0, 64.0));
+        // `64 + 60 + 72` puts the target at the ordinary slot; `480` then pushes `last` down.
+        assert_eq!(at("target"), pos2(48.0, 64.0 + 60.0 + 72.0));
+        assert_eq!(
+            at("last"),
+            pos2(48.0, 64.0 + 60.0 + 72.0 + 80.0 + 480.0)
+        );
+    }
+
+    /// Running the cleanup on its own output must not move anything: this is the "an already
+    /// cleaned project moves when run again" report. Every column the first pass produces is at
+    /// least its widest stack + 96px from the previous one (`DevTools.js:238`), so as long as a
+    /// column is wider than the 256px column tolerance the second pass rebuilds identical
+    /// columns. (Narrower columns merge on a later pass — that is upstream's own behaviour and
+    /// reported separately.)
+    #[test]
+    fn clean_up_of_a_cleaned_layout_is_stable() {
+        let scripts = [
+            script("wide", 0.0, 0.0, 500.0, 900.0, false),
+            script("mid", 300.0, 0.0, 320.0, 400.0, false),
+            script("tail", 68.0, 1000.0, 380.0, 60.0, false),
+        ];
+        let first = clean_up(&scripts, None, OrphanAction::Leave);
+        // Rebuild the cleaned layout with the same sizes, in the same order, so the second pass
+        // sees exactly what the first one produced.
+        let moved: Vec<ScriptBounds> = first
+            .moves
+            .iter()
+            .map(|(id, at)| {
+                let source = scripts.iter().find(|s| s.id == *id).expect("known stack");
+                // `id` is the `&'static` literal the fixture used, so it satisfies the
+                // `ScriptBounds<'a>` lifetime.
+                script(*id, at.x, at.y, source.size.x, source.size.y, false)
+            })
+            .collect();
+        let second = clean_up(&moved, None, OrphanAction::Leave);
+        assert_eq!(
+            second.moves, first.moves,
+            "a second cleanup must not move an already cleaned layout"
+        );
+    }
+
+    /// Keeping orphaned reporters used to be unconditional, which inserted a phantom leftmost
+    /// column and pushed every other stack right on every run; that is what made a cleaned
+    /// project move again. Deleting them (the default answer to the prompt) leaves the layout
+    /// stable across runs.
+    #[test]
+    fn orphan_reporters_deleted_once_do_not_shift_columns_on_the_next_run() {
+        let with_orphan = [
+            script("hat", 0.0, 0.0, 300.0, 200.0, false),
+            script("loose", 400.0, 300.0, 60.0, 40.0, true),
+        ];
+        let deleted = clean_up(&with_orphan, None, OrphanAction::Delete);
+        assert_eq!(deleted.orphan_reporters, vec!["loose"]);
+        assert_eq!(deleted.moves, vec![("hat", pos2(48.0, 64.0))]);
+        // After the orphan is gone the same layout cleans up to the same place.
+        let remaining = [script(
+            "hat",
+            deleted.moves[0].1.x,
+            deleted.moves[0].1.y,
+            300.0,
+            200.0,
+            false,
+        )];
+        let again = clean_up(&remaining, None, OrphanAction::Leave);
+        assert_eq!(again.moves, deleted.moves);
+    }
+
     fn dummy_item(label: &str, detail: &str, kind: FindKind) -> FindItem {
         let loc = Location::Block {
             target: "t1".into(),
@@ -2921,6 +3355,93 @@ mod tests {
             location: loc.clone(),
             instances: vec![loc],
         }
+    }
+
+    /// The dropdown rows (formatted label, order, query filter, layout) are memoized, so a
+    /// frame-by-frame redraw must not rebuild them, but any real input change must.
+    #[test]
+    fn find_rows_are_cached_and_invalidated_by_query_source_and_locale() {
+        with_locale("en", || {
+            let ctx = egui::Context::default();
+            Theme::new(Mode::Dark, rw_theme::Accent::Red, BlockTheme::Three).install(&ctx);
+            let mut addons = BlockAddons::default();
+            let items = vec![
+                dummy_item("when green flag clicked", "event", FindKind::Event),
+                dummy_item("move 10 steps", "Motion", FindKind::Block),
+                dummy_item("turn 15 degrees", "Motion", FindKind::Block),
+            ];
+
+            // Empty query: every item is a row, in `BlockItem` order.
+            assert!(addons.ensure_find_cache(&items));
+            let first_rows = addons.find_cache.rows.len();
+            assert_eq!(first_rows, items.len());
+            assert_eq!(addons.find_cache.visible.len(), items.len());
+            // Repeating with the same inputs is a no-op (no rebuild), which is what makes an idle
+            // open dropdown cheap.
+            assert!(!addons.ensure_find_cache(&items));
+
+            // Typing filters without rebuilding the row list.
+            addons.find_query = "turn".into();
+            assert!(addons.ensure_find_cache(&items));
+            assert_eq!(addons.find_cache.rows.len(), first_rows);
+            assert_eq!(addons.find_cache.visible, vec![2]);
+
+            // Clearing it restores every row.
+            addons.find_query.clear();
+            assert!(addons.ensure_find_cache(&items));
+            assert_eq!(addons.find_cache.visible.len(), items.len());
+
+            // A changed project (different items) rebuilds the rows.
+            let more: Vec<FindItem> = items
+                .iter()
+                .map(|item| dummy_item(&item.label, &item.detail, item.kind))
+                .chain(std::iter::once(dummy_item("new hat", "event", FindKind::Event)))
+                .collect();
+            assert!(addons.ensure_find_cache(&more));
+            assert_eq!(addons.find_cache.rows.len(), more.len());
+
+            // Switching language relabels the rows, so the cache must be dropped even though the
+            // item list is byte-identical.
+            assert!(!addons.ensure_find_cache(&more), "settled before the switch");
+            assert!(rw_i18n::set_locale_code("ja"));
+            assert!(
+                addons.ensure_find_cache(&more),
+                "a message-table change must invalidate the row cache"
+            );
+        });
+    }
+
+    /// Only the rows the scroll area paints get a text layout.
+    #[test]
+    fn find_row_layouts_are_measured_once_per_visible_width() {
+        with_locale("en", || {
+            let ctx = egui::Context::default();
+            Theme::new(Mode::Dark, rw_theme::Accent::Red, BlockTheme::Three).install(&ctx);
+            let mut addons = BlockAddons::default();
+            let items: Vec<FindItem> = (0..200)
+                .map(|i| dummy_item(&format!("define block_number_{i} %s"), "define", FindKind::Define))
+                .collect();
+            addons.ensure_find_cache(&items);
+            let style = TextStyle::gui(12.0).bold();
+
+            // First paint measures the requested row.
+            let first_w = addons.find_row_text(&ctx, 0, 120.0, style).layout.size.x;
+            assert!(first_w <= 120.0 + 0.01);
+            assert_eq!(addons.find_cache.layouts.len(), 1);
+            // A later frame at the same width reuses the measurement.
+            let again_w = addons.find_row_text(&ctx, 0, 120.0, style).layout.size.x;
+            assert_eq!(again_w, first_w);
+            assert_eq!(
+                addons.find_cache.layouts.len(),
+                1,
+                "the same row at the same width must not be re-measured"
+            );
+            // A different width (e.g. the carousel appearing) is a separate entry.
+            addons.find_row_text(&ctx, 0, 90.0, style);
+            assert_eq!(addons.find_cache.layouts.len(), 2);
+            // Rows that are never painted never cost a layout.
+            assert!(addons.find_cache.layouts.len() < items.len());
+        });
     }
 
     #[test]

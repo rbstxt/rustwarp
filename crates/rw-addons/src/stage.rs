@@ -1019,7 +1019,10 @@ impl Addons {
                                 .max_height(160.0)
                                 .show(ui, |ui| {
                                     if self.runtime.debugger.is_empty() {
-                                        ui.weak("No logs yet.");
+                                        ui.weak(rw_i18n::addon_msg_or(
+                                            "debugger/no-logs",
+                                            "There are no logs to display.",
+                                        ));
                                         return;
                                     }
                                     for entry in &self.runtime.debugger {
@@ -1119,7 +1122,10 @@ impl Addons {
                                 .max_height(160.0)
                                 .show(ui, |ui| {
                                     if self.runtime.debugger_state.threads.is_empty() {
-                                        ui.weak("No running threads.");
+                                        ui.weak(rw_i18n::addon_msg_or(
+                                            "debugger/no-threads-running",
+                                            "No threads running.",
+                                        ));
                                         return;
                                     }
                                     for thread in &self.runtime.debugger_state.threads {
@@ -1196,6 +1202,8 @@ impl Addons {
                             ui.horizontal(|ui| {
                                 // `createExportButton` (createTimingTab.js:224-266).
                                 let has_rows = !self.runtime.debugger_state.timers.is_empty();
+                                // `addons/debugger/timing/createTimingTab.js:207-210` only sets the
+                                // button text; upstream has no tooltip here.
                                 if ui
                                     .add_enabled(
                                         has_rows,
@@ -1204,10 +1212,6 @@ impl Addons {
                                             "Export",
                                         )),
                                     )
-                                    .on_hover_text(rw_i18n::addon_msg_or(
-                                        "debugger/timing-export-desc",
-                                        "Export the timing table as CSV.",
-                                    ))
                                     .clicked()
                                 {
                                     self.timing_export(show_ratio);
@@ -1637,8 +1641,8 @@ impl Addons {
                 .show(ui, |ui| {
                     if state.controllers.is_empty() {
                         ui.label(rw_i18n::addon_msg_or(
-                            "gamepad/connect",
-                            "Connect a gamepad and press a button.",
+                            "gamepad/no-controllers",
+                            "No controllers detected. Try plugging one in and pressing a button on it.",
                         ));
                         return;
                     }

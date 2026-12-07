@@ -539,8 +539,10 @@ impl Flyout {
         data_tweaks: DataTweaks,
     ) {
         let id = node.attribute("id").unwrap_or_default().to_owned();
-        let name =
-            branded_category_name(&id, message(node.attribute("name").unwrap_or(&id)).into_owned());
+        let name = addon_category_name(
+            &id,
+            branded_category_name(&id, message(node.attribute("name").unwrap_or(&id)).into_owned()),
+        );
         let icon_uri = node
             .attribute("iconURI")
             .or_else(|| node.attribute("iconuri"))
@@ -1908,6 +1910,29 @@ fn branded_category_name(id: &str, name: String) -> String {
     }
 }
 
+/// The visible name of the toolbox category holding addon blocks.
+///
+/// scratch-vm creates that category the first time an addon calls `vm.addAddonBlock`
+/// (`scratch-vm/src/engine/runtime.js:2819-2828`) with id `a-b` and a message descriptor
+/// `{id: 'tw.blocks.addons', default: 'Addons'}`. `maybeFormatMessage`
+/// (`scratch-vm/src/util/maybe-format-message.js:14-19`) then resolves it through the VM locale,
+/// so the palette says アドオン in Japanese (`scratch-gui/src/lib/tw-translations/generated-translations.json`
+/// `ja` → `tw.blocks.addons`). The name inside the extension XML is the *English* default,
+/// because the VM formats the category name once when the category is created — before
+/// `tw.setLocale` installs the real locale — so the raw XML attribute must not be trusted.
+/// Resolve the message id here on every toolbox rebuild instead; `Flyout::build` already runs
+/// again when the locale/table revision changes (`lib.rs` `palette_signature`), which is what
+/// follows a runtime language switch.
+fn addon_category_name(id: &str, name: String) -> String {
+    if matches!(id, "a-b" | "addons") {
+        let localized = rw_i18n::t("tw.blocks.addons", &name);
+        if !localized.is_empty() {
+            return localized;
+        }
+    }
+    name
+}
+
 /// Compute per-row heights for all categories in `.scratchCategoryMenu`.
 pub(crate) fn category_row_heights(ctx: &Context, categories: &[Category]) -> Vec<f32> {
     categories
@@ -2299,6 +2324,26 @@ mod tests {
             branded_category_name("tw", "Blöcke von RustWarp".to_owned()),
             "Blöcke von RustWarp"
         );
+    }
+
+    #[test]
+    fn addon_category_name_follows_the_locale_even_when_the_xml_says_addons() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        // scratch-vm/src/engine/runtime.js:2822-2828 formats `tw.blocks.addons` once, when the
+        // category is created, so the extension XML RustWarp receives carries that default.
+        assert_eq!(addon_category_name("a-b", "Addons".to_owned()), "Addons");
+        assert_eq!(addon_category_name("addons", "Addons".to_owned()), "Addons");
+        // Every other category keeps the name from its own extension metadata.
+        assert_eq!(addon_category_name("pen", "Pen".to_owned()), "Pen");
+        assert_eq!(addon_category_name("tw", "TurboWarp".to_owned()), "TurboWarp");
+
+        assert!(rw_i18n::set_locale_code("ja"));
+        // `scratch-gui/src/lib/tw-translations/generated-translations.json` ja: アドオン.
+        assert_eq!(addon_category_name("a-b", "Addons".to_owned()), "アドオン");
+        assert_eq!(addon_category_name("pen", "Pen".to_owned()), "Pen");
+        // Switching back at runtime restores the English default.
+        assert!(rw_i18n::set_locale_code("en"));
+        assert_eq!(addon_category_name("a-b", "Addons".to_owned()), "Addons");
     }
 
     #[test]

@@ -340,6 +340,11 @@ pub struct Editor {
     definitions: Definitions,
     extension_definitions: BTreeMap<Id, Definitions>,
     last_blocks_json: String,
+    /// Bumped every time `layout` is rebuilt (so whenever the workspace or definitions change),
+    /// letting `find_items` memoize its scan over every script and block.
+    search_generation: u64,
+    /// Memoized Find Bar items: `(key, items)`.
+    find_cache: Option<(u64, std::rc::Rc<Vec<rw_addons::blocks::FindItem>>)>,
     extension_xml: String,
     toolbox_target: Option<Id>,
     flyout: Flyout,
@@ -503,6 +508,8 @@ impl Editor {
             definitions: Definitions::default(),
             extension_definitions: BTreeMap::new(),
             last_blocks_json: String::new(),
+            search_generation: 0,
+            find_cache: None,
             extension_xml: String::new(),
             toolbox_target: None,
             flyout: Flyout::default(),
@@ -704,6 +711,7 @@ impl Editor {
                 self.flyout_fields.clear();
                 self.layout_dirty = true;
                 self.flyout_dirty = true;
+                self.search_generation = self.search_generation.wrapping_add(1);
                 self.zoom = self.default_zoom();
                 self.pan = Vec2::ZERO;
                 self.flyout_scroll = 0.0;
@@ -1037,6 +1045,7 @@ impl Editor {
             self.layout =
                 Layout::build(ctx, &self.workspace, &self.definitions, palette, None, choices);
             self.layout_dirty = false;
+            self.search_generation = self.search_generation.wrapping_add(1);
             if let Some(drag) = &mut self.drag {
                 // The rebuilt layout omits the dragged stack. A temporary marker produced
                 // against the previous layout also needs new script indices.

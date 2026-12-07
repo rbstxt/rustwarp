@@ -19,6 +19,9 @@ pub(super) enum Dialog {
     DeleteUnusedLocals {
         ids: Vec<Id>,
         names: Vec<String>,
+        /// `""` for variables or `"list"` for lists (`DevTools.js:245-283` handles them in two
+        /// separate prompts with different messages).
+        kind: String,
     },
     Procedure(Procedure),
     DeleteAll,
@@ -82,13 +85,15 @@ fn variable_dialog_title(kind: &str, exists: bool, swap: bool, var_name: &str) -
     }
 }
 
-/// editor-devtools' unused-local prompt (`DevTools.js:266-283`): the addon's plural `unused-var`
-/// string followed by the `", "`-joined variable names.
-pub(super) fn unused_locals_message(names: &[String]) -> String {
-    let mut message = rw_i18n::addon_msg_args(
-        "editor-devtools/unused-var",
-        &[("count", &names.len().to_string())],
-    );
+/// editor-devtools' unused-local prompts (`DevTools.js:245-283`): the addon's plural
+/// `editor-devtools/unused-var` / `unused-list` string followed by the `", "`-joined names.
+pub(super) fn unused_locals_message_for(kind: &str, names: &[String]) -> String {
+    let id = if kind == "list" {
+        "editor-devtools/unused-list"
+    } else {
+        "editor-devtools/unused-var"
+    };
+    let mut message = rw_i18n::addon_msg_args(id, &[("count", &names.len().to_string())]);
     for (i, name) in names.iter().enumerate() {
         if i > 0 {
             message.push_str(", ");
@@ -96,6 +101,12 @@ pub(super) fn unused_locals_message(names: &[String]) -> String {
         message.push_str(name);
     }
     message
+}
+
+/// `DevTools.js:201-203`: `this.msg("orphaned", {count})` from `addons-l10n/en.json`
+/// `editor-devtools/orphaned`, which is a `{count, plural, …}` ICU message.
+pub(super) fn orphaned_reporters_message(count: usize) -> String {
+    rw_i18n::addon_msg_args("editor-devtools/orphaned", &[("count", &count.to_string())])
 }
 
 pub(super) struct Procedure {
@@ -4700,8 +4711,8 @@ impl Editor {
                                     .color(theme.text_primary),
                             );
                         }
-                        Dialog::DeleteUnusedLocals { names, .. } => {
-                            let msg = unused_locals_message(names);
+                        Dialog::DeleteUnusedLocals { names, kind, .. } => {
+                            let msg = unused_locals_message_for(kind, names);
                             ui.label(
                                 egui::RichText::new(msg)
                                     .size(13.0)
