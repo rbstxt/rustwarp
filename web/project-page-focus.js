@@ -155,13 +155,13 @@ export function installProjectPageFocus() {
         const focusedItem = model.items.find(item => item.focused && item.kind === 'input');
         if (focusedItem) {
             // The browser draws the URL input's ring itself, at the input's border box.
-            nativeRing.style.display = '';
+            nativeRing.style.display = 'block';
             nativeRing.style.colorScheme = model.dark ? 'dark' : 'light';
             place(nativeRing, focusedItem.rect);
             ring.style.display = 'none';
         } else if (active && root.contains(active) && active.dataset.kind === 'link') {
             const r = active.getBoundingClientRect();
-            ring.style.display = '';
+            ring.style.display = 'block';
             ring.style.left = `${r.left - 2}px`;
             ring.style.top = `${r.top - 2}px`;
             ring.style.width = `${r.width + 4}px`;

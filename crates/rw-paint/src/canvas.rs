@@ -1225,7 +1225,7 @@ fn make_checker_tile(
     };
     ctx.load_texture(name, ColorImage::new([side, side], pixels), options)
 }
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 struct CheckerKey {
     board: [f64; 4],
     workspace: [f64; 4],
