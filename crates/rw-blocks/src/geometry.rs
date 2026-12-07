@@ -2345,7 +2345,8 @@ mod tests {
             verts
                 .iter()
                 .filter(|v| v.extrude[0] == AA_FILL_FRINGE)
-                .any(|v| v.extrude[1] < -0.5 && v.extrude[1] >= -1.5)
+                .any(|v| v.extrude[1] == -2.0),
+            "a normal block's fringe reaches 2px inside to overlap the 1px-inset interior"
         );
         // The same inset cap keeps a thin fill's interior nonzero (bug #1208).
         assert!(
