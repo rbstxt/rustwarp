@@ -876,6 +876,14 @@ fn grid(
             let mut any_hovered = false;
             let mut hovered_sound_now: Option<usize> = None;
 
+            // Prefetch the rows just past the viewport edge. A CSS `<img>` that enters the
+            // scrollport has already finished decoding (`loading="lazy"`, but the browser starts
+            // the fetch roughly a screen ahead), so a wheel notch never reveals a dark
+            // placeholder card. The cache keeps prefetched tiles hot for two passes, and the
+            // stale-texture fallback in `thumbnails::load` covers the row that scrolls in before
+            // its decode lands.
+            prefetch_cells(ui, &placed, items, kind, clip, origin, prefetch_margin(clip));
+
             for cell in placed.visible_cells(clip.translate(-origin.to_vec2())) {
                 let rect = cell.outer.translate(origin.to_vec2());
                 if !clip.intersects(rect) {
@@ -1131,6 +1139,24 @@ impl Placed {
             .cells
             .partition_point(|cell| cell.outer.top() <= viewport.bottom());
         &self.cells[start..end]
+    }
+
+    /// Cells inside `margin` but not inside `viewport`, i.e. the rows immediately above and below
+    /// the scrollport. Used to enqueue their thumbnails one screen ahead of the wheel.
+    fn cells_between(&self, viewport: Rect, margin: Rect) -> Vec<&Cell> {
+        if !margin.is_positive() {
+            return Vec::new();
+        }
+        let start = self
+            .cells
+            .partition_point(|cell| cell.row_bottom < margin.top());
+        let end = self
+            .cells
+            .partition_point(|cell| cell.outer.top() <= margin.bottom());
+        self.cells[start..end]
+            .iter()
+            .filter(|cell| !cell.outer.intersects(viewport))
+            .collect()
     }
 }
 
@@ -1659,6 +1685,119 @@ fn paint_library_thumbnail(
         paint_sized_texture(ui, rect, texture, baseline);
     }
     false
+}
+
+/// Extra scrolling distance past each edge of the viewport that is decoded ahead of the wheel.
+///
+/// `components/library/library.css:4-16` is a plain CSS scroller, and Chromium's lazy `<img>`
+/// (`library-item.jsx:226` `loading="lazy"`) starts fetching one viewport ahead of the scrollport,
+/// so a fast wheel never shows an empty card. egui's `ScrollArea` has no such prefetch; this is the
+/// equivalent margin for the thumbnail loader. One row of 176px plus a little keeps the decode
+/// queue a wheel notch ahead without decoding the whole 11-row extension gallery.
+const PREFETCH_MARGIN: f32 = 200.0;
+
+fn prefetch_margin(viewport: Rect) -> Rect {
+    viewport.expand2(vec2(0.0, PREFETCH_MARGIN))
+}
+
+/// Enqueue the thumbnails of cards in `margin` but outside the visible `viewport`.
+///
+/// A prefetched tile goes through the same [`thumbnails::load`] queue as a visible one, so it is
+/// decoded at its displayed device-pixel size and counted as used this pass (eviction keeps it).
+/// Painting is skipped: the card itself draws only when the scrollport reaches it.
+fn prefetch_cells(
+    ui: &Ui,
+    placed: &Placed,
+    items: &[Item],
+    kind: LibraryKind,
+    clip: Rect,
+    origin: Pos2,
+    margin: Rect,
+) {
+    let visible = clip.translate(-origin.to_vec2());
+    let ahead = margin.translate(-origin.to_vec2());
+    if ahead == visible {
+        return;
+    }
+    let baseline = featured_inline_metrics(ui).baseline.round();
+    for cell in placed.cells_between(visible, ahead) {
+        let CellKind::Item { data_index, .. } = &cell.kind else {
+            continue;
+        };
+        let item = &items[*data_index];
+        // Decode into the exact box the visible paint will use at this scroll offset, so the
+        // prefetched key matches when the card scrolls in. Mirror `ordinary_item` /
+        // `featured_item`'s loader choice (featured cards call `thumbnails::load`, regular cards
+        // `load_boxed`) so both share one cache key and `ready_by_uri` alias.
+        let rect = prefetch_image_rect(cell.outer, item).translate(origin.to_vec2());
+        if let Some(icon) = item.raw_icon {
+            let asset = if kind == LibraryKind::Sound && rw_i18n::is_rtl() {
+                data::sound_icon_rtl()
+            } else {
+                icon
+            };
+            track_library_uri(asset.uri);
+            prefetch_one(ui.ctx(), item, asset.source(), rect, baseline);
+            continue;
+        }
+        let base_url = item
+            .md5ext
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(scratch_cdn_url);
+        let md5_url = item.icon_url.is_none().then(|| item.thumbnail_url()).flatten();
+        let uri = item
+            .icon_url
+            .as_deref()
+            .or(md5_url.as_deref())
+            .map(str::to_owned)
+            .or(base_url);
+        let Some(uri) = uri else { continue };
+        track_library_uri(&uri);
+        prefetch_one(
+            ui.ctx(),
+            item,
+            egui::ImageSource::Uri(uri.as_str().into()),
+            rect,
+            baseline,
+        );
+    }
+}
+
+/// Load one prefetched tile through the same loader its card will use, so the cache key matches.
+fn prefetch_one(
+    ctx: &egui::Context,
+    item: &Item,
+    source: egui::ImageSource<'_>,
+    rect: Rect,
+    baseline: f32,
+) {
+    if item.featured {
+        let _ = thumbnails::load(ctx, source, rect);
+    } else {
+        let _ = thumbnails::load_boxed(ctx, source, rect, baseline);
+    }
+}
+
+/// The box a card's image will occupy, matching the geometry [`ordinary_item`] and [`featured_item`]
+/// use for the real paint, so the prefetch decodes at exactly the size that is drawn later.
+fn prefetch_image_rect(cell: Rect, item: &Item) -> Rect {
+    if item.featured {
+        let inner = Rect::from_min_size(
+            cell.min + vec2(SPACE, SPACE),
+            vec2(FEATURED_WIDTH, cell.height() - SPACE * 2.0),
+        );
+        let content = inner.shrink(FEATURED_BORDER);
+        Rect::from_min_size(content.min, vec2(content.width(), FEATURED_IMAGE_HEIGHT))
+    } else {
+        let inner = cell.shrink(SPACE);
+        let padding_box = inner.shrink(ITEM_BORDER_WIDTH);
+        let content = Rect::from_min_max(
+            padding_box.min + vec2(rw_theme::REM, rw_theme::REM),
+            padding_box.max - vec2(rw_theme::REM, rw_theme::REM),
+        );
+        Rect::from_min_size(content.min, vec2(content.width(), 100.0))
+    }
 }
 
 // scratch-gui components/library-item/library-item.css:18-21 (2px border, radius $space).
