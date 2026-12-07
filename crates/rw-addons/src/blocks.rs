@@ -3469,6 +3469,8 @@ mod tests {
         with_locale("en", || {
             let ctx = egui::Context::default();
             Theme::new(Mode::Dark, rw_theme::Accent::Red, BlockTheme::Three).install(&ctx);
+            // Fonts only exist after the first frame.
+            ctx.run_ui(egui::RawInput::default(), |_| {}).drop_without_applying_deltas();
             let mut addons = BlockAddons::default();
             let items: Vec<FindItem> = (0..200)
                 .map(|i| dummy_item(&format!("define block_number_{i} %s"), "define", FindKind::Define))
