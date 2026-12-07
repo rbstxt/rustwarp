@@ -817,10 +817,20 @@
             break;
         }
         case 'getCostumeThumbnail': {
-            const [owner, costume] = requireAsset(cmd.target, cmd.index, 'costume');
-            if (!g.__rw_emit_thumbnail(owner.id, cmd.index, costume.asset?.data, costume.dataFormat === 'svg')) {
-                throw new Error('Could not render costume thumbnail');
-            }
+            // Always answer, and never throw: the GUI retries a thumbnail until it gets a reply,
+            // and a throw here would raise one editor alert per retry. A missing costume or asset
+            // becomes an empty raster, which tells the GUI to stop asking.
+            const owner = getTarget(cmd.target);
+            const costume = owner?.getCostumes()[cmd.index];
+            if (!owner || !costume) break;
+            g.__rw_emit_thumbnail(
+                owner.id,
+                cmd.index,
+                costume.asset?.data,
+                costume.dataFormat === 'svg',
+                cmd.size,
+                costume.assetId ?? '',
+            );
             break;
         }
         case 'getSoundSamples':

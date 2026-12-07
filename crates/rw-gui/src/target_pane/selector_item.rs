@@ -24,6 +24,16 @@ pub struct ItemOptions<'a> {
     pub thumbnail: Option<ImageSource<'static>>,
     /// サムネイルが無いときの代わり。`None` なら灰色の四角。
     pub placeholder: Option<ImageSource<'static>>,
+    /// Reserve the preview row even before the thumbnail exists.
+    ///
+    /// Upstream renders `.sprite-image-outer` whenever `props.costumeURL` is truthy
+    /// (`components/sprite-selector-item/sprite-selector-item.jsx:33-46`), and a sprite's costume
+    /// URL is available synchronously from the asset it already holds (`lib/get-costume-url.js`).
+    /// The layout therefore never moves. RustWarp receives the pixels asynchronously, so the
+    /// preview area must be reserved from the moment the sprite *has* a costume; keying it on the
+    /// raster (`thumbnail.is_some()`) put the label at the top of the tile until the image landed
+    /// and then jumped it to the bottom (bug: `thumb.png`).
+    pub has_preview: bool,
     /// Folder / member tile background tint (`hsla(hue, 100%, 85%, 0.5)`).
     pub background_tint: Option<Color32>,
     /// Optional 2x2 collage thumbnails for collapsed folder tiles (up to 4 items).
@@ -133,6 +143,14 @@ fn card_colors(
     }
 }
 
+/// Paint one tile's thumbnail.
+///
+/// A costume thumbnail is re-rasterized whenever the device pixel ratio outgrows its bucket
+/// (browser zoom) or the costume changes. The fresh URI starts out `Pending`, and the deferred
+/// loader keeps painting the texture the tile already had for that URI (`ready_by_uri`) until the
+/// replacement is ready — a stale-texture *handle* it owns and stamps as used, unlike the old
+/// bare-id map this function used to keep. Painting nothing for a `Pending` poll is therefore
+/// only the very first load, which is the same as upstream before its `<img>` decodes.
 fn paint_thumbnail(
     painter: &egui::Painter,
     rect: Rect,
@@ -142,44 +160,36 @@ fn paint_thumbnail(
     if rect.width() <= 0.0 || rect.height() <= 0.0 {
         return;
     }
-    let project_thumbnail = matches!(&source, ImageSource::Bytes { uri, .. }
-        if uri.starts_with("bytes://costume-thumb/"));
-    let texture = if project_thumbnail {
-        super::thumbnails::load(painter.ctx(), source, rect)
-    } else {
-        egui::Image::new(source).load_for_size(painter.ctx(), rect.size())
+    let texture = match super::thumbnails::load(painter.ctx(), source, rect) {
+        Ok(egui::load::TexturePoll::Ready { texture }) => texture,
+        Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => return,
     };
-    match texture {
-        Ok(egui::load::TexturePoll::Ready { texture }) => {
-            if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
-                return;
-            }
-            let scale = (rect.width() / texture.size.x)
-                .min(rect.height() / texture.size.y)
-                .min(1.0);
-            // `.sprite-image` is a replaced `<img>` laid out by the browser, so its box lands on
-            // whole layout pixels and the 32px thumbnail is resampled from integer edges. Keeping
-            // the fractional centre here instead produced an extra antialiased row/column and
-            // shifted the ink by half a pixel against TurboWarp.
-            // reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:57-62
-            let size = texture.size * scale;
-            let dst = Rect::from_center_size(rect.center(), size)
-                .round_to_pixels(painter.pixels_per_point());
-            let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
-            if let Some(tint) = shadow_tint {
-                for offset in [
-                    Vec2::new(-1.0, 0.0),
-                    Vec2::new(1.0, 0.0),
-                    Vec2::new(0.0, -1.0),
-                    Vec2::new(0.0, 1.0),
-                ] {
-                    painter.image(texture.id, dst.translate(offset), uv, tint);
-                }
-            }
-            painter.image(texture.id, dst, uv, Color32::WHITE);
-        }
-        Ok(egui::load::TexturePoll::Pending { .. }) | Err(_) => {}
+    if texture.size.x <= 0.0 || texture.size.y <= 0.0 {
+        return;
     }
+    let scale = (rect.width() / texture.size.x)
+        .min(rect.height() / texture.size.y)
+        .min(1.0);
+    // `.sprite-image` is a replaced `<img>` laid out by the browser, so its box lands on
+    // whole layout pixels and the 32px thumbnail is resampled from integer edges. Keeping
+    // the fractional centre here instead produced an extra antialiased row/column and
+    // shifted the ink by half a pixel against TurboWarp.
+    // reference/scratch-gui/src/components/sprite-selector-item/sprite-selector-item.css:57-62
+    let size = texture.size * scale;
+    let dst =
+        Rect::from_center_size(rect.center(), size).round_to_pixels(painter.pixels_per_point());
+    let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+    if let Some(tint) = shadow_tint {
+        for offset in [
+            Vec2::new(-1.0, 0.0),
+            Vec2::new(1.0, 0.0),
+            Vec2::new(0.0, -1.0),
+            Vec2::new(0.0, 1.0),
+        ] {
+            painter.image(texture.id, dst.translate(offset), uv, tint);
+        }
+    }
+    painter.image(texture.id, dst, uv, Color32::WHITE);
 }
 
 pub(crate) fn draw_with_thumbnail_limit(
@@ -250,8 +260,12 @@ pub(crate) fn draw_with_thumbnail_limit(
     let info_h = pad * 2.0 + name_line_h + detail_line_h.map_or(0.0, |height| detail_gap + height);
     let detail_line_h = detail_line_h.unwrap_or(0.0);
     // Without a costume URL, there is no preview flex child (sprite-selector-item.jsx:33-46).
-    let has_preview =
-        options.thumbnail.is_some() || options.placeholder.is_some() || options.collage.is_some();
+    // `has_preview` is set by the caller for every tile that owns a costume, so the label sits at
+    // the bottom of the tile from the first frame instead of jumping there when the raster lands.
+    let has_preview = options.has_preview
+        || options.thumbnail.is_some()
+        || options.placeholder.is_some()
+        || options.collage.is_some();
     let info_top = if has_preview {
         (inner.bottom() - info_h).max(inner.top())
     } else {
@@ -559,6 +573,7 @@ mod tests {
                 show_delete: true,
                 thumbnail: None,
                 placeholder: None,
+                has_preview: false,
                 background_tint: None,
                 collage: None,
                 thumbnail_backdrop: None,
