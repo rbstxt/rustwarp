@@ -513,6 +513,7 @@ pub fn request_visible(ctx: &egui::Context, state: &AppState, rt: &mut dyn Runti
         request_at(ctx, now, state, rt, editing, editing.current_costume);
     }
 }
+
 /// Load at the same size and with the same filtering as the regular egui image.
 ///
 /// `rect` is the CSS-pixel box the image is painted into. SVGs are rasterized once, at exactly
@@ -528,7 +529,90 @@ pub(crate) fn load(
         return deferred::load(ctx, source, rect, None);
     }
     #[cfg(not(target_arch = "wasm32"))]
-    egui::Image::new(source).load_for_size(ctx, rect.size())
+    {
+        if let Some(image) = costume_thumb_image(&source) {
+            return native::load(ctx, &image, source_uri(&source));
+        }
+        egui::Image::new(source).load_for_size(ctx, rect.size())
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn source_uri(source: &ImageSource<'_>) -> &str {
+    match source {
+        ImageSource::Texture(_) => "",
+        ImageSource::Uri(uri) => uri.as_ref(),
+        ImageSource::Bytes { uri, .. } => uri.as_ref(),
+    }
+}
+
+/// The decoded raster of a costume thumbnail source, if it is one.
+///
+/// Every costume thumbnail is `bytes://costume-thumb/{asset}/{generation}/{w}x{h}.rgba` (see
+/// [`source`]) carrying straight-alpha RGBA. Tokio-free native builds cannot run the wasm
+/// canvas path, so they paint the raster headlessly here instead of handing the payload to an
+/// image decoder that does not know the `.rgba` container.
+#[cfg(not(target_arch = "wasm32"))]
+fn costume_thumb_image(source: &ImageSource<'_>) -> Option<rw_core::ThumbnailImage> {
+    let ImageSource::Bytes { uri, bytes } = source else {
+        return None;
+    };
+    let (width, height) = costume_thumb_size(uri)?;
+    let expected = (width as usize)
+        .checked_mul(height as usize)?
+        .checked_mul(4)?;
+    if width == 0 || height == 0 || bytes.len() < expected {
+        return None;
+    }
+    Some(rw_core::ThumbnailImage {
+        width,
+        height,
+        rgba: bytes[..expected].to_vec(),
+    })
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+mod native {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    use egui::load::{SizedTexture, TextureLoadResult, TexturePoll};
+    use egui::TextureHandle;
+
+    thread_local! {
+        /// One uploaded texture per thumbnail URI, so the native window does not re-upload the
+        /// whole raster every frame.
+        static TEXTURES: RefCell<HashMap<String, TextureHandle>> = RefCell::new(HashMap::new());
+    }
+
+    /// Upload a costume thumbnail that the native runtime already rasterized.
+    pub(super) fn load(
+        ctx: &egui::Context,
+        image: &rw_core::ThumbnailImage,
+        uri: &str,
+    ) -> TextureLoadResult {
+        let handle = TEXTURES.with(|textures| {
+            let cached = textures.borrow().get(uri).cloned();
+            if let Some(handle) = cached {
+                return handle;
+            }
+            let color = egui::ColorImage::from_rgba_unmultiplied(
+                [image.width as usize, image.height as usize],
+                &image.rgba,
+            );
+            // Bound the map: URIs carry the generation, so only a handful are ever live.
+            let mut textures = textures.borrow_mut();
+            if textures.len() >= 512 {
+                textures.clear();
+            }
+            let handle = ctx.load_texture(uri.to_owned(), color, Default::default());
+            textures.insert(uri.to_owned(), handle.clone());
+            handle
+        });
+        Ok(TexturePoll::Ready {
+            texture: SizedTexture::from_handle(&handle),
+        })
+    }
 }
 
 /// Fit the raw <img> viewport into the tile. The SVG viewBox only maps artwork into that
