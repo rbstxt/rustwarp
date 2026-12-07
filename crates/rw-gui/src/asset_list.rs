@@ -457,7 +457,7 @@ pub fn show_kind(
         for item in &display_items[prefetch_start..prefetch_end] {
             match item {
                 DisplayItem::Item { real_index, .. } => {
-                    thumbnails::request(state, rt, target, *real_index);
+                    thumbnails::request(ui.ctx(), state, rt, target, *real_index);
                 }
                 DisplayItem::Folder {
                     open: false,
@@ -465,7 +465,7 @@ pub fn show_kind(
                     ..
                 } => {
                     for &m in members.iter().take(4) {
-                        thumbnails::request(state, rt, target, m);
+                        thumbnails::request(ui.ctx(), state, rt, target, m);
                     }
                 }
                 DisplayItem::Folder { open: true, .. } => {}
@@ -540,6 +540,9 @@ pub fn show_kind(
                     show_delete: false,
                     thumbnail,
                     placeholder: None,
+                    // Folder tiles always paint an icon or a collage, so the label is always at
+                    // the bottom (sprite-selector-item.jsx:33-46).
+                    has_preview: true,
                     background_tint: Some(folders::folder_color(name)),
                     collage,
                     thumbnail_backdrop: None,
@@ -644,6 +647,9 @@ pub fn show_kind(
                         AssetKind::Sounds => rw_addons::theme::AssetKind::Sound,
                     })
                 });
+                // A costume tile always owns a costumeURL upstream, and a sound tile always paints
+                // the sound icon, so the preview row is reserved before either source is ready.
+                let has_preview = kind == AssetKind::Costumes || placeholder.is_some();
                 let options = ItemOptions {
                     name: label,
                     details: details.as_deref(),
@@ -652,6 +658,7 @@ pub fn show_kind(
                     show_delete,
                     thumbnail,
                     placeholder,
+                    has_preview,
                     background_tint: in_folder.as_deref().map(folders::folder_color),
                     collage: None,
                     thumbnail_backdrop: None,
@@ -1422,8 +1429,14 @@ mod tests {
                     ..Default::default()
                 },
                 |ui| {
-                    assert_eq!(selector_width_for(ui.ctx(), AssetKind::Costumes, 660.0), expected);
-                    assert_eq!(selector_width_for(ui.ctx(), AssetKind::Sounds, 660.0), 150.0);
+                    assert_eq!(
+                        selector_width_for(ui.ctx(), AssetKind::Costumes, 660.0),
+                        expected
+                    );
+                    assert_eq!(
+                        selector_width_for(ui.ctx(), AssetKind::Sounds, 660.0),
+                        150.0
+                    );
                 },
             )
             .drop_without_applying_deltas();

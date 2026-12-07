@@ -49,30 +49,51 @@ const ITEM_BORDER_WIDTH: f32 = 2.0;
 const PLAY_BUTTON_SIZE: f32 = 40.0;
 // scratch-gui components/play-button/play-button.css:24,36-37 (top / right: .5rem = 8px)
 const PLAY_BUTTON_INSET: f32 = 8.0;
-// scratch-gui components/play-button/play-button.css:32-34 (`.play-icon { width: 50% }` = 20px)
-// with the icon's own 49×52 viewBox (components/play-button/icon--play.svg:2), so the
-// flex-centred image box is 20 × 21.224px.
+// scratch-gui components/play-button/play-button.css:32-34 (`.play-icon { width: 50% }` = 20px).
+// The icon keeps its own aspect ratio (`icon--play.svg:2` is 49x52 -> 20 x 21.224px,
+// `icon--stop.svg:2` is 52x52 -> 20 x 20px).
 const PLAY_ICON_WIDTH: f32 = PLAY_BUTTON_SIZE * 0.5;
-const PLAY_ICON_HEIGHT: f32 = PLAY_ICON_WIDTH * 52.0 / 49.0;
+// scratch-gui components/library-item/library-item.css:232-234 (`top: .5rem; left: .5rem`)
+const FAVORITE_INSET: f32 = 8.0;
+// scratch-gui components/library-item/library-item.css:235-238 (`.favorite-icon` 32x32)
+const FAVORITE_SIZE: f32 = 32.0;
 
 thread_local! {
-    static LOADED_LIBRARY_URIS: RefCell<HashSet<String>> = RefCell::new(HashSet::new());
+    /// Library card art and icons whose decoded textures stay cached across library opens.
+    ///
+    /// Closing the library used to `forget_image` every one of them, so reopening the same tab
+    /// re-fetched and re-decoded the whole screenful (and every row scrolled past) from scratch.
+    /// Upstream keeps the browser's decoded `<img>` objects alive for the page, so a reopen is
+    /// instant. The entries are retained in an MRU list capped at [`LIBRARY_URI_BUDGET`]; the
+    /// oldest tile is forgotten when the cap is exceeded, which bounds GPU memory while keeping a
+    /// reopened tab and its scroll-back warm. The thumbnail loader's own LRU still bounds the
+    /// textures themselves.
+    static LOADED_LIBRARY_URIS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
-fn track_library_uri(uri: &str) {
+/// How many library image URIs stay decoded across library opens/closes.
+///
+/// One screenful of the 160px grid is 28 cards plus featured art; the biggest gallery
+/// (extensions, ~120 cards) is four screens. Four screens' worth means a reopened tab and its
+/// scroll-back never re-fetch, without keeping the whole multi-thousand-card catalogue resident.
+const LIBRARY_URI_BUDGET: usize = 4 * 7 * 4 * 2;
+
+fn track_library_uri(ctx: &egui::Context, uri: &str) {
     LOADED_LIBRARY_URIS.with(|set| {
         let mut set = set.borrow_mut();
-        if !set.contains(uri) {
-            set.insert(uri.to_owned());
+        if let Some(index) = set.iter().position(|tracked| tracked == uri) {
+            // Move to the most-recently-used end so an actively painted tile stays warm.
+            if index + 1 != set.len() {
+                let uri = set.remove(index);
+                set.push(uri);
+            }
+            return;
         }
-    });
-}
-
-fn forget_library_images(ctx: &egui::Context) {
-    LOADED_LIBRARY_URIS.with(|set| {
-        for uri in set.borrow_mut().drain() {
-            ctx.forget_image(&uri);
+        while set.len() >= LIBRARY_URI_BUDGET {
+            let oldest = set.remove(0);
+            ctx.forget_image(&oldest);
         }
+        set.push(uri.to_owned());
     });
 }
 
@@ -259,7 +280,8 @@ pub fn show(
         if kind == LibraryKind::Extension {
             extension_gallery::on_extension_library_closed();
         }
-        forget_library_images(ctx);
+        // Decoded card art stays cached so reopening the tab is instant; [`LOADED_LIBRARY_URIS`]
+        // caps it. Upstream keeps the browser's `<img>` objects for the page as well.
         state.modals.close();
         return;
     }
@@ -305,7 +327,6 @@ pub fn show(
                     args_json: serde_json::json!([sound.md5ext]).to_string(),
                 });
                 state.modals.library.playing = Some(index);
-                state.modals.library.playing_started_at = Some(ctx.input(|i| i.time));
             }
         }
         Some(Action::Stop) => {
@@ -314,7 +335,6 @@ pub fn show(
                 args_json: "[]".into(),
             });
             state.modals.library.playing = None;
-            state.modals.library.playing_started_at = None;
         }
         Some(Action::OpenUrl(url)) => {
             open_url(rt, &url);
@@ -1324,7 +1344,7 @@ fn ordinary_item(
         } else {
             icon
         };
-        track_library_uri(asset.uri);
+        track_library_uri(ui.ctx(), asset.uri);
         paint_library_thumbnail(ui, image_container, asset.source(), None);
     } else {
         let base_url = item
@@ -1339,9 +1359,9 @@ fn ordinary_item(
             base_url.clone().unwrap_or_default()
         };
         if !primary_url.is_empty() {
-            track_library_uri(&primary_url);
+            track_library_uri(ui.ctx(), &primary_url);
             if let Some(base) = base_url.as_deref() {
-                track_library_uri(base);
+                track_library_uri(ui.ctx(), base);
             }
             let fallback_url = if is_hovered_card {
                 lib.last_sprite_tex_url.as_deref().or(base_url.as_deref())
@@ -1427,40 +1447,23 @@ fn ordinary_item(
             .on_hover_cursor(CursorIcon::PointingHand);
         ui.painter()
             .circle_filled(button.center(), PLAY_BUTTON_SIZE / 2.0, SOUND_PRIMARY);
-        if playing
-            && let Some(started_at) = lib.playing_started_at
-            && let Some(sound) = item.sound.as_ref()
-            && sound.rate > 0
-            && sound.sample_count > 0
-        {
-            let duration = sound.sample_count as f64 / sound.rate as f64;
-            if duration > 0.0 {
-                let progress = ((time - started_at) / duration).clamp(0.0, 1.0) as f32;
-                paint_progress_ring(
-                    ui.painter(),
-                    button.center(),
-                    PLAY_BUTTON_SIZE,
-                    2.0,
-                    progress,
-                );
-                if progress < 1.0 {
-                    ui.ctx().request_repaint();
-                }
-            }
-        }
-        let icon = if playing {
-            rw_theme::gui_asset!("components/play-button/icon--stop.svg")
+        // `components/play-button/play-button.jsx:53-57` swaps only the `<img src>`; nothing is
+        // drawn on or around the circle while a preview plays (no progress ring: `ProgressRing`,
+        // `components/progress-ring/progress-ring.jsx`, is used only by
+        // `components/connection-modal/update-peripheral-step.jsx`, and neither `play-button.*` nor
+        // `library-item.*` matches it).
+        let (icon, icon_size) = if playing {
+            (
+                rw_theme::gui_asset!("components/play-button/icon--stop.svg"),
+                play_icon_size(true),
+            )
         } else {
-            rw_theme::gui_asset!("components/play-button/icon--play.svg")
+            (
+                rw_theme::gui_asset!("components/play-button/icon--play.svg"),
+                play_icon_size(false),
+            )
         };
-        frame::image_fit(
-            ui,
-            Rect::from_center_size(
-                button.center(),
-                vec2(PLAY_ICON_WIDTH, PLAY_ICON_HEIGHT),
-            ),
-            icon,
-        );
+        frame::image_fit(ui, Rect::from_center_size(button.center(), icon_size), icon);
         // Both halves of the card start the preview on hover, like upstream: the art through
         // `.library-item-image-container`'s `onMouseEnter` (library-item.jsx:225-230) and the circle
         // through `PlayButton.handleMouseEnter` (containers/play-button.jsx:71-77), which calls the
@@ -1487,17 +1490,12 @@ fn ordinary_item(
 
     let favorite = is_favorite(lib, item);
     if favorite || hovered {
-        let star = if rtl {
-            Rect::from_min_size(
-                pos2(inner.right() - 8.0 - 32.0, inner.top() + 8.0),
-                vec2(32.0, 32.0),
-            )
-        } else {
-            Rect::from_min_size(
-                pos2(inner.left() + 8.0, inner.top() + 8.0),
-                vec2(32.0, 32.0),
-            )
-        };
+        // `components/library-item/library-item.css:225-238`: `.favorite-container` is
+        // `position: absolute; top: 0.5rem; left: 0.5rem` with no `[dir="rtl"]` override, and
+        // `.favorite-icon { width: 32px; height: 32px }`. Absolute offsets are measured from the
+        // padding box of the containing block, so the 2px `.library-item` border
+        // (`library-item.css:18-20`) sits outside the 8px inset.
+        let star = favorite_star_rect(inner);
         let star_tooltip = if favorite {
             rw_i18n::t("tw.unfavorite", "Unfavorite")
         } else {
@@ -1509,6 +1507,8 @@ fn ordinary_item(
                 ui.scope_id().with(("favorite", favorite_copy, data_index)),
                 Sense::click(),
             )
+            // `.library-item { cursor: pointer }` (library-item.css:22) is inherited by the
+            // `<button>` (the UA sheet does not change the cursor for buttons).
             .on_hover_cursor(CursorIcon::PointingHand)
             .on_hover_text(star_tooltip);
         let icon = if favorite {
@@ -1650,6 +1650,37 @@ fn sound_play_button_rect(card: Rect, rtl: bool) -> Rect {
     Rect::from_min_size(min, vec2(PLAY_BUTTON_SIZE, PLAY_BUTTON_SIZE))
 }
 
+/// The `.play-icon` box inside the play circle.
+///
+/// `components/play-button/play-button.css:32-34` sets only `width: 50%` (= 20px); the height is
+/// the icon's own aspect ratio. `icon--play.svg:2` is a 49x52 viewBox and `icon--stop.svg:2` a
+/// 52x52 one, so the stop glyph is square while the play glyph is 20 x 21.224px. The circle is a
+/// flex row (`play-button.css:6-8`), so the image is centred in both axes.
+fn play_icon_size(playing: bool) -> egui::Vec2 {
+    if playing {
+        vec2(PLAY_ICON_WIDTH, PLAY_ICON_WIDTH * 52.0 / 52.0)
+    } else {
+        vec2(PLAY_ICON_WIDTH, PLAY_ICON_WIDTH * 52.0 / 49.0)
+    }
+}
+
+/// The `.favorite-container` box inside a library card.
+///
+/// `components/library-item/library-item.css:225-238` pins it at `top: 0.5rem; left: 0.5rem` with
+/// `.favorite-icon { width: 32px; height: 32px }`. The rule has no `[dir="rtl"]` counterpart, so
+/// the star stays on the physical left in both directions, and the inset is measured from the
+/// padding box (the 2px `border` of `library-item.css:18-20` is outside it).
+fn favorite_star_rect(card: Rect) -> Rect {
+    let padding_box = card.shrink(ITEM_BORDER_WIDTH);
+    Rect::from_min_size(
+        pos2(
+            padding_box.left() + FAVORITE_INSET,
+            padding_box.top() + FAVORITE_INSET,
+        ),
+        vec2(FAVORITE_SIZE, FAVORITE_SIZE),
+    )
+}
+
 fn paint_sized_texture(ui: &Ui, rect: Rect, texture: egui::load::SizedTexture, baseline: f32) {
     let dest = if texture.size == rect.size() {
         // The boxed texture already contains the fractional image placement.
@@ -1737,7 +1768,7 @@ fn prefetch_cells(
             } else {
                 icon
             };
-            track_library_uri(asset.uri);
+            track_library_uri(ui.ctx(), asset.uri);
             prefetch_one(ui.ctx(), item, asset.source(), rect, baseline);
             continue;
         }
@@ -1754,7 +1785,7 @@ fn prefetch_cells(
             .map(str::to_owned)
             .or(base_url);
         let Some(uri) = uri else { continue };
-        track_library_uri(&uri);
+        track_library_uri(ui.ctx(), &uri);
         prefetch_one(
             ui.ctx(),
             item,
@@ -1997,7 +2028,7 @@ fn featured_item(
     let mut painted_image = false;
     if let Some(source) = source {
         if let Some(uri) = source.uri() {
-            track_library_uri(uri);
+            track_library_uri(ui.ctx(), uri);
         }
         match thumbnails::load(ui.ctx(), source, image_rect) {
             Ok(egui::load::TexturePoll::Ready { texture }) => {
@@ -2009,7 +2040,7 @@ fn featured_item(
             }
             Err(_) if item.raw_icon.is_none() => {
                 let fallback = data::sprite_icon();
-                track_library_uri(fallback.uri);
+                track_library_uri(ui.ctx(), fallback.uri);
                 painted_image = paint_library_thumbnail(ui, image_rect, fallback.source(), None);
             }
             _ => {}
@@ -2023,7 +2054,7 @@ fn featured_item(
     let inline = featured_inline_metrics(ui);
     let mut y = image_rect.bottom() + inline.size.y - inline.baseline;
     if let Some(inset) = item.inset_icon {
-        track_library_uri(inset.uri);
+        track_library_uri(ui.ctx(), inset.uri);
         // library-item.css:65-71 places the badge before the text in flex flow.
         let inset_top = y - INSET_RISE;
         let inset_outer = if rtl {
@@ -2338,50 +2369,13 @@ fn paint_featured_link(
     }
 }
 
-/// Circular `ProgressRing` (`components/progress-ring/progress-ring.jsx:27-39`) sweeping clockwise
-/// from 12 o'clock over `progress` in `0.0..=1.0`.
-fn paint_progress_ring(
-    painter: &egui::Painter,
-    center: egui::Pos2,
-    size_px: f32,
-    stroke_width_px: f32,
-    progress: f32,
-) {
-    let radius = (size_px - stroke_width_px) * 0.5;
-    if radius <= 0.0 {
-        return;
-    }
-    painter.circle_stroke(
-        center,
-        radius,
-        Stroke::new(stroke_width_px, Color32::from_white_alpha(64)),
-    );
-    let clamped = progress.clamp(0.0, 1.0);
-    if clamped <= 0.001 {
-        return;
-    }
-    let steps = ((clamped * 48.0).ceil() as usize).max(4);
-    let sweep = std::f32::consts::TAU * clamped;
-    let start = -std::f32::consts::FRAC_PI_2;
-    let points: Vec<egui::Pos2> = (0..=steps)
-        .map(|i| {
-            let angle = start + sweep * (i as f32 / steps as f32);
-            center + vec2(angle.cos(), angle.sin()) * radius
-        })
-        .collect();
-    painter.add(egui::Shape::line(
-        points,
-        Stroke::new(stroke_width_px, Color32::WHITE),
-    ));
-}
-
 // ---------------------------------------------------------------------------
 // 選択
 // ---------------------------------------------------------------------------
 
 /// ライブラリの項目を選んだときの処理。scratch-vm のメソッド名は modals.rs 冒頭に一覧がある。
 fn select(
-    ctx: &egui::Context,
+    _ctx: &egui::Context,
     state: &mut AppState,
     rt: &mut dyn Runtime,
     theme: &Theme,
@@ -2391,7 +2385,6 @@ fn select(
     let _ = theme;
     if let Some(href) = item.href.as_deref() {
         open_url(rt, href);
-        forget_library_images(ctx);
         state.modals.close();
         return;
     }
@@ -2400,7 +2393,6 @@ fn select(
         LibraryKind::Extension => {
             let extension_id = item.extension_id.as_deref().unwrap_or("");
             if extension_id == "custom_extension" {
-                forget_library_images(ctx);
                 state.modals.close();
                 state.modals.open(ModalKind::CustomExtension);
                 return;
@@ -2421,7 +2413,6 @@ fn select(
                     args_json: serde_json::to_string(&[url]).unwrap_or_default(),
                 });
                 if super::connection::is_hardware_extension(extension_id) {
-                    forget_library_images(ctx);
                     state.modals.close();
                     super::connection::open_for_extension(state, rt, extension_id);
                     return;
@@ -2505,7 +2496,8 @@ fn select(
             }
         }
     }
-    forget_library_images(ctx);
+    // Keep the decoded card art: the next open of this tab reuses it (upstream's `<img>` objects
+    // stay alive for the page too), and [`LOADED_LIBRARY_URIS`] bounds the cache.
     state.modals.close();
 }
 
@@ -2760,6 +2752,33 @@ mod tests {
         let rtl = sound_play_button_rect(card, true);
         assert_eq!(rtl.left(), 26.0);
         assert_eq!(rtl.top(), 148.0);
+    }
+
+    #[test]
+    fn sound_play_icon_boxes_match_each_svg_aspect_ratio() {
+        // `.play-icon { width: 50% }` (play-button.css:32-34) only sets the width; the flex row
+        // gives the `<img>` its natural aspect ratio. `icon--play.svg:2` is 49x52 and
+        // `icon--stop.svg:2` is 52x52, so the stop glyph is square while the play glyph is
+        // slightly taller. Drawing both in one 20 x 21.224 box squashes the stop square.
+        let play = play_icon_size(false);
+        assert_eq!(play.x, PLAY_ICON_WIDTH);
+        assert!((play.y - PLAY_ICON_WIDTH * 52.0 / 49.0).abs() < 1e-4);
+        let stop = play_icon_size(true);
+        assert_eq!(stop, vec2(PLAY_ICON_WIDTH, PLAY_ICON_WIDTH));
+    }
+
+    #[test]
+    fn favorite_star_sits_in_the_padding_box_corner_in_both_directions() {
+        // `.favorite-container { position: absolute; top: .5rem; left: .5rem }` with no rtl
+        // override (library-item.css:225-234) and `.favorite-icon { width/height: 32px }`
+        // (:235-238). Absolute offsets resolve against the padding box, so the 2px
+        // `.library-item` border (library-item.css:18-20) is outside the 8px inset and the star
+        // stays on the physical left in RTL (matching the reference, which has no `[dir="rtl"]`
+        // rule for it).
+        let card = Rect::from_min_size(pos2(16.0, 138.0), vec2(ITEM_SIZE, ITEM_SIZE));
+        let star = favorite_star_rect(card);
+        assert_eq!(star.min, pos2(26.0, 148.0));
+        assert_eq!(star.size(), vec2(32.0, 32.0));
     }
 
     #[test]

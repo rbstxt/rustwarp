@@ -123,16 +123,13 @@ jobs:
           npx playwright install --with-deps chromium
 
       # v8's build.rs downloads a prebuilt static library; cache pruning can leave it missing.
-      - name: Invalidate stale v8 build-script cache if gn_out is missing
+      # Same guard as ci.yml: a partial rust-cache match (any Cargo.toml change) prunes the library
+      # but keeps the build script's fingerprint, so let Cargo itself drop v8.
+      - name: Guard rusty_v8 cached static library
         run: |
-          if [ -d target ]; then
-            for profile_dir in target/*; do
-              [ -d "$profile_dir" ] || continue
-              if [ ! -f "$profile_dir/gn_out/obj/librusty_v8.a" ] && [ ! -f "$profile_dir/gn_out/obj/rusty_v8.lib" ]; then
-                rm -rf "$profile_dir"/.fingerprint/v8-* "$profile_dir"/build/v8-* \
-                  "$profile_dir"/deps/libv8* "$profile_dir"/deps/v8* 2>/dev/null || true
-              fi
-            done
+          if [ -d target ] && ! find target -name 'librusty_v8.a' -size +0c -print -quit | grep -q .; then
+            rm -rf target/*/build/v8-* target/*/build/v8.fslock target/*/deps/libv8* target/*/deps/v8* target/*/.fingerprint/v8-* target/*/gn_out
+            cargo clean -p v8
           fi
 
       - name: Build headless stage parity renderer

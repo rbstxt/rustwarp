@@ -4,7 +4,7 @@ import Renderer from 'scratch-render';
 import AudioEngine from 'scratch-audio';
 import {BitmapAdapter} from '@turbowarp/scratch-svg-renderer';
 
-import {assetMethods, emitCostumeAsset, emitCostumeThumbnail, emitSoundData, emitSoundSamples, getTarget} from './assets.js';
+import {assetMethods, emitCostumeAsset, emitCostumeThumbnail, emitSoundData, emitSoundSamples, getTarget, resetThumbnailFailures} from './assets.js';
 import {assetActions} from './asset-actions.js';
 import {audioMethods, getEditorAudioContext} from './editor-audio.js';
 import {editorActions} from './editor-actions.js';
@@ -204,21 +204,26 @@ export function createHost(editorCanvas) {
         else emitBinary(frame);
     };
 
-    // Dedicated serialized priority lane for costume thumbnails:
-    // deduplicates by (target, index), promotes newest visible requests (LIFO),
-    // drops stale animation frames, and emits compact binary TAG_COSTUME_THUMBNAIL frames.
-    // Keeping concurrency at 1 guarantees that awaiting a `getCostumeThumbnail` command
-    // finishes without an overlapping background thumbnail overtaking its binary frame.
+    // Dedicated priority lane for costume thumbnails: dedupes by (target, index, size), starts
+    // the newest visible request first (LIFO) and runs a small batch per task.
+    //
+    // Nothing is ever *dropped*: a queued request is a promise the UI is waiting on, and answering
+    // a dropped one as a failure would tell the UI that a perfectly good costume cannot be
+    // rasterized — which then never asks again. The cap only exists as a runaway guard far above
+    // any real project's costume count, and even then the oldest item still runs.
     const thumbQueue = [];
     const thumbByKey = new Map();
     let activeThumbs = 0;
+    const THUMB_CONCURRENCY = 8;
+    /// Thumbnail errors already logged; a bug must not spam the console once per retry.
+    let thumbErrorsLogged = 0;
     const resolveThumbJob = job => {
         const resolvers = job.resolvers;
         job.resolvers = [];
         for (let i = 0; i < resolvers.length; i++) resolvers[i]();
     };
     const drainThumbs = () => {
-        while (activeThumbs < 1 && thumbQueue.length > 0) {
+        while (activeThumbs < THUMB_CONCURRENCY && thumbQueue.length > 0) {
             const job = thumbQueue.pop(); // LIFO: newest visible UI request first
             thumbByKey.delete(job.key);
             if (job.gen !== loads.generation() || !loads.canUseVm()) {
@@ -228,7 +233,7 @@ export function createHost(editorCanvas) {
             activeThumbs++;
             Promise.resolve()
                 .then(() => {
-                    if (job.gen !== loads.generation() || !loads.canUseVm()) return;
+                    if (job.gen !== loads.generation() || !loads.canUseVm()) return false;
                     return emitCostumeThumbnail(
                         vm,
                         frame => {
@@ -238,20 +243,24 @@ export function createHost(editorCanvas) {
                     );
                 })
                 .catch(error => {
-                    if (job.gen === loads.generation()) reportError(error, 'getCostumeThumbnail');
+                    // `emitCostumeThumbnail` answers failures itself, so reaching here is a bug or
+                    // a removed VM. Log it once; never raise an editor alert.
+                    if (job.gen === loads.generation() && thumbErrorsLogged++ === 0) {
+                        console.warn('[RustWarp] getCostumeThumbnail:', error);
+                    }
                 })
                 .finally(() => {
                     activeThumbs--;
                     resolveThumbJob(job);
-                    // Decode/encode already yields to the browser. A frame per thumbnail
-                    // starves visible tiles when the editor paints slowly.
                     drainThumbs();
                 });
         }
     };
     function enqueueThumbnail(command) {
         return new Promise(resolve => {
-            const key = `${command.target ?? ''}:${command.index}`;
+            // `size` is part of the identity: a zoomed-in tile legitimately wants a second,
+            // sharper raster for the same costume.
+            const key = `${command.target ?? ''}:${command.index}:${command.size ?? ''}`;
             const existing = thumbByKey.get(key);
             if (existing) {
                 const idx = thumbQueue.indexOf(existing);
@@ -265,13 +274,9 @@ export function createHost(editorCanvas) {
                 thumbByKey.set(key, job);
                 thumbQueue.push(job);
             }
-            // Cap queued stale thumbnails (e.g. rapid costume switches during playback)
-            // by dropping the oldest queued entry when the backlog grows large.
-            while (thumbQueue.length > 64) {
-                const dropped = thumbQueue.shift();
-                thumbByKey.delete(dropped.key);
-                resolveThumbJob(dropped);
-            }
+            // No cap: the queue can only hold one entry per (target, index, size), i.e. at most
+            // the project's costume count per zoom step, so it is bounded by the project itself.
+            // Dropping entries was what made valid tiles report "failed" and go blank forever.
             drainThumbs();
         });
     }
@@ -794,6 +799,9 @@ export function createHost(editorCanvas) {
     // Only the latest request may resume the frame loop. If it failed after a
     // deserializer changed the VM, clear those targets before resuming.
     function recoverVm(load) {
+        // The recovered VM's assets are the ones that were just failing; a later retry must not be
+        // skipped because the previous attempt's negative cache said they were broken.
+        resetThumbnailFailures();
         if (load.previousStage && vm.runtime.getTargetForStage() === load.previousStage) {
             loads.restore(load.previousVmOwner);
             vm.start();
@@ -854,6 +862,9 @@ export function createHost(editorCanvas) {
         }
         while (thumbQueue.length > 0) resolveThumbJob(thumbQueue.pop());
         thumbByKey.clear();
+        // The previous project's failed assets say nothing about this one (asset ids are not
+        // globally unique in content), so the negative cache must not carry over.
+        resetThumbnailFailures();
         binaryEvents.length = 0;
         renderer._rwResetPrehydrate?.();
         stage.finishPress();
