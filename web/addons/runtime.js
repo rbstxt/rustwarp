@@ -3,6 +3,7 @@ import * as pause from "./upstream/addons/debugger/module.js";
 import * as volume from "./upstream/addons/vol-slider/module.js";
 import clickSoundUrl from "./media/click.mp3";
 import deleteSoundUrl from "./media/delete.mp3";
+import { addonText } from "../i18n.js";
 
 const FOLDER_DIVIDER = "//";
 const RESERVED_SPRITE_NAMES = ["_mouse_", "_stage_", "_edge_", "_myself_", "_random_"];
@@ -83,6 +84,11 @@ export function installEditorRuntime(vm, host) {
     let debuggerAddon = null;
     let timers = Object.create(null);
     let lastTimerLabel = null;
+    // Monotonic counter of breakpoint hits, so the editor can open the debugger window on a new
+    // hit the way `userscript.js:31-41` calls `setInterfaceVisible(true)`.
+    let breakpointCount = 0;
+    // `threads.js:99-103`: the Threads list is only built while its tab is visible.
+    let debuggerThreadsVisible = false;
     // Debugger Timing profilers (`addons/debugger/timing/InterpreterProfiler.js:1-137`,
     // `timing/SamplingProfiler.js:1-95`, `timing/createTimingTab.js:277-345`).
     const profiler = {
@@ -635,6 +641,7 @@ export function installEditorRuntime(vm, host) {
         generation++;
         broadcastUndo.clear();
         logs.length = 0;
+        breakpointCount = 0;
         clearTimers();
         resetPerf();
         executingBlocks = [];
@@ -865,6 +872,11 @@ export function installEditorRuntime(vm, host) {
         case "setEditorTab":
             editorTab = Number.isInteger(args.tab) ? args.tab : 0;
             return true;
+        case "setDebuggerThreadsVisible":
+            // `threads.js:99-103` builds/updates the Threads list only while the tab is shown.
+            debuggerThreadsVisible = Boolean(args.visible);
+            lastPollSig = null;
+            return true;
         case "switchCostume": {
             const target = vm.editingTarget;
             const costumes = target?.sprite?.costumes;
@@ -886,6 +898,140 @@ export function installEditorRuntime(vm, host) {
 
     let lastPollSig = null;
 
+    // `debug.createBlockPreview` (`addons/debugger/userscript.js:452-578`): a short coloured pill
+    // with the block's translated text. The categories map to scratch-gui's block palettes
+    // (`userscript.js:556-575`, `editor-theme3/compatibility.css`).
+    const BLOCK_PREVIEW_COLORS = {
+        motion: ["#4c97ff", "#3373cc"],
+        looks: ["#9966ff", "#774dcb"],
+        sounds: ["#cf63cf", "#bd42bd"],
+        event: ["#ffbf00", "#cc9900"],
+        control: ["#ffab19", "#cf8b17"],
+        sensing: ["#5cb1d6", "#2e8eb8"],
+        operators: ["#59c059", "#389438"],
+        data: ["#ff8c1a", "#db6e00"],
+        data_lists: ["#ff661a", "#e64d00"],
+        more: ["#ff6680", "#ff3355"],
+        pen: ["#0fbd8c", "#0b8e69"],
+        addons: ["#29beb8", "#3aa8a4"],
+    };
+    const BLOCK_PREVIEW_TEXT = "#ffffff";
+    // Cached `_blockInfo` flattened by block id, rebuilt when the category list changes.
+    let blockInfoCache = null;
+    let blockInfoCacheSize = -1;
+    const blockInfoById = () => {
+        const info = vm.runtime._blockInfo || [];
+        if (blockInfoCache && blockInfoCacheSize === info.length) return blockInfoCache;
+        const map = new Map();
+        for (const category of info) {
+            for (const entry of category.blocks || []) {
+                if (entry?.info?.id) map.set(entry.info.id, entry);
+            }
+        }
+        blockInfoCache = map;
+        blockInfoCacheSize = info.length;
+        return map;
+    };
+
+    // `userscript.js:389-396` (`formatProcedureCode`): `%n`/`%b`/`%s` become `()`.
+    const formatProcedureCode = code => code.replace(/%[nbs]/g, "()");
+    // `userscript.js:399-450` (`formatBlocklyBlockData`): split on `%1`, `%2`, … and draw every
+    // argument as `()`; scratch-blocks field images (green flag, rotate) become their translated
+    // label.
+    const formatBlocklyBlockData = jsonData => {
+        const parts = [];
+        for (let i = 0; ; i++) {
+            const message = jsonData[`message${i}`];
+            if (!message) break;
+            const args = jsonData[`args${i}`] || [];
+            const segments = message.split(/%\d+/g);
+            let formatted = "";
+            for (let j = 0; j < segments.length; j++) {
+                formatted += segments[j];
+                const arg = args[j];
+                if (!arg) continue;
+                if (arg.type === "field_vertical_separator") continue;
+                if (arg.type === "field_image") {
+                    const src = String(arg.src || "");
+                    if (src.endsWith("rotate-left.svg")) formatted += addonText("/_general/blocks/anticlockwise", "counterclockwise");
+                    else if (src.endsWith("rotate-right.svg")) formatted += addonText("/_general/blocks/clockwise", "clockwise");
+                    else if (src.endsWith("green-flag.svg")) formatted += addonText("/_general/blocks/green-flag", "green flag");
+                    continue;
+                }
+                formatted += "()";
+            }
+            const trimmed = formatted.trim();
+            if (trimmed) parts.push(trimmed);
+        }
+        return parts.join(" ");
+    };
+
+    function blockPreview(blk, target) {
+        if (!blk || blk.opcode === "text") return null;
+        let text = null;
+        let category = null;
+        let shape = "stacked";
+        if (
+            blk.opcode === "data_variable" ||
+            blk.opcode === "data_listcontents" ||
+            blk.opcode === "argument_reporter_string_number" ||
+            blk.opcode === "argument_reporter_boolean"
+        ) {
+            // `userscript.js:468-482`: the first field's value, a data/list colour and a round
+            // reporter shape; argument reporters use the `more` colour.
+            text = Object.values(blk.fields ?? {})[0]?.value ?? "";
+            category = blk.opcode === "data_variable"
+                ? "data"
+                : blk.opcode === "data_listcontents"
+                    ? "data_lists"
+                    : "more";
+            shape = "round";
+        } else if (blk.opcode === "procedures_call") {
+            // `userscript.js:483-491`.
+            const code = blk.mutation?.proccode ?? "";
+            const addonBlock = vm.runtime.getAddonBlock?.(code);
+            text = formatProcedureCode(addonBlock?.displayName ?? code);
+            category = addonBlock ? "addons" : "more";
+        } else if (blk.opcode === "procedures_definition") {
+            // `userscript.js:492-500`: `define <proccode>` translated.
+            const code = blk.mutation?.proccode ?? "";
+            const addonBlock = vm.runtime.getAddonBlock?.(code);
+            text = formatProcedureCode(addonBlock?.displayName ?? code) || "define";
+            category = "more";
+        } else if (blk.opcode === "control_stop") {
+            // `userscript.js:501-505`.
+            text = addonText("/_general/blocks/stop", "stop");
+            category = "control";
+        } else {
+            // `userscript.js:506-543`: build the block's message from its JSON definition, then
+            // take the category from its `colours_*` extension or its opcode prefix.
+            const info = blockInfoById().get(blk.opcode);
+            if (info?.json) {
+                text = formatBlocklyBlockData(info.json);
+                const extensions = info.json.extensions || [];
+                const colourExt = extensions.find(name => name.startsWith("colours_"));
+                category = colourExt ? colourExt.slice("colours_".length) : (info.json.category || null);
+                const statement = extensions.includes("shape_statement")
+                    || extensions.includes("shape_hat")
+                    || extensions.includes("shape_end")
+                    || "previousStatement" in info.json
+                    || "nextStatement" in info.json;
+                if (!statement) shape = "round";
+            }
+            if (!text) {
+                // The opcode prefix maps to a palette; `operator_*` is the `operators` category.
+                const prefix = blk.opcode.split("_")[0];
+                const key = prefix === "operator" ? "operators" : prefix;
+                category = BLOCK_PREVIEW_COLORS[key] ? key : "more";
+                text = blk.opcode.replace(/_/g, " ");
+            }
+            if (!BLOCK_PREVIEW_COLORS[category]) category = "more";
+        }
+        if (!text) return null;
+        const [color, border] = BLOCK_PREVIEW_COLORS[category] || BLOCK_PREVIEW_COLORS.more;
+        return { text, shape, color, border, textColor: BLOCK_PREVIEW_TEXT };
+    }
+
     function buildDebuggerThreads() {
         if (!debuggerAddon || debuggerAddon.self.disabled) return [];
         const runningThread = pauseReady ? pause.getRunningThread() : null;
@@ -906,9 +1052,16 @@ export function installEditorRuntime(vm, host) {
                     const blockId = thread.stack[j];
                     if (!blockId) continue;
                     const blk = blocks?.[blockId];
+                    // `debug.createBlockPreview` (`threads.js:58-63`, `userscript.js:452-578`)
+                    // builds a coloured pill from the block's translated text and category; the
+                    // payload carries both so the Rust window can paint the same thing.
+                    const preview = blockPreview(blk, target);
                     stack.push({
                         block: blockId,
-                        label: blk?.opcode || blockId,
+                        label: preview?.text || blk?.opcode || blockId,
+                        shape: preview?.shape || "stacked",
+                        color: preview?.color ?? null,
+                        textColor: preview?.textColor ?? null,
                     });
                 }
             }
@@ -955,11 +1108,12 @@ export function installEditorRuntime(vm, host) {
             debugger: logs,
             debuggerState: {
                 compilerEnabled: Boolean(runtime.compilerOptions?.enabled),
-                threads: buildDebuggerThreads(),
+                threads: debuggerThreadsVisible ? buildDebuggerThreads() : [],
                 perfFps,
                 perfClones,
                 maxFps: maxFps || 30,
                 timers: buildDebuggerTimers(),
+                breakpointCount,
             },
             gamepad: {
                 connected, cursor, stored: Boolean(gamepadComment?.()),
@@ -1142,16 +1296,28 @@ export function installEditorRuntime(vm, host) {
                 host?.notify?.();
             };
 
-            const register = (procedureCode, kind) => {
+            const register = (procedureCode, kind, displayName) => {
                 const args = kind === "breakpoint" ? [] : ["content"];
                 vm.addAddonBlock({
                     procedureCode,
                     arguments: args,
                     argumentDefaults: args.map(() => ""),
+                    // `api.js:479-501`: the display name is ignored by the VM but used by
+                    // scratch-blocks' `createAllInputs_` to label the call block.
+                    displayName,
                     callback(values, util) {
                         if (addon.self.disabled) return;
-                        pushLog(kind, kind === "breakpoint" ? "" : values.content, util.thread, false);
-                        if (kind === "breakpoint") pause.setPaused(true);
+                        if (kind === "breakpoint") {
+                            // `userscript.js:31-41`: the breakpoint callback only pauses and shows
+                            // the window; it does not append a log row. The counter drives the
+                            // editor's auto-open.
+                            breakpointCount++;
+                            pause.setPaused(true);
+                            lastPollSig = null;
+                            host?.notify?.();
+                            return;
+                        }
+                        pushLog(kind, values.content, util.thread, false);
                     },
                 });
             };
@@ -1159,24 +1325,38 @@ export function installEditorRuntime(vm, host) {
                 procedureCode: "sa-pause",
                 hidden: true,
                 callback(_args, util) {
+                    // `sa-pause` is the hidden alias of the breakpoint block (`userscript.js:43-47`).
                     if (!addon.self.disabled && !host.playerOnly) {
-                        pushLog("breakpoint", "", util.thread, false);
+                        breakpointCount++;
                         pause.setPaused(true);
+                        lastPollSig = null;
+                        host?.notify?.();
                     }
                 },
             });
-            register("\u200B\u200Bbreakpoint\u200B\u200B", "breakpoint");
-            register("\u200B\u200Blog\u200B\u200B %s", "log");
-            register("\u200B\u200Bwarn\u200B\u200B %s", "warn");
-            register("\u200B\u200Berror\u200B\u200B %s", "error");
+            const blockName = (id, fallback) => addonText(id, fallback);
+            register("\u200B\u200Bbreakpoint\u200B\u200B", "breakpoint",
+                blockName("debugger/block-breakpoint", "breakpoint"));
+            register("\u200B\u200Blog\u200B\u200B %s", "log",
+                blockName("debugger/block-log", "log %s"));
+            register("\u200B\u200Bwarn\u200B\u200B %s", "warn",
+                blockName("debugger/block-warn", "warn %s"));
+            register("\u200B\u200Berror\u200B\u200B %s", "error",
+                blockName("debugger/block-error", "error %s"));
+            const defaultTimerLabel = blockName("debugger/default-timer-label", "timer1");
             vm.addAddonBlock({
                 procedureCode: "\u200B\u200Bstart timer\u200B\u200B %s",
                 arguments: ["timer"],
-                argumentDefaults: ["timer"],
+                argumentDefaults: [defaultTimerLabel],
+                displayName: blockName("debugger/block-start-timer", "start timer %s"),
                 callback(values, util) {
                     if (addon.self.disabled) return;
+                    // `userscript.js:79-82`: an empty label becomes `msg("default-timer-label")`.
+                    const label = values.timer === "" || values.timer === undefined
+                        ? defaultTimerLabel
+                        : values.timer;
                     const { targetId, targetName, block } = resolveThreadMeta(util.thread);
-                    startTimer(values.timer, targetId, targetName, block);
+                    startTimer(label, targetId, targetName, block);
                     lastPollSig = null;
                     host?.notify?.();
                 },
@@ -1184,10 +1364,15 @@ export function installEditorRuntime(vm, host) {
             vm.addAddonBlock({
                 procedureCode: "\u200B\u200Bstop timer\u200B\u200B %s",
                 arguments: ["timer"],
-                argumentDefaults: ["timer"],
+                argumentDefaults: [defaultTimerLabel],
+                displayName: blockName("debugger/block-stop-timer", "stop timer %s"),
                 callback(values) {
                     if (addon.self.disabled) return;
-                    stopTimer(values.timer);
+                    // `userscript.js:88-90`: same empty-label normalisation as start timer.
+                    const label = values.timer === "" || values.timer === undefined
+                        ? defaultTimerLabel
+                        : values.timer;
+                    stopTimer(label);
                     lastPollSig = null;
                     host?.notify?.();
                 },

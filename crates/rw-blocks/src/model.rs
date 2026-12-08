@@ -657,6 +657,97 @@ impl Workspace {
         report.blocks = self.blocks.len();
     }
 
+    /// Fill in the shadow `text` inputs that a `generateshadows` `procedures_call` is supposed to
+    /// carry (`blocks_vertical/procedures.js:462-486`, `api.js:493-501`).
+    pub(crate) fn restore_call_shadows(&mut self) {
+        let targets: Vec<Id> = self
+            .blocks
+            .iter()
+            .filter(|(_, block)| block.opcode == "procedures_call")
+            .map(|(id, _)| id.clone())
+            .collect();
+        let mut sequence = 0usize;
+        for id in targets {
+            let Some(block) = self.blocks.get(&id) else {
+                continue;
+            };
+            let Some(mutation) = block.mutation.as_ref() else {
+                continue;
+            };
+            if mutation.attr("generateshadows") != Some("true") {
+                continue;
+            }
+            let code = mutation.attr("proccode").unwrap_or_default().to_owned();
+            // Only the debugger's addon blocks are repaired here: ordinary custom blocks always
+            // ship their shadows, and inventing them would mutate projects that were saved
+            // without the addon (scratch-blocks only attaches the shadows while building the
+            // palette, `api.js:493-501`).
+            if !rw_addons::debugger::is_addon_block(&code) {
+                continue;
+            }
+            let slots = mutation.argument_list("argumentids");
+            let defaults: Vec<String> = mutation
+                .attr("argumentdefaults")
+                .and_then(|s| serde_json::from_str(s).ok())
+                .unwrap_or_default();
+            let kinds: Vec<char> = parse_proccode(&code)
+                .into_iter()
+                .filter_map(|part| match part {
+                    ProcPart::Arg(kind) => Some(kind),
+                    ProcPart::Label(_) => None,
+                })
+                .collect();
+            for (index, (slot, kind)) in slots.iter().zip(kinds.iter()).enumerate() {
+                if *kind == 'b' || slot.is_empty() {
+                    continue;
+                }
+                let occupied = self
+                    .blocks
+                    .get(&id)
+                    .and_then(|block| block.inputs.get(slot))
+                    .is_some_and(|input| input.shadow.is_some() || input.active.is_some());
+                if occupied {
+                    continue;
+                }
+                if self.blocks.len() >= MAX_INGEST_BLOCKS {
+                    break;
+                }
+                let child_id = loop {
+                    sequence += 1;
+                    let candidate = format!("{id}-addon-shadow-{sequence}");
+                    if !self.blocks.contains_key(&candidate) {
+                        break candidate;
+                    }
+                };
+                let value = defaults.get(index).cloned().unwrap_or_default();
+                self.blocks.insert(
+                    child_id.clone(),
+                    Block {
+                        opcode: "text".into(),
+                        shadow: true,
+                        fields: BTreeMap::from([(
+                            "TEXT".into(),
+                            Field {
+                                text: value,
+                                ..Field::default()
+                            },
+                        )]),
+                        ..Block::default()
+                    },
+                );
+                if let Some(block) = self.blocks.get_mut(&id) {
+                    block.inputs.insert(
+                        slot.clone(),
+                        Input {
+                            shadow: Some(child_id),
+                            ..Input::default()
+                        },
+                    );
+                }
+            }
+        }
+    }
+
     /// Decode the compact "RWB1" binary workspace payload produced by `web/workspace-binary.js`.
     pub fn from_binary(data: &[u8]) -> Option<Self> {
         Some(Self::decode_binary(data, MAX_INGEST_BLOCKS)?.0)
@@ -2447,5 +2538,73 @@ mod tests {
             Workspace::decode_binary(&payload[..payload.len() - 8], 2).is_none(),
             "an unreadable record past the cap must not be ignored"
         );
+    }
+
+    /// scratch-blocks attaches an empty `text` shadow to every `%s` argument of a
+    /// `generateshadows` call when it builds the palette (`blocks_vertical/procedures.js:462-486`);
+    /// the debugger's `log`/`warn`/`error`/timer blocks need that repair, and no other procedure
+    /// call may be touched.
+    #[test]
+    fn restore_call_shadows_fills_addon_block_inputs_only() {
+        let xml = r#"<xml>
+            <block id="addon" type="procedures_call">
+                <mutation generateshadows="true" proccode="{zwsp}{zwsp}log{zwsp}{zwsp} %s"
+                    argumentids='["arg0"]' argumentdefaults='[""]' warp="false"/>
+            </block>
+            <block id="timer" type="procedures_call">
+                <mutation generateshadows="true" proccode="{zwsp}{zwsp}start timer{zwsp}{zwsp} %s"
+                    argumentids='["arg0"]' argumentdefaults='["timer1"]' warp="false"/>
+            </block>
+            <block id="custom" type="procedures_call">
+                <mutation generateshadows="true" proccode="my block %s"
+                    argumentids='["arg0"]' argumentdefaults='[""]' warp="false"/>
+            </block>
+            <block id="boolean" type="procedures_call">
+                <mutation generateshadows="true" proccode="{zwsp}{zwsp}breakpoint{zwsp}{zwsp}"
+                    argumentids='[]' argumentdefaults='[]' warp="false"/>
+            </block>
+        </xml>"#
+            .replace("{zwsp}", "\u{200B}");
+        let mut workspace = Workspace::parse(&xml).expect("valid workspace xml");
+        assert!(
+            workspace.blocks["addon"].inputs.is_empty(),
+            "loading a project must not invent blocks; only the palette repairs its calls"
+        );
+        workspace.restore_call_shadows();
+        // `.sa-pause`/breakpoint has no arguments, so nothing to attach.
+        assert!(workspace.blocks["boolean"].inputs.is_empty());
+        // The ordinary custom block is left alone: a project saved without the addon keeps its
+        // exact shape.
+        assert!(workspace.blocks["custom"].inputs.is_empty());
+        for id in ["addon", "timer"] {
+            let input = workspace.blocks[id]
+                .inputs
+                .get("arg0")
+                .unwrap_or_else(|| panic!("{id} must gain a shadow input"));
+            let shadow = input.shadow.as_ref().expect("shadow block id");
+            let child = &workspace.blocks[shadow];
+            assert!(child.shadow, "{id} shadow must be a shadow");
+            assert_eq!(child.opcode, "text");
+            assert!(input.active.is_none());
+        }
+        assert_eq!(
+            workspace.blocks[&workspace.blocks["timer"].inputs["arg0"].shadow.clone().unwrap()]
+                .fields["TEXT"]
+                .text,
+            "timer1",
+            "argumentdefaults fill the shadow value"
+        );
+        assert_eq!(
+            workspace.blocks[&workspace.blocks["addon"].inputs["arg0"].shadow.clone().unwrap()]
+                .fields["TEXT"]
+                .text,
+            "",
+            "an empty default is an empty shadow"
+        );
+        // Running it twice is idempotent.
+        let mut again = workspace.clone();
+        let before = again.blocks.len();
+        again.restore_call_shadows();
+        assert_eq!(again.blocks.len(), before);
     }
 }

@@ -478,6 +478,8 @@ impl Layout {
         crate::LAYOUT_BUILDS.with(|count| count.set(count.get() + 1));
         let block_count = workspace.blocks.len();
         let settings = rw_addons::Addons::settings_for(ctx);
+        // Read the debugger-block patch flag once per layout build (`api.js:509-534`).
+        let debugger_blocks = rw_addons::debugger::addon_blocks_active(ctx);
         let text_style = block_text_style(settings.as_deref(), FIELD_TEXT_FONT_SIZE);
         let shadow_text = settings.as_deref().is_some_and(|settings| {
             settings.enabled("custom-block-text")
@@ -549,6 +551,7 @@ impl Layout {
                         &mut width_cache,
                         &choices,
                         rtl,
+                        debugger_blocks,
                         flatten,
                     );
                     if let Some((marker_id, width)) = marker
@@ -1050,7 +1053,7 @@ fn interpolate(message: &str, args: &[Arg]) -> Vec<Token> {
     tokens
 }
 
-fn rows(block: &Block, def: &Definition) -> Vec<Row> {
+fn rows(block: &Block, def: &Definition, debugger_blocks: bool) -> Vec<Row> {
     let mut rows = Vec::new();
     let mut inline = Vec::new();
     let mut tokens: Vec<(Token, RowAlign)> = Vec::new();
@@ -1058,11 +1061,18 @@ fn rows(block: &Block, def: &Definition) -> Vec<Row> {
         block.opcode.as_str(),
         "procedures_call" | "procedures_prototype" | "procedures_declaration"
     ) {
-        let code = block
+        let proccode = block
             .mutation
             .as_ref()
             .and_then(|m| m.attr("proccode"))
             .unwrap_or("block");
+        // `api.js:527-538`: the call block renders the addon block's localized display name
+        // instead of its procedure code.
+        let code = if block.opcode == "procedures_call" && debugger_blocks {
+            rw_addons::debugger::addon_block_display(proccode).unwrap_or(proccode)
+        } else {
+            proccode
+        };
         let ids = block.argument_ids();
         let mut args = ids.iter();
         for part in parse_proccode(code) {
@@ -1347,6 +1357,7 @@ impl Measure {
         width_cache: &mut FxHashMap<String, f32>,
         choices: &impl Fn(&Block, &Arg) -> Vec<(String, String)>,
         rtl: bool,
+        debugger_blocks: bool,
         flatten: Flatten,
     ) -> Self {
         let square_setting = match block.opcode.as_str() {
@@ -1387,8 +1398,25 @@ impl Measure {
             .is_some()
             && (define_hat || shape == Shape::Hat))
         .then_some(crate::geometry::CatEars::Up);
-        let mut colors = palette.block(def);
+        // scratch-gui addons/api.js:503-525 (`BlockSvg.prototype.updateColour`): a
+        // `procedures_call` whose procedure code belongs to an addon block takes the addon
+        // category's colours (`theme.getBlockColors().addons`) instead of `more`.
+        let addon_block = block.opcode == "procedures_call"
+            && debugger_blocks
+            && block
+                .mutation
+                .as_ref()
+                .and_then(|m| m.attr("proccode"))
+                .is_some_and(rw_addons::debugger::is_addon_block);
+        let mut colors = if addon_block {
+            palette.category("addons")
+        } else {
+            palette.block(def)
+        };
         let block_colors = settings.and_then(|settings| {
+            if addon_block {
+                return settings.block_colors("addons", None);
+            }
             let ext_override = if def.extension
                 && def.category != "addons"
                 && def.category != "a-b"
@@ -1464,7 +1492,7 @@ impl Measure {
         } else {
             colors[0]
         };
-        let rows = rows(block, def);
+        let rows = rows(block, def, debugger_blocks);
         let has_mouth = rows.iter().any(|row| row.statement.is_some());
         // Block labels live in Scratch Blocks' RTL block, so they take the block's own direction
         // (a plain `\u202B` RTL embedding covers them; only editable `math_number` fields get the

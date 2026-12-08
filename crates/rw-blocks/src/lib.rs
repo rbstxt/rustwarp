@@ -352,6 +352,8 @@ pub struct Editor {
     defaults: Option<toolbox::Defaults>,
     layout: Layout,
     palette_signature: Option<PaletteSignature>,
+    /// Whether the debugger addon's block appearance patches apply (`api.js:509-534`).
+    debugger_blocks: bool,
     target_cache: Vec<CachedTarget>,
     layout_dirty: bool,
     flyout_dirty: bool,
@@ -523,6 +525,7 @@ impl Editor {
             defaults: None,
             layout: Layout::default(),
             palette_signature: None,
+            debugger_blocks: false,
             target_cache: Vec::new(),
             layout_dirty: true,
             flyout_dirty: true,
@@ -1094,6 +1097,22 @@ impl Editor {
             self.flyout_fields.clear();
             self.flyout_dirty = true;
         }
+        // `api.js:509-534` patches the addon-block colours/names only after the first `addBlock`
+        // call, which the debugger addon makes; with the addon disabled TurboWarp draws those
+        // procedure calls like any other custom block.
+        let debugger_blocks = self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|settings| settings.enabled("debugger"));
+        if self.debugger_blocks != debugger_blocks {
+            self.debugger_blocks = debugger_blocks;
+            self.target_cache.clear();
+            self.layout_dirty = true;
+            self.flyout_dirty = true;
+        }
+        ctx.data_mut(|data| {
+            data.insert_temp(egui::Id::unique("rw-addon-debugger-blocks"), debugger_blocks)
+        });
         let motion_xy = (!state.running)
             .then(|| state.editing().filter(|t| !t.is_stage))
             .flatten()
