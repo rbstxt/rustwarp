@@ -2548,11 +2548,11 @@ mod tests {
     fn restore_call_shadows_fills_addon_block_inputs_only() {
         let xml = r#"<xml>
             <block id="addon" type="procedures_call">
-                <mutation generateshadows="true" proccode="​​log​​ %s"
+                <mutation generateshadows="true" proccode="{zwsp}{zwsp}log{zwsp}{zwsp} %s"
                     argumentids='["arg0"]' argumentdefaults='[""]' warp="false"/>
             </block>
             <block id="timer" type="procedures_call">
-                <mutation generateshadows="true" proccode="​​start timer​​ %s"
+                <mutation generateshadows="true" proccode="{zwsp}{zwsp}start timer{zwsp}{zwsp} %s"
                     argumentids='["arg0"]' argumentdefaults='["timer1"]' warp="false"/>
             </block>
             <block id="custom" type="procedures_call">
@@ -2560,11 +2560,12 @@ mod tests {
                     argumentids='["arg0"]' argumentdefaults='[""]' warp="false"/>
             </block>
             <block id="boolean" type="procedures_call">
-                <mutation generateshadows="true" proccode="​​breakpoint​​"
+                <mutation generateshadows="true" proccode="{zwsp}{zwsp}breakpoint{zwsp}{zwsp}"
                     argumentids='[]' argumentdefaults='[]' warp="false"/>
             </block>
-        </xml>"#;
-        let mut workspace = Workspace::parse(xml).expect("valid workspace xml");
+        </xml>"#
+            .replace("{zwsp}", "\u{200B}");
+        let mut workspace = Workspace::parse(&xml).expect("valid workspace xml");
         assert!(
             workspace.blocks["addon"].inputs.is_empty(),
             "loading a project must not invent blocks; only the palette repairs its calls"
