@@ -2564,7 +2564,12 @@ mod tests {
                     argumentids='[]' argumentdefaults='[]' warp="false"/>
             </block>
         </xml>"#;
-        let workspace = Workspace::parse(xml).expect("valid workspace xml");
+        let mut workspace = Workspace::parse(xml).expect("valid workspace xml");
+        assert!(
+            workspace.blocks["addon"].inputs.is_empty(),
+            "loading a project must not invent blocks; only the palette repairs its calls"
+        );
+        workspace.restore_call_shadows();
         // `.sa-pause`/breakpoint has no arguments, so nothing to attach.
         assert!(workspace.blocks["boolean"].inputs.is_empty());
         // The ordinary custom block is left alone: a project saved without the addon keeps its
