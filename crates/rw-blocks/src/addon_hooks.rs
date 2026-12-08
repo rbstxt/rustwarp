@@ -867,7 +867,35 @@ impl Editor {
         self.finish(before, rt);
     }
 
-    pub fn find_items(&self, state: &AppState) -> Vec<FindItem> {
+    /// Find Bar rows for the current target and tab, memoized per [`Editor::find_items_uncached`]
+    /// input.
+    ///
+    /// `find_items_uncached` walks every script and, for custom blocks, every script again per
+    /// definition — quadratic in the number of stacks, and it used to run once per frame while the
+    /// dropdown was open (that report: 3010 blocks, 60 FPS → 18). The rows only change when the
+    /// layout is rebuilt (workspace, definitions, palette), the editing target or tab changes, or
+    /// the language changes (the labels are localized), so cache on exactly those.
+    pub fn find_items(&mut self, state: &AppState) -> std::rc::Rc<Vec<FindItem>> {
+        let key = find_items_key(
+            self.search_generation,
+            state.editing_target.as_deref(),
+            state.tab,
+            rw_i18n::revision(),
+            // Names shown on the Costumes/Sounds tabs and the Stage globals read from the
+            // target list rather than the workspace.
+            target_assets_key(state),
+        );
+        if let Some((cached, items)) = &self.find_cache
+            && *cached == key
+        {
+            return items.clone();
+        }
+        let items = std::rc::Rc::new(self.find_items_uncached(state));
+        self.find_cache = Some((key, items.clone()));
+        items
+    }
+
+    fn find_items_uncached(&self, state: &AppState) -> Vec<FindItem> {
         let mut items = Vec::new();
         let active_target = state.editing();
         match state.tab {
@@ -1210,6 +1238,48 @@ fn flyout_key(block: &model::Block) -> String {
         .unwrap_or_else(|| block.opcode.clone())
 }
 
+/// Hashes the parts of [`AppState`] that `find_items` reads outside the workspace: the editing
+/// target's costume and sound names (Costumes/Sounds tabs) and the Stage's global variables
+/// (merged into the Code tab even when they are not serialized into the sprite workspace XML).
+fn target_assets_key(state: &AppState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    if let Some(stage) = state.targets.iter().find(|target| target.is_stage) {
+        for variable in &stage.variables {
+            variable.id.hash(&mut hasher);
+            variable.name.hash(&mut hasher);
+            variable.kind.hash(&mut hasher);
+        }
+    }
+    if let Some(target) = state.editing() {
+        for costume in &target.costumes {
+            costume.name.hash(&mut hasher);
+        }
+        for sound in &target.sounds {
+            sound.name.hash(&mut hasher);
+        }
+    }
+    hasher.finish()
+}
+
+/// Every input [`Editor::find_items`] memoizes on. Any change here must produce different items.
+fn find_items_key(
+    search_generation: u64,
+    target: Option<&str>,
+    tab: rw_core::EditorTab,
+    translations: usize,
+    target_assets: u64,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    search_generation.hash(&mut hasher);
+    target.hash(&mut hasher);
+    std::mem::discriminant(&tab).hash(&mut hasher);
+    translations.hash(&mut hasher);
+    target_assets.hash(&mut hasher);
+    hasher.finish()
+}
+
 fn block_label(block: &layout::PlacedBlock, fallback: &str) -> String {
     let label = block
         .measure
@@ -1373,45 +1443,185 @@ fn apply_insert_args(workspace: &mut model::Workspace, root_id: &str, args: &[(S
 }
 
 impl Editor {
+    /// Port of `scratch-gui addons/editor-devtools/DevTools.js:194-283` `doCleanUp()`.
+    ///
+    /// One undo group (a single `finish`) covers the moves, the orphan deletion and the unused
+    /// local variable/list removal, mirroring `UndoGroup.startUndoGroup/endUndoGroup`
+    /// (`editor-devtools/UndoGroup.js:10-31`). On the web the questions are answered with the
+    /// browser's blocking `confirm()`; on native they are queued into a [`widgets::CleanUpRun`]
+    /// dialog so both kinds of prompt are asked (no prompt is silently skipped or overwritten).
     pub(crate) fn cleanup_plus(&mut self, make_space: Option<&str>, rt: &mut dyn Runtime) {
-        use rw_addons::blocks::{ScriptBounds, clean_up};
-        let bounds: Vec<_> = self
+        use rw_addons::blocks::confirm;
+
+        // `DevTools.js:195-196`: `makeSpaceForBlock = block && block.getRootBlock()`.
+        let root_for = |id: &str| {
+            self.layout
+                .scripts
+                .iter()
+                .find(|script| script.blocks.iter().any(|block| block.id == id))
+                .map(|script| script.root.clone())
+        };
+        let make_space_root = make_space.and_then(root_for);
+
+        // `DevTools.js:330` iterates `w.getTopBlocks()`, whose order is `workspace.roots`; the
+        // column running-average is order-dependent, so capture this order once, as owned data
+        // (the run may span frames while dialogs are open).
+        let bounds: Vec<widgets::CleanUpBounds> = self
             .layout
             .scripts
             .iter()
             .filter_map(|script| {
                 let root = self.workspace.blocks.get(&script.root)?;
-                let comments = self.workspace.comments.values().filter(|comment| {
-                    comment
-                        .block
-                        .as_deref()
-                        .is_some_and(|id| script.blocks.iter().any(|block| block.id == id))
-                });
-                let width_with_comments = comments
+                // `DevTools.js:338-359`: grow the stack width by each attached comment's right
+                // edge relative to the root block.
+                let width_with_comments = self
+                    .workspace
+                    .comments
+                    .values()
+                    .filter(|comment| {
+                        comment
+                            .block
+                            .as_deref()
+                            .is_some_and(|id| script.blocks.iter().any(|block| block.id == id))
+                    })
                     .map(|comment| comment.at.x + comment.size.x - root.at.x)
                     .fold(script.bounds.width(), f32::max);
-                Some(ScriptBounds {
-                    id: &script.root,
+                // `getHeightWidth` (`core/block_render_svg_vertical.js:613-624`) returns the
+                // distance from the block's own top-left to the stack's bottom-right, so anchor
+                // at `root.at` (a hat paints above it) to keep `cursorY += height + 72` exact.
+                Some(widgets::CleanUpBounds {
+                    id: script.root.clone(),
                     position: root.at,
-                    size: script.bounds.size(),
+                    size: script.bounds.max - root.at,
                     width_with_comments,
-                    orphan_reporter: root.shape(&self.definitions).reporter(),
+                    orphan: root.shape(&self.definitions).reporter(),
                 })
             })
             .collect();
-        let root = make_space.and_then(|id| {
-            self.layout
-                .scripts
-                .iter()
-                .find(|script| script.blocks.iter().any(|block| block.id == id))
-                .map(|script| script.root.as_str())
-        });
-        let plan = clean_up(&bounds, root, true);
-        let before = self.workspace.clone();
-        for (root, position) in plan.moves {
-            let Some(original) = self.workspace.blocks.get(root).map(|block| block.at) else {
+
+        // Questions, in upstream order: orphaned reporters (`:201-203`), then unused local
+        // variables and lists (`:245-283`). Each list page asks about one kind.
+        let orphan_count = bounds.iter().filter(|b| b.orphan).count();
+        let mut pages = Vec::new();
+        let mut locals = Vec::new();
+        let orphan_page = if orphan_count > 0 && make_space_root.is_none() {
+            let page = pages.len();
+            pages.push(widgets::CleanUpPage::Orphans(orphan_count));
+            Some(page)
+        } else {
+            None
+        };
+        if self
+            .addon_settings
+            .as_deref()
+            .is_some_and(|s| s.enabled("editor-devtools"))
+        {
+            let referenced: BTreeSet<&str> = self
+                .workspace
+                .blocks
+                .values()
+                .flat_map(|b| b.fields.values())
+                .filter_map(|f| f.id.as_deref())
+                .collect();
+            for kind in ["", "list"] {
+                let local_ids: Vec<&str> = self
+                    .workspace
+                    .variables
+                    .iter()
+                    .filter(|(_, v)| v.local && v.kind == kind)
+                    .map(|(id, _)| id.as_str())
+                    .collect();
+                let unused: Vec<Id> = rw_addons::blocks::unused_locals(local_ids, &referenced)
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect();
+                if unused.is_empty() {
+                    continue;
+                }
+                let names: Vec<String> = unused
+                    .iter()
+                    .filter_map(|id| self.workspace.variables.get(id).map(|v| v.name.clone()))
+                    .collect();
+                let page = pages.len();
+                pages.push(widgets::CleanUpPage::Locals {
+                    kind: kind.to_owned(),
+                    names,
+                });
+                locals.push(widgets::CleanUpLocals { ids: unused, page });
+            }
+        }
+
+        let run = widgets::CleanUpRun {
+            before: self.workspace.clone(),
+            bounds,
+            make_space_root,
+            pages,
+            locals,
+            orphan_page,
+            answers: Vec::new(),
+            page: 0,
+        };
+
+        // Answer as many questions as the host can without a dialog. `confirm()` returns `Some`
+        // on the web; native returns `None`, which stops here and shows the queued dialog.
+        let mut run = run;
+        while run.page < run.pages.len() {
+            let message = match &run.pages[run.page] {
+                widgets::CleanUpPage::Orphans(count) => {
+                    widgets::orphaned_reporters_message(*count)
+                }
+                widgets::CleanUpPage::Locals { kind, names } => {
+                    widgets::unused_locals_message_for(kind, names)
+                }
+            };
+            match confirm(&message) {
+                Some(answer) => run.answers.push(answer),
+                None => {
+                    self.dialog = Some(widgets::Dialog::CleanUp(Box::new(run)));
+                    return;
+                }
+            }
+            run.page += 1;
+        }
+        self.finish_clean_up(&run, rt);
+    }
+
+    /// Apply a fully answered "Clean up Blocks +" run and record it as one undo entry.
+    pub(crate) fn finish_clean_up(&mut self, run: &widgets::CleanUpRun, rt: &mut dyn Runtime) {
+        use rw_addons::blocks::{OrphanAction, ScriptBounds, clean_up};
+
+        let orphan_action = match run.orphan_page {
+            Some(page) if run.answers.get(page) == Some(&true) => OrphanAction::Delete,
+            Some(_) => OrphanAction::KeepColumn,
+            None => OrphanAction::Leave,
+        };
+        let scripts: Vec<ScriptBounds> = run
+            .bounds
+            .iter()
+            .map(|b| ScriptBounds {
+                id: b.id.as_str(),
+                position: b.position,
+                size: b.size,
+                width_with_comments: b.width_with_comments,
+                orphan_reporter: b.orphan,
+            })
+            .collect();
+        let plan = clean_up(
+            &scripts,
+            run.make_space_root.as_deref(),
+            orphan_action,
+        );
+
+        // The run captured `before` when it started; `finish` diffs against it so the moves, the
+        // orphan disposal and the variable deletion all land in one undo entry.
+        let before = run.before.clone();
+        for (root, position) in &plan.moves {
+            let Some(original) = self.workspace.blocks.get(*root).map(|block| block.at) else {
                 continue;
             };
+            if original == *position {
+                continue;
+            }
             let script: BTreeSet<_> = self
                 .workspace
                 .descendants(root)
@@ -1424,64 +1634,25 @@ impl Editor {
                     .as_deref()
                     .is_some_and(|id| script.contains(id))
                 {
-                    comment.at += position - original;
+                    comment.at += *position - original;
                 }
             }
-            if let Some(block) = self.workspace.blocks.get_mut(root) {
-                block.at = position;
+            if let Some(block) = self.workspace.blocks.get_mut(*root) {
+                block.at = *position;
+            }
+        }
+        // `DevTools.js:206-210`: `block.dispose()` for each orphaned reporter.
+        for id in &plan.orphan_reporters {
+            self.workspace.remove_tree(id);
+        }
+        for group in &run.locals {
+            if run.answers.get(group.page) == Some(&true) {
+                for id in &group.ids {
+                    self.workspace.variables.remove(id);
+                }
             }
         }
         self.finish(before, rt);
-        if make_space.is_none()
-            && self
-                .addon_settings
-                .as_deref()
-                .is_some_and(|s| s.enabled("editor-devtools"))
-        {
-            let referenced: BTreeSet<&str> = self
-                .workspace
-                .blocks
-                .values()
-                .flat_map(|b| b.fields.values())
-                .filter_map(|f| f.id.as_deref())
-                .collect();
-            let local_ids: Vec<&str> = self
-                .workspace
-                .variables
-                .iter()
-                .filter(|(_, v)| v.local && v.kind != "broadcast_msg")
-                .map(|(id, _)| id.as_str())
-                .collect();
-            let unused: Vec<Id> = rw_addons::blocks::unused_locals(local_ids, &referenced)
-                .into_iter()
-                .map(str::to_owned)
-                .collect();
-            if !unused.is_empty() {
-                let names: Vec<String> = unused
-                    .iter()
-                    .filter_map(|id| self.workspace.variables.get(id).map(|v| v.name.clone()))
-                    .collect();
-                // editor-devtools `DevTools.js:266-283` asks with the browser's `confirm()`.
-                let message = widgets::unused_locals_message(&names);
-                match rw_addons::blocks::confirm(&message) {
-                    Some(true) => {
-                        let before = self.workspace.clone();
-                        for id in &unused {
-                            self.workspace.variables.remove(id);
-                        }
-                        self.finish(before, rt);
-                    }
-                    Some(false) => {}
-                    // Native has no `window.confirm()`: keep the in-page dialog.
-                    None => {
-                        self.dialog = Some(widgets::Dialog::DeleteUnusedLocals {
-                            ids: unused,
-                            names,
-                        });
-                    }
-                }
-            }
-        }
     }
 
     pub(crate) fn switch_block(
@@ -1954,6 +2125,112 @@ mod tests {
                 .iter()
                 .all(|item| !matches!(item.kind, FindKind::Block | FindKind::Sprite)),
             "spurious Block/Sprite entries must not be listed"
+        );
+    }
+
+    /// The Find Bar dropdown used to re-run `find_items` (an O(blocks²) scan of every script)
+    /// on every frame while it was open, which is what dropped a 3010-block project to 18 FPS.
+    /// The memo must serve repeat calls from the cache and drop it when `show` rebuilds the
+    /// layout (a real frame, not a hand-bumped generation), the editing target, the tab or the
+    /// message table changes.
+    #[test]
+    fn find_items_memoizes_and_invalidates_on_layout_target_tab_and_locale() {
+        let _locale = rw_i18n::test_util::locale_guard("en");
+        let ctx = Context::default();
+        let theme = Theme::default();
+        theme.install(&ctx);
+        let mut editor = Editor::default();
+        let mut runtime = rw_bridge::NullRuntime::default();
+        let mut state = AppState {
+            targets: vec![
+                rw_core::Target {
+                    id: "stage".into(),
+                    name: "Stage".into(),
+                    is_stage: true,
+                    ..Default::default()
+                },
+                rw_core::Target {
+                    id: "sprite1".into(),
+                    name: "Sprite1".into(),
+                    ..Default::default()
+                },
+            ],
+            editing_target: Some("sprite1".into()),
+            ..Default::default()
+        };
+        editor.on_event(&Event::ProjectLoaded);
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite1".into(),
+            xml: r#"<xml>
+                <block id="flag1" type="event_whenflagclicked" x="20" y="50"/>
+            </xml>"#
+                .into(),
+        });
+        // A real frame: `show` -> `rebuild` -> `rebuild_layout` bumps the generation. Take the
+        // state/runtime as parameters so the borrow ends between frames and `find_items(&state)`
+        // can run in between.
+        let frame = |editor: &mut Editor, state: &mut AppState, runtime: &mut dyn Runtime| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(780.0, 630.0))),
+                    ..Default::default()
+                },
+                |ui| editor.show(ui, state, runtime, &theme),
+            )
+            .drop_without_applying_deltas();
+        };
+        frame(&mut editor, &mut state, &mut runtime);
+        assert!(
+            !editor.layout.scripts.is_empty(),
+            "layout built by the frame"
+        );
+
+        // Same inputs: the second call must return the very same allocation.
+        let first = editor.find_items(&state);
+        let second = editor.find_items(&state);
+        assert!(
+            std::rc::Rc::ptr_eq(&first, &second),
+            "unchanged inputs must hit the memo"
+        );
+
+        // Editing the workspace and drawing a frame rebuilds the layout through the real path,
+        // which must invalidate the memo without the test touching `search_generation`.
+        editor.on_event(&Event::WorkspaceUpdate {
+            target: "sprite1".into(),
+            xml: r#"<xml>
+                <block id="flag1" type="event_whenflagclicked" x="20" y="50"/>
+                <block id="hat2" type="event_whenkeypressed" x="20" y="200"/>
+            </xml>"#
+                .into(),
+        });
+        frame(&mut editor, &mut state, &mut runtime);
+        let after_layout = editor.find_items(&state);
+        assert!(
+            !std::rc::Rc::ptr_eq(&first, &after_layout),
+            "a rebuilt layout must invalidate the memo"
+        );
+
+        // Switching sprite, switching tab and switching language all change the rows.
+        let mut other_state = AppState {
+            targets: state.targets.clone(),
+            editing_target: Some("stage".into()),
+            ..Default::default()
+        };
+        let other_target = editor.find_items(&other_state);
+        assert!(
+            !std::rc::Rc::ptr_eq(&after_layout, &other_target),
+            "changing the editing target must invalidate the memo"
+        );
+        other_state.tab = rw_core::EditorTab::Costumes;
+        assert!(
+            !std::rc::Rc::ptr_eq(&other_target, &editor.find_items(&other_state)),
+            "changing the tab must invalidate the memo"
+        );
+        let before_locale = editor.find_items(&state);
+        assert!(rw_i18n::set_locale_code("ja"));
+        assert!(
+            !std::rc::Rc::ptr_eq(&before_locale, &editor.find_items(&state)),
+            "changing the language relabels every row, so the memo must be dropped"
         );
     }
 }

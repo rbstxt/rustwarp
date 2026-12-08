@@ -1436,13 +1436,22 @@ impl eframe::App for RustWarpApp {
                         && let Some(area) = find_bar_rect(tabs_end, tab_list, rtl)
                     {
                         let allow_find = !state.modals.blocks_input();
-                        let items = if tools.find_is_open() {
+                        // `find_items` walks every script (and re-walks them per custom block), so
+                        // it only runs while the dropdown is open (`find-bar/userscript.js:80-115`)
+                        // and is memoized in `rw-blocks`.
+                        let find_items = if tools.find_is_open() {
                             self.blocks.find_items(state)
                         } else {
-                            Vec::new()
+                            std::rc::Rc::new(Vec::new())
                         };
                         let choice = component_ui(ui, area, |ui| {
-                            tools.show_find_themed(ui, settings, &theme, &items, allow_find)
+                            tools.show_find_themed(
+                                ui,
+                                settings,
+                                &theme,
+                                find_items.as_slice(),
+                                allow_find,
+                            )
                         });
                         if choice.is_some() {
                             *location = choice;
