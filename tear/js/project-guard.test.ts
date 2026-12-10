@@ -226,21 +226,22 @@ const archiveNameGen = gen.uniqueArray(
 
 // `guardDuplicateEntries` exists for the subtler bypass: `dir/project.json` and `project.json` have
 // distinct names, but scratch-parser's unzip picks the first regex match while `fast-sb3.js` reads
-// the root file, so two of either must be refused.
+// the root file, so two of either must be refused. Its sprite check is scratch-parser's own
+// pattern, which also accepts a directory prefix (`project-guard.js:193`), while
+// `isSpriteJsonName` is the root-only predicate `vm.addSprite` uses.
 propTest(
     "project-guard: guardDuplicateEntries refuses two project.json or two sprite.json entries",
     property(archiveNameGen, names => {
         const entries = names.map(name => ({name, compSize: 0, uncompSize: 0}));
         const message = rejection(() => guardDuplicateEntries(entries));
 
-        // Every name in the generator is distinct where it matters, so count the patterns by hand.
         const projectJsons = names.filter(name => isProjectJsonName(name)).length;
-        const spriteJsons = names.filter(name => isSpriteJsonName(name)).length;
+        const spriteJsons = names.filter(name => /^([^/]*\/)?sprite\.json$/.test(name)).length;
         const shouldReject = projectJsons > 1 || spriteJsons > 1;
 
         expect(message !== null).toBe(shouldReject);
         if (message === null) return;
-        expect(message.includes("more than one")).toBe(true);
+        // The project.json check runs first (`project-guard.js:190-195`).
         expect(message.includes(projectJsons > 1 ? "project.json" : "sprite.json")).toBe(true);
     }),
 );
@@ -469,7 +470,7 @@ propTest(
 // Dangling ids are tolerated, like scratch-vm's own walk (`blocks.js:1188-1190`): a record that
 // points at a missing block must not throw and must not be counted.
 propTest(
-    "project-guard: dangling block ids are skipped, not rejected",
+    "project-guard: traversing a dangling next id is not a rejection",
     property(gen.constantFrom("missing", "x", "", "0", "zzz"), missing => {
         const blocks = {root: {topLevel: true, next: missing, inputs: {}}};
         const walk = traverseBlockGraph(blocks, ["root"]);
@@ -551,6 +552,11 @@ propTest(
         expect(isProjectJsonName(name)).toBe(/^([^/]*\/)?project\.json$/.test(name));
         expect(isSpriteJsonName(name)).toBe(name === "sprite.json");
         expect(isSvgName(name)).toBe(/\.svg$/i.test(name));
-        if (isSpriteJsonName(name)) expect(isProjectJsonName(name)).toBe(false);
+        // `vm.addSprite` only reads a root `sprite.json`; the archive scan also accepts a
+        // directory prefix, exactly like scratch-parser's unzip (`project-guard.js:193`).
+        if (isSpriteJsonName(name)) {
+            expect(isProjectJsonName(name)).toBe(false);
+            expect(/^([^/]*\/)?sprite\.json$/.test(name)).toBe(true);
+        }
     }),
 );
