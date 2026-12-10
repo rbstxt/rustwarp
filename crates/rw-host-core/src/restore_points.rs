@@ -42,15 +42,254 @@ impl RestorePointKind {
     }
 }
 
+/// Lenient deserialization for restore point metadata.
+///
+/// `parseMetadata` (`tw-restore-point-api.js:75-100`) promises "Must not throw -- always return
+/// the most salvageable object possible": a metadata object with a missing or wrong-typed field
+/// gets that field's default, and the restore point survives. Serde's derived `Deserialize` does
+/// the opposite — one bad field rejects the whole file, and `RestoreStore::load_manager` then
+/// reports an empty database, after which `prune_unreferenced` deletes every stored archive.
+///
+/// Every helper here accepts the field's own type or a JSON number, and otherwise returns the
+/// default `parseMetadata` uses. `null` and a missing key use the same default through
+/// `#[serde(default = …)]`.
+mod salvage {
+    use std::collections::BTreeMap;
+
+    use serde::{Deserialize, Deserializer};
+
+    use super::RestorePointKind;
+
+    /// `obj.title = typeof obj.title === 'string' ? obj.title : '?'` (`:86`).
+    pub(super) fn unknown_title() -> String {
+        "?".to_owned()
+    }
+
+    pub(super) fn title<'de, D>(deserializer: D) -> Result<String, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(match value {
+            serde_json::Value::String(title) => title,
+            _ => unknown_title(),
+        })
+    }
+
+    /// `obj.type = [TYPE_AUTOMATIC, TYPE_MANUAL].includes(obj.type) ? obj.type : TYPE_MANUAL`
+    /// (`:89`). The field is stored as the camelCase enum name, so a numeric IndexedDB type code
+    /// is accepted too.
+    pub(super) fn kind<'de, D>(deserializer: D) -> Result<RestorePointKind, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(match &value {
+            serde_json::Value::String(name) if name.eq_ignore_ascii_case("automatic") => {
+                RestorePointKind::Automatic
+            }
+            serde_json::Value::Number(code) if code.as_u64() == Some(0) => {
+                RestorePointKind::Automatic
+            }
+            _ => RestorePointKind::Manual,
+        })
+    }
+
+    /// A missing, `null` or non-numeric number becomes `0`, like `obj.created` / `projectSize` /
+    /// `thumbnailSize` (`:87-93`). A negative number is clamped to `0`: none of these is negative
+    /// for a real restore point.
+    pub(super) fn u64_field<'de, D>(deserializer: D) -> Result<u64, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(number(deserializer)?.map_or(0, |value| match value {
+            serde_json::Value::Number(number) => {
+                if let Some(unsigned) = number.as_u64() {
+                    unsigned
+                } else {
+                    number.as_f64().map_or(0, |value| value.max(0.0) as u64)
+                }
+            }
+            _ => 0,
+        }))
+    }
+
+    pub(super) fn usize_field<'de, D>(deserializer: D) -> Result<usize, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = u64_field(deserializer)?;
+        Ok(value.min(usize::MAX as u64) as usize)
+    }
+
+    /// `intervalMs`: a number is kept, anything else keeps the TurboWarp default. `0` is a real
+    /// value (automatic restore points disabled), so it must not be the fallback.
+    pub(super) fn interval_ms<'de, D>(deserializer: D) -> Result<u64, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(number(deserializer)?.map_or(super::DEFAULT_INTERVAL_MS, |value| match value {
+            serde_json::Value::Number(number) => number
+                .as_u64()
+                .map_or(super::DEFAULT_INTERVAL_MS, |value| value),
+            _ => super::DEFAULT_INTERVAL_MS,
+        }))
+    }
+
+    /// `maxCount`: a damaged value must keep the TurboWarp default rather than turn into `0`,
+    /// which would evict every automatic restore point on the next retention pass.
+    pub(super) fn max_count<'de, D>(deserializer: D) -> Result<usize, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(nonzero_usize(deserializer, super::DEFAULT_MAX_COUNT))
+    }
+
+    /// `maxBytes`, same reasoning as `max_count`.
+    pub(super) fn max_bytes<'de, D>(deserializer: D) -> Result<usize, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(nonzero_usize(deserializer, super::DEFAULT_MAX_BYTES))
+    }
+
+    /// A positive number as a `usize`, or `fallback` for anything else (including `0`).
+    fn nonzero_usize<'de, D>(deserializer: D, fallback: usize) -> usize
+    where
+        D: Deserializer<'de>,
+    {
+        let Ok(Some(serde_json::Value::Number(number))) = number(deserializer) else {
+            return fallback;
+        };
+        match number.as_u64() {
+            Some(value) if value > 0 => value.min(usize::MAX as u64) as usize,
+            _ => fallback,
+        }
+    }
+
+    /// `obj.thumbnailWidth = typeof obj.thumbnailWidth === 'number' ? obj.thumbnailWidth : 480`
+    /// (`:96`). A number is kept as written, even `0`; only a non-number falls back.
+    pub(super) fn thumbnail_width<'de, D>(deserializer: D) -> Result<u32, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(number(deserializer)?.map_or(480, clamp_u32))
+    }
+
+    /// `obj.thumbnailHeight = … : 360` (`:97`).
+    pub(super) fn thumbnail_height<'de, D>(deserializer: D) -> Result<u32, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        Ok(number(deserializer)?.map_or(360, clamp_u32))
+    }
+
+    pub(super) fn default_thumbnail_width() -> u32 {
+        480
+    }
+
+    pub(super) fn default_thumbnail_height() -> u32 {
+        360
+    }
+
+    fn clamp_u32(value: serde_json::Value) -> u32 {
+        let number = value.as_u64().map_or_else(
+            || {
+                value
+                    .as_f64()
+                    .map_or(0, |value| value.max(0.0).min(u32::MAX as f64) as u64)
+            },
+            |value| value.min(u32::MAX as u64),
+        );
+        number.min(u32::MAX as u64) as u32
+    }
+
+    /// `obj.assets = … : {}` plus "drop every non-numeric size" (`:98-103`).
+    pub(super) fn assets<'de, D>(deserializer: D) -> Result<BTreeMap<String, usize>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let serde_json::Value::Object(map) = value else {
+            return Ok(BTreeMap::new());
+        };
+        Ok(map
+            .into_iter()
+            .filter_map(|(asset_id, size)| {
+                let size = match size {
+                    serde_json::Value::Number(number) => number.as_u64().map_or_else(
+                        || number.as_f64().map(|value| value.max(0.0) as u64),
+                        Some,
+                    )?,
+                    _ => return None,
+                };
+                Some((asset_id, size.min(usize::MAX as u64) as usize))
+            })
+            .collect())
+    }
+
+    /// The field as a JSON value, if it is a number at all.
+    fn number<'de, D>(deserializer: D) -> Result<Option<serde_json::Value>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        Ok(matches!(value, serde_json::Value::Number(_)).then_some(value))
+    }
+
+    /// The entry list, keeping every entry that can still be identified.
+    ///
+    /// In TurboWarp the restore point's id is the IndexedDB *key*, so it cannot be lost on its
+    /// own (`removeExtraneousRestorePoints`, `tw-restore-point-api.js:162-215`). Here it is a
+    /// field of the object, so a truncated file can break one entry's id; that entry alone is
+    /// dropped rather than rejecting the rest of the history. Duplicate ids (a hand-edited file)
+    /// keep the newest occurrence, so `list_newest_first` stays strictly ordered.
+    pub(super) fn entries<'de, D>(deserializer: D) -> Result<Vec<super::RestorePointEntry>, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let serde_json::Value::Array(items) = value else {
+            return Ok(Vec::new());
+        };
+        let mut entries: Vec<super::RestorePointEntry> = items
+            .into_iter()
+            .filter_map(|item| serde_json::from_value(item).ok())
+            .collect();
+        // Entries are stored oldest-first, so scanning backwards keeps the last (newest) copy of
+        // a duplicated id.
+        let mut seen = std::collections::HashSet::new();
+        entries.reverse();
+        entries.retain(|entry| seen.insert(entry.id));
+        entries.reverse();
+        Ok(entries)
+    }
+}
+
 /// Configuration for [`RestorePointManager`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RestorePointConfig {
     /// Interval between automatic restore points in milliseconds (`0` disables auto-save).
+    #[serde(default = "default_interval_ms", deserialize_with = "salvage::interval_ms")]
     pub interval_ms: u64,
     /// Maximum number of retained restore points before eviction.
+    #[serde(default = "default_max_count", deserialize_with = "salvage::max_count")]
     pub max_count: usize,
     /// Maximum total deduplicated storage budget in bytes before eviction.
+    #[serde(default = "default_max_bytes", deserialize_with = "salvage::max_bytes")]
     pub max_bytes: usize,
+}
+
+fn default_interval_ms() -> u64 {
+    DEFAULT_INTERVAL_MS
+}
+
+fn default_max_count() -> usize {
+    DEFAULT_MAX_COUNT
+}
+
+fn default_max_bytes() -> usize {
+    DEFAULT_MAX_BYTES
 }
 
 impl Default for RestorePointConfig {
@@ -77,19 +316,39 @@ pub struct RestorePointInput {
 }
 
 /// Metadata for a single stored restore point (`web/restore-points.js:13-22`).
+///
+/// Every field except `id` is read leniently: a damaged value falls back to the default the
+/// `salvage` module gives it, mirroring `parseMetadata` in
+/// `tw-restore-point-api.js:75-100`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestorePointEntry {
+    /// IndexedDB key in TurboWarp; a restore point without one cannot be addressed, so an entry
+    /// that lost its id is dropped rather than guessed.
     pub id: u64,
+    #[serde(default = "salvage::unknown_title", deserialize_with = "salvage::title")]
     pub title: String,
     /// Creation timestamp in Unix milliseconds.
+    #[serde(default, deserialize_with = "salvage::u64_field")]
     pub created_ms: u64,
+    #[serde(default, deserialize_with = "salvage::kind")]
     pub kind: RestorePointKind,
+    #[serde(default, deserialize_with = "salvage::usize_field")]
     pub project_size: usize,
+    #[serde(default, deserialize_with = "salvage::usize_field")]
     pub thumbnail_size: usize,
+    #[serde(
+        default = "salvage::default_thumbnail_width",
+        deserialize_with = "salvage::thumbnail_width"
+    )]
     pub thumbnail_width: u32,
+    #[serde(
+        default = "salvage::default_thumbnail_height",
+        deserialize_with = "salvage::thumbnail_height"
+    )]
     pub thumbnail_height: u32,
     /// Maps `md5ext` asset filenames to byte sizes.
+    #[serde(default, deserialize_with = "salvage::assets")]
     pub assets: BTreeMap<String, usize>,
 }
 
@@ -119,7 +378,12 @@ impl RestorePointEntry {
 }
 
 /// Ring-buffer retention and eviction manager for automatic and manual restore points.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Deserialization is lenient for the same reason [`RestorePointEntry`]'s is: a file written by
+/// another version (or one that lost its bookkeeping fields) still yields all of its restore
+/// points. `next_id` is then recomputed from the entries, so a salvaged manager can never hand
+/// out an id whose archive already exists.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RestorePointManager {
     config: RestorePointConfig,
@@ -127,6 +391,38 @@ pub struct RestorePointManager {
     last_auto_saved_ms: Option<u64>,
     /// Entries stored oldest-first.
     entries: Vec<RestorePointEntry>,
+}
+
+impl<'de> Deserialize<'de> for RestorePointManager {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct RawManager {
+            #[serde(default)]
+            config: RestorePointConfig,
+            #[serde(default)]
+            next_id: u64,
+            #[serde(default)]
+            last_auto_saved_ms: Option<u64>,
+            #[serde(default, deserialize_with = "salvage::entries")]
+            entries: Vec<RestorePointEntry>,
+        }
+
+        let raw = RawManager::deserialize(deserializer)?;
+        // Never reuse an id: derivations written before this field was recomputed could have
+        // stored a `nextId` behind the entries it already handed out.
+        let highest = raw.entries.iter().map(|entry| entry.id).max().unwrap_or(0);
+        let next_id = raw.next_id.max(highest.saturating_add(1)).max(1);
+        Ok(Self {
+            config: raw.config,
+            next_id,
+            last_auto_saved_ms: raw.last_auto_saved_ms,
+            entries: raw.entries,
+        })
+    }
 }
 
 impl Default for RestorePointManager {
@@ -171,6 +467,14 @@ impl RestorePointManager {
     /// Set a baseline timestamp for automatic interval gating (e.g. when a project is loaded).
     pub fn set_auto_save_baseline(&mut self, now_ms: u64) {
         self.last_auto_saved_ms = Some(now_ms);
+    }
+
+    /// Make sure the next snapshot gets an id of at least `id`.
+    ///
+    /// Used when the metadata index was unreadable but its archive files still exist: ids already
+    /// on disk are never handed out again, so a recovery cannot overwrite them.
+    pub fn reserve_ids_up_to(&mut self, id: u64) {
+        self.next_id = self.next_id.max(id);
     }
 
     /// Returns `true` if an automatic restore point is due at `now_ms`.
