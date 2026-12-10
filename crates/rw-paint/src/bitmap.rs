@@ -85,6 +85,14 @@ impl Bitmap {
         Ok(bitmap)
     }
 
+    /// Wrap an already decoded RGBA image (used by the property tests in `tear/rust` and by
+    /// `from_pixmap`).
+    pub(crate) fn from_image(pixels: RgbaImage) -> Self {
+        Self {
+            pixels: Arc::new(pixels),
+        }
+    }
+
     pub fn from_pixmap(pixmap: tiny_skia::Pixmap) -> Self {
         let mut image = RgbaImage::new(pixmap.width(), pixmap.height());
         for (out, pixel) in image.pixels_mut().zip(pixmap.pixels()) {
