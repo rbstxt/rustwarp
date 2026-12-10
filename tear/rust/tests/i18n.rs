@@ -7,6 +7,10 @@
 //! generated from those, not from `rw-i18n`'s source, so a disagreement is a
 //! divergence from TurboWarp, not a changed expectation.
 
+// `cx.collect` needs `&mut cx` even when a body never calls `target`, so some
+// closures take `mut cx` without writing to it; keep the familiar signature.
+#![allow(unused_mut)]
+
 use std::sync::Mutex;
 
 use rw_i18n::Locale;
@@ -316,8 +320,8 @@ fn text_with_apostrophes() -> Gen<String> {
             r#gen::char_range('a'..='z'),
             r#gen::constant(' '),
             r#gen::frequency(vec![
-                (3, r#gen::constant('\'')),
-                (1, r#gen::constant_from(vec!["''", "'''", "''"])),
+                (4, r#gen::constant('\'')),
+                (1, r#gen::constant_from(vec!['a', ' ', '\''])),
             ]),
         ]),
         0..=24,
@@ -462,8 +466,9 @@ fn simple_substitution_is_exact() {
 
 #[test]
 fn substitution_count_is_preserved() {
+    // A tuple of generators is itself a PropInput, so it draws both at once.
     property(
-        (argument_name(), argument_name()).map(|(name, value)| (name, value)),
+        (argument_name(), argument_name()),
         |mut cx, (name, value): (String, String)| {
             cx.collect(if name == value { "same" } else { "different" });
             let message: String = format!("{{{name}}}").repeat(3);
