@@ -14,6 +14,11 @@ pub use editor::Editor;
 pub use fonts::{install_paint_font, paint_font_bytes};
 pub use toolbar::rtl_vector_editor_preferred_width;
 
+// `#[doc(hidden)]` surface for the out-of-crate property tests in `tear/rust`. Not a public API;
+// nothing outside `tear/rust` should use it.
+#[doc(hidden)]
+pub mod tear_support;
+
 use kurbo::Rect;
 
 // scratch-paint helper/view.js:29-32,39 (ART_BOARD_WIDTH = 480 * 2, ART_BOARD_HEIGHT = 360 * 2)
