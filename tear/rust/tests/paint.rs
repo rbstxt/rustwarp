@@ -81,15 +81,11 @@ impl Shape {
         let &(x0, y0) = self.points.first()?;
         let mut d = format!("M{x0},{y0}");
         for &(x, y) in &self.points[1..] {
+            let (cx, cy) = ((x + x0) / 2.0, (y + y0) / 2.0);
             match self.command {
                 0 => d.push_str(&format!(" L{x},{y}")),
-                1 => d.push_str(&format!(" Q{},{x},{y}", (x + x0) / 2.0, (y + y0) / 2.0)),
-                _ => d.push_str(&format!(
-                    " C{},{},{},{x},{y}",
-                    (x + x0) / 2.0,
-                    y0,
-                    (x + x0) / 2.0
-                )),
+                1 => d.push_str(&format!(" Q{cx},{cy},{x},{y}")),
+                _ => d.push_str(&format!(" C{cx},{y0},{cx},{y},{x},{y}")),
             }
         }
         if self.closed {
