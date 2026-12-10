@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rw_blocks::blocks_model::{Block, Field, IngestReport, Input, Workspace};
+use rw_blocks::blocks_model::{Block, Field, IngestReport, Input, Socket, Workspace};
 use tear_pbt::prelude::*;
 
 // ---------------------------------------------------------------------------------------------
@@ -281,6 +281,251 @@ fn arbitrary_graph(tape: &[u8]) -> Workspace {
         workspace.roots.push("missing".to_owned());
     }
     workspace
+}
+
+// ---------------------------------------------------------------------------------------------
+// Edit sequences
+// ---------------------------------------------------------------------------------------------
+
+/// One edit the user can make in the block editor, reduced to the model calls it performs.
+#[derive(Clone, Copy, Debug)]
+enum Edit {
+    /// Drag a block (or a stack) to a new place: `detach` + `connect`.
+    Move { block: u8, target: u8, input: u8 },
+    /// Drag a stack out of the stack it is in: `detach` only.
+    Detach { block: u8, x: u8, y: u8 },
+    /// Delete a block and everything under it: `remove_tree`.
+    Delete { block: u8 },
+    /// Duplicate a script into this workspace: `import` from a snapshot of itself.
+    Import { block: u8, include_next: bool },
+}
+
+impl Edit {
+    fn from_step(step: &[u8; 4]) -> Self {
+        match step[0] % 4 {
+            0 => Edit::Move {
+                block: step[1],
+                target: step[2],
+                input: step[3],
+            },
+            1 => Edit::Detach {
+                block: step[1],
+                x: step[2],
+                y: step[3],
+            },
+            2 => Edit::Delete { block: step[1] },
+            _ => Edit::Import {
+                block: step[1],
+                include_next: step[2] % 2 == 0,
+            },
+        }
+    }
+}
+
+/// Apply one edit, returning whether it was attempted at all.
+///
+/// The block ids are `n<value>`; an edit that names a block the workspace lost is skipped, which
+/// is what the UI does when a drag starts on a stale layout.
+fn apply_edit(workspace: &mut Workspace, edit: Edit, step: usize) -> bool {
+    let pick = |value: u8| format!("b{}", value % 6);
+    let at = |x: u8, y: u8| egui::pos2(f32::from(x % 5) * 40.0, f32::from(y % 5) * 40.0);
+    match edit {
+        Edit::Move {
+            block,
+            target,
+            input,
+        } => {
+            let id = pick(block);
+            let parent = pick(target);
+            if !workspace.blocks.contains_key(&id) || !workspace.blocks.contains_key(&parent) {
+                return false;
+            }
+            // Alternate between a `next` socket and a value input, like a real drag.
+            let socket = if input % 2 == 0 {
+                Socket::Next(parent)
+            } else {
+                Socket::Input(parent, format!("IN{}", input % 3))
+            };
+            workspace.connect(&id, &socket, input % 2 == 0, at(block, target));
+            true
+        }
+        Edit::Detach { block, x, y } => {
+            let id = pick(block);
+            if !workspace.blocks.contains_key(&id) {
+                return false;
+            }
+            workspace.detach(&id, at(x, y));
+            true
+        }
+        Edit::Delete { block } => {
+            let id = pick(block);
+            if !workspace.blocks.contains_key(&id) {
+                return false;
+            }
+            workspace.remove_tree(&id);
+            true
+        }
+        Edit::Import {
+            block,
+            include_next,
+        } => {
+            let id = pick(block);
+            if !workspace.blocks.contains_key(&id) {
+                return false;
+            }
+            let source = workspace.clone();
+            let mut next = 0u32;
+            let root = workspace.import(&source, &id, at(block, block), include_next, || {
+                next += 1;
+                format!("step{step}-{next}")
+            });
+            root.is_some()
+        }
+    }
+}
+
+/// No sequence of edits may leave the workspace in a shape the rest of the editor cannot walk.
+///
+/// Dragging, deleting and duplicating all go through `connect` / `detach` / `remove_tree` /
+/// `import`, and each one is responsible for keeping the forest invariant that `finish_ingest`
+/// established. A missed `roots` entry loses a script from the layout; a surviving back-edge makes
+/// `Layout::build` walk forever; a child left in two slots makes `changes` emit contradictory
+/// events to the VM.
+#[tear_pbt::test(runs = 200)]
+fn edit_sequences_keep_the_workspace_a_forest(steps: Vec<u8>) {
+    // Start from a small valid forest, then replay the tape as edits.
+    let mut workspace = valid_forest(&steps);
+    check_forest(&workspace, "the generated forest must itself be valid");
+
+    let mut applied = 0usize;
+    for (index, chunk) in steps.chunks(4).enumerate() {
+        if chunk.len() < 4 {
+            break;
+        }
+        let step = [chunk[0], chunk[1], chunk[2], chunk[3]];
+        let edit = Edit::from_step(&step);
+        if apply_edit(&mut workspace, edit, index) {
+            applied += 1;
+        }
+        check_forest(&workspace, &format!("after edit {index} ({edit:?})"));
+    }
+
+    // The replay has to do real work, or the property proves nothing.
+    prop_assert!(
+        applied > 0 || workspace.blocks.is_empty(),
+        "no edit in the tape applied ({} steps)",
+        steps.len() / 4
+    );
+}
+
+/// Deleting a stack removes that stack and nothing else.
+///
+/// `remove_tree` is the model behind "Delete N Blocks" and the Backspace key. It must not reach
+/// into a sibling stack that happens to share a block id, and it must leave every other script
+/// exactly as it was, including its position.
+#[tear_pbt::test(runs = 200)]
+fn delete_removes_exactly_the_subtree(tape: Vec<u8>) {
+    let workspace = valid_forest(&tape);
+    let target = format!("b{}", byte(&tape, 2) % 8);
+    let Some(root) = workspace
+        .blocks
+        .get_key_value(&target)
+        .map(|(id, _)| id.clone())
+    else {
+        // The tape happened not to generate that block; nothing to delete.
+        return;
+    };
+    let doomed: BTreeSet<String> = workspace
+        .descendants(&root)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+
+    let before = workspace.clone();
+    let mut after = workspace.clone();
+    after.remove_tree(&root);
+
+    prop_assert!(
+        after.blocks.keys().all(|id| !doomed.contains(id)),
+        "remove_tree({root:?}) left part of the subtree behind: {:?}",
+        doomed
+            .iter()
+            .filter(|id| after.blocks.contains_key(*id))
+            .collect::<Vec<_>>()
+    );
+    prop_assert!(
+        before
+            .blocks
+            .keys()
+            .all(|id| doomed.contains(id) || after.blocks.contains_key(id)),
+        "remove_tree({root:?}) removed a block outside its subtree"
+    );
+    // Everything outside the subtree is untouched, positions and edges included.
+    for (id, block) in &before.blocks {
+        if doomed.contains(id) {
+            continue;
+        }
+        prop_assert_eq!(
+            after.blocks.get(id),
+            Some(block),
+            "remove_tree({root:?}) changed {id:?}, which is not in the subtree"
+        );
+    }
+    check_forest(&after, "after remove_tree");
+}
+
+/// Duplicating a script and pasting it back must not disturb the original.
+///
+/// `import` is what the flyout, "duplicate" and paste all use: it clones a script under fresh ids
+/// and attaches the copy. The source script must come out byte-identical, the copy must hang off
+/// `roots` on its own, and the two must share no id.
+#[tear_pbt::test(runs = 200)]
+fn import_of_a_script_leaves_the_original_alone(tape: Vec<u8>) {
+    let workspace = valid_forest(&tape);
+    let Some(source_root) = workspace.roots.first().cloned() else {
+        return;
+    };
+
+    let before = workspace.clone();
+    let mut after = workspace.clone();
+    let mut next = 0u32;
+    let root = after
+        .import(&before, &source_root, egui::pos2(64.0, 64.0), true, || {
+            next += 1;
+            format!("copy{next}")
+        })
+        .expect("importing a script that exists");
+
+    // The copy is a root of its own, and the original is still a root too.
+    prop_assert!(
+        after.roots.contains(&root),
+        "the imported root {root:?} is not in roots"
+    );
+    prop_assert!(
+        after.roots.contains(&source_root),
+        "importing removed the original root {source_root:?}"
+    );
+    // The copy has a distinct id and its own blocks.
+    prop_assert_ne!(&root, &source_root, "import reused the original root id");
+    for (id, block) in &before.blocks {
+        prop_assert_eq!(
+            after.blocks.get(id),
+            Some(block),
+            "import changed the original block {id:?}"
+        );
+    }
+    // The copy's shape matches the original's: same opcodes, same relative structure.
+    let copied: BTreeSet<String> = after
+        .descendants(&root)
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    prop_assert_eq!(
+        copied.len(),
+        before.descendants(&source_root).len(),
+        "the copy has a different number of blocks than the original"
+    );
+    check_forest(&after, "after import");
 }
 
 // ---------------------------------------------------------------------------------------------

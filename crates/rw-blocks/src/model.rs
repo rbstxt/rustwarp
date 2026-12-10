@@ -580,7 +580,10 @@ impl Workspace {
             while next_root < pending_roots.len() {
                 let root = pending_roots[next_root].clone();
                 next_root += 1;
-                if owner.contains_key(&root) || rejected.contains(&root) {
+                // A declared root that names no block cannot seed a stack: keeping it would put an
+                // id that is not in `blocks` into `roots` (and into `reachable`), so `roots` would
+                // stop being exactly the parentless blocks and `dropped_roots` would not count it.
+                if owner.contains_key(&root) || rejected.contains(&root) || !self.blocks.contains_key(&root) {
                     continue;
                 }
                 next_seed = Some(root);
