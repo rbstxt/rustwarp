@@ -312,38 +312,108 @@ fn parse_cases(style: &str, in_plural: bool) -> Vec<(&str, &str)> {
     cases
 }
 
-/// CLDR grouping separator and `minimumGroupingDigits` for `locale`.
-fn grouping(locale: &str) -> (char, usize) {
+/// CLDR grouping separator, `minimumGroupingDigits` and numbering system for
+/// `locale`, as `Intl.NumberFormat` applies them to plain integers.
+///
+/// Sources: CLDR 49 `cldr-numbers-full/main/<locale>/numbers.json`
+/// (`symbols-numberSystem-<sys>/group`, `minimumGroupingDigits`,
+/// `decimalFormats-numberSystem-<sys>`); cross-checked against the
+/// `Intl.NumberFormat` of the browser (V8) that react-intl formats with.
+struct Grouping {
+    /// The locale's default numbering system digits, `0..=9`.
+    digits: &'static [char; 10],
+    /// `symbols-numberSystem-*/group`.
+    separator: char,
+    /// `minimumGroupingDigits`: 2 means 1000 stays "1000" and grouping starts at 10000.
+    minimum_digits: usize,
+    /// `#,##,##0` (Indian 3-2-2 grouping) instead of `#,##0`.
+    indian: bool,
+}
+
+const LATIN_DIGITS: [char; 10] = ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9'];
+/// `symbols-numberSystem-beng` of `bn`.
+const BENGALI_DIGITS: [char; 10] = ['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'];
+/// `symbols-numberSystem-arabext` of `fa`.
+const ARABIC_EXTENDED_DIGITS: [char; 10] = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
+/// `symbols-numberSystem-arab` of `ckb`.
+const ARABIC_DIGITS: [char; 10] = ['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'];
+/// The Arabic thousands separator, `symbols-numberSystem-arab*/group`.
+const ARABIC_GROUP: char = '\u{66c}';
+
+fn grouping(locale: &str) -> Grouping {
+    let latin = |separator, minimum_digits| Grouping {
+        digits: &LATIN_DIGITS,
+        separator,
+        minimum_digits,
+        indian: false,
+    };
     match locale {
-        "de" | "nl" | "it" | "tr" | "pt-br" | "id" | "el" | "da" | "ro" | "sl" | "hr" | "sr"
-        | "vi" | "is" | "gl" | "eu" => ('.', 1),
-        "es" | "ca" => ('.', 2),
-        "fr" => ('\u{202f}', 1),
-        "pl" | "pt" | "bg" | "et" | "lv" => ('\u{a0}', 2),
-        "ru" | "uk" | "be" | "cs" | "sk" | "hu" | "fi" | "sv" | "nb" | "nn" | "lt" => ('\u{a0}', 1),
-        _ => (',', 1),
+        // `#,##0` with the default Latin digits and a comma.
+        "ab" | "am" | "an" | "ar" | "cy" | "en" | "es-419" | "fil" | "ga" | "gd" | "ha" | "he"
+        | "ht" | "ja" | "ja-hira" | "km" | "ko" | "mi" | "mn" | "nso" | "qu" | "rap" | "sw"
+        | "th" | "tn" | "zh-cn" | "zh-tw" | "zu" => latin(',', 1),
+
+        // `#,##,##0`: the Indian 3-2-2 grouping.
+        "hi" | "or" => Grouping { indian: true, ..latin(',', 1) },
+        "bn" => Grouping {
+            digits: &BENGALI_DIGITS,
+            indian: true,
+            ..latin(',', 1)
+        },
+
+        // `.` as the grouping separator.
+        "ast" | "az" | "ca" | "da" | "de" | "el" | "eu" | "fy" | "hr" | "id" | "is" | "ku"
+        | "nl" | "pt" | "pt-br" | "ro" | "sr" | "tr" | "vi" => latin('.', 1),
+        // `minimumGroupingDigits = 2`: 1000 is not grouped, 10000 is.
+        "es" | "it" | "sl" => latin('.', 2),
+
+        // No-break space as the grouping separator.
+        "af" | "cs" | "fi" | "gl" | "kk" | "lt" | "nb" | "nn" | "oc" | "ru" | "sk" | "sv"
+        | "uk" | "uz" | "xh" => latin('\u{a0}', 1),
+        "be" | "bg" | "et" | "hu" | "hy" | "ka" | "lv" | "pl" => latin('\u{a0}', 2),
+
+        // Narrow no-break space (French).
+        "eo" | "fr" => latin('\u{202f}', 1),
+
+        // Arabic thousands separator, with the locale's own digits.
+        "fa" => Grouping {
+            digits: &ARABIC_EXTENDED_DIGITS,
+            ..latin(ARABIC_GROUP, 1)
+        },
+        "ckb" => Grouping {
+            digits: &ARABIC_DIGITS,
+            ..latin(ARABIC_GROUP, 1)
+        },
+
+        _ => latin(',', 1),
     }
 }
 
 fn format_number(number: f64, locale: &str) -> String {
-    if number.fract() == 0.0 && number.abs() < 9.0e15 {
-        let digits = (number.abs() as i64).to_string();
-        let (separator, minimum) = grouping(&locale.to_ascii_lowercase());
-        let mut out = String::new();
-        if number < 0.0 {
-            out.push('-');
-        }
-        for (i, digit) in digits.chars().enumerate() {
-            let rest = digits.len() - i;
-            if i > 0 && rest % 3 == 0 && digits.len() >= 3 + minimum {
-                out.push(separator);
-            }
-            out.push(digit);
-        }
-        out
-    } else {
-        number.to_string()
+    if number.fract() != 0.0 || number.abs() >= 9.0e15 {
+        return number.to_string();
     }
+    let grouping = grouping(&locale.to_ascii_lowercase());
+    let digits = (number.abs() as i64).to_string();
+    let mut out = String::with_capacity(digits.len() + 4);
+    if number < 0.0 {
+        out.push('-');
+    }
+    for (i, digit) in digits.bytes().enumerate() {
+        let remaining = digits.len() - i;
+        // `#,##0` groups every three digits; `#,##,##0` groups the last three and
+        // then every two. `minimumGroupingDigits = 2` skips the first group.
+        let group_boundary = if grouping.indian {
+            remaining < digits.len() && remaining >= 3 && (remaining - 3) % 2 == 0
+        } else {
+            remaining % 3 == 0 && digits.len() >= 3 + grouping.minimum_digits
+        };
+        if i > 0 && group_boundary {
+            out.push(grouping.separator);
+        }
+        out.push(grouping.digits[usize::from(digit - b'0')]);
+    }
+    out
 }
 
 // ---------------------------------------------------------------------------
@@ -354,6 +424,10 @@ enum Rules {
     Other,
     OneOther,
     ZeroOne,
+    /// `one` for 0 and 1, `many` at every million (`fr`, `pt`).
+    FrenchMany,
+    /// `one` for 1 only, `many` at every million (`ca`, `es`, `gl`, `it`).
+    OneMany,
     Slavic,
     SerboCroatian,
     Polish,
@@ -374,8 +448,7 @@ enum Rules {
 fn rules(locale: &str) -> Rules {
     match locale {
         // No plural distinction.
-        "ja" | "ja-hira" | "ko" | "th" | "vi" | "id" | "zh-cn" | "zh-tw" | "km" | "rap" | "qu"
-        | "mi" => Rules::Other,
+        "ja" | "ja-hira" | "ko" | "th" | "id" | "zh-cn" | "zh-tw" | "km" => Rules::Other,
 
         "ar" => Rules::Arabic,
         "cy" => Rules::Welsh,
@@ -393,10 +466,11 @@ fn rules(locale: &str) -> Rules {
         "sr" | "hr" => Rules::SerboCroatian,
         "fil" => Rules::Filipino,
 
-        // one for 0 and 1.
-        "fr" | "pt" | "pt-br" | "ht" | "oc" | "an" => Rules::ZeroOne,
-        // one for 0 and 1 (CLDR: i = 0,1).
-        "am" | "bn" | "fa" | "hi" | "or" => Rules::ZeroOne,
+        // `one` for 0 and 1 (CLDR: i = 0 or n = 1).
+        "am" | "bn" | "fa" | "hi" | "vi" | "zu" | "nso" | "hy" => Rules::ZeroOne,
+        // `one` for 0 and 1 plus `many` at every million.
+        "fr" | "pt" | "pt-br" => Rules::FrenchMany,
+        "ca" | "es" | "es-419" | "gl" | "it" => Rules::OneMany,
 
         _ => Rules::OneOther,
     }
@@ -422,6 +496,24 @@ pub(crate) fn plural_category(locale: &str, number: f64) -> &'static str {
         Rules::ZeroOne => {
             if n == 0 || n == 1 {
                 "one"
+            } else {
+                "other"
+            }
+        }
+        Rules::FrenchMany => {
+            if n == 0 || n == 1 {
+                "one"
+            } else if n % 1_000_000 == 0 {
+                "many"
+            } else {
+                "other"
+            }
+        }
+        Rules::OneMany => {
+            if n == 1 {
+                "one"
+            } else if n != 0 && n % 1_000_000 == 0 {
+                "many"
             } else {
                 "other"
             }
@@ -541,8 +633,6 @@ pub(crate) fn plural_category(locale: &str, number: f64) -> &'static str {
                 "one"
             } else if n == 2 {
                 "two"
-            } else if n > 10 && n10 == 0 {
-                "many"
             } else {
                 "other"
             }

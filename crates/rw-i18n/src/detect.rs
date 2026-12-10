@@ -77,7 +77,7 @@ pub(crate) fn store(_locale: &str) {}
 /// Exact locale match first, then the base language, exactly like
 /// `detect-locale.js` (`pt-br` → `pt`, `ja-JP` → `ja`).
 #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-fn match_browser_locale(candidate: &str) -> Option<Locale> {
+pub(crate) fn match_browser_locale(candidate: &str) -> Option<Locale> {
     let candidate = candidate.trim().replace('_', "-");
     if let Some(locale) = Locale::from_code(&candidate) {
         return Some(locale);
