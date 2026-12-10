@@ -549,12 +549,21 @@ fn damaged_entry_fields_keep_every_restore_point() {
             );
         }
 
-        // A damaged `maxCount`/`maxBytes` must not turn into 0: that would evict every automatic
-        // restore point on the next retention pass.
+        // A damaged `maxCount`/`maxBytes` falls back to the config default rather than becoming
+        // an unusable value; an explicit `0` is a real setting and must round-trip (pinned below).
+        let reloaded_json = loaded.to_metadata_json().expect("salvaged metadata serializes");
+        prop_assert_eq!(
+            RestorePointManager::from_metadata_json(&reloaded_json)
+                .expect("salvaged metadata parses")
+                .config()
+                .max_count,
+            loaded.config().max_count,
+            "salvaged config survives another round trip ({mutations:?})"
+        );
         prop_assert!(
-            loaded.config().max_count >= 1,
-            "salvaged max_count stays usable, got {}",
-            loaded.config().max_count
+            loaded.config().interval_ms <= u64::from(u32::MAX) * 60_000,
+            "salvaged interval stays a sane millisecond value, got {}",
+            loaded.config().interval_ms
         );
 
         // Ids are never reused: a salvaged manager must not hand out an id whose archive already
@@ -595,6 +604,29 @@ fn metadata_without_manager_bookkeeping_is_still_salvaged() {
         4_000,
     );
     assert!(new_id > max_id, "id {new_id} must not collide with {max_id}");
+}
+
+#[test]
+fn explicit_zero_limits_round_trip() {
+    // `set_max_count(0)` is a real configuration ("keep no automatic points"), so a `maxCount`
+    // of `0` in the file must be read back as `0`, not replaced by the default. Found by
+    // `manager_sequence_keeps_list_and_manual_points_consistent` with the minimal input
+    // `[SetMaxCount(0)]`.
+    let mut manager = RestorePointManager::default();
+    manager.set_max_count(0);
+    let json = manager.to_metadata_json().expect("metadata serializes");
+    let reloaded = RestorePointManager::from_metadata_json(&json).expect("metadata parses back");
+    assert_eq!(reloaded.config().max_count, 0);
+    assert_eq!(reloaded, manager);
+
+    // And the next automatic snapshot is evicted immediately, as before the round trip.
+    let mut manager = reloaded;
+    let (id, evicted) = manager.add_snapshot(
+        input("Alpha", RestorePointKind::Automatic, 100, "a.svg", 10),
+        1_000,
+    );
+    assert_eq!(evicted, vec![id], "max_count 0 keeps no automatic point");
+    assert!(manager.is_empty());
 }
 
 #[test]

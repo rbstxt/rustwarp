@@ -141,35 +141,34 @@ mod salvage {
         }))
     }
 
-    /// `maxCount`: a damaged value must keep the TurboWarp default rather than turn into `0`,
-    /// which would evict every automatic restore point on the next retention pass.
+    /// `maxCount`: a number is kept as written (an explicit `0` is a real setting — "keep no
+    /// automatic points"), anything else keeps the TurboWarp default.
     pub(super) fn max_count<'de, D>(deserializer: D) -> Result<usize, D::Error>
     where
         D: Deserializer<'de>,
     {
-        Ok(nonzero_usize(deserializer, super::DEFAULT_MAX_COUNT))
+        Ok(count(deserializer, super::DEFAULT_MAX_COUNT))
     }
 
-    /// `maxBytes`, same reasoning as `max_count`.
+    /// `maxBytes`, same rules as `max_count`.
     pub(super) fn max_bytes<'de, D>(deserializer: D) -> Result<usize, D::Error>
     where
         D: Deserializer<'de>,
     {
-        Ok(nonzero_usize(deserializer, super::DEFAULT_MAX_BYTES))
+        Ok(count(deserializer, super::DEFAULT_MAX_BYTES))
     }
 
-    /// A positive number as a `usize`, or `fallback` for anything else (including `0`).
-    fn nonzero_usize<'de, D>(deserializer: D, fallback: usize) -> usize
+    /// A number as a `usize`, or `fallback` when the field is missing or not a number.
+    fn count<'de, D>(deserializer: D, fallback: usize) -> usize
     where
         D: Deserializer<'de>,
     {
         let Ok(Some(serde_json::Value::Number(number))) = number(deserializer) else {
             return fallback;
         };
-        match number.as_u64() {
-            Some(value) if value > 0 => value.min(usize::MAX as u64) as usize,
-            _ => fallback,
-        }
+        number
+            .as_u64()
+            .map_or(fallback, |value| value.min(usize::MAX as u64) as usize)
     }
 
     /// `obj.thumbnailWidth = typeof obj.thumbnailWidth === 'number' ? obj.thumbnailWidth : 480`
