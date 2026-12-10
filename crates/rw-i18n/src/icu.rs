@@ -730,6 +730,54 @@ mod tests {
         assert_eq!(ordinal_category("en", 22.0), "two");
     }
 
+    // Regressions found by the tear property tests in `tear/rust/tests/i18n.rs`.
+    // The expected values are `Intl.PluralRules` / `Intl.NumberFormat` (CLDR 49),
+    // which is what react-intl formats with.
+    #[test]
+    fn plural_categories_match_cldr_beyond_english() {
+        // `he` has only one/two/other; multiples of ten above ten are `other`.
+        assert_eq!(plural_category("he", 1.0), "one");
+        assert_eq!(plural_category("he", 2.0), "two");
+        assert_eq!(plural_category("he", 20.0), "other");
+        // `i = 0 or n = 1` locales: 0 is `one`, not the English `other`.
+        for locale in ["vi", "hy", "zu", "nso", "hi", "bn", "fa", "am"] {
+            assert_eq!(plural_category(locale, 0.0), "one", "{locale} 0");
+            assert_eq!(plural_category(locale, 2.0), "other", "{locale} 2");
+        }
+        // The Romance `many` at every million, and where 0 lands.
+        for locale in ["fr", "pt", "pt-br"] {
+            assert_eq!(plural_category(locale, 1_000_000.0), "many", "{locale} 1000000");
+            assert_eq!(plural_category(locale, 0.0), "one", "{locale} 0");
+        }
+        for locale in ["ca", "es", "es-419", "gl", "it"] {
+            assert_eq!(plural_category(locale, 1_000_000.0), "many", "{locale} 1000000");
+            assert_eq!(plural_category(locale, 0.0), "other", "{locale} 0");
+        }
+    }
+
+    #[test]
+    fn number_grouping_matches_intl_number_format() {
+        // `minimumGroupingDigits = 2`: 1000 stays bare, 10000 is grouped.
+        for locale in ["it", "hu", "sl", "pl"] {
+            assert_eq!(format_number(1000.0, locale), "1000", "{locale} 1000");
+        }
+        assert_eq!(format_number(10000.0, "it"), "10.000");
+        assert_eq!(format_number(10000.0, "pl"), "10\u{a0}000");
+        // Separators, including the Portuguese period and the French narrow space.
+        assert_eq!(format_number(1000.0, "pt"), "1.000");
+        assert_eq!(format_number(1000.0, "pt-br"), "1.000");
+        assert_eq!(format_number(1000.0, "gl"), "1\u{a0}000");
+        assert_eq!(format_number(1000.0, "fr"), "1\u{202f}000");
+        // Indian 3-2-2 grouping and each locale's own digits for `#`.
+        assert_eq!(format_number(100000.0, "hi"), "1,00,000");
+        assert_eq!(format_number(1_000_000.0, "hi"), "10,00,000");
+        assert_eq!(format_number(1_000_000.0, "bn"), "১০,০০,০০০");
+        assert_eq!(format_number(1000.0, "fa"), "۱\u{66c}۰۰۰");
+        assert_eq!(format_number(1000.0, "ckb"), "١\u{66c}٠٠٠");
+        // Negative numbers keep the sign in front of the first digit.
+        assert_eq!(format_number(-1000.0, "en"), "-1,000");
+    }
+
     #[test]
     fn quoted_braces_are_literal() {
         assert_eq!(format("'{'not an arg'}'", &[], "en"), "{not an arg}");
