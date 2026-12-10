@@ -733,43 +733,6 @@ fn every_template_placeholder_is_replaced() {
     );
 }
 
-/// A name that happens to spell another placeholder must stay literal: Scratch escapes each name
-/// and interpolates it once (`make-toolbox-xml.js:780-782`), so a costume called
-/// `@SOUND@ kitty` keeps that text instead of taking the sound's name.
-#[test]
-fn a_name_that_looks_like_a_placeholder_stays_literal() {
-    let xml = sprite_toolbox_xml("Sprite1", "@SOUND@ kitty", "backdrop", "meow");
-    let document = roxmltree::Document::parse(&xml).expect("the toolbox template is XML");
-    let costume = document
-        .descendants()
-        .find(|node| node.has_tag_name("field") && node.attribute("name") == Some("COSTUME"))
-        .and_then(|node| node.text())
-        .expect("the looks category has a costume field");
-    assert_eq!(costume, "@SOUND@ kitty");
-
-    // The same holds for a value substituted before the token it spells.
-    let xml = sprite_toolbox_xml("@COSTUME@ sprite", "costume", "backdrop", "sound");
-    let document = roxmltree::Document::parse(&xml).expect("the toolbox template is XML");
-    let ids: Vec<&str> = document
-        .descendants()
-        .filter(|node| node.has_tag_name("block"))
-        .filter_map(|node| node.attribute("id"))
-        .filter(|id| id.ends_with("_xposition"))
-        .collect();
-    assert_eq!(ids, ["@COSTUME@ sprite_xposition"]);
-}
-
-/// Substituting ordinary names leaves no `@` behind: every placeholder in the shipped templates
-/// is replaced.
-#[test]
-fn every_template_placeholder_is_replaced() {
-    let xml = sprite_toolbox_xml("Sprite1", "costume", "backdrop", "sound");
-    assert!(
-        !xml.contains('@'),
-        "a fully substituted template must not keep a placeholder: {xml}"
-    );
-}
-
 // ---------------------------------------------------------------------------
 // 5. Workspace re-serialization
 // ---------------------------------------------------------------------------
