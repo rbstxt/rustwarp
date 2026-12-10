@@ -690,6 +690,12 @@ impl Editor {
         self.stop();
     }
 
+    /// The current selection as `(trimStart, trimEnd)` fractions of the sound, or
+    /// `(None, None)` when nothing is selected (`containers/sound-editor.jsx:53-55`).
+    pub fn trim(&self) -> (Option<f64>, Option<f64>) {
+        (self.trim_start, self.trim_end)
+    }
+
     pub fn on_event(&mut self, ev: &Event) {
         match ev {
             Event::ProjectLoaded => {
@@ -1462,7 +1468,10 @@ impl Editor {
         }
     }
 
-    fn apply_effect(&mut self, effect: Effect, rt: &mut dyn Runtime) {
+    /// Applies one sound-editor effect (`handleEffect`) to the current selection. Public only
+    /// so the tear tests can drive it without synthesising button clicks.
+    #[doc(hidden)]
+    pub fn apply_effect(&mut self, effect: Effect, rt: &mut dyn Runtime) {
         let Some(loaded) = self.loaded.as_ref() else {
             return;
         };

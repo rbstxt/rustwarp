@@ -970,8 +970,74 @@ fn copy_paste_and_delete_agree_about_the_selection() {
     .check();
 }
 
-// ------------------------------------------------------------------------------ regressions
+/// An effect on a selection replaces the selection with the span it actually rendered
+/// (`containers/sound-editor.jsx:258-268`): the new trim is `[adjustedTrimStart,
+/// adjustedTrimEnd]`, so the next effect or edit acts on what the user just processed. Copying
+/// that span must copy exactly the samples the effect just wrote.
+#[tear_pbt::test(runs = 40)]
+fn an_effect_selection_covers_what_it_rendered() {
+    let g = r#gen::tuple((
+        r#gen::vec(r#gen::f32_range(-1.0..=1.0), 8..=32),
+        r#gen::usize_range(0..=32),
+        r#gen::usize_range(0..=32),
+        r#gen::constant_from(vec![Effect::Reverse, Effect::Louder, Effect::Mute]),
+    ));
+    property(g, |cx, (samples, i, j, effect)| {
+        let (i, j) = if i <= j { (i, j) } else { (j, i) };
+        let len = samples.len();
+        let (i, j) = (i.min(len), j.min(len));
+        let (trim_start, trim_end) = (i as f64 / len as f64, j as f64 / len as f64);
 
+        let mut harness = Harness::new(&samples, 8000);
+        harness.editor.set_trim(trim_start, trim_end);
+        harness.frame(&[]);
+        harness
+            .editor
+            .apply_effect(effect, &mut harness.runtime);
+        harness.frame(&[]);
+
+        let Some(rendered) = harness.runtime.last_buffer() else {
+            prop_assert!(false, "{} sent no updateSoundBuffer", effect_name(effect));
+            return;
+        };
+        prop_assert_eq!(
+            rendered.samples.len(),
+            len,
+            "{} changed the sample count",
+            effect_name(effect)
+        );
+
+        // The editor now reports the rendered span as the selection.
+        let (Some(start), Some(end)) = harness.editor.trim() else {
+            prop_assert!(false, "{} cleared the selection", effect_name(effect));
+            return;
+        };
+        cx.collect(&effect_name(effect));
+
+        // Copying that selection copies the samples the effect wrote there.
+        harness.editor.copy();
+        harness.frame(&[]);
+        harness.key(egui::Key::Escape, egui::Modifiers::NONE);
+        harness.frame(&[]);
+        harness.key(egui::Key::V, egui::Modifiers::COMMAND);
+        let Some(pasted) = harness.runtime.last_buffer() else {
+            prop_assert!(false, "{} paste sent no updateSoundBuffer", effect_name(effect));
+            return;
+        };
+        let block = &pasted.samples[len..];
+        let first = ((start * len as f64) as usize).min(len);
+        let last = ((end * len as f64) as usize).min(len).max(first);
+        prop_assert!(
+            block == &rendered.samples[first..last],
+            "{} reported {start}..{end} but copied {} samples, not the {first}..{last} it rendered",
+            effect_name(effect),
+            block.len()
+        );
+    })
+    .check();
+}
+
+// ------------------------------------------------------------------------------ regressions
 /// A hand-written WAV can carry a sample rate far outside anything the browser renders. Echo
 /// plans `max(length, (trimEnd + TAIL_SECONDS) * sampleRate)` samples, so at such a rate it
 /// asked for a multi-gigabyte buffer and aborted the process. TurboWarp refuses the same
