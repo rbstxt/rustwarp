@@ -299,8 +299,8 @@ fn geometry_brush_stays_around_its_polyline(shape: Shape, width: u8) {
 }
 
 /// Splitting a path into subpaths keeps every element that draws something. A subpath with only
-/// a `MoveTo` has no segments (`BezPath::is_empty`, kurbo `bezpath.rs:352-356`), so it is dropped;
-/// that is the one case where the piece count is lower than the `MoveTo` count.
+/// a `MoveTo` has no segments (`BezPath::is_empty`, kurbo `bezpath.rs:352-356`), so it is dropped:
+/// the piece count is the number of subpaths that contain at least one drawing element.
 #[tear_pbt::test(runs = 300)]
 fn geometry_split_subpaths_loses_nothing(shape: Shape) {
     let Some(d) = shape.to_d() else {
@@ -309,19 +309,17 @@ fn geometry_split_subpaths_loses_nothing(shape: Shape) {
     let Some(path) = paint::parse_path(&d) else {
         return;
     };
-    let moves = paint::move_count(&d).unwrap_or(0);
+    let Some(expected) = paint::drawing_subpath_count(&d) else {
+        return;
+    };
     let Some((count, joined)) = paint::split_subpaths(&d) else {
         return;
     };
+    prop_assert_eq!(count, expected, "subpath count for {d}");
     if path.is_empty() {
-        // Nothing draws: every subpath is a bare `MoveTo`, so nothing may be emitted.
-        prop_assert_eq!(
-            count, 0,
-            "a segment-free path {d} produced {count} subpaths"
-        );
+        prop_assert_eq!(count, 0, "a segment-free path {d} produced {count} subpaths");
         return;
     }
-    prop_assert_eq!(count, moves, "subpath count for {d}");
     let (Some(joined_bounds), Some(original_bounds)) =
         (paint::path_bounds(&joined), paint::path_bounds(&d))
     else {

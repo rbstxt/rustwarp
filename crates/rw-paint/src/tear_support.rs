@@ -62,14 +62,23 @@ pub fn path_bounds(d: &str) -> Option<Bounds> {
     parse_path(d).map(|path| bounds(path.bounding_box()))
 }
 
-/// Number of subpaths (i.e. `MoveTo` elements) in `d`.
-pub fn move_count(d: &str) -> Option<usize> {
-    parse_path(d).map(|path| {
-        path.elements()
-            .iter()
-            .filter(|element| matches!(element, kurbo::PathEl::MoveTo(_)))
-            .count()
-    })
+/// Number of subpaths that contain at least one drawing element, i.e. what
+/// `geometry::split_subpaths` returns (`kurbo::BezPath::is_empty` means "no segments").
+pub fn drawing_subpath_count(d: &str) -> Option<usize> {
+    let path = parse_path(d)?;
+    let mut count = 0usize;
+    let mut drawing = false;
+    for element in path.elements() {
+        match element {
+            kurbo::PathEl::MoveTo(_) => {
+                count += usize::from(drawing);
+                drawing = false;
+            }
+            kurbo::PathEl::ClosePath => {}
+            _ => drawing = true,
+        }
+    }
+    Some(count + usize::from(drawing))
 }
 
 /// Every curve sample `(x, y)` of `d` at `t` in 0, ¼, ½, ¾, 1.
