@@ -473,12 +473,17 @@ impl RestorePointManager {
         self.last_auto_saved_ms = Some(now_ms);
     }
 
-    /// Make sure the next snapshot gets an id of at least `id`.
+    /// Re-add a restore point whose archive survived but whose metadata was lost, keeping its id.
     ///
-    /// Used when the metadata index was unreadable but its archive files still exist: ids already
-    /// on disk are never handed out again, so a recovery cannot overwrite them.
-    pub fn reserve_ids_up_to(&mut self, id: u64) {
-        self.next_id = self.next_id.max(id);
+    /// Entries stay ordered oldest-first by id (ids are handed out in creation order), and the id
+    /// is never handed out again. An id that is already present is left alone.
+    pub fn recover_entry(&mut self, entry: RestorePointEntry) {
+        if self.get(entry.id).is_some() {
+            return;
+        }
+        self.next_id = self.next_id.max(entry.id.saturating_add(1));
+        let at = self.entries.partition_point(|existing| existing.id < entry.id);
+        self.entries.insert(at, entry);
     }
 
     /// Returns `true` if an automatic restore point is due at `now_ms`.
