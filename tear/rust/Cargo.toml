@@ -25,6 +25,11 @@ rw-blocks = { path = "../../crates/rw-blocks" }
 rw-paint = { path = "../../crates/rw-paint" }
 rw-sound = { path = "../../crates/rw-sound" }
 rw-native-audio = { path = "../../crates/rw-native-audio", default-features = false }
+# The sound editor is driven through its real entry point (`Editor::show`), which takes egui
+# widgets and a `rw_theme::Theme`.
+rw-bridge = { path = "../../crates/rw-bridge" }
+rw-theme = { path = "../../crates/rw-theme" }
+egui = "0.37"
 serde_json = "1"
 
 [profile.dev]
