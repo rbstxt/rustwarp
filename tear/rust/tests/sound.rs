@@ -1033,6 +1033,7 @@ fn an_effect_selection_covers_what_it_rendered() {
         }
 
         // ...and the selection covers what the effect claims to do.
+        let duration = len as f64 / f64::from(rate);
         match effect {
             Effect::Mute => prop_assert!(
                 rendered.samples[first..last]
@@ -1042,21 +1043,35 @@ fn an_effect_selection_covers_what_it_rendered() {
                     .all(|sample| *sample == 0.0),
                 "mute reported {start}..{end} ({first}..{last}) but left samples audible inside it"
             ),
+            Effect::Louder => {
+                // `volume-effect.js:16-20`: the gain is `1.25` exactly between startSeconds
+                // and endSeconds, so those samples are the input scaled by 1.25.
+                let steady_start = (((start * duration) + 0.011) * f64::from(rate)).ceil() as usize;
+                let steady_end = (((end * duration) - 0.011) * f64::from(rate)).floor() as usize;
+                cx.collect(if steady_start < steady_end { "steady span" } else { "ramps only" });
+                for index in steady_start..steady_end.min(len) {
+                    let want = (f64::from(samples[index]) * 1.25) as f32;
+                    prop_assert!(
+                        rendered.samples[index] == want,
+                        "louder reported {start}..{end} but sample {index} is {} not {want}",
+                        rendered.samples[index]
+                    );
+                }
+            }
             Effect::Reverse => {
-                // Already a permutation of the whole buffer; check the reported span contains
-                // it (the changed samples are the ones that differ from the input).
-                let changed = (first..last)
-                    .filter(|&index| samples[index].to_bits() != rendered.samples[index].to_bits())
-                    .count();
+                // Reverse is a permutation of the whole buffer (checked elsewhere), so the
+                // samples it wrote are exactly the samples it reported.
                 prop_assert!(
-                    changed <= last - first,
-                    "reverse reported {start}..{end} ({first}..{last}) but changed {changed} samples"
+                    (first..last)
+                        .filter(|&index| {
+                            samples[index].to_bits() != rendered.samples[index].to_bits()
+                        })
+                        .count()
+                        <= last - first,
+                    "reverse reported {start}..{end} ({first}..{last}) but changed more samples"
                 );
             }
-            _ => prop_assert!(
-                (first..last).any(|index| samples[index] != rendered.samples[index]),
-                "louder reported {start}..{end} ({first}..{last}) but changed nothing there"
-            ),
+            _ => {}
         }
     })
     .check();
