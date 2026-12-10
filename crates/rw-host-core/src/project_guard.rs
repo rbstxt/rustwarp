@@ -651,14 +651,19 @@ pub fn guard_entry(
 }
 
 /// `project.json` or `<single_dir>/project.json` (`web/fast-sb3.js:238-245`).
+///
+/// Must accept exactly `web/project-guard.js:140-142` `/^([^/]*\/)?project\.json$/`: its
+/// `([^/]*\/)?` group matches the empty string, so `/project.json` is a `project.json` too — the
+/// leading slash is a "directory" of length zero. `sb3::match_project_json_prefix` selected that
+/// spelling while this predicate did not, so `/project.json` was a second `project.json` the
+/// duplicate guard never counted (bug #37). Verified against the reference regex:
+/// `project.json` ✓, `/project.json` ✓, `nested/project.json` ✓, `a/b/project.json` ✗.
 pub fn is_project_json_name(name: &str) -> bool {
     if name == "project.json" {
         return true;
     }
     match name.strip_suffix("project.json") {
-        Some(dir) => dir
-            .strip_suffix('/')
-            .is_some_and(|dir| !dir.is_empty() && !dir.contains('/')),
+        Some(dir) => dir.strip_suffix('/').is_some_and(|dir| !dir.contains('/')),
         None => false,
     }
 }
@@ -740,14 +745,16 @@ where
 }
 
 /// `sprite.json` or `<single_dir>/sprite.json`, the layout scratch-parser's `unzip.js` accepts.
+///
+/// Same shape as [`is_project_json_name`]: the `([^/]*\/)?` group accepts an empty directory, so
+/// `/sprite.json` is selected by `sb3::match_sprite_json_prefix` and by scratch-parser's
+/// `/^([^/]*\/)?sprite\.json$/` (`web/project-guard.js:193-195`).
 fn match_sprite_json_name(name: &str) -> bool {
     if name == "sprite.json" {
         return true;
     }
     match name.strip_suffix("sprite.json") {
-        Some(dir) => dir
-            .strip_suffix('/')
-            .is_some_and(|dir| !dir.is_empty() && !dir.contains('/')),
+        Some(dir) => dir.strip_suffix('/').is_some_and(|dir| !dir.contains('/')),
         None => false,
     }
 }
@@ -1157,6 +1164,12 @@ mod tests {
         assert!(is_project_json_name("nested/project.json"));
         assert!(!is_project_json_name("a/b/project.json"));
         assert!(!is_project_json_name("project.json.bak"));
+        // `([^/]*\/)?` matches an empty directory, so the leading-slash spelling is a
+        // `project.json` for the reference regex too (web/project-guard.js:140-142), and
+        // `sb3::match_project_json_prefix` selects it. Counting it here is what closes the #37
+        // bypass for `("/project.json", "project.json")`.
+        assert!(is_project_json_name("/project.json"));
+        assert!(!is_project_json_name("//project.json"));
     }
 
     #[test]
@@ -1188,6 +1201,14 @@ mod tests {
         let err = guard_duplicate_entries(["project.json", "project.json"]).unwrap_err();
         assert!(err.message().contains("more than one 'project.json' entry"));
         assert!(guard_duplicate_entries(["project.json", "a.svg", "b.png"]).is_ok());
+
+        // Pinned from `the_duplicate_guard_covers_every_project_json_candidate`: the empty
+        // "directory" of `/project.json` is still a `project.json`, whatever the zip says first.
+        let err = guard_duplicate_entries(["/project.json", "project.json"]).unwrap_err();
+        assert_eq!(
+            err.message(),
+            "The archive contains more than one project.json."
+        );
     }
 
     #[test]

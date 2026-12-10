@@ -403,6 +403,10 @@ pub(crate) fn strip_backspace_control_chars(input: &str) -> String {
 
 /// Return `Some(prefix)` if `name` is `project.json` or `<single_dir>/project.json`
 /// (`web/fast-sb3.js:238-245`).
+///
+/// Must accept exactly the names [`crate::project_guard::is_project_json_name`] accepts: the
+/// duplicate guard refuses a second candidate by that predicate, so a spelling the reader selects
+/// here but the guard does not count is a second, unguarded `project.json` (bug #37).
 fn match_project_json_prefix(name: &str) -> Option<&str> {
     if name == "project.json" {
         return Some("");
@@ -430,13 +434,16 @@ fn find_project_json_entry(entries: &[ZipCentralEntry]) -> Option<(usize, String
 
 /// Return `Some(prefix)` if `name` is `sprite.json` or `<single_dir>/sprite.json`, the layout
 /// scratch-parser's `unzip.js` accepts for `vm.addSprite`.
+///
+/// Must accept exactly what `project_guard::guard_duplicate_entries` counts as a `sprite.json`:
+/// `/sprite.json` has an empty "directory", and the reference regex (`web/project-guard.js:193`)
+/// and this reader both select it.
 fn match_sprite_json_prefix(name: &str) -> Option<&str> {
     if name == "sprite.json" {
         return Some("");
     }
     let prefix = name.strip_suffix("sprite.json")?;
     if let Some(dir) = prefix.strip_suffix('/')
-        && !dir.is_empty()
         && !dir.contains('/')
     {
         return Some(prefix);
@@ -1392,6 +1399,33 @@ mod tests {
         let err = Sb3Project::from_zip_bytes_limited(&bytes, ProjectLimits::default(), false)
             .expect_err("a repeated entry must be rejected");
         assert!(err.to_string().contains("more than one"), "got {err}");
+    }
+
+    #[test]
+    fn sb3_rejects_a_leading_slash_project_json_shadow() {
+        // Pinned from `the_duplicate_guard_covers_every_project_json_candidate`: `/project.json`
+        // has an empty "directory", so `([^/]*\/)?` (`web/project-guard.js:140`) matches it and
+        // the reader selects it. The guard must refuse a second candidate, or the benign copy is
+        // validated while `scratch-parser` opens the malicious one (#37).
+        let bytes = zip_from_entries(&[
+            ("/project.json", br#"{"targets":[{"blocks":{"a":{"next":"a","topLevel":true}}}]}"#.to_vec()),
+            ("project.json", br#"{"targets":[]}"#.to_vec()),
+        ]);
+        let err = Sb3Project::from_zip_bytes_limited(&bytes, ProjectLimits::default(), true)
+            .expect_err("a `/project.json` shadow must be rejected");
+        assert_eq!(err.to_string(), "The archive contains more than one project.json.");
+
+        // The other order must be refused too: the guard cannot depend on entry order.
+        let bytes = zip_from_entries(&[
+            ("project.json", br#"{"targets":[]}"#.to_vec()),
+            ("/project.json", br#"{"targets":[{"blocks":{"a":{"next":"a","topLevel":true}}}]}"#.to_vec()),
+        ]);
+        assert_eq!(
+            Sb3Project::from_zip_bytes_limited(&bytes, ProjectLimits::default(), true)
+                .unwrap_err()
+                .to_string(),
+            "The archive contains more than one project.json."
+        );
     }
 
     #[test]
