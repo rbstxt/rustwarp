@@ -24,9 +24,7 @@ mod widgets;
 /// (`tear/rust/tests/blocks_model.rs`).
 #[doc(hidden)]
 pub mod blocks_model {
-    pub use crate::model::{
-        Block, Comment, Field, Id, IngestReport, Input, Socket, Variable, Workspace, Xml, changes,
-    };
+    pub use crate::model::{Block, Field, IngestReport, Input, Socket, Workspace};
 }
 
 use std::collections::{BTreeMap, BTreeSet};

@@ -1654,7 +1654,7 @@ fn coordinates(at: Pos2) -> String {
     format!("{},{}", rounded(at.x), rounded(at.y))
 }
 
-pub fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
+pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
     let mut events = Vec::new();
     let old_parents = before.parents();
     let new_parents = after.parents();
