@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::definitions::{Definitions, Shape, definition};
 
-pub(crate) type Id = String;
+pub type Id = String;
 
 /// Hard caps applied while ingesting an untrusted workspace payload (P0 malicious-project defense).
 ///
@@ -45,7 +45,7 @@ pub(crate) const MAX_INGEST_BINARY_BYTES: usize = 64 * 1024 * 1024;
 
 /// What an ingestion pass had to drop or repair, so the UI can tell the user once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct IngestReport {
+pub struct IngestReport {
     /// Blocks kept in the resulting workspace.
     pub blocks: usize,
     /// Declared roots that no longer exist in the payload (for example a root id repeated inside a
@@ -109,14 +109,14 @@ impl IngestReport {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Field {
+pub struct Field {
     pub text: String,
     pub id: Option<Id>,
     pub variable_type: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Input {
+pub struct Input {
     pub statement: bool,
     pub active: Option<Id>,
     pub shadow: Option<Id>,
@@ -129,7 +129,7 @@ impl Input {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Block {
+pub struct Block {
     pub opcode: String,
     pub at: Pos2,
     pub shadow: bool,
@@ -178,7 +178,7 @@ impl Block {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Xml {
+pub struct Xml {
     pub tag: String,
     pub attrs: BTreeMap<String, String>,
     pub children: Vec<Xml>,
@@ -296,7 +296,7 @@ impl Xml {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Variable {
+pub struct Variable {
     pub name: String,
     pub kind: String,
     pub local: bool,
@@ -304,7 +304,7 @@ pub(crate) struct Variable {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Comment {
+pub struct Comment {
     pub block: Option<Id>,
     pub text: String,
     pub at: Pos2,
@@ -313,7 +313,7 @@ pub(crate) struct Comment {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Workspace {
+pub struct Workspace {
     pub blocks: BTreeMap<Id, Block>,
     pub roots: Vec<Id>,
     pub variables: BTreeMap<Id, Variable>,
@@ -321,7 +321,7 @@ pub(crate) struct Workspace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Socket {
+pub enum Socket {
     Next(Id),
     Input(Id, String),
 }
@@ -425,7 +425,7 @@ impl Workspace {
     /// Enforcing it once at ingest means every later pass (`Layout::build`, `descendants`,
     /// drag/drop, `block_xml`) can walk the graph without re-checking and without risking an
     /// infinite loop, an unbounded expansion, or a stack overflow.
-    pub(crate) fn finish_ingest(&mut self, report: &mut IngestReport) {
+    pub fn finish_ingest(&mut self, report: &mut IngestReport) {
         // 1. Drop edges that point at blocks the payload does not contain.
         let present: BTreeSet<Id> = self.blocks.keys().cloned().collect();
         for block in self.blocks.values_mut() {
@@ -1641,7 +1641,7 @@ fn coordinates(at: Pos2) -> String {
     format!("{},{}", rounded(at.x), rounded(at.y))
 }
 
-pub(crate) fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
+pub fn changes(before: &Workspace, after: &Workspace) -> Vec<Value> {
     let mut events = Vec::new();
     let old_parents = before.parents();
     let new_parents = after.parents();

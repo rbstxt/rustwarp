@@ -1,0 +1,356 @@
+//! Property tests for the block workspace data model (`rw_blocks::blocks_model`).
+//!
+//! The model is what every edit in the block editor goes through: `Workspace::parse` /
+//! `from_binary` ingest a target's scripts, `connect` / `detach` / `remove_tree` / `import`
+//! implement dragging, dropping and deleting, and `block_xml` + `changes` serialise a stack back
+//! to the runtime.
+//!
+//! `Workspace::finish_ingest` documents the invariant the rest of the editor relies on: a block
+//! has at most one parent (the reference model is a forest of stacks), the graph is acyclic,
+//! every referenced id exists, and `roots` is exactly the set of parentless blocks. `Layout::build`
+//! and `descendants` walk the graph without re-checking, so an edge that breaks the invariant
+//! after an edit is an endless walk or a lost script rather than a cosmetic bug.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rw_blocks::blocks_model::{Block, Field, IngestReport, Input, Workspace};
+use tear_pbt::prelude::*;
+
+// ---------------------------------------------------------------------------------------------
+// The invariant
+// ---------------------------------------------------------------------------------------------
+
+/// Facts every `Workspace` must satisfy after any ingest or edit.
+///
+/// This reads the workspace's own maps; it is not a shadow model of the repair code.
+fn check_forest(workspace: &Workspace, context: &str) {
+    // No edge may point outside the workspace.
+    for (id, block) in &workspace.blocks {
+        if let Some(next) = &block.next {
+            prop_assert!(
+                workspace.blocks.contains_key(next),
+                "{context}: next of {id:?} points at {next:?}, which is not a block"
+            );
+        }
+        for (name, input) in &block.inputs {
+            for child in input.active.iter().chain(input.shadow.iter()) {
+                prop_assert!(
+                    workspace.blocks.contains_key(child),
+                    "{context}: input {name:?} of {id:?} points at {child:?}, which is not a block"
+                );
+            }
+        }
+    }
+
+    // Every block sits in at most one parent slot, and no slot is shared between two blocks.
+    let mut slots: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+    let mut parent: BTreeMap<&str, &str> = BTreeMap::new();
+    for (id, block) in &workspace.blocks {
+        if let Some(next) = block.next.as_deref() {
+            slots.entry(next).or_default().push(format!("{id}.next"));
+            parent.insert(next, id.as_str());
+        }
+        for (name, input) in &block.inputs {
+            if let Some(active) = input.active.as_deref() {
+                slots
+                    .entry(active)
+                    .or_default()
+                    .push(format!("{id}.{name}.active"));
+                parent.insert(active, id.as_str());
+            }
+            if let Some(shadow) = input.shadow.as_deref() {
+                slots
+                    .entry(shadow)
+                    .or_default()
+                    .push(format!("{id}.{name}.shadow"));
+                parent.insert(shadow, id.as_str());
+            }
+        }
+    }
+    for (child, list) in &slots {
+        prop_assert!(
+            list.len() == 1,
+            "{context}: block {child:?} sits in {} places ({list:?}); the reference model is a forest",
+            list.len()
+        );
+    }
+
+    // A cycle would make every later walk (`descendants`, `Layout::build`, `block_xml`)
+    // unbounded. Following the single parent of each block must terminate.
+    for start in workspace.blocks.keys() {
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        let mut current = Some(start.as_str());
+        while let Some(node) = current {
+            prop_assert!(
+                seen.insert(node),
+                "{context}: parent chain from {start:?} loops at {node:?}, so the graph has a cycle"
+            );
+            current = parent.get(node).copied();
+        }
+    }
+
+    // `roots` is exactly the set of parentless blocks, as a set: no duplicates, no attached
+    // blocks, and nothing parentless left out.
+    let mut listed: BTreeSet<&str> = BTreeSet::new();
+    for root in &workspace.roots {
+        prop_assert!(
+            workspace.blocks.contains_key(root),
+            "{context}: root {root:?} is not a block"
+        );
+        prop_assert!(
+            listed.insert(root),
+            "{context}: root {root:?} is listed twice in {:?}",
+            workspace.roots
+        );
+        prop_assert!(
+            !parent.contains_key(root.as_str()),
+            "{context}: root {root:?} is attached to a parent, so it is not a root"
+        );
+    }
+    let missing: Vec<&String> = workspace
+        .blocks
+        .keys()
+        .filter(|id| !parent.contains_key(id.as_str()) && !listed.contains(id.as_str()))
+        .collect();
+    prop_assert!(
+        missing.is_empty(),
+        "{context}: parentless blocks {missing:?} are missing from roots {:?}",
+        workspace.roots
+    );
+
+    // `parents()` is what `detach` and `changes` consult; it must agree with the scan above.
+    prop_assert_eq!(
+        workspace.parents().len(),
+        slots.len(),
+        "{context}: `parents()` disagrees with the edge scan"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Generators
+// ---------------------------------------------------------------------------------------------
+
+const OPCODES: [&str; 4] = [
+    "motion_movesteps",
+    "operator_add",
+    "control_forever",
+    "event_whenflagclicked",
+];
+
+fn opcode(index: usize) -> String {
+    OPCODES[index % OPCODES.len()].to_owned()
+}
+
+fn at(x: u8, y: u8) -> egui::Pos2 {
+    egui::pos2(f32::from(x % 13) * 16.0, f32::from(y % 7) * 16.0)
+}
+
+/// `tape[index]`, clamped so an empty tape cannot panic.
+fn byte(tape: &[u8], index: usize) -> u8 {
+    if tape.is_empty() {
+        return 0;
+    }
+    tape[index % tape.len()]
+}
+
+/// A forest of stacks worth ingesting: every edge points forward, so the graph is acyclic, and
+/// a child is claimed by at most one parent. `roots` lists the parentless blocks.
+///
+/// This is the shape a real project has, so `finish_ingest` must leave it untouched.
+fn valid_forest(tape: &[u8]) -> Workspace {
+    let count = usize::from(byte(tape, 0) % 8) + 1;
+    let ids: Vec<String> = (0..count).map(|index| format!("b{index}")).collect();
+    let mut workspace = Workspace::default();
+    let mut claimed: BTreeSet<usize> = BTreeSet::new();
+    for index in 0..count {
+        let value = byte(tape, index);
+        let mut block = Block {
+            opcode: opcode(index + usize::from(value)),
+            at: at(value, byte(tape, index + 1)),
+            ..Block::default()
+        };
+        // Later indices only: no cycles, and `claimed` keeps every child single-parented.
+        let mut free: Vec<usize> = (index + 1..count)
+            .filter(|child| !claimed.contains(child))
+            .collect();
+        free.reverse();
+        if value % 4 != 0
+            && let Some(child) = free.pop()
+        {
+            claimed.insert(child);
+            block.next = Some(ids[child].clone());
+        }
+        if value % 2 == 0
+            && let Some(child) = free.pop()
+        {
+            claimed.insert(child);
+            block.inputs.insert(
+                "NUM1".to_owned(),
+                Input {
+                    statement: false,
+                    active: Some(ids[child].clone()),
+                    shadow: None,
+                },
+            );
+        }
+        if value % 3 == 0
+            && let Some(child) = free.pop()
+        {
+            claimed.insert(child);
+            block.inputs.insert(
+                "SUBSTACK".to_owned(),
+                Input {
+                    statement: true,
+                    active: None,
+                    shadow: Some(ids[child].clone()),
+                },
+            );
+        }
+        if value % 5 == 1 {
+            block.fields.insert(
+                "NUM".to_owned(),
+                Field {
+                    text: (value % 10).to_string(),
+                    ..Field::default()
+                },
+            );
+        }
+        workspace.blocks.insert(ids[index].clone(), block);
+    }
+    for (index, id) in ids.iter().enumerate() {
+        if !claimed.contains(&index) {
+            workspace.roots.push(id.clone());
+        }
+    }
+    workspace
+}
+
+/// A graph with arbitrary edges: shared children, back-edges, edges to blocks that do not exist,
+/// and declared roots that are attached, repeated or absent. This is what a hostile or corrupt
+/// payload looks like when it reaches `finish_ingest` from the binary host path.
+fn arbitrary_graph(tape: &[u8]) -> Workspace {
+    let count = usize::from(byte(tape, 0) % 8) + 1;
+    let ids: Vec<String> = (0..count).map(|index| format!("b{index}")).collect();
+    let mut workspace = Workspace::default();
+    for index in 0..count {
+        let value = byte(tape, index);
+        let mut block = Block {
+            opcode: opcode(usize::from(value)),
+            at: at(value, value),
+            shadow: value % 11 == 0,
+            ..Block::default()
+        };
+        // Any block, including itself, a sibling, or a slot past the end.
+        let target = |shift: u8| -> Option<String> {
+            ids.get(usize::from(value.wrapping_add(shift)) % (count + 2))
+                .cloned()
+        };
+        if value % 3 != 0 {
+            block.next = target(1);
+        }
+        if value % 2 == 0 {
+            block.inputs.insert(
+                "NUM1".to_owned(),
+                Input {
+                    statement: false,
+                    active: target(3),
+                    shadow: None,
+                },
+            );
+        }
+        if value % 4 == 0 {
+            block.inputs.insert(
+                "SUBSTACK".to_owned(),
+                Input {
+                    statement: true,
+                    active: None,
+                    shadow: target(5),
+                },
+            );
+        }
+        workspace.blocks.insert(ids[index].clone(), block);
+    }
+    // Declared roots from the tape: repeats, attached blocks, and ids that do not exist.
+    let declared = byte(tape, 1) % 4;
+    for step in 0..usize::from(declared) {
+        workspace
+            .roots
+            .push(ids[usize::from(byte(tape, step + 2)) % count].clone());
+    }
+    if byte(tape, 3) % 7 == 0 {
+        workspace.roots.push("missing".to_owned());
+    }
+    workspace
+}
+
+// ---------------------------------------------------------------------------------------------
+// Properties
+// ---------------------------------------------------------------------------------------------
+
+/// Ingesting a payload the editor already considers valid must not rewrite it.
+///
+/// `finish_ingest` runs on every loaded project (`Workspace::parse`, `from_binary`) and mutates
+/// in place. Any repair it applies to a well-formed forest is silent data loss: the user saves a
+/// project, reopens it, and a block or an edge is gone, or a stack is reordered.
+#[tear_pbt::test(runs = 200)]
+fn finish_ingest_is_the_identity_on_a_valid_forest(tape: Vec<u8>) {
+    let before = valid_forest(&tape);
+    check_forest(&before, "the generated forest must itself be valid");
+
+    let mut after = before.clone();
+    let mut report = IngestReport::default();
+    after.finish_ingest(&mut report);
+
+    prop_assert!(
+        report.is_clean(),
+        "a valid forest was repaired: {report:?} (roots {:?})",
+        before.roots
+    );
+    prop_assert_eq!(
+        &after,
+        &before,
+        "a valid forest came back changed after ingest"
+    );
+    prop_assert_eq!(
+        report.blocks,
+        after.blocks.len(),
+        "the report counts the blocks that were kept"
+    );
+}
+
+/// Whatever the payload, ingest leaves a forest the rest of the editor can walk.
+///
+/// Shared children, back-edges, dangling edges and bogus roots all have to be cut here, because
+/// `Layout::build`, `descendants` and `block_xml` run on the result without re-checking.
+#[tear_pbt::test(runs = 200)]
+fn finish_ingest_reduces_any_graph_to_a_forest(tape: Vec<u8>) {
+    let mut workspace = arbitrary_graph(&tape);
+    let declared = workspace.blocks.len();
+
+    let mut report = IngestReport::default();
+    workspace.finish_ingest(&mut report);
+
+    check_forest(&workspace, "after repairing an arbitrary graph");
+    prop_assert_eq!(
+        report.blocks,
+        workspace.blocks.len(),
+        "the report counts the blocks that were kept"
+    );
+    prop_assert!(
+        workspace.blocks.len() <= declared,
+        "the repair added blocks: {declared} -> {}",
+        workspace.blocks.len()
+    );
+
+    // The repaired workspace is a fixed point: ingesting it again changes nothing and reports
+    // nothing. Otherwise a project saved after a repair would be repaired again, differently,
+    // on the next load.
+    let mut again = workspace.clone();
+    let mut second = IngestReport::default();
+    again.finish_ingest(&mut second);
+    prop_assert!(
+        second.is_clean(),
+        "the repaired workspace is not a fixed point: {second:?}"
+    );
+    prop_assert_eq!(&again, &workspace, "ingest twice differs from ingest once");
+}
