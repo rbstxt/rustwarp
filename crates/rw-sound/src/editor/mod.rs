@@ -692,6 +692,7 @@ impl Editor {
 
     /// The current selection as `(trimStart, trimEnd)` fractions of the sound, or
     /// `(None, None)` when nothing is selected (`containers/sound-editor.jsx:53-55`).
+    #[doc(hidden)]
     pub fn trim(&self) -> (Option<f64>, Option<f64>) {
         (self.trim_start, self.trim_end)
     }
@@ -1336,7 +1337,8 @@ impl Editor {
         self.play();
     }
 
-    fn copy(&mut self) {
+    #[doc(hidden)]
+    pub fn copy(&mut self) {
         let Some(loaded) = self.loaded.as_ref() else {
             return;
         };
