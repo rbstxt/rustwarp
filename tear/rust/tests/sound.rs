@@ -943,27 +943,20 @@ fn copy_paste_and_delete_agree_about_the_selection() {
             );
         }
 
-        // The block paste appended is exactly the block delete removed: removing it from the
-        // pasted sound must give back the deleted sound, and it has to be the samples
-        // between the selection bounds.
+        // The block paste appended is exactly the block delete removed: it has to be a run of
+        // the original samples, and removing that run has to give back the deleted sound.
         let block = pasted.samples[len..].to_vec();
         if deleted_len > 1 {
-            let start = (0..=len)
-                .find(|&start| {
-                    let end = (start + block.len()).min(len);
-                    let mut without = samples[..start].to_vec();
-                    without.extend_from_slice(&samples[end..]);
-                    without == removed.samples
-                })
-                .unwrap_or_else(|| {
-                    panic!(
-                        "delete of {i}..{j} did not remove a contiguous block of {len} samples \
-                         (left {deleted_len})"
-                    )
-                });
+            let found = (0..=len.saturating_sub(block.len())).any(|start| {
+                let end = start + block.len();
+                block == samples[start..end]
+                    && removed.samples == [&samples[..start], &samples[end..]].concat()
+            });
             prop_assert!(
-                block == samples[start..(start + block.len()).min(len)],
-                "the pasted block is not the samples delete removed"
+                found,
+                "the {}-sample block paste appended is not a run of {len} samples whose removal \
+                 leaves the {deleted_len} samples delete wrote",
+                block.len()
             );
         }
     })
