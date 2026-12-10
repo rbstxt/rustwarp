@@ -250,8 +250,8 @@ impl TestBitmap {
 
     /// `Bitmap::export`: `(data_url, pivot_x, pivot_y, bounds)`.
     pub fn export(&self) -> Result<(String, f64, f64, Bounds), String> {
-        let (url, center, bounds) = self.0.export()?;
-        Ok((url, center.x, center.y, bounds(bounds)))
+        let (url, center, area) = self.0.export()?;
+        Ok((url, center.x, center.y, bounds(area)))
     }
 
     /// `Bitmap::import` from in-memory PNG bytes onto a `width`x`height` board.
