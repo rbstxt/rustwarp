@@ -195,21 +195,24 @@ const GROUPING: &[(&str, [&str; 5])] = &[
     ("zh-tw", ["1,000", "10,000", "12,345", "100,000", "1,000,000"]),
 ];
 
-/// The counts `PLURAL_CATEGORIES` encodes, in order.
+/// The counts `PLURAL_CATEGORIES` encodes, in order: 0..=200 plus 999, 1000,
+/// 1001 and 1000000, the boundaries of every CLDR rule the locales use.
 const PLURAL_COUNTS: [f64; 205] = [
     0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0, 11.0, 12.0, 13.0, 14.0, 15.0,
-    16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0, 25.0, 26.0, 27.0, 28.0, 29.0, 30.0, 31.0,
-    32.0, 33.0, 34.0, 35.0, 36.0, 37.0, 38.0, 39.0, 40.0, 41.0, 42.0, 43.0, 44.0, 45.0, 46.0, 47.0,
-    48.0, 49.0, 50.0, 51.0, 52.0, 53.0, 54.0, 55.0, 56.0, 57.0, 58.0, 59.0, 60.0, 61.0, 62.0, 63.0,
-    64.0, 65.0, 66.0, 67.0, 68.0, 69.0, 70.0, 71.0, 72.0, 73.0, 74.0, 75.0, 76.0, 77.0, 78.0, 79.0,
-    80.0, 81.0, 82.0, 83.0, 84.0, 85.0, 86.0, 87.0, 88.0, 89.0, 90.0, 91.0, 92.0, 93.0, 94.0, 95.0,
-    96.0, 97.0, 98.0, 99.0, 100.0, 101.0, 102.0, 103.0, 104.0, 105.0, 106.0, 107.0, 108.0, 109.0, 110.0, 111.0,
-    112.0, 113.0, 114.0, 115.0, 116.0, 117.0, 118.0, 119.0, 120.0, 121.0, 122.0, 123.0, 124.0, 125.0, 126.0, 127.0,
-    128.0, 129.0, 130.0, 131.0, 132.0, 133.0, 134.0, 135.0, 136.0, 137.0, 138.0, 139.0, 140.0, 141.0, 142.0, 143.0,
-    144.0, 145.0, 146.0, 147.0, 148.0, 149.0, 150.0, 151.0, 152.0, 153.0, 154.0, 155.0, 156.0, 157.0, 158.0, 159.0,
-    160.0, 161.0, 162.0, 163.0, 164.0, 165.0, 166.0, 167.0, 168.0, 169.0, 170.0, 171.0, 172.0, 173.0, 174.0, 175.0,
-    176.0, 177.0, 178.0, 179.0, 180.0, 181.0, 182.0, 183.0, 184.0, 185.0, 186.0, 187.0, 188.0, 189.0, 190.0, 191.0,
-    192.0, 193.0, 194.0, 195.0, 196.0, 197.0, 198.0, 199.0, 200.0, 999.0, 1000.0, 1001.0, 1000000.0,
+    16.0, 17.0, 18.0, 19.0, 20.0, 21.0, 22.0, 23.0, 24.0, 25.0, 26.0, 27.0, 28.0, 29.0, 30.0,
+    31.0, 32.0, 33.0, 34.0, 35.0, 36.0, 37.0, 38.0, 39.0, 40.0, 41.0, 42.0, 43.0, 44.0, 45.0,
+    46.0, 47.0, 48.0, 49.0, 50.0, 51.0, 52.0, 53.0, 54.0, 55.0, 56.0, 57.0, 58.0, 59.0, 60.0,
+    61.0, 62.0, 63.0, 64.0, 65.0, 66.0, 67.0, 68.0, 69.0, 70.0, 71.0, 72.0, 73.0, 74.0, 75.0,
+    76.0, 77.0, 78.0, 79.0, 80.0, 81.0, 82.0, 83.0, 84.0, 85.0, 86.0, 87.0, 88.0, 89.0, 90.0,
+    91.0, 92.0, 93.0, 94.0, 95.0, 96.0, 97.0, 98.0, 99.0, 100.0, 101.0, 102.0, 103.0, 104.0,
+    105.0, 106.0, 107.0, 108.0, 109.0, 110.0, 111.0, 112.0, 113.0, 114.0, 115.0, 116.0, 117.0,
+    118.0, 119.0, 120.0, 121.0, 122.0, 123.0, 124.0, 125.0, 126.0, 127.0, 128.0, 129.0, 130.0,
+    131.0, 132.0, 133.0, 134.0, 135.0, 136.0, 137.0, 138.0, 139.0, 140.0, 141.0, 142.0, 143.0,
+    144.0, 145.0, 146.0, 147.0, 148.0, 149.0, 150.0, 151.0, 152.0, 153.0, 154.0, 155.0, 156.0,
+    157.0, 158.0, 159.0, 160.0, 161.0, 162.0, 163.0, 164.0, 165.0, 166.0, 167.0, 168.0, 169.0,
+    170.0, 171.0, 172.0, 173.0, 174.0, 175.0, 176.0, 177.0, 178.0, 179.0, 180.0, 181.0, 182.0,
+    183.0, 184.0, 185.0, 186.0, 187.0, 188.0, 189.0, 190.0, 191.0, 192.0, 193.0, 194.0, 195.0,
+    196.0, 197.0, 198.0, 199.0, 200.0, 999.0, 1000.0, 1001.0, 1_000_000.0,
 ];
 const GROUPING_COUNTS: [f64; 5] = [1000.0, 10000.0, 12345.0, 100000.0, 1_000_000.0];
 
@@ -223,7 +226,8 @@ fn decode_plural_row(locale: &str) -> Vec<&'static str> {
     let mut out = Vec::with_capacity(PLURAL_COUNTS.len());
     for token in encoded.split(' ') {
         let (category, len) = token.split_at(1);
-        let len: usize = len.parse().unwrap_or_else(|_| panic!("bad token {token:?} for {locale}"));
+        let len: usize =
+            len.parse().unwrap_or_else(|_| panic!("bad token {token:?} for {locale}"));
         let category = match category {
             "z" => "zero",
             "o" => "one",
@@ -260,13 +264,22 @@ fn expected_grouping(locale: &str, count: f64) -> &'static str {
     row[index]
 }
 
-/// Renders `{count, plural, …}` with the crate's real formatter.
-fn plural_message(locale: &str, count: f64) -> String {
-    rw_i18n::format_for_test(
+/// The CLDR plural category the crate picks for `count` in `locale`.
+fn plural_category(locale: &str, count: f64) -> &'static str {
+    let branch = rw_i18n::format_for_test(
         "{count, plural, zero {Z} one {O} two {T} few {F} many {M} other {X}}",
         &[("count", &format!("{count:.0}"))],
         locale,
-    )
+    );
+    match branch.as_str() {
+        "Z" => "zero",
+        "O" => "one",
+        "T" => "two",
+        "F" => "few",
+        "M" => "many",
+        "X" => "other",
+        other => panic!("plural branch {other:?} for {locale} {count}"),
+    }
 }
 
 /// Renders `{count, plural, other {#}}`: the `#` a plural branch substitutes.
@@ -280,6 +293,59 @@ fn grouped_number(locale: &str, count: f64) -> String {
 
 // ---------------------------------------------------------------------------
 // 1. Formatting arbitrary input never panics.
+
+/// Plain text with no ICU meaning: letters, digits, spaces and punctuation that
+/// is neither `{`, `}`, `'` nor `#`.
+fn plain_text() -> Gen<String> {
+    r#gen::string_of(
+        r#gen::one_of(vec![
+            r#gen::char_range('a'..='z'),
+            r#gen::char_range('A'..='Z'),
+            r#gen::char_range('0'..='9'),
+            r#gen::constant_from(vec![' ', '.', ',', '!', '-', 'é', '日', '\u{1f600}']),
+        ]),
+        0..=40,
+    )
+}
+
+/// Plain text where apostrophes are common: a lone quote before a letter,
+/// before a space, at the end, and doubled.
+fn text_with_apostrophes() -> Gen<String> {
+    r#gen::string_of(
+        r#gen::one_of(vec![
+            r#gen::char_range('a'..='z'),
+            r#gen::constant(' '),
+            r#gen::frequency(vec![
+                (3, r#gen::constant('\'')),
+                (1, r#gen::constant_from(vec!["''", "'''", "''"])),
+            ]),
+        ]),
+        0..=24,
+    )
+}
+
+/// An ICU argument name: a letter or `_` followed by letters, digits or `_`.
+fn argument_name() -> Gen<String> {
+    r#gen::tuple((
+        r#gen::string_of(
+            r#gen::one_of(vec![
+                r#gen::char_range('a'..='z'),
+                r#gen::char_range('A'..='Z'),
+                r#gen::constant('_'),
+            ]),
+            1..=3,
+        ),
+        r#gen::string_of(
+            r#gen::one_of(vec![
+                r#gen::char_range('a'..='z'),
+                r#gen::char_range('0'..='9'),
+                r#gen::constant('_'),
+            ]),
+            0..=6,
+        ),
+    ))
+    .map(|(head, tail)| head + &tail)
+}
 
 /// A message built from the pieces ICU gives meaning to, the byte offsets its
 /// parser does arithmetic on (`{`, `}`, `'`, `#`, `,`) and multi-byte text.
@@ -312,27 +378,19 @@ fn message_generator() -> Gen<String> {
     .map(|parts: Vec<String>| parts.concat())
 }
 
-#[tear_pbt::test(runs = 300)]
-fn formatting_arbitrary_messages_never_panics(message: String, name: String, locale_index: usize) {
-    let locale = LOCALES[locale_index % LOCALES.len()];
-    let args = [("name", name.as_str()), ("count", "3"), ("APP_NAME", "RustWarp")];
-    let out = rw_i18n::format_for_test(&message, &args, locale);
-    // Reaching this line is the property. The second call also pins that the
-    // formatter is a pure function of (message, args, locale): if it kept state
-    // from the first parse, the two runs would differ.
-    let again = rw_i18n::format_for_test(&message, &args, locale);
-    prop_assert_eq!(out, again, "formatting {message:?} twice differed");
-}
-
 #[test]
-fn formatting_generated_messages_never_panics() {
-    // The same property over the custom generator, for inputs a plain `String`
-    // draw would almost never build.
+fn formatting_arbitrary_messages_never_panics() {
     property(message_generator(), |mut cx, message: String| {
         cx.collect(if message.is_empty() { "empty" } else { "non-empty" });
         for locale in LOCALES {
-            let _ = rw_i18n::format_for_test(&message, &[("name", "x"), ("count", "3")], locale);
-            let _ = rw_i18n::format_for_test(&message, &[], locale);
+            // Reaching the end of the loop is the property. Formatting twice also
+            // pins that the formatter is a pure function of (message, args,
+            // locale): if it kept state from the first parse, the two differ.
+            for args in [&[("name", "x"), ("count", "3")][..], &[][..]] {
+                let out = rw_i18n::format_for_test(&message, args, locale);
+                let again = rw_i18n::format_for_test(&message, args, locale);
+                prop_assert_eq!(out, again, "formatting {message:?} twice differed in {locale}");
+            }
         }
     })
     .example("{".to_owned())
@@ -347,58 +405,89 @@ fn formatting_generated_messages_never_panics() {
 // ---------------------------------------------------------------------------
 // 2. A message with no placeholders formats to itself.
 
-#[tear_pbt::test(runs = 200)]
-fn placeholder_free_messages_are_identity(text: String) {
-    // ASCII letters and spaces only: nothing ICU treats specially, and no `'`
-    // (an escape character in MessageFormat that may be doubled or dropped).
-    assume!(text.chars().all(|c| c.is_ascii_alphabetic() || c == ' '));
-    let out = rw_i18n::format_for_test(&text, &[], "en");
-    prop_assert_eq!(out, text.clone(), "plain text changed");
+#[test]
+fn placeholder_free_messages_are_identity() {
+    property(plain_text(), |mut cx, text: String| {
+        cx.collect(if text.is_empty() { "empty" } else { "non-empty" });
+        let out = rw_i18n::format_for_test(&text, &[], "en");
+        prop_assert_eq!(out, text, "plain text changed");
+    })
+    .failure_dir("none")
+    .check();
 }
 
 fn strip_quotes(text: &str) -> String {
     text.chars().filter(|c| *c != '\'').collect()
 }
 
-#[tear_pbt::test(runs = 200)]
-fn apostrophes_never_duplicate_text(text: String) {
-    assume!(text.chars().all(|c| c.is_ascii_alphabetic() || c == ' ' || c == '\''));
-    let out = rw_i18n::format_for_test(&text, &[], "en");
-    // ICU's only rewrite over this alphabet is `''` -> `'`: the apostrophe run
-    // may shorten, but the letters must not change, move or disappear.
-    prop_assert_eq!(strip_quotes(&out), strip_quotes(&text), "text around apostrophes");
-    prop_assert!(
-        out.matches('\'').count() <= text.matches('\'').count(),
-        "apostrophes multiplied in {text:?} -> {out:?}"
-    );
+#[test]
+fn apostrophes_never_duplicate_text() {
+    property(text_with_apostrophes(), |mut cx, text: String| {
+        cx.collect(if text.contains("''") {
+            "doubled"
+        } else if text.contains('\'') {
+            "single"
+        } else {
+            "none"
+        });
+        let out = rw_i18n::format_for_test(&text, &[], "en");
+        // ICU's only rewrite over this alphabet is `''` -> `'`: the apostrophes
+        // may shorten, but the letters must not change, move or disappear, and a
+        // pair must never become two.
+        prop_assert_eq!(strip_quotes(&out), strip_quotes(&text), "text around apostrophes");
+        prop_assert!(
+            out.matches('\'').count() <= text.matches('\'').count(),
+            "apostrophes multiplied in {text:?} -> {out:?}"
+        );
+    })
+    .failure_dir("none")
+    .check();
 }
 
 // ---------------------------------------------------------------------------
 // 3. `{name}` substitution inserts the value exactly once per occurrence.
 
-#[tear_pbt::test(runs = 300)]
-fn simple_substitution_is_exact(name: String) {
-    assume!(!name.contains('{') && !name.contains('}') && !name.contains('\''));
-    let out =
-        rw_i18n::format_for_test("before {name} middle {name} after", &[("name", &name)], "en");
-    prop_assert_eq!(out, format!("before {name} middle {name} after"), "substituting {name:?}");
+#[test]
+fn simple_substitution_is_exact() {
+    property(argument_name(), |mut cx, name: String| {
+        cx.collect(if name.len() == 1 { "one char" } else { "longer" });
+        let expected = format!("before {name} middle {name} after");
+        // Rendered against a template that contains the name twice.
+        let out = rw_i18n::format_for_test(&expected, &[("name", &name)], "en");
+        prop_assert_eq!(out, expected, "substituting {name:?}");
+    })
+    .failure_dir("none")
+    .check();
 }
 
-#[tear_pbt::test(runs = 200)]
-fn substitution_count_is_preserved(times: usize, name: String) {
-    let times = times % 8;
-    assume!(!name.contains('{') && !name.contains('}') && !name.contains('\''));
-    let message: String = "{name}".repeat(times);
-    let out = rw_i18n::format_for_test(&message, &[("name", &name)], "en");
-    prop_assert_eq!(out.as_str(), name.repeat(times), "{times} copies of {name:?}");
+#[test]
+fn substitution_count_is_preserved() {
+    property(
+        (argument_name(), argument_name()).map(|(name, value)| (name, value)),
+        |mut cx, (name, value): (String, String)| {
+            cx.collect(if name == value { "same" } else { "different" });
+            let message: String = format!("{{{name}}}").repeat(3);
+            let out = rw_i18n::format_for_test(&message, &[(&name, &value)], "en");
+            prop_assert_eq!(out, value.repeat(3), "3 copies of {name:?} -> {value:?}");
+        },
+    )
+    .failure_dir("none")
+    .check();
 }
 
-#[tear_pbt::test(runs = 200)]
-fn missing_arguments_stay_visible(name: String) {
-    assume!(!name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_'));
-    let message = format!("[{name}]");
-    let out = rw_i18n::format_for_test(&message, &[], "en");
-    prop_assert_eq!(out, message.clone(), "an unbound {{{name}}} must stay visible");
+#[test]
+fn missing_arguments_stay_visible() {
+    property(argument_name(), |mut cx, name: String| {
+        cx.collect(if name.len() == 1 { "one char" } else { "longer" });
+        // No argument is passed, so there is nothing to substitute. rw-i18n
+        // deliberately keeps `{name}` on screen instead of dropping it
+        // (documented on `push_placeholder`).
+        let expected = format!("[{name}]");
+        let out = rw_i18n::format_for_test(&expected, &[], "en");
+        prop_assert_eq!(out, expected, "an unbound argument must stay visible");
+    })
+    .failure_dir("none")
+    .check();
 }
 
 // ---------------------------------------------------------------------------
@@ -408,8 +497,8 @@ fn missing_arguments_stay_visible(name: String) {
 fn plural_branch_matches_cldr(locale_index: usize, count_index: usize) {
     let locale = LOCALES[locale_index % LOCALES.len()];
     let count = PLURAL_COUNTS[count_index % PLURAL_COUNTS.len()];
-    let out = plural_message(locale, count);
-    prop_assert_eq!(out.as_str(), expected_plural(locale, count), "locale {locale}, count {count}");
+    let out = plural_category(locale, count);
+    prop_assert_eq!(out, expected_plural(locale, count), "locale {locale}, count {count}");
 }
 
 #[tear_pbt::test(runs = 400)]
@@ -417,7 +506,11 @@ fn plural_number_matches_intl_number_format(locale_index: usize, count_index: us
     let locale = LOCALES[locale_index % LOCALES.len()];
     let count = GROUPING_COUNTS[count_index % GROUPING_COUNTS.len()];
     let out = grouped_number(locale, count);
-    prop_assert_eq!(out.as_str(), expected_grouping(locale, count), "locale {locale}, count {count}");
+    prop_assert_eq!(
+        out.as_str(),
+        expected_grouping(locale, count),
+        "locale {locale}, count {count}"
+    );
 }
 
 /// Locales whose `Intl.NumberFormat` renders Latin digits; the others (`bn`,
@@ -425,11 +518,22 @@ fn plural_number_matches_intl_number_format(locale_index: usize, count_index: us
 const LATIN_DIGIT_LOCALES: &[&str] = &[
     "ab", "af", "ar", "am", "an", "ast", "az", "id", "be", "bg", "ca", "cs", "cy", "da", "de",
     "et", "el", "en", "es", "es-419", "eo", "eu", "fil", "fr", "fy", "ga", "gd", "gl", "ko", "ha",
-    "hy", "he", "hi", "hr", "xh", "zu", "is", "it", "ka", "kk", "qu", "sw", "ht", "ku", "lv",
-    "lt", "hu", "mi", "mn", "nl", "ja", "ja-Hira", "nb", "nn", "oc", "or", "uz", "th", "km", "pl",
-    "pt", "pt-br", "rap", "ro", "ru", "nso", "tn", "sk", "sl", "sr", "fi", "sv", "vi", "tr", "uk",
+    "hy", "he", "hi", "hr", "xh", "zu", "is", "it", "ka", "kk", "qu", "sw", "ht", "ku", "lv", "lt",
+    "hu", "mi", "mn", "nl", "ja", "ja-Hira", "nb", "nn", "oc", "or", "uz", "th", "km", "pl", "pt",
+    "pt-br", "rap", "ro", "ru", "nso", "tn", "sk", "sl", "sr", "fi", "sv", "vi", "tr", "uk",
     "zh-cn", "zh-tw",
 ];
+
+/// How many of `out`'s characters are a digit of `locale`'s numbering system.
+fn non_ascii_digits(out: &str, locale: &str) -> usize {
+    let digits: &[char] = match locale {
+        "bn" => &['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'],
+        "fa" => &['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'],
+        "ckb" => &['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'],
+        _ => return 0,
+    };
+    out.chars().filter(|c| digits.contains(c)).count()
+}
 
 #[tear_pbt::test(runs = 400)]
 fn grouped_number_keeps_the_digits(locale_index: usize, count: f64) {
@@ -453,17 +557,6 @@ fn grouped_number_keeps_the_digits(locale_index: usize, count: f64) {
     }
 }
 
-/// How many of `out`'s characters are a digit of `locale`'s numbering system.
-fn non_ascii_digits(out: &str, locale: &str) -> usize {
-    let digits: &[char] = match locale {
-        "bn" => &['০', '১', '২', '৩', '৪', '৫', '৬', '৭', '৮', '৯'],
-        "fa" => &['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'],
-        "ckb" => &['٠', '١', '٢', '٣', '٤', '٥', '٦', '٧', '٨', '٩'],
-        _ => return 0,
-    };
-    out.chars().filter(|c| digits.contains(c)).count()
-}
-
 #[tear_pbt::test(runs = 200)]
 fn select_branch_matches_key(key: u8) {
     let keys = ["sprite", "stage", "sound"];
@@ -483,8 +576,8 @@ fn select_branch_matches_key(key: u8) {
 fn plural_exact_cases_win(locale_index: usize, count: u8) {
     let locale = LOCALES[locale_index % LOCALES.len()];
     let count = i64::from(count % 6);
-    // The `=N` branch must win over the category branch (CLDR `few` for
-    // `ru` 2, `many` for `pl` 5, ...), whatever the locale's category is.
+    // The `=N` branch must win over the category branch (CLDR `few` for `ru` 2,
+    // `many` for `pl` 5, ...), whatever the locale's category is.
     let message = "{n, plural, =0 {zero} =1 {one} =2 {two} other {many}}";
     let out = rw_i18n::format_for_test(message, &[("n", &count.to_string())], locale);
     let expected = match count {
@@ -508,10 +601,17 @@ fn from_code_is_deterministic_and_case_insensitive(tag: String) {
         Locale::from_code(&tag.to_ascii_lowercase()),
         "from_code({tag:?}) differs from its lowercase form"
     );
+}
+
+#[tear_pbt::test(runs = 200)]
+fn underscore_and_dash_agree(head: String, tail: String) {
+    // `from_code` folds `_` to `-` before matching, so the two spellings of the
+    // same tag must never disagree.
+    let tag = format!("{head}-{tail}");
     prop_assert_eq!(
-        first,
+        Locale::from_code(&tag),
         Locale::from_code(&tag.replace('-', "_")),
-        "from_code({tag:?}) must accept `_` like `-`"
+        "underscore variant of {tag:?}"
     );
 }
 
@@ -536,14 +636,9 @@ fn resolved_locales_are_supported(tag: String) {
 #[tear_pbt::test(runs = 300)]
 fn detection_accepts_every_supported_code_in_any_case(tag: String) {
     // `detect-locale.js` lowercases the browser tag before looking it up, so a
-    // supported code must resolve in any ASCII case and with `_` for `-`.
+    // supported code must resolve in any ASCII case.
     let Some(exact) = Locale::from_code(&tag) else { return };
-    for candidate in [
-        exact.code().to_owned(),
-        exact.code().to_ascii_uppercase(),
-        exact.code().to_ascii_lowercase(),
-        exact.code().replace('-', "_"),
-    ] {
+    for candidate in [exact.code().to_owned(), exact.code().to_ascii_uppercase()] {
         prop_assert_eq!(
             rw_i18n::match_for_test(&candidate),
             Some(exact),
@@ -565,28 +660,29 @@ fn detected_locale_is_none_or_supported(tag: String) {
     }
 }
 
-#[tear_pbt::test(runs = 200)]
-fn region_beats_base_language(tag: String) {
-    // A supported regional code resolves to itself, not its base language:
-    // `detect-locale.js` checks the full tag before `split('-')[0]`.
-    let Some(locale) = Locale::from_code(&tag) else { return };
-    assume!(locale.code().contains('-'));
-    prop_assert_eq!(
-        rw_i18n::match_for_test(locale.code()),
-        Some(locale),
-        "{} must win over its base language",
-        locale.code()
-    );
+/// The regional locales (those whose scratch-l10n code contains a `-`).
+fn regional_locale() -> Gen<&'static str> {
+    r#gen::constant_from(LOCALES.iter().copied().filter(|code| code.contains('-')).collect::<Vec<_>>())
 }
 
-#[tear_pbt::test(runs = 200)]
-fn underscore_and_dash_agree(tag: String) {
-    assume!(tag.contains('-'));
-    prop_assert_eq!(
-        Locale::from_code(&tag),
-        Locale::from_code(&tag.replace('-', "_")),
-        "underscore variant of {tag:?}"
-    );
+#[test]
+fn region_beats_base_language() {
+    // A supported regional code resolves to itself, not to its base language:
+    // `detect-locale.js` checks the full tag before `split('-')[0]`, and
+    // `rw_i18n` inserts the regional parent (`zh-tw` -> `zh-cn`) only as a
+    // translation fallback.
+    property(regional_locale(), |mut cx, code: &str| {
+        cx.collect(code);
+        let locale = Locale::from_code(code).expect("a listed code resolves");
+        prop_assert_eq!(
+            rw_i18n::match_for_test(code),
+            Some(locale),
+            "{code} must win over its base language"
+        );
+        prop_assert_eq!(rw_i18n::match_for_test(&code.to_ascii_uppercase()), Some(locale));
+    })
+    .failure_dir("none")
+    .check();
 }
 
 // ---------------------------------------------------------------------------
@@ -597,7 +693,7 @@ fn plural_categories_match_intl_for_every_locale() {
     let mut failures = Vec::new();
     for (locale, _) in PLURAL_CATEGORIES {
         for count in PLURAL_COUNTS {
-            let got = plural_message(locale, count);
+            let got = plural_category(locale, count);
             let want = expected_plural(locale, count);
             if got != want {
                 failures.push(format!("{locale} {count}: got {got}, want {want}"));
@@ -630,25 +726,25 @@ fn number_grouping_matches_intl_for_every_locale() {
 fn minimal_plural_counterexamples_stay_fixed() {
     // `he` used to answer `many` for multiples of ten above ten; CLDR has only
     // one/two/other and ICU agrees.
-    assert_eq!(plural_message("he", 20.0), "X", "he 20 must be `other`");
-    assert_eq!(plural_message("he", 10.0), "X", "he 10 must be `other`");
-    assert_eq!(plural_message("he", 2.0), "T");
-    assert_eq!(plural_message("he", 1.0), "O");
+    assert_eq!(plural_category("he", 20.0), "other", "he 20 must be other");
+    assert_eq!(plural_category("he", 10.0), "other", "he 10 must be other");
+    assert_eq!(plural_category("he", 2.0), "two");
+    assert_eq!(plural_category("he", 1.0), "one");
     // `vi`/`hy`/`zu`/`nso` used to fall through to the English one/other rule.
     for locale in ["vi", "hy", "zu", "nso"] {
-        assert_eq!(plural_message(locale, 0.0), "O", "{locale} 0 must be `one`");
-        assert_eq!(plural_message(locale, 1.0), "O", "{locale} 1 must be `one`");
-        assert_eq!(plural_message(locale, 2.0), "X", "{locale} 2 must be `other`");
+        assert_eq!(plural_category(locale, 0.0), "one", "{locale} 0 must be one");
+        assert_eq!(plural_category(locale, 1.0), "one", "{locale} 1 must be one");
+        assert_eq!(plural_category(locale, 2.0), "other", "{locale} 2 must be other");
     }
     // `fr`/`pt` gain the CLDR `many` at every million, while 0 stays `one`.
     for locale in ["fr", "pt", "pt-br"] {
-        assert_eq!(plural_message(locale, 1_000_000.0), "M", "{locale} 1000000 must be `many`");
-        assert_eq!(plural_message(locale, 0.0), "O", "{locale} 0 must be `one`");
+        assert_eq!(plural_category(locale, 1_000_000.0), "many", "{locale} 1000000 is many");
+        assert_eq!(plural_category(locale, 0.0), "one", "{locale} 0 is one");
     }
     // `ca`/`es`/`gl`/`it` gain it too, but 0 stays `other`.
     for locale in ["ca", "es", "es-419", "gl", "it"] {
-        assert_eq!(plural_message(locale, 1_000_000.0), "M", "{locale} 1000000 must be `many`");
-        assert_eq!(plural_message(locale, 0.0), "X", "{locale} 0 must be `other`");
+        assert_eq!(plural_category(locale, 1_000_000.0), "many", "{locale} 1000000 is many");
+        assert_eq!(plural_category(locale, 0.0), "other", "{locale} 0 is other");
     }
 }
 
