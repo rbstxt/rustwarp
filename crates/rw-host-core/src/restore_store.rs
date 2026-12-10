@@ -69,9 +69,11 @@ impl RestoreStore {
 
     /// Load the persisted manager, or `None` when no restore point has ever been saved.
     ///
-    /// An unreadable/corrupt metadata file is treated like an empty database, matching
-    /// TurboWarp's "must not throw -- always return the most salvageable object possible"
-    /// (`tw-restore-point-api.js:75-84`).
+    /// A metadata file that is present but unreadable (truncated, hand-edited, encrypted) is an
+    /// `InvalidData` error rather than an empty database: the caller must not treat "I could not
+    /// read the index" as "there is nothing to keep". TurboWarp repairs individual damaged fields
+    /// (`parseMetadata`, `tw-restore-point-api.js:75-100`) and never deletes stored data because a
+    /// read failed, so a caller that gets this error keeps the archives on disk for recovery.
     pub fn load_manager(&self) -> io::Result<Option<RestorePointManager>> {
         let path = self.metadata_path();
         let bytes = match fs::read(&path) {
@@ -79,16 +81,14 @@ impl RestoreStore {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(err) => return Err(err),
         };
-        match RestorePointManager::from_metadata_json(
-            &String::from_utf8_lossy(&bytes),
-        ) {
+        match RestorePointManager::from_metadata_json(&String::from_utf8_lossy(&bytes)) {
             Ok(manager) => Ok(Some(manager)),
             Err(err) => {
                 log_store_error(&format!(
-                    "ignoring corrupt restore point metadata {}: {err}",
+                    "could not read restore point metadata {}: {err}",
                     path.display()
                 ));
-                Ok(None)
+                Err(io::Error::new(io::ErrorKind::InvalidData, err))
             }
         }
     }
@@ -273,11 +273,14 @@ mod tests {
     }
 
     #[test]
-    fn corrupt_metadata_is_treated_as_empty_and_prune_removes_orphans() {
+    fn corrupt_metadata_is_reported_and_prune_removes_orphans() {
         let (dir, store) = temp_store("corrupt");
         fs::create_dir_all(dir.join("archives")).unwrap();
         fs::write(dir.join("metadata.json"), b"{not json").unwrap();
-        assert!(store.load_manager().unwrap().is_none());
+        let err = store
+            .load_manager()
+            .expect_err("corrupt metadata must not read as an empty database");
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
 
         fs::write(dir.join("archives").join("7.sb3"), b"orphan").unwrap();
         let manager = RestorePointManager::default();
