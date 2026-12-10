@@ -493,6 +493,22 @@ pub mod test_util {
     }
 }
 
+/// Formats `message` with `args` for `locale`, bypassing the current locale.
+///
+/// `icu::format` is crate-private because every real call goes through [`t_args`]
+/// or [`addon_msg_args`]; property tests need the formatter itself.
+#[doc(hidden)]
+pub fn format_for_test(message: &str, args: &[(&str, &str)], locale: &str) -> String {
+    icu::format(message, args, locale)
+}
+
+/// Resolves a browser language tag the way [`detect_locale`] does: an exact
+/// locale match first, then the base language.
+#[doc(hidden)]
+pub fn match_for_test(candidate: &str) -> Option<Locale> {
+    detect::match_browser_locale(candidate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
