@@ -324,10 +324,12 @@ impl Edit {
 
 /// Apply one edit, returning whether it was attempted at all.
 ///
-/// The block ids are `n<value>`; an edit that names a block the workspace lost is skipped, which
-/// is what the UI does when a drag starts on a stale layout.
+/// The block ids are `b<value % 5>`, the five blocks of [`edit_base_workspace`]. An edit that
+/// names a block an earlier edit deleted is skipped, which is what the UI does when a drag starts
+/// on a stale layout; the property asserts every edit still applies, so a shrinking base
+/// workspace cannot quietly turn the property into a no-op.
 fn apply_edit(workspace: &mut Workspace, edit: Edit, step: usize) -> bool {
-    let pick = |value: u8| format!("b{}", value % 6);
+    let pick = |value: u8| format!("b{}", value % 5);
     let at = |x: u8, y: u8| egui::pos2(f32::from(x % 5) * 40.0, f32::from(y % 5) * 40.0);
     match edit {
         Edit::Move {
@@ -384,6 +386,49 @@ fn apply_edit(workspace: &mut Workspace, edit: Edit, step: usize) -> bool {
     }
 }
 
+/// A small, fixed forest the edit sequence starts from, so every edit names a block that exists.
+///
+/// `b0` (hat) → `b1` → `b2` in a `next` chain, `b3` alone, and `b4` inside `b0`'s `NUM1` input.
+fn edit_base_workspace() -> Workspace {
+    let mut workspace = Workspace::default();
+    let block = |opcode: &str, next: Option<&str>| Block {
+        opcode: opcode.to_owned(),
+        next: next.map(str::to_owned),
+        ..Block::default()
+    };
+    workspace
+        .blocks
+        .insert("b0".to_owned(), block("event_whenflagclicked", Some("b1")));
+    workspace.blocks.insert(
+        "b0".to_owned(),
+        Block {
+            inputs: BTreeMap::from([(
+                "NUM1".to_owned(),
+                Input {
+                    statement: false,
+                    active: Some("b4".to_owned()),
+                    shadow: None,
+                },
+            )]),
+            ..workspace.blocks["b0"].clone()
+        },
+    );
+    workspace
+        .blocks
+        .insert("b1".to_owned(), block("motion_movesteps", Some("b2")));
+    workspace
+        .blocks
+        .insert("b2".to_owned(), block("control_forever", None));
+    workspace
+        .blocks
+        .insert("b3".to_owned(), block("operator_add", None));
+    workspace
+        .blocks
+        .insert("b4".to_owned(), block("math_number", None));
+    workspace.roots = vec!["b0".to_owned(), "b3".to_owned()];
+    workspace
+}
+
 /// No sequence of edits may leave the workspace in a shape the rest of the editor cannot walk.
 ///
 /// Dragging, deleting and duplicating all go through `connect` / `detach` / `remove_tree` /
@@ -393,40 +438,42 @@ fn apply_edit(workspace: &mut Workspace, edit: Edit, step: usize) -> bool {
 /// events to the VM.
 #[tear_pbt::test(runs = 200)]
 fn edit_sequences_keep_the_workspace_a_forest(steps: Vec<u8>) {
-    // Start from a small valid forest, then replay the tape as edits.
-    let mut workspace = valid_forest(&steps);
-    check_forest(&workspace, "the generated forest must itself be valid");
+    let mut workspace = edit_base_workspace();
+    check_forest(&workspace, "the edit base must be a valid forest");
 
     let mut applied = 0usize;
+    let mut attempted = 0usize;
     for (index, chunk) in steps.chunks(4).enumerate() {
         if chunk.len() < 4 {
             break;
         }
         let step = [chunk[0], chunk[1], chunk[2], chunk[3]];
         let edit = Edit::from_step(&step);
+        attempted += 1;
         if apply_edit(&mut workspace, edit, index) {
             applied += 1;
         }
         check_forest(&workspace, &format!("after edit {index} ({edit:?})"));
     }
 
-    // The replay has to do real work, or the property proves nothing.
+    // The first edit always names two of the base blocks, so a non-empty tape does real work.
+    // An empty tape would otherwise shrink the failure to "nothing happened, nothing broke".
+    assume!(attempted > 0);
     prop_assert!(
-        applied > 0 || workspace.blocks.is_empty(),
-        "no edit in the tape applied ({} steps)",
-        steps.len() / 4
+        applied > 0,
+        "none of the {attempted} edits applied; the edit base lost a block"
     );
 }
 
 /// Deleting a stack removes that stack and nothing else.
 ///
-/// `remove_tree` is the model behind "Delete N Blocks" and the Backspace key. It must not reach
-/// into a sibling stack that happens to share a block id, and it must leave every other script
-/// exactly as it was, including its position.
+/// `remove_tree` is the model behind "Delete N Blocks" and the Backspace key. It must remove
+/// exactly the subtree plus the one edge that pointed at it, and leave every other script as it
+/// was, positions included.
 #[tear_pbt::test(runs = 200)]
 fn delete_removes_exactly_the_subtree(tape: Vec<u8>) {
     let workspace = valid_forest(&tape);
-    let target = format!("b{}", byte(&tape, 2) % 8);
+    let target = format!("b{}", byte(&tape, 0) % 8);
     let Some(root) = workspace
         .blocks
         .get_key_value(&target)
@@ -440,6 +487,9 @@ fn delete_removes_exactly_the_subtree(tape: Vec<u8>) {
         .into_iter()
         .map(str::to_owned)
         .collect();
+    // `remove_tree` detaches first, so the deleted root's parent loses its edge. That one edge
+    // is the only change allowed outside the subtree.
+    let parent = workspace.parent_of(&root);
 
     let before = workspace.clone();
     let mut after = workspace.clone();
@@ -460,15 +510,28 @@ fn delete_removes_exactly_the_subtree(tape: Vec<u8>) {
             .all(|id| doomed.contains(id) || after.blocks.contains_key(id)),
         "remove_tree({root:?}) removed a block outside its subtree"
     );
-    // Everything outside the subtree is untouched, positions and edges included.
+    // Everything outside the subtree is untouched apart from the edge that pointed at `root`.
     for (id, block) in &before.blocks {
         if doomed.contains(id) {
             continue;
         }
+        let mut expected = block.clone();
+        if let Some(socket) = &parent
+            && socket.parent() == id
+        {
+            match socket {
+                Socket::Next(_) => expected.next = None,
+                Socket::Input(_, name) => {
+                    if let Some(input) = expected.inputs.get_mut(name) {
+                        input.active = None;
+                    }
+                }
+            }
+        }
         prop_assert_eq!(
             after.blocks.get(id),
-            Some(block),
-            "remove_tree({root:?}) changed {id:?}, which is not in the subtree"
+            Some(&expected),
+            "remove_tree({root:?}) changed {id:?}, which is outside the subtree"
         );
     }
     check_forest(&after, "after remove_tree");
