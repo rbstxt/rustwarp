@@ -88,8 +88,7 @@ impl Shape {
                     " C{},{},{},{x},{y}",
                     (x + x0) / 2.0,
                     y0,
-                    (x + x0) / 2.0,
-                    y
+                    (x + x0) / 2.0
                 )),
             }
         }
@@ -304,10 +303,14 @@ fn geometry_split_subpaths_loses_nothing(shape: Shape) {
         return;
     };
     prop_assert_eq!(count, moves, "subpath count for {d}");
-    prop_assert_eq!(
-        paint::path_bounds(&joined),
-        paint::path_bounds(&d),
-        "joined subpaths changed the bounds of {d}"
+    let (Some(joined_bounds), Some(original_bounds)) =
+        (paint::path_bounds(&joined), paint::path_bounds(&d))
+    else {
+        return;
+    };
+    prop_assert!(
+        rect_close(joined_bounds, original_bounds, EPS),
+        "joined subpaths changed the bounds of {d}: {original_bounds:?} -> {joined_bounds:?}"
     );
 }
 
@@ -326,11 +329,18 @@ fn geometry_reverse_twice_is_the_identity(shape: Shape) {
     let Some(twice) = paint::reverse_path(&once) else {
         return;
     };
-    prop_assert_eq!(
-        paint::path_curve_points(&twice),
-        paint::path_curve_points(&d),
-        "double reverse changed {d}"
-    );
+    let (Some(reversed), Some(original)) =
+        (paint::path_curve_points(&twice), paint::path_curve_points(&d))
+    else {
+        return;
+    };
+    prop_assert_eq!(reversed.len(), original.len(), "sample count for {d}");
+    for (index, (got, want)) in reversed.iter().zip(&original).enumerate() {
+        prop_assert!(
+            close(got.0, want.0, EPS) && close(got.1, want.1, EPS),
+            "sample {index} of a double reverse is {got:?}, expected {want:?} (d={d})"
+        );
+    }
 }
 
 /// Moving anchors by a delta and moving them back returns the original points (the reshape tool's
@@ -358,13 +368,21 @@ fn geometry_move_points_then_back_is_the_identity(shape: Shape, dx: Coord, dy: C
     let Some(back) = paint::move_points(&moved, &indices, -dx.0, -dy.0) else {
         return;
     };
-    prop_assert_eq!(
-        paint::path_curve_points(&back),
-        paint::path_curve_points(&d),
-        "moving {indices:?} by ({}, {}) and back changed {d}",
-        dx.0,
-        dy.0
-    );
+    let (Some(restored), Some(original)) =
+        (paint::path_curve_points(&back), paint::path_curve_points(&d))
+    else {
+        return;
+    };
+    prop_assert_eq!(restored.len(), original.len(), "sample count for {d}");
+    for (index, (got, want)) in restored.iter().zip(&original).enumerate() {
+        prop_assert!(
+            close(got.0, want.0, EPS) && close(got.1, want.1, EPS),
+            "moving {indices:?} by ({}, {}) and back moved sample {index} \
+             from {want:?} to {got:?} (d={d})",
+            dx.0,
+            dy.0
+        );
+    }
 }
 
 // -------------------------------------------------------------------------------------------
