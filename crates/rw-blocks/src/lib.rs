@@ -3418,11 +3418,12 @@ mod tests {
     fn toolbox_template_interpolates_each_name_once() {
         // `scratch-gui/src/lib/make-toolbox-xml.js:780-782` escapes the names and interpolates
         // each of them once, so a name that spells another placeholder stays literal.
+        // `@TARGET@` is the editing target's **id** (`toolbox.rs` `Defaults::new`).
         let state = AppState {
-            editing_target: Some("sprite-1".into()),
+            editing_target: Some("@COSTUME@ sprite".into()),
             targets: vec![rw_core::Target {
-                id: "sprite-1".into(),
-                name: "@COSTUME@ sprite".into(),
+                id: "@COSTUME@ sprite".into(),
+                name: "@TARGET@ Sprite1".into(),
                 costumes: vec![rw_core::Costume {
                     name: "@SOUND@ kitty".into(),
                     ..Default::default()
