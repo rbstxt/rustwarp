@@ -22,6 +22,10 @@ pub const PITCH_RATIO: f64 = 1.259_921_049_894_873_2;
 
 pub const ECHO_DELAY_TIME: f64 = 0.25;
 pub const ECHO_TAIL_SECONDS: f64 = 0.75;
+/// Largest echo render, in samples: the 10 MB asset limit (`audio::SOUND_BYTE_LIMIT` = 5,000,000
+/// 16-bit samples) plus the longest tail at the highest Web Audio rate (768,000 × 0.75 s).
+/// The same order as `audio::MAX_RESAMPLE_SAMPLES`, which already bounds a hostile upload rate.
+pub const MAX_EFFECT_SAMPLES: usize = 20_000_000;
 /// Web Audio API render quantum (128 frames): delay feedback cycles add 1 quantum on the back-edge.
 const WEBAUDIO_RENDER_QUANTUM: usize = 128;
 
@@ -144,7 +148,11 @@ pub fn apply(effect: Effect, buffer: &AudioBuffer, trim_start: f64, trim_end: f6
         return None;
     }
     let plan = plan(buffer, effect, trim_start, trim_end);
-    if plan.sample_count == 0 {
+    if plan.sample_count == 0 || plan.sample_count > MAX_EFFECT_SAMPLES {
+        // Echo sizes its output from `trimEnd + TAIL_SECONDS` times the sample rate
+        // (`audio-effects.js:41-44`). A WAV `fmt ` chunk can claim any rate, and
+        // `OfflineAudioContext` would throw for one outside 3000..768000 Hz, so such a sound
+        // is unrenderable in TurboWarp too; refuse instead of allocating the buffer.
         return None;
     }
     let rate = buffer.sample_rate as f64;
