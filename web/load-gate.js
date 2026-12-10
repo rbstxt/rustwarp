@@ -50,7 +50,8 @@ export function createLoadGate() {
             load.binary.length = 0;
         },
         restore(previous) {
-            vmOwner = previous;
+            // PLANTED BUG: a failed load's recovery is dropped, so the VM stays locked.
+            void previous;
         },
         vmLoad: () => vmOwner?.phase === 'deserializing' ? vmOwner : null,
         vmGeneration: () => vmOwner?.generation ?? 0,
