@@ -326,8 +326,8 @@ impl Edit {
 ///
 /// The block ids are `b<value % 5>`, the five blocks of [`edit_base_workspace`]. An edit that
 /// names a block an earlier edit deleted is skipped, which is what the UI does when a drag starts
-/// on a stale layout; the property asserts every edit still applies, so a shrinking base
-/// workspace cannot quietly turn the property into a no-op.
+/// on a stale layout; the property requires at least one edit of every non-empty tape to apply,
+/// so a shrinking base workspace cannot quietly turn the property into a no-op.
 fn apply_edit(workspace: &mut Workspace, edit: Edit, step: usize) -> bool {
     let pick = |value: u8| format!("b{}", value % 5);
     let at = |x: u8, y: u8| egui::pos2(f32::from(x % 5) * 40.0, f32::from(y % 5) * 40.0);
@@ -390,19 +390,19 @@ fn apply_edit(workspace: &mut Workspace, edit: Edit, step: usize) -> bool {
 ///
 /// `b0` (hat) → `b1` → `b2` in a `next` chain, `b3` alone, and `b4` inside `b0`'s `NUM1` input.
 fn edit_base_workspace() -> Workspace {
-    let mut workspace = Workspace::default();
-    let block = |opcode: &str, next: Option<&str>| Block {
+    let block = |opcode: &str, next: Option<&str>, inputs: BTreeMap<String, Input>| Block {
         opcode: opcode.to_owned(),
         next: next.map(str::to_owned),
+        inputs,
         ..Block::default()
     };
-    workspace
-        .blocks
-        .insert("b0".to_owned(), block("event_whenflagclicked", Some("b1")));
+    let mut workspace = Workspace::default();
     workspace.blocks.insert(
         "b0".to_owned(),
-        Block {
-            inputs: BTreeMap::from([(
+        block(
+            "event_whenflagclicked",
+            Some("b1"),
+            BTreeMap::from([(
                 "NUM1".to_owned(),
                 Input {
                     statement: false,
@@ -410,21 +410,24 @@ fn edit_base_workspace() -> Workspace {
                     shadow: None,
                 },
             )]),
-            ..workspace.blocks["b0"].clone()
-        },
+        ),
     );
-    workspace
-        .blocks
-        .insert("b1".to_owned(), block("motion_movesteps", Some("b2")));
-    workspace
-        .blocks
-        .insert("b2".to_owned(), block("control_forever", None));
-    workspace
-        .blocks
-        .insert("b3".to_owned(), block("operator_add", None));
-    workspace
-        .blocks
-        .insert("b4".to_owned(), block("math_number", None));
+    workspace.blocks.insert(
+        "b1".to_owned(),
+        block("motion_movesteps", Some("b2"), BTreeMap::new()),
+    );
+    workspace.blocks.insert(
+        "b2".to_owned(),
+        block("control_forever", None, BTreeMap::new()),
+    );
+    workspace.blocks.insert(
+        "b3".to_owned(),
+        block("operator_add", None, BTreeMap::new()),
+    );
+    workspace.blocks.insert(
+        "b4".to_owned(),
+        block("math_number", None, BTreeMap::new()),
+    );
     workspace.roots = vec!["b0".to_owned(), "b3".to_owned()];
     workspace
 }
@@ -456,8 +459,8 @@ fn edit_sequences_keep_the_workspace_a_forest(steps: Vec<u8>) {
         check_forest(&workspace, &format!("after edit {index} ({edit:?})"));
     }
 
-    // The first edit always names two of the base blocks, so a non-empty tape does real work.
-    // An empty tape would otherwise shrink the failure to "nothing happened, nothing broke".
+    // A non-empty tape always starts from two base blocks that exist, so at least the first edit
+    // applies. An empty tape would otherwise shrink a failure to "nothing happened".
     assume!(attempted > 0);
     prop_assert!(
         applied > 0,
