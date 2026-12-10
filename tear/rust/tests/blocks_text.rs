@@ -101,6 +101,42 @@ fn label() -> r#gen::Gen<String> {
     ])
 }
 
+/// Text shaped like a colour value, so `parse_color` is exercised on near-misses as well as on
+/// the spellings Scratch writes. `#` plus arbitrary characters is exactly where a hand-rolled
+/// hex parser goes wrong.
+fn colour_text() -> r#gen::Gen<String> {
+    r#gen::one_of(vec![
+        label(),
+        r#gen::tuple((
+            r#gen::constant_from(vec!["#", "#+", "#-", "# ", "#0x", "rgba(", "RGBA(", "#"]),
+            r#gen::one_of(vec![
+                r#gen::alphanumeric().max_len(10),
+                r#gen::string_of(r#gen::constant_from(vec!['0', '1', '9', 'a', 'f', 'F', '+', '-', ' ', '.', 'g']), 0..=10),
+            ]),
+            r#gen::constant_from(vec!["", ")", ",1)", ", 1)"]),
+        ))
+            .map(|(prefix, body, suffix)| format!("{prefix}{body}{suffix}")),
+        r#gen::constant_from(vec![
+            String::new(),
+            "#".to_owned(),
+            "#+1+2+3".to_owned(),
+            "#+12".to_owned(),
+            "#1234567890".to_owned(),
+            "#12345".to_owned(),
+            "#1234567".to_owned(),
+            "#abc".to_owned(),
+            "#abcdefff".to_owned(),
+            "# 12345".to_owned(),
+            "-12 34 56".to_owned(),
+            "rgba(+1, 2, 3, 1)".to_owned(),
+            "rgba(1,2,3)".to_owned(),
+            "white".to_owned(),
+            "black".to_owned(),
+            "White".to_owned(),
+        ]),
+    ])
+}
+
 /// A name a project can give a costume, sound, variable or sprite, so it reaches the toolbox.
 fn scratch_name() -> r#gen::Gen<String> {
     r#gen::one_of(vec![
@@ -429,9 +465,9 @@ fn parse_color_keeps_the_alpha_of_an_eight_digit_hex() {
 
 /// `parse_color` never panics, only accepts one of the spellings it implements, and every value
 /// it accepts prints back in a spelling it accepts again.
-#[tear_pbt::test(runs = 300)]
+#[tear_pbt::test(runs = 400)]
 fn parse_color_never_panics_and_only_accepts_real_spellings() {
-    property(label(), |cx, text| {
+    property(colour_text(), |cx, text| {
         let parsed = parse_color(&text);
         cx.collect(if parsed.is_some() {
             "colour"
@@ -441,11 +477,23 @@ fn parse_color_never_panics_and_only_accepts_real_spellings() {
         let Some(color) = parsed else {
             return;
         };
+        // Every spelling `parse_color` implements (`scratch-blocks/core/block.js:853-858`,
+        // `field_colour.js:138-149`, the theme `rgba()` values).
+        let hex = text.strip_prefix('#');
+        let well_formed_hex = hex.is_some_and(|hex| {
+            matches!(hex.len(), 3 | 6 | 8) && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
+        });
+        let rgba = text
+            .strip_prefix("rgba(")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .is_some_and(|body| {
+                // `parse::<f32>` accepts `NaN`/`inf` too, and `parse_color` casts them; that is
+                // the accepted spelling as far as this parser is concerned.
+                let parts: Vec<&str> = body.split(',').map(str::trim).collect();
+                parts.len() == 4 && parts.iter().all(|part| part.parse::<f32>().is_ok())
+            });
         prop_assert!(
-            text.starts_with('#')
-                || text.starts_with("rgba(")
-                || text == "white"
-                || text == "black",
+            well_formed_hex || rgba || text == "white" || text == "black",
             "{:?} was accepted but is not one of Scratch's colour spellings",
             text
         );
