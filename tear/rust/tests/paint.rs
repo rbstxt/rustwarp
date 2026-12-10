@@ -240,15 +240,27 @@ fn geometry_contains_with_rule_matches_closed_winding(
     );
 }
 
-/// A brush stroke stays close to its input polyline: every input point is inside the outline's
-/// bounds (the simplifier moves the centerline by at most its tolerance), and the outline never
-/// balloons past the polyline's box by more than the stroke half-width.
-#[tear_pbt::test(runs = 150)]
+/// A brush stroke stays around its input polyline when the samples are as dense as the tool
+/// produces them. scratch-paint sets `tool.maxDistance = brushSize`
+/// (`reference/scratch-paint/src/helper/blob-tools/broad-brush-helper.js:39`), so consecutive
+/// input points are never further apart than the brush width. The centreline then curves through
+/// segment midpoints and is simplified with a tolerance up to 2
+/// (`broad-brush-helper.js:158-159`, `simplify(1)`/`simplify(2)`), which is why the allowance
+/// below is larger than the plain half-width.
+#[tear_pbt::test(runs = 200)]
 fn geometry_brush_stays_around_its_polyline(shape: Shape, width: u8) {
     if shape.points.is_empty() {
         return;
     }
     let width = f64::from(width.clamp(1, 20));
+    // Only the samples a real pointer produces: no two further apart than the brush width.
+    let stray = shape.points.windows(2).any(|pair| {
+        let (dx, dy) = (pair[1].0 - pair[0].0, pair[1].1 - pair[0].1);
+        (dx * dx + dy * dy).sqrt() > width
+    });
+    if stray {
+        return;
+    }
     let d = paint::brush(&shape.points, width);
     let Some(bounds) = paint::path_bounds(&d) else {
         panic!("brush of {:?} at width {width} produced no path", shape.points);
@@ -267,12 +279,12 @@ fn geometry_brush_stays_around_its_polyline(shape: Shape, width: u8) {
             boxed.3.max(y),
         );
         prop_assert!(
-            contains_point(bounds, x, y, RDP_EPS),
+            contains_point(bounds, x, y, width + RDP_EPS),
             "stroke point ({x}, {y}) of width {width} is not covered by {bounds:?} for {:?}",
             shape.points
         );
     }
-    let slack = width / 2.0 + RDP_EPS + 0.5;
+    let slack = width + RDP_EPS + 0.5;
     let roomy = (
         boxed.0 - slack,
         boxed.1 - slack,
@@ -286,18 +298,29 @@ fn geometry_brush_stays_around_its_polyline(shape: Shape, width: u8) {
     );
 }
 
-/// Splitting a path into subpaths keeps every element, and the piece count matches `MoveTo`s.
+/// Splitting a path into subpaths keeps every element that draws something. A subpath with only
+/// a `MoveTo` has no segments (`BezPath::is_empty`, kurbo `bezpath.rs:352-356`), so it is dropped;
+/// that is the one case where the piece count is lower than the `MoveTo` count.
 #[tear_pbt::test(runs = 300)]
 fn geometry_split_subpaths_loses_nothing(shape: Shape) {
     let Some(d) = shape.to_d() else {
         return;
     };
-    let Some(moves) = paint::move_count(&d) else {
+    let Some(path) = paint::parse_path(&d) else {
         return;
     };
+    let moves = paint::move_count(&d).unwrap_or(0);
     let Some((count, joined)) = paint::split_subpaths(&d) else {
         return;
     };
+    if path.is_empty() {
+        // Nothing draws: every subpath is a bare `MoveTo`, so nothing may be emitted.
+        prop_assert_eq!(
+            count, 0,
+            "a segment-free path {d} produced {count} subpaths"
+        );
+        return;
+    }
     prop_assert_eq!(count, moves, "subpath count for {d}");
     let (Some(joined_bounds), Some(original_bounds)) =
         (paint::path_bounds(&joined), paint::path_bounds(&d))
