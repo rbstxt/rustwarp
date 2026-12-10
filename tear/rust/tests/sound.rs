@@ -970,32 +970,32 @@ fn copy_paste_and_delete_agree_about_the_selection() {
     .check();
 }
 
-/// An effect on a selection replaces the selection with the span it actually rendered
-/// (`containers/sound-editor.jsx:258-268`): the new trim is `[adjustedTrimStart,
-/// adjustedTrimEnd]`, so the next effect or edit acts on what the user just processed. Copying
-/// that span must copy exactly the samples the effect just wrote.
+/// An effect replaces the selection with the span it actually rendered
+/// (`containers/sound-editor.jsx:258-268`: `setState({trimStart: adjustedTrimStart,
+/// trimEnd: adjustedTrimEnd})`), so the samples the effect changed must be exactly the
+/// samples inside the selection it reports. Anything further out keeps its original value.
 #[tear_pbt::test(runs = 40)]
 fn an_effect_selection_covers_what_it_rendered() {
     let g = r#gen::tuple((
-        r#gen::vec(r#gen::f32_range(-1.0..=1.0), 8..=32),
-        r#gen::usize_range(0..=32),
-        r#gen::usize_range(0..=32),
+        r#gen::vec(r#gen::f32_range(-1.0..=1.0), 200..=600),
+        r#gen::usize_range(0..=600),
+        r#gen::usize_range(0..=600),
         r#gen::constant_from(vec![Effect::Reverse, Effect::Louder, Effect::Mute]),
     ));
+    let rate = 8000u32;
+    // The gain envelopes reach 10 ms past the selection (`volume-effect.js:14`,
+    // `mute-effect.js:11`), so the untouched region starts a margin further out.
+    let margin = (0.011 * f64::from(rate)).ceil() as usize;
     property(g, |cx, (samples, i, j, effect)| {
         let (i, j) = if i <= j { (i, j) } else { (j, i) };
         let len = samples.len();
         let (i, j) = (i.min(len), j.min(len));
         let (trim_start, trim_end) = (i as f64 / len as f64, j as f64 / len as f64);
 
-        let mut harness = Harness::new(&samples, 8000);
+        let mut harness = Harness::new(&samples, rate);
         harness.editor.set_trim(trim_start, trim_end);
         harness.frame(&[]);
-        harness
-            .editor
-            .apply_effect(effect, &mut harness.runtime);
-        harness.frame(&[]);
-
+        harness.editor.apply_effect(effect, &mut harness.runtime);
         let Some(rendered) = harness.runtime.last_buffer() else {
             prop_assert!(false, "{} sent no updateSoundBuffer", effect_name(effect));
             return;
@@ -1007,32 +1007,52 @@ fn an_effect_selection_covers_what_it_rendered() {
             effect_name(effect)
         );
 
-        // The editor now reports the rendered span as the selection.
         let (Some(start), Some(end)) = harness.editor.trim() else {
             prop_assert!(false, "{} cleared the selection", effect_name(effect));
             return;
         };
         cx.collect(&effect_name(effect));
+        cx.collect(if i == j { "empty selection" } else { "selection" });
 
-        // Copying that selection copies the samples the effect wrote there.
-        harness.editor.copy();
-        harness.frame(&[]);
-        harness.key(egui::Key::Escape, egui::Modifiers::NONE);
-        harness.frame(&[]);
-        harness.key(egui::Key::V, egui::Modifiers::COMMAND);
-        let Some(pasted) = harness.runtime.last_buffer() else {
-            prop_assert!(false, "{} paste sent no updateSoundBuffer", effect_name(effect));
-            return;
-        };
-        let block = &pasted.samples[len..];
+        // The samples the effect changed have to sit inside the reported selection: further
+        // out than the ramp margin, every sample is exactly the one that was there before.
         let first = ((start * len as f64) as usize).min(len);
         let last = ((end * len as f64) as usize).min(len).max(first);
-        prop_assert!(
-            block == &rendered.samples[first..last],
-            "{} reported {start}..{end} but copied {} samples, not the {first}..{last} it rendered",
-            effect_name(effect),
-            block.len()
-        );
+        for (index, (&before, &after)) in samples.iter().zip(rendered.samples.iter()).enumerate() {
+            if index + margin < first || index >= last + margin {
+                prop_assert!(
+                    before == after,
+                    "{} reported {start}..{end} ({first}..{last}) but changed sample {index} \
+                     from {before} to {after} outside it",
+                    effect_name(effect)
+                );
+            }
+        }
+
+        // ...and inside it, the effect actually did what it says.
+        let inside = &rendered.samples[first..last];
+        match effect {
+            Effect::Mute => prop_assert!(
+                inside
+                    .iter()
+                    .skip(margin)
+                    .take(inside.len().saturating_sub(2 * margin))
+                    .all(|sample| *sample == 0.0),
+                "mute reported {start}..{end} but left samples audible inside it"
+            ),
+            Effect::Reverse => {
+                let mut before: Vec<u32> = samples[first..last].iter().map(|s| s.to_bits()).collect();
+                let mut after: Vec<u32> = inside.iter().map(|s| s.to_bits()).collect();
+                before.sort_unstable();
+                after.sort_unstable();
+                prop_assert_eq!(
+                    after,
+                    before,
+                    "reverse reported {start}..{end} but is not a permutation there"
+                );
+            }
+            _ => {}
+        }
     })
     .check();
 }
