@@ -25,6 +25,7 @@ rw-blocks = { path = "../../crates/rw-blocks" }
 rw-paint = { path = "../../crates/rw-paint" }
 rw-sound = { path = "../../crates/rw-sound" }
 rw-native-audio = { path = "../../crates/rw-native-audio", default-features = false }
+roxmltree = "0.20"
 serde_json = "1"
 
 [profile.dev]

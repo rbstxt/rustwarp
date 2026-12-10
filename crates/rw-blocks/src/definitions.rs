@@ -519,7 +519,8 @@ fn dark_extension_primary(primary: Color32) -> Color32 {
 }
 
 /// Match `goog.color.darken(rgb, factor)` used by `scratch-blocks/core/block.js:876,882`.
-pub(crate) fn darken(color: Color32, factor: f32) -> Color32 {
+#[doc(hidden)]
+pub fn darken(color: Color32, factor: f32) -> Color32 {
     let scale = (1.0 - factor).clamp(0.0, 1.0);
     let [r, g, b, a] = color.to_srgba_unmultiplied();
     Color32::from_rgba_unmultiplied(
@@ -530,9 +531,17 @@ pub(crate) fn darken(color: Color32, factor: f32) -> Color32 {
     )
 }
 
-pub(crate) fn parse_color(value: &str) -> Option<Color32> {
+#[doc(hidden)]
+pub fn parse_color(value: &str) -> Option<Color32> {
     if let Some(rgb) = value.strip_prefix('#') {
+        // Hex digits only: `u8::from_str_radix` would also take a leading `+`, and slicing
+        // `#+1+2+3` in pairs silently turned `+1` into `1`.
+        if !rgb.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return None;
+        }
         let component = |i| u8::from_str_radix(rgb.get(i..i + 2)?, 16).ok();
+        // `#abc` (one digit per channel) and `#aabbcc` / `#aabbccdd`
+        // (`scratch-blocks/core/field_colour.js:138-149`, `scratch-vm` `field_colour` values).
         if rgb.len() == 3 {
             let hex = u16::from_str_radix(rgb, 16).ok()?;
             return Some(Color32::from_rgb(
@@ -540,6 +549,9 @@ pub(crate) fn parse_color(value: &str) -> Option<Color32> {
                 ((hex >> 4) as u8 & 15) * 17,
                 (hex as u8 & 15) * 17,
             ));
+        }
+        if !matches!(rgb.len(), 6 | 8) {
+            return None;
         }
         return Some(Color32::from_rgba_unmultiplied(
             component(0)?,
@@ -557,6 +569,8 @@ pub(crate) fn parse_color(value: &str) -> Option<Color32> {
             .filter_map(|s| s.trim().parse::<f32>().ok())
             .collect();
         if let [r, g, b, a] = values.as_slice() {
+            // `css.js` writes `rgba()` with 0–255 channels and a 0–1 alpha; `as u8` saturates
+            // (Rust float→int casts clamp), so a hostile value cannot wrap.
             return Some(Color32::from_rgba_unmultiplied(
                 *r as u8,
                 *g as u8,

@@ -1545,14 +1545,15 @@ impl Workspace {
 }
 
 #[inline]
-pub(crate) fn is_valid_xml_char(ch: char) -> bool {
+#[doc(hidden)]
+pub fn is_valid_xml_char(ch: char) -> bool {
     matches!(
         ch as u32,
         0x09 | 0x0A | 0x0D | 0x20..=0xD7FF | 0xE000..=0xFFFD | 0x10000..=0x10FFFF
     )
 }
 
-pub(crate) fn escape(out: &mut String, value: &str) {
+pub fn escape(out: &mut String, value: &str) {
     for ch in value.chars() {
         match ch {
             '&' => out.push_str("&amp;"),
@@ -1567,13 +1568,13 @@ pub(crate) fn escape(out: &mut String, value: &str) {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum ProcPart {
+pub enum ProcPart {
     Label(String),
     Arg(char),
 }
 
 /// Parse a Scratch procedure `proccode` while honoring escaped `\%s`, `\%b`, `\%n`.
-pub(crate) fn parse_proccode(proccode: &str) -> Vec<ProcPart> {
+pub fn parse_proccode(proccode: &str) -> Vec<ProcPart> {
     let mut parts = Vec::new();
     let mut label = String::new();
     let bytes = proccode.as_bytes();
@@ -1608,7 +1609,7 @@ pub(crate) fn parse_proccode(proccode: &str) -> Vec<ProcPart> {
 }
 
 /// Escape literal `%s` / `%b` / `%n` inside a procedure label segment.
-pub(crate) fn escape_proccode_label(label: &str) -> String {
+pub fn escape_proccode_label(label: &str) -> String {
     let mut out = String::with_capacity(label.len());
     let bytes = label.as_bytes();
     let mut i = 0;

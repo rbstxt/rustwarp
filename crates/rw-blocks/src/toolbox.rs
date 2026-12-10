@@ -204,19 +204,50 @@ impl Defaults {
         } else {
             include_str!("../data/toolbox-sprite.xml")
         };
-        let mut xml = template.to_owned();
-        for (token, value) in [
-            ("@TARGET@", &self.target),
-            ("@COSTUME@", &self.costume),
-            ("@BACKDROP@", &self.backdrop),
-            ("@SOUND@", &self.sound),
-        ] {
-            let mut escaped = String::new();
-            escape(&mut escaped, value);
-            xml = xml.replace(token, &escaped);
-        }
-        xml
+        substitute_tokens(
+            template,
+            &[
+                ("@TARGET@", &self.target),
+                ("@COSTUME@", &self.costume),
+                ("@BACKDROP@", &self.backdrop),
+                ("@SOUND@", &self.sound),
+            ],
+        )
     }
+}
+
+/// Fill the `@TARGET@`/`@COSTUME@`/`@BACKDROP@`/`@SOUND@` placeholders of a toolbox template in
+/// one pass, escaping each value.
+///
+/// A single pass matters: `str::replace` chain would rescan the text it just inserted, so a
+/// costume named `@SOUND@` (or a target id containing `@COSTUME@`) would be replaced by the next
+/// substitution instead of staying literal. Scratch interpolates the names into the toolbox
+/// template once (`scratch-gui/src/lib/make-toolbox-xml.js:780-782` escapes them, then the
+/// template literals interpolate), so an interpolated name is never re-read as a placeholder.
+fn substitute_tokens(template: &str, tokens: &[(&str, &str)]) -> String {
+    let mut out = String::with_capacity(template.len() + 64);
+    let mut rest = template;
+    while let Some(start) = rest.find('@') {
+        out.push_str(&rest[..start]);
+        let after = &rest[start..];
+        match tokens.iter().find(|(token, _)| after.starts_with(*token)) {
+            Some((token, value)) => {
+                escape(&mut out, value);
+                rest = &after[token.len()..];
+            }
+            None => {
+                out.push('@');
+                rest = &after[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+#[doc(hidden)]
+pub fn flyout_defaults_xml(state: &AppState) -> String {
+    Defaults::new(state).xml()
 }
 
 pub(super) fn flyout_view_height(height: f32) -> f32 {
