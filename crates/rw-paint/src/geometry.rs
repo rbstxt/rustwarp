@@ -159,7 +159,7 @@ pub(crate) fn stroke(path: &BezPath, width: f64) -> BezPath {
 }
 
 // SVG fills implicitly close each subpath, including open paths with a fill.
-fn closed(path: &BezPath) -> BezPath {
+pub(crate) fn closed(path: &BezPath) -> BezPath {
     let mut result = BezPath::new();
     let mut open = false;
     for element in path.iter() {

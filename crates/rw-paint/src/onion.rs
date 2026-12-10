@@ -50,7 +50,7 @@ fn onion_layer_raster_scale(bounds: kurbo::Rect, zoom: f64, dpr: f64) -> f64 {
 }
 
 /// Integer raster size for `bounds` at `scale`, never exceeding `MAX_SIZE` on either axis.
-fn onion_raster_size(bounds: kurbo::Rect, scale: f64) -> (u32, u32) {
+pub(crate) fn onion_raster_size(bounds: kurbo::Rect, scale: f64) -> (u32, u32) {
     let size = |extent: f64| -> u32 {
         let pixels = (extent * scale).ceil();
         if !pixels.is_finite() {
