@@ -41,7 +41,7 @@ function controlledRead() {
 const valueGen = gen.oneOf(
     gen.int({min: -1000, max: 1000}),
     gen.string({maxLength: 8}),
-    gen.boolean(),
+    gen.bool(),
     gen.constant(null),
 );
 
@@ -117,7 +117,7 @@ propTest(
 // listener would keep the whole load (and its buffered events) alive.
 propTest(
     "load-gate: the abort listener is removed when the wait ends",
-    property(gen.boolean(), async abortFirst => {
+    property(gen.bool(), async abortFirst => {
         // A stand-in for an `AbortSignal`: only the surface `waitForDownload` uses, with a live
         // listener count, so the assertion does not depend on patching a real signal instance.
         const listeners = new Set();

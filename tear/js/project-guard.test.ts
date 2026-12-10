@@ -83,7 +83,7 @@ const TIGHT = {
 /** JSON-ish leaves a `project.json` may carry, including values a hostile file can send. */
 const leafGen = gen.oneOf(
     gen.constant(null),
-    gen.boolean(),
+    gen.bool(),
     gen.int({min: -10, max: 10}),
     gen.string({maxLength: 12}),
     gen.constant(undefined),
@@ -98,7 +98,7 @@ const blockIdGen = gen.oneOf(
 
 /** A block record with the shapes the guard's two walkers understand. */
 const blockGen = gen.record({
-    topLevel: gen.boolean(),
+    topLevel: gen.bool(),
     next: gen.option(gen.oneOf(blockIdGen, gen.int({min: 0, max: 7}), gen.constant(null))),
     inputs: gen.option(gen.array(
         gen.oneOf(
@@ -495,7 +495,7 @@ propTest(
 // A cycle any script can reach is refused too, whatever `next`/input shape closes it.
 propTest(
     "project-guard: a reachable cycle is refused",
-    property(gen.int({min: 1, max: 4}), gen.boolean(), (length, throughInput) => {
+    property(gen.int({min: 1, max: 4}), gen.bool(), (length, throughInput) => {
         const blocks = linearScript(length);
         if (throughInput) {
             blocks[`b${length - 1}`].inputs = {NUM: [1, "b0"]};
@@ -525,7 +525,7 @@ propTest(
 // and must agree with the message the dialog shows.
 propTest(
     "project-guard: an orphan cycle is refused and an orphan chain is not",
-    property(gen.boolean(), cycle => {
+    property(gen.bool(), cycle => {
         const blocks = cycle
             ? {
                 a: {topLevel: false, next: "b", inputs: {}},

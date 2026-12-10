@@ -181,8 +181,8 @@ propTest(
     property(
         gen.record({
             framerate: gen.int({min: 0, max: 250}),
-            turbo: gen.boolean(),
-            interpolation: gen.boolean(),
+            turbo: gen.bool(),
+            interpolation: gen.bool(),
             width: gen.int({min: 0, max: 4096}),
         }),
         options => {
@@ -276,7 +276,7 @@ propTest(
             {runtime: {}},
             {runtime: {getTargetForStage: null}},
             {runtime: {getTargetForStage: () => ({comments: null})}},
-            {runtime: {getTargetForStage: () => ({comments: {a: null, b: {}, c: {text: null}})}}},
+            {runtime: {getTargetForStage: () => ({comments: {a: null, b: {}, c: {text: null}}})}},
         ),
         vm => {
             expect(findStoredProjectOptions(vm)).toBe(null);
@@ -343,12 +343,12 @@ function makeVm(init = {}) {
 
 const settingsGen = gen.record({
     framerate: gen.int({min: 0, max: 250}),
-    interpolation: gen.boolean(),
-    turbo: gen.boolean(),
-    highQualityPen: gen.boolean(),
+    interpolation: gen.bool(),
+    turbo: gen.bool(),
+    highQualityPen: gen.bool(),
     maxClones: gen.oneOf(gen.int({min: 0, max: 1000}), gen.constant(Infinity)),
-    miscLimits: gen.boolean(),
-    fencing: gen.boolean(),
+    miscLimits: gen.bool(),
+    fencing: gen.bool(),
     stageWidth: gen.int({min: 1, max: 4096}),
     stageHeight: gen.int({min: 1, max: 4096}),
 });

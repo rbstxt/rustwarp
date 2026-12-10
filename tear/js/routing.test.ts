@@ -198,15 +198,15 @@ const settingsGen = gen.record({
         height: gen.int({min: 0, max: 1024}),
     })),
     framerate: gen.int({min: 0, max: 250}),
-    interpolation: gen.boolean(),
-    turbo: gen.boolean(),
-    highQualityPen: gen.boolean(),
-    enabled: gen.boolean(),
-    warpTimer: gen.boolean(),
+    interpolation: gen.bool(),
+    turbo: gen.bool(),
+    highQualityPen: gen.bool(),
+    enabled: gen.bool(),
+    warpTimer: gen.bool(),
     maxClones: gen.oneOf(gen.int({min: 0, max: 400}), gen.constant(300)),
-    fencing: gen.boolean(),
-    miscLimits: gen.boolean(),
-    isPlayerOnly: gen.boolean(),
+    fencing: gen.bool(),
+    miscLimits: gen.bool(),
+    isPlayerOnly: gen.bool(),
 });
 
 const searchParamsArgs = settings => ({
