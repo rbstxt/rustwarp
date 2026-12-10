@@ -1,0 +1,105 @@
+name: Tear
+
+# Property and model tests written with tear (https://github.com/anomalyco/tear), kept out of the
+# main workspace (see tear/README.md). Runs on PRs that touch the tested code or the tests.
+on:
+  push:
+    branches: [integration]
+  pull_request:
+    branches: [main, integration]
+    paths:
+      - "tear/**"
+      - "crates/rw-core/**"
+      - "crates/rw-i18n/**"
+      - "crates/rw-host-core/**"
+      - "crates/rw-blocks/**"
+      - "crates/rw-paint/**"
+      - "crates/rw-sound/**"
+      - "crates/rw-native-audio/**"
+      - "web/*.js"
+      - ".github/workflows/tear.yml"
+  workflow_dispatch:
+    inputs:
+      replay:
+        description: "PBT_REPLAY token to reproduce one failure"
+        required: false
+        default: ""
+
+concurrency:
+  group: tear-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  RUST_TOOLCHAIN: "1.100.0"
+  PBT_REPLAY: ${{ inputs.replay }}
+
+jobs:
+  rust:
+    name: Tear (Rust properties)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ env.RUST_TOOLCHAIN }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: tear/rust
+          shared-key: tear
+          save-if: ${{ github.ref == 'refs/heads/integration' }}
+      - name: cargo test
+        working-directory: tear/rust
+        run: cargo test --tests -- --nocapture
+      - name: Upload saved failures
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tear-rust-failures
+          path: tear/rust/.tear-failures
+          if-no-files-found: ignore
+
+  js:
+    name: Tear (JS host)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      # web/*.js import their npm dependencies from web/node_modules.
+      - name: Install web dependencies
+        working-directory: web
+        run: npm ci --ignore-scripts
+      - name: Install tear
+        working-directory: tear/js
+        run: bun install
+      - name: Property tests
+        working-directory: tear/js
+        run: bun test
+      - name: Model tests
+        working-directory: tear/js
+        shell: bash
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          models=(*.tear.ts)
+          if [ ${#models[@]} -eq 0 ]; then echo "no model tests"; exit 0; fi
+          for m in "${models[@]}"; do
+            echo "::group::$m"
+            bunx tear test "$m" --runs 200
+            echo "::endgroup::"
+          done
+      - name: Upload saved failures
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tear-js-failures
+          path: tear/js/.tear-failures
+          if-no-files-found: ignore

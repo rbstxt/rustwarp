@@ -1,0 +1,12 @@
+{
+  "name": "rw-tear-js",
+  "private": true,
+  "type": "module",
+  "description": "Tear property and model tests for RustWarp's JS host (web/). Run only in CI (.github/workflows/tear.yml).",
+  "scripts": {
+    "test": "bun test"
+  },
+  "devDependencies": {
+    "@anomaly/tear": "0.3.0"
+  }
+}
