@@ -186,29 +186,23 @@ const entryGen = gen.oneOf(
 );
 
 // `.swap-assets` / `dir/project.json` shadowing (bug #37) is decided on entry names only, so the
-// duplicate scan must be exact for every name an archive can carry: case-insensitive matches are
-// duplicates, one report per repeated key, and every report names one of the archive's entries.
+// duplicate scan must be exact for every name an archive can carry: a name is reported exactly
+// when an earlier entry shares its case-insensitive key (`project-guard.js:160-172`), once, and
+// nothing else.
 propTest(
-    "project-guard: duplicateEntryNames reports exactly the repeated keys",
+    "project-guard: duplicateEntryNames reports exactly the shadowing names",
     property(gen.array(entryGen, {maxLength: 5}), names => {
         const entries = names.map(name => ({name, compSize: 0, uncompSize: 0}));
         const duplicates = duplicateEntryNames(entries);
 
-        const counts = new Map();
-        for (const name of names) {
-            const key = name.toLowerCase();
-            counts.set(key, (counts.get(key) ?? 0) + 1);
-        }
-        const repeatedKeys = [...counts].filter(([, count]) => count > 1).map(([key]) => key);
-
-        // One report per repeated key (not per extra occurrence), and nothing else.
-        expect(duplicates.length).toBe(repeatedKeys.length);
-        expect(new Set(duplicates.map(name => name.toLowerCase())).size).toBe(duplicates.length);
-        for (const name of duplicates) {
-            // Every reported name is one of the archive's own entries and repeats a key.
-            expect(names.includes(name)).toBe(true);
-            expect(counts.get(name.toLowerCase()) > 1).toBe(true);
-        }
+        // A name shadows an earlier entry when some earlier entry has the same lowercase key.
+        const expected = names.filter((name, index) =>
+            names.slice(0, index).some(other => other.toLowerCase() === name.toLowerCase()));
+        expect([...new Set(duplicates)].sort()).toEqual([...new Set(expected)].sort());
+        // No name is reported twice, and every repeat is caught (bug #37 needs the first one).
+        expect(new Set(duplicates).size).toBe(duplicates.length);
+        const repeats = new Set(names.map(name => name.toLowerCase())).size < names.length;
+        expect(duplicates.length > 0).toBe(repeats);
     }),
 );
 
