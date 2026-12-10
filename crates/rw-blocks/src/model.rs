@@ -1326,6 +1326,12 @@ impl Workspace {
             .count()
     }
 
+    /// Remove `id` from whatever slot holds it and make it a root at `at`.
+    ///
+    /// The slot has to match the edge `parent_of` reported: an input has two (`active` for the
+    /// block the user dragged in, `shadow` for the default it replaced), and clearing the wrong
+    /// one leaves `id` attached to its parent *and* listed in `roots`, which is exactly the
+    /// "block in two places" state the forest invariant forbids.
     pub fn detach(&mut self, id: &str, at: Pos2) {
         let parent = self.parent_of(id);
         if let Some(socket) = parent
@@ -1335,7 +1341,11 @@ impl Workspace {
                 Socket::Next(_) => old_parent.next = None,
                 Socket::Input(_, name) => {
                     if let Some(input) = old_parent.inputs.get_mut(&name) {
-                        input.active = None;
+                        if input.active.as_deref() == Some(id) {
+                            input.active = None;
+                        } else if input.shadow.as_deref() == Some(id) {
+                            input.shadow = None;
+                        }
                     }
                 }
             }

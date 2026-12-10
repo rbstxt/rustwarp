@@ -523,7 +523,14 @@ fn delete_removes_exactly_the_subtree(tape: Vec<u8>) {
                 Socket::Next(_) => expected.next = None,
                 Socket::Input(_, name) => {
                     if let Some(input) = expected.inputs.get_mut(name) {
-                        input.active = None;
+                        // Whichever slot held it: `active` for a block the user dropped in,
+                        // `shadow` for a default shadow block.
+                        if input.active.as_deref() == Some(root.as_str()) {
+                            input.active = None;
+                        }
+                        if input.shadow.as_deref() == Some(root.as_str()) {
+                            input.shadow = None;
+                        }
                     }
                 }
             }
@@ -661,4 +668,80 @@ fn finish_ingest_reduces_any_graph_to_a_forest(tape: Vec<u8>) {
         "the repaired workspace is not a fixed point: {second:?}"
     );
     prop_assert_eq!(&again, &workspace, "ingest twice differs from ingest once");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The two bugs these properties found, pinned as plain tests
+// ---------------------------------------------------------------------------------------------
+
+/// A declared root that names no block must not survive as a root.
+///
+/// Found by `finish_ingest_reduces_any_graph_to_a_forest`, shrunk to an empty tape plus the bogus
+/// root `"missing"`. `decode_binary` (`model.rs` `decode_binary`, the roots loop) keeps the
+/// payload's root indices as strings and leaves validating them to `finish_ingest`, so a truncated
+/// or corrupt host payload reaches this state.
+#[test]
+fn a_declared_root_that_is_not_a_block_is_dropped() {
+    let mut workspace = Workspace {
+        roots: vec!["missing".to_owned()],
+        ..Workspace::default()
+    };
+    let mut report = IngestReport::default();
+    workspace.finish_ingest(&mut report);
+
+    assert_eq!(workspace.roots, Vec::<String>::new(), "roots kept a phantom id");
+    assert_eq!(report.dropped_roots, 1, "the dropped root must be reported");
+    assert!(report.notice().is_some(), "the user must be told: {report:?}");
+}
+
+/// Deleting a block that sits in an input's `shadow` slot must clear that slot.
+///
+/// Found by `delete_removes_exactly_the_subtree`. `detach` used to clear only `active`, so the
+/// deleted block stayed linked from `shadow` while `remove_tree` also pushed it into `roots`: a
+/// block in two places, and a `roots` entry for a block that is gone once the subtree is removed.
+/// The same wrong-slot clear leaves the parent's input occupied by a dangling id.
+#[test]
+fn removing_a_block_held_in_the_shadow_slot_clears_that_slot() {
+    let mut workspace = Workspace::default();
+    workspace.blocks.insert(
+        "parent".to_owned(),
+        Block {
+            opcode: "motion_movesteps".to_owned(),
+            inputs: BTreeMap::from([(
+                "STEPS".to_owned(),
+                Input {
+                    statement: false,
+                    active: None,
+                    shadow: Some("default".to_owned()),
+                },
+            )]),
+            ..Block::default()
+        },
+    );
+    workspace.blocks.insert(
+        "default".to_owned(),
+        Block {
+            opcode: "math_number".to_owned(),
+            shadow: true,
+            ..Block::default()
+        },
+    );
+    workspace.roots.push("parent".to_owned());
+
+    workspace.remove_tree("default");
+
+    assert!(
+        !workspace.blocks.contains_key("default"),
+        "the subtree must be gone"
+    );
+    assert_eq!(
+        workspace.blocks["parent"].inputs["STEPS"].shadow,
+        None,
+        "the parent's shadow slot still points at the deleted block"
+    );
+    assert_eq!(
+        workspace.roots,
+        vec!["parent".to_owned()],
+        "the deleted block must not be left in roots"
+    );
 }
