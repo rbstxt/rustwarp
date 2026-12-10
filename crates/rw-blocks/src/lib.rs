@@ -16,6 +16,17 @@ mod stack_glow;
 mod toolbox;
 mod widgets;
 
+/// The block workspace data model, exposed for the property tests in `tear/rust`.
+///
+/// `#[doc(hidden)]` and not part of the editor's API. `tear/rust` is a standalone crate outside
+/// this workspace (see `tear/README.md`), so the model's create/move/attach/detach/delete code —
+/// otherwise crate-private — has to be reachable from it
+/// (`tear/rust/tests/blocks_model.rs`).
+#[doc(hidden)]
+pub mod blocks_model {
+    pub use crate::model::{Block, Field, IngestReport, Input, Socket, Workspace};
+}
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
