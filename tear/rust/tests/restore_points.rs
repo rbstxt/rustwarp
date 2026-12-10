@@ -13,8 +13,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use rw_host_core::{
-    DEFAULT_INTERVAL_MS, DEFAULT_MAX_BYTES, DEFAULT_MAX_COUNT, MemoryPlatformIo, RestorePointConfig,
-    RestorePointEntry, RestorePointInput, RestorePointKind, RestorePointManager, RestoreStore,
+    DEFAULT_INTERVAL_MS, DEFAULT_MAX_BYTES, DEFAULT_MAX_COUNT, MemoryPlatformIo, PlatformIo,
+    RestorePointConfig, RestorePointEntry, RestorePointInput, RestorePointKind, RestorePointManager,
+    RestoreStore,
 };
 use serde_json::Value;
 use tear_pbt::prelude::*;
@@ -358,7 +359,7 @@ fn store_round_trips_archives_and_prunes_only_orphans(saves: Vec<Save>) {
 
     // Deleting one point removes exactly its own files.
     let retained_before: BTreeSet<u64> = ids_newest_first(&manager).into_iter().collect();
-    if let Some(victim) = written.iter().find(|(id, _)| retained_before.contains(id)).copied() {
+    if let Some(victim) = written.iter().find(|(id, _)| retained_before.contains(id)).cloned() {
         prop_assert!(manager.delete(victim.0), "delete reports success");
         store.remove(victim.0);
         store.save_manager(&manager).expect("metadata persists");
@@ -469,13 +470,11 @@ fn damage_field(value: &mut Value, entry: usize, field: usize, kind: u8) {
     let Some(entries) = value.get_mut("entries").and_then(Value::as_array_mut) else {
         return;
     };
-    if entries.is_empty() {
+    let len = entries.len();
+    if len == 0 {
         return;
     }
-    let Some(target) = entries
-        .get_mut(entry % entries.len())
-        .and_then(Value::as_object_mut)
-    else {
+    let Some(target) = entries.get_mut(entry % len).and_then(Value::as_object_mut) else {
         return;
     };
     let name = ENTRY_FIELDS[field % ENTRY_FIELDS.len()];
