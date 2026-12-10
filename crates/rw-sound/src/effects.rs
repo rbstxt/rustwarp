@@ -22,10 +22,13 @@ pub const PITCH_RATIO: f64 = 1.259_921_049_894_873_2;
 
 pub const ECHO_DELAY_TIME: f64 = 0.25;
 pub const ECHO_TAIL_SECONDS: f64 = 0.75;
-/// Largest echo render, in samples: the 10 MB asset limit (`audio::SOUND_BYTE_LIMIT` = 5,000,000
-/// 16-bit samples) plus the longest tail at the highest Web Audio rate (768,000 × 0.75 s).
-/// The same order as `audio::MAX_RESAMPLE_SAMPLES`, which already bounds a hostile upload rate.
+
+/// Upper bound on any rendered effect, in samples: the 10 MB asset limit
+/// (`audio::SOUND_BYTE_LIMIT` = 5,000,000 16-bit samples) plus the longest echo tail at the
+/// highest Web Audio rate (768,000 × 0.75 s). Same order as `audio::MAX_RESAMPLE_SAMPLES`,
+/// which already bounds a hostile upload rate.
 pub const MAX_EFFECT_SAMPLES: usize = 20_000_000;
+
 /// Web Audio API render quantum (128 frames): delay feedback cycles add 1 quantum on the back-edge.
 const WEBAUDIO_RENDER_QUANTUM: usize = 128;
 
