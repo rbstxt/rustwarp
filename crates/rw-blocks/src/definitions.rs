@@ -619,6 +619,28 @@ mod tests {
     }
 
     #[test]
+    fn parse_color_rejects_non_hex_spellings() {
+        // `scratch-blocks/core/block.js:853-858` only accepts `#` + 6 or 8 hex digits (and
+        // `field_colour.js:138-149` the collapsed `#rgb` form); `u8::from_str_radix` used to let
+        // `#+1+2+3`, `#+12` and `#1234567890` through as colours.
+        for not_a_colour in [
+            "#+1+2+3", "#+12", "#1234567890", "#12345", "#1234567", "# 12345", "#-1-2-3", "#",
+            "#gghhiijj", "red", "white ", "rgba(1,2,3)", "rgba(1,2,3,4,5)", "-12 34 56",
+        ] {
+            assert!(
+                parse_color(not_a_colour).is_none(),
+                "{not_a_colour:?} must not parse as a colour"
+            );
+        }
+        for colour in ["#abc", "#aabbcc", "#aabbccdd", "#FFFFFF", "white", "black"] {
+            assert!(
+                parse_color(colour).is_some(),
+                "{colour:?} must parse as a colour"
+            );
+        }
+    }
+
+    #[test]
     fn color1_only_extension_auto_darkens_secondary_and_tertiary() {
         let palette = Palette::new(&Theme::default(), false, false);
         let category_json = serde_json::json!({
