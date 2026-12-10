@@ -76,6 +76,11 @@ mod salvage {
         })
     }
 
+    /// The default restore point type: `TYPE_MANUAL` (`tw-restore-point-api.js:89`).
+    pub(super) fn manual_kind() -> RestorePointKind {
+        RestorePointKind::Manual
+    }
+
     /// `obj.type = [TYPE_AUTOMATIC, TYPE_MANUAL].includes(obj.type) ? obj.type : TYPE_MANUAL`
     /// (`:89`). The field is stored as the camelCase enum name, so a numeric IndexedDB type code
     /// is accepted too.
@@ -91,7 +96,7 @@ mod salvage {
             serde_json::Value::Number(code) if code.as_u64() == Some(0) => {
                 RestorePointKind::Automatic
             }
-            _ => RestorePointKind::Manual,
+            _ => manual_kind(),
         })
     }
 
@@ -331,7 +336,7 @@ pub struct RestorePointEntry {
     /// Creation timestamp in Unix milliseconds.
     #[serde(default, deserialize_with = "salvage::u64_field")]
     pub created_ms: u64,
-    #[serde(default, deserialize_with = "salvage::kind")]
+    #[serde(default = "salvage::manual_kind", deserialize_with = "salvage::kind")]
     pub kind: RestorePointKind,
     #[serde(default, deserialize_with = "salvage::usize_field")]
     pub project_size: usize,
