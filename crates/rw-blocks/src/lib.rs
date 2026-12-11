@@ -2343,6 +2343,44 @@ thread_local! {
     static VISIBILITY_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// The pure text helpers that block, mutation and toolbox XML are built from.
+///
+/// Exposed for the out-of-workspace property tests in `tear/rust` (which depend on this crate by
+/// path and cannot reach private modules); not part of the editor's API.
+#[doc(hidden)]
+pub mod text {
+    pub use crate::definitions::{darken, parse_color};
+    pub use crate::model::{
+        ProcPart, escape, escape_proccode_label, is_valid_xml_char, parse_proccode,
+    };
+    pub use crate::toolbox::flyout_defaults_xml;
+    pub use egui::Color32;
+
+    /// [`escape`] into a fresh `String`.
+    pub fn escape_text(value: &str) -> String {
+        let mut out = String::new();
+        escape(&mut out, value);
+        out
+    }
+
+    /// Parse a `<xml>` workspace payload and re-serialize every script through
+    /// [`crate::model::Workspace::block_xml`], the same serializer the editor hands to scratch-vm.
+    ///
+    /// `None` when the input is not a well-formed workspace document.
+    pub fn workspace_xml_roundtrip(xml: &str) -> Option<(String, Vec<String>)> {
+        let workspace = crate::model::Workspace::parse(xml).ok()?;
+        let mut out = String::from("<xml>");
+        let mut ids = Vec::new();
+        for root in &workspace.roots {
+            let (script, mut script_ids) = workspace.block_xml(root, |_| true);
+            out.push_str(&script);
+            ids.append(&mut script_ids);
+        }
+        out.push_str("</xml>");
+        Some((out, ids))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3385,6 +3423,66 @@ mod tests {
             assert!(fields.len() <= 4);
         })
         .drop_without_applying_deltas();
+    }
+
+    #[test]
+    fn toolbox_template_interpolates_each_name_once() {
+        // `scratch-gui/src/lib/make-toolbox-xml.js:780-782` escapes the names and interpolates
+        // each of them once, so a name that spells another placeholder stays literal.
+        // `@TARGET@` is the editing target's **id** (`toolbox.rs` `Defaults::new`).
+        let state = AppState {
+            editing_target: Some("@COSTUME@ sprite".into()),
+            targets: vec![rw_core::Target {
+                id: "@COSTUME@ sprite".into(),
+                name: "@TARGET@ Sprite1".into(),
+                costumes: vec![rw_core::Costume {
+                    name: "@SOUND@ kitty".into(),
+                    ..Default::default()
+                }],
+                sounds: vec![rw_core::Sound {
+                    name: "meow".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let xml = toolbox::flyout_defaults_xml(&state);
+        assert!(
+            xml.contains(">@SOUND@ kitty<"),
+            "the costume name must stay literal: {xml}"
+        );
+        assert!(
+            xml.contains("id=\"@COSTUME@ sprite_xposition\""),
+            "the target id must stay literal: {xml}"
+        );
+    }
+
+    #[test]
+    fn toolbox_template_leaves_no_placeholder_for_plain_names() {
+        let state = AppState {
+            editing_target: Some("sprite-1".into()),
+            targets: vec![rw_core::Target {
+                id: "sprite-1".into(),
+                name: "Sprite1".into(),
+                costumes: vec![rw_core::Costume {
+                    name: "costume1".into(),
+                    ..Default::default()
+                }],
+                sounds: vec![rw_core::Sound {
+                    name: "pop".into(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let xml = toolbox::flyout_defaults_xml(&state);
+        assert!(
+            !xml.contains('@'),
+            "every placeholder in the template must be substituted: {xml}"
+        );
+        roxmltree::Document::parse(&xml).expect("the sprite flyout is XML");
     }
 
     #[test]
