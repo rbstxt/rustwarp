@@ -27,43 +27,69 @@ impl RestoreRepository {
     /// Create a repository. When `store` is `Some`, existing metadata is loaded and entries whose
     /// archive is missing are dropped; when it is `None` everything stays in memory.
     pub fn load(store: Option<RestoreStore>) -> Self {
-        let mut manager = store
-            .as_ref()
-            .and_then(|store| match store.load_manager() {
-                Ok(manager) => manager,
-                Err(err) => {
+        // "No metadata yet" and "metadata could not be read" must not be confused: an unreadable
+        // index must never make us delete the archives it failed to describe.
+        let mut metadata_unreadable = false;
+        let mut manager = match store.as_ref().map(|store| store.load_manager()) {
+            None => RestorePointManager::default(),
+            Some(Ok(manager)) => manager.unwrap_or_default(),
+            Some(Err(err)) => {
+                metadata_unreadable = true;
+                if let Some(store) = &store {
                     log::warn!(
                         "[native-restore] could not read restore points from {}: {err}",
                         store.root().display()
                     );
-                    None
                 }
-            })
-            .unwrap_or_default();
+                RestorePointManager::default()
+            }
+        };
 
         let mut dropped = Vec::new();
         if let Some(store) = &store {
-            for entry in manager.list_newest_first() {
-                match store.read_archive(entry.id) {
-                    Ok(Some(_)) => {}
-                    Ok(None) => dropped.push(entry.id),
-                    Err(err) => {
-                        log::warn!(
-                            "[native-restore] could not read archive {}: {err}",
-                            store.archive_path(entry.id).display()
-                        );
-                        dropped.push(entry.id);
+            if metadata_unreadable {
+                // The archives on disk are still there and still good; only the index that named
+                // them is lost. Rebuild the index from them (TurboWarp's `parseMetadata` keeps a
+                // damaged point with default fields the same way) and write it back, so the next
+                // load does not see them as orphans and prune them. The unreadable file is kept
+                // beside it for diagnosis.
+                let metadata = store.root().join("metadata.json");
+                let _ = std::fs::copy(&metadata, store.root().join("metadata.json.unreadable"));
+                for entry in recovered_entries(store) {
+                    manager.recover_entry(entry);
+                }
+                if let Err(err) = store.save_manager(&manager) {
+                    log::warn!(
+                        "[native-restore] could not rewrite restore point metadata {}: {err}",
+                        metadata.display()
+                    );
+                }
+            } else {
+                for entry in manager.list_newest_first() {
+                    match store.read_archive(entry.id) {
+                        Ok(Some(_)) => {}
+                        Ok(None) => dropped.push(entry.id),
+                        Err(err) => {
+                            log::warn!(
+                                "[native-restore] could not read archive {}: {err}",
+                                store.archive_path(entry.id).display()
+                            );
+                            dropped.push(entry.id);
+                        }
                     }
                 }
+                for id in &dropped {
+                    manager.delete(*id);
+                    store.remove(*id);
+                }
+                // `prune_unreferenced` deletes every archive the manager does not mention, which is
+                // only safe when the manager is the real index (dropped entries are already
+                // removed above, one by one).
+                if !dropped.is_empty() {
+                    let _ = store.save_manager(&manager);
+                }
+                store.prune_unreferenced(&manager);
             }
-            for id in &dropped {
-                manager.delete(*id);
-                store.remove(*id);
-            }
-            if !dropped.is_empty() {
-                let _ = store.save_manager(&manager);
-            }
-            store.prune_unreferenced(&manager);
         }
 
         Self {
@@ -225,6 +251,48 @@ impl RestoreRepository {
     }
 }
 
+/// Restore point entries rebuilt from the `<id>.sb3` archives in the store, for when the metadata
+/// index could not be read.
+///
+/// The fields `parseMetadata` (`tw-restore-point-api.js:75-100`) would default are defaulted the
+/// same way (title `?`, 480×360 thumbnail, no asset list); the creation time comes from the
+/// archive's modification time. Recovered points are manual so retention never deletes them
+/// automatically — the user decides.
+fn recovered_entries(store: &RestoreStore) -> Vec<RestorePointEntry> {
+    let Ok(entries) = std::fs::read_dir(store.root().join("archives")) else {
+        return Vec::new();
+    };
+    let file_size = |path: &std::path::Path| {
+        std::fs::metadata(path).map_or(0, |meta| usize::try_from(meta.len()).unwrap_or(usize::MAX))
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("sb3") {
+                return None;
+            }
+            let id = path.file_stem()?.to_str()?.parse::<u64>().ok()?;
+            let created_ms = std::fs::metadata(&path)
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX));
+            Some(RestorePointEntry {
+                id,
+                title: "?".to_owned(),
+                created_ms,
+                kind: RestorePointKind::Manual,
+                project_size: file_size(&path),
+                thumbnail_size: file_size(&store.thumbnail_path(id)),
+                thumbnail_width: 480,
+                thumbnail_height: 360,
+                assets: Default::default(),
+            })
+        })
+        .collect()
+}
+
 impl Default for RestoreRepository {
     fn default() -> Self {
         let mut repository = Self::in_memory();
@@ -308,6 +376,65 @@ mod tests {
         std::fs::remove_file(store.archive_path(id)).unwrap();
         let reloaded = RestoreRepository::load(Some(store));
         assert!(reloaded.is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn unreadable_metadata_does_not_delete_the_archives_it_describes() {
+        // A crash or a bad write can leave `metadata.json` truncated. Reading it fails, and the
+        // repository must not then prune archives whose ids it could not learn: that would
+        // destroy every restore point of the project.
+        let dir = temp_dir("corrupt");
+        let store = RestoreStore::new(dir.join("restore-points"));
+        let mut repo = RestoreRepository::load(Some(store.clone()));
+        let (id, _) = repo.add(
+            input("Demo", RestorePointKind::Manual),
+            b"important".to_vec(),
+            None,
+            1_000,
+        );
+        assert!(store.read_archive(id).unwrap().is_some());
+
+        std::fs::write(dir.join("restore-points").join("metadata.json"), b"{\"entries\":[")
+            .unwrap();
+
+        let reloaded = RestoreRepository::load(Some(store.clone()));
+        assert_eq!(
+            store.read_archive(id).unwrap(),
+            Some(b"important".to_vec()),
+            "an unreadable metadata file must not delete restore point {id}"
+        );
+        assert_eq!(
+            reloaded.len(),
+            1,
+            "the restore point is rebuilt from its archive when the index is unreadable"
+        );
+
+        // A new point gets a fresh id, and the rebuilt index keeps the old point on later loads
+        // instead of pruning its archive as an orphan.
+        let mut reloaded = reloaded;
+        let (new_id, _) = reloaded.add(
+            input("Demo", RestorePointKind::Manual),
+            b"recovered".to_vec(),
+            None,
+            2_000,
+        );
+        assert!(new_id > id, "a recovery must not reuse id {id}");
+        assert_eq!(
+            store.read_archive(id).unwrap(),
+            Some(b"important".to_vec()),
+            "recovering must not overwrite the old archive"
+        );
+        assert_eq!(
+            RestoreRepository::load(Some(store.clone())).len(),
+            2,
+            "the recovered metadata loads again with both points"
+        );
+        assert_eq!(
+            store.read_archive(id).unwrap(),
+            Some(b"important".to_vec()),
+            "a later load must not prune the recovered archive"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

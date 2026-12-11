@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use crate::definitions::{Definitions, Shape, definition};
 
-pub(crate) type Id = String;
+pub type Id = String;
 
 /// Hard caps applied while ingesting an untrusted workspace payload (P0 malicious-project defense).
 ///
@@ -45,7 +45,7 @@ pub(crate) const MAX_INGEST_BINARY_BYTES: usize = 64 * 1024 * 1024;
 
 /// What an ingestion pass had to drop or repair, so the UI can tell the user once.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct IngestReport {
+pub struct IngestReport {
     /// Blocks kept in the resulting workspace.
     pub blocks: usize,
     /// Declared roots that no longer exist in the payload (for example a root id repeated inside a
@@ -109,14 +109,14 @@ impl IngestReport {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Field {
+pub struct Field {
     pub text: String,
     pub id: Option<Id>,
     pub variable_type: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Input {
+pub struct Input {
     pub statement: bool,
     pub active: Option<Id>,
     pub shadow: Option<Id>,
@@ -129,7 +129,7 @@ impl Input {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Block {
+pub struct Block {
     pub opcode: String,
     pub at: Pos2,
     pub shadow: bool,
@@ -178,7 +178,7 @@ impl Block {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Xml {
+pub struct Xml {
     pub tag: String,
     pub attrs: BTreeMap<String, String>,
     pub children: Vec<Xml>,
@@ -296,7 +296,7 @@ impl Xml {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Variable {
+pub struct Variable {
     pub name: String,
     pub kind: String,
     pub local: bool,
@@ -304,7 +304,7 @@ pub(crate) struct Variable {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Comment {
+pub struct Comment {
     pub block: Option<Id>,
     pub text: String,
     pub at: Pos2,
@@ -313,7 +313,7 @@ pub(crate) struct Comment {
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Workspace {
+pub struct Workspace {
     pub blocks: BTreeMap<Id, Block>,
     pub roots: Vec<Id>,
     pub variables: BTreeMap<Id, Variable>,
@@ -321,7 +321,7 @@ pub(crate) struct Workspace {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum Socket {
+pub enum Socket {
     Next(Id),
     Input(Id, String),
 }
@@ -425,7 +425,7 @@ impl Workspace {
     /// Enforcing it once at ingest means every later pass (`Layout::build`, `descendants`,
     /// drag/drop, `block_xml`) can walk the graph without re-checking and without risking an
     /// infinite loop, an unbounded expansion, or a stack overflow.
-    pub(crate) fn finish_ingest(&mut self, report: &mut IngestReport) {
+    pub fn finish_ingest(&mut self, report: &mut IngestReport) {
         // 1. Drop edges that point at blocks the payload does not contain.
         let present: BTreeSet<Id> = self.blocks.keys().cloned().collect();
         for block in self.blocks.values_mut() {
@@ -580,7 +580,10 @@ impl Workspace {
             while next_root < pending_roots.len() {
                 let root = pending_roots[next_root].clone();
                 next_root += 1;
-                if owner.contains_key(&root) || rejected.contains(&root) {
+                // A declared root that names no block cannot seed a stack: keeping it would put an
+                // id that is not in `blocks` into `roots` (and into `reachable`), so `roots` would
+                // stop being exactly the parentless blocks and `dropped_roots` would not count it.
+                if owner.contains_key(&root) || rejected.contains(&root) || !self.blocks.contains_key(&root) {
                     continue;
                 }
                 next_seed = Some(root);
@@ -1323,6 +1326,12 @@ impl Workspace {
             .count()
     }
 
+    /// Remove `id` from whatever slot holds it and make it a root at `at`.
+    ///
+    /// The slot has to match the edge `parent_of` reported: an input has two (`active` for the
+    /// block the user dragged in, `shadow` for the default it replaced), and clearing the wrong
+    /// one leaves `id` attached to its parent *and* listed in `roots`, which is exactly the
+    /// "block in two places" state the forest invariant forbids.
     pub fn detach(&mut self, id: &str, at: Pos2) {
         let parent = self.parent_of(id);
         if let Some(socket) = parent
@@ -1332,7 +1341,11 @@ impl Workspace {
                 Socket::Next(_) => old_parent.next = None,
                 Socket::Input(_, name) => {
                     if let Some(input) = old_parent.inputs.get_mut(&name) {
-                        input.active = None;
+                        if input.active.as_deref() == Some(id) {
+                            input.active = None;
+                        } else if input.shadow.as_deref() == Some(id) {
+                            input.shadow = None;
+                        }
                     }
                 }
             }
